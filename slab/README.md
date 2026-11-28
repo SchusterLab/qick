@@ -82,15 +82,20 @@ Anything that touches the FPGA needs a board.
 ## Building firmware
 
 The lab machine has Vivado 2024.1 (the newest its licence allows); upstream's
-projects are written for 2023.1. The lab project
-`firmware/projects/slab_tprocv2_216` is set up for 2024.1:
+projects are written for 2023.1. The lab has one ZCU216 firmware, built from
+the QICK-box (RF board v2) design and used on boxes and bare ZCU216 boards
+alike. Its project `firmware/projects/slab_tprocv2_216` is set up for 2024.1.
+Variants (buffer type, memory sizes, ...) are named presets in `make_bd.py`
+(`python3 make_bd.py --list`); `standard` is the lab image.
 
     cd firmware/projects/slab_tprocv2_216
-    python3 make_bd.py                      # only after the stock design changes upstream
-    vivado -mode batch -source proj.tcl     # creates the project in ./top
+    python3 make_bd.py --variant standard --info <out>/build.json
+    vivado -mode batch -source build.tcl -tclargs standard 0x<uid from build.json>
+    vivado -mode batch -source polish.tcl -tclargs <routed.dcp> <outdir> 0x<uid>   # if short on timing
+    python3 finish_build.py <out> --bit ... --hwh ... --timing ... --util ...
 
-then launch synthesis and implementation (`launch_runs impl_1 -to_step
-write_bitstream`). On the lab machine Vivado runs in a container that cannot
+`make_bd.py` must run in the git checkout (it records the commit); commit
+first so the build description names a clean commit. On the lab machine Vivado runs in a container that cannot
 see `/home/projects`, so copy `firmware/` (without the other projects) to a
 directory under `/tmp` or `/home/slab` and run
 `/opt/xilinx/vivado-shell vivado ...` there.

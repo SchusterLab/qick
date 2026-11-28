@@ -1,3 +1,8 @@
+# Lab: vivado -mode batch -source proj.tcl -tclargs <variant>   (default: standard)
+# make_bd.py --variant <variant> must have written bd_2024-1_<variant>.tcl
+set variant "standard"
+if { $argc > 0 } { set variant [lindex $argv 0] }
+
 # Set the reference directory for source file relative paths (by default the value is script directory path)
 set origin_dir "."
 
@@ -39,11 +44,13 @@ set_property "ip_repo_paths" "[file normalize "$origin_dir/../../ip"]" $obj
 update_ip_catalog -rebuild
 
 # Set 'sources_1' fileset object
-#set obj [get_filesets sources_1]
-#set files [list \
-#	[ file normalize "$origin_dir/hdl/vect2bits_16.v"]	\
-#]
-#add_files -norecurse -fileset $obj $files
+set obj [get_filesets sources_1]
+set files [list \
+	[ file normalize "$origin_dir/hdl/rfb_gate.v"]	\
+	[ file normalize "$origin_dir/hdl/fw_uid.v"]	\
+]
+add_files -norecurse -fileset $obj $files
+update_compile_order -fileset sources_1
 
 # Set 'constrs_1' fileset object
 set obj [get_filesets constrs_1]
@@ -56,7 +63,7 @@ set files [list \
 add_files -fileset $obj $files
 
 # Source Block Design.
-set file "[file normalize "$origin_dir/bd_2024-1.tcl"]"
+set file "[file normalize "$origin_dir/bd_2024-1_${variant}.tcl"]"
 source $file
 
 # Update compile order.
