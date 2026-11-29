@@ -3,6 +3,13 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-11-29: QICK II sequencer, design draft 1 (branch `lab/qick2-design`)
+
+Dave's direction: design the best core we can, without backwards compatibility as a constraint, to last. Draft:
+[notes/qick2-sequencer.md](notes/qick2-sequencer.md). Per-channel schedule players, RISC-V conductor(s) programmed in
+C with the standard toolchain, one time base, sticky late/lost flags, declarative sequences as the user layer, a
+Lean model as the reference for emulator and firmware. A proposal only; nothing built.
+
 ## 2026-11-28: frequency-planning module `qick.freqplan`
 
 Dave asked for library functions that say where images land, which bands
