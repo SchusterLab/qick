@@ -74,7 +74,8 @@ def denseCase (ncyc : Nat) (cfg? : Option Cfg := none) (t0 : Nat := 0) : IO Case
     let fx ← if c.lw = 0 then pure true else chance 50
     -- a lookup block is at least dlead cycles long (decided on time)
     -- a fixed block at least lmin (its successor is fetched in time)
-    let L ← if fx then rnd (max 1 c.lmin) (max 1 c.lmin + 4) else rnd (max 1 c.dlead) (max 1 c.dlead + 4)
+    -- and every block at least 2 (one boundary per two cycles)
+    let L ← if fx then rnd (max 2 c.lmin) (max 2 c.lmin + 4) else rnd (max 2 c.dlead) (max 2 c.dlead + 4)
     let start := es.size
     for j in [0:L] do es := es.push ⟨← rnd 0 (nP - 1), j, 0⟩
     let next ← if fx then pure (Next.fixed ((i + 1) % nB)) else do
@@ -173,7 +174,7 @@ def exportRuns (n seed : Nat) (file : String) (cfg? : Option Cfg := none) : IO U
   -- with a fixed configuration (export for the RTL): at most one start command per cycle
   let one := cfg?.isSome
   for i in [0:n] do
-    let k ← if i % 10 = 9 then denseCase 150 cfg? (if one then 5 else 0)
+    let k ← if i % 10 = 9 then denseCase 150 cfg? (if one then 6 else 0)
             else randCase (i % 2 = 1) 60 140 cfg? one
     out := out.push (k.json s!"rand{i}")
   IO.FS.writeFile file (jl out.toList ++ "\n")

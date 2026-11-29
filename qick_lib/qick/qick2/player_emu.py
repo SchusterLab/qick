@@ -48,13 +48,16 @@ class Cfg:
     gw: int = 16           # gain width (the gain rate is a signed (gw+rf)-bit word)
     sw: int = 32           # slot word width
     nLevels: int = 3       # loop levels that step slots; level index taken mod this
-    dlead: int = 7         # decision lead: a lookup is decided dlead cycles before the
+    dlead: int = 8         # decision lead: a lookup is decided dlead cycles before the
                            # block's scheduled end, from result bits valid by then
-    tlead: int = 4         # an entry with a time-offset slot starts no earlier than tlead
+    tlead: int = 6         # an entry with a time-offset slot starts no earlier than tlead
                            # cycles after its iteration was entered
     lw: int = 4            # lookup width: result bits a lookup reads (0..4)
-    lmin: int = 4          # minimum block length: a fixed or loop link is taken no earlier
+    lmin: int = 6          # minimum block length: a fixed or loop link is taken no earlier
                            # than lmin cycles after the last iteration was entered
+    cnotice: int = 6       # a start command with an explicit time must arrive at least
+                           # cnotice cycles ahead (else late at arrival, started at
+                           # arrival + cnotice at the earliest)
 
     @property
     def mask(self) -> int:
@@ -188,14 +191,15 @@ class Tables:
         """Add a block of schedule entries ``(pulse, dt[, sub])``; returns its index.
 
         Checks what the model would flag in any run: times strictly increasing, the last
-        start inside the block, length at least 1, and at least lmin when the next is a
+        start inside the block, length at least 2 (one boundary per two cycles), and at
+        least lmin when the next is a
         fixed or loop link (the player fetches the successor during the block)."""
         es = [Entry(*e) for e in entries]
         for a, b in zip(es, es[1:]):
             if b.dt <= a.dt:
                 raise ValueError("schedule times must strictly increase within a block")
-        if length < 1 or (es and es[-1].dt >= length):
-            raise ValueError("block length must be >= 1 and exceed the last entry's dt")
+        if length < 2 or (es and es[-1].dt >= length):
+            raise ValueError("block length must be >= 2 and exceed the last entry's dt")
         if isinstance(next, (Fixed, Loop)) and length < self.cfg.lmin:
             raise ValueError(f"a block with a fixed or loop next must be at least lmin = "
                              f"{self.cfg.lmin} cycles long (merge short blocks)")
@@ -229,13 +233,19 @@ class Tables:
 
 @dataclass(frozen=True)
 class Cmd:
-    kind: str   # 'start' | 'slot' | 'frame'
+    kind: str   # 'start' | 'startAt' | 'slot' | 'frame'
     a: int
     b: int = 0
 
     @staticmethod
     def start(block: int) -> "Cmd":
+        """Start ``block`` at this cycle (sent ahead with enough notice)."""
         return Cmd("start", block)
+
+    @staticmethod
+    def start_at(block: int, time: int) -> "Cmd":
+        """Start ``block`` at cycle ``time``, sent now (at least ``Cfg.cnotice`` ahead)."""
+        return Cmd("startAt", block, time)
 
     @staticmethod
     def slot(s: int, v: int) -> "Cmd":
@@ -332,7 +342,7 @@ def rec_faults(cfg: Cfg, r: tuple) -> List[Fault]:
     if k in ("bound", "cmd"):
         _, b, s, t = r
         return [Fault("late", t, b, None)] if t != s else []
-    if k in ("overrun", "queued"):
+    if k in ("overrun", "queued", "short"):
         _, b, s, t = r
         return [Fault("late", t, b, None)]
     if k == "decide":
@@ -385,7 +395,8 @@ class Player:
         c = self.cfg
         self.t = 0
         self.mode: Optional[_Run] = None   # None = idle
-        self.pend: List[Tuple[int, int]] = []
+        self.pend: List[Tuple[int, int, int]] = []   # (time, block, earliest start)
+        self.ev: Optional[int] = None    # last cycle with a boundary or a command start
         self.base = [0] * c.nSlots
         self.cnt: Dict[int, int] = {}
         self.acc: Dict[Tuple[int, int], int] = {}
@@ -425,7 +436,9 @@ class Player:
             self.bus[bit] = (bool(val), self.t)
         for cm in inp.cmds:
             if cm.kind == "start":
-                self.pend.append((self.t, cm.a))
+                self.pend.append((self.t, cm.a, self.t))
+            elif cm.kind == "startAt":
+                self.pend.append((cm.b, cm.a, self.t + c.cnotice))
             elif cm.kind == "slot":
                 self.base[cm.a % c.nSlots] = cm.b % c.smask
             elif cm.kind == "frame":
@@ -491,8 +504,14 @@ class Player:
             return self._target(r.b, D, ("some", nx.exit))
         raise TypeError(nx)
 
+    def _ev_ok(self) -> bool:
+        # at most one boundary or command start per two cycles (rule 18)
+        return self.ev is None or self.ev + 1 != self.t
+
     def _ready(self, r: _Run) -> bool:
         # a last iteration that ends in a lookup ends only dlead cycles after its decision
+        if not self._ev_ok():
+            return False
         if r.it + 1 < r.blk.reps:
             return True
         if isinstance(r.blk.next, (Fixed, Loop)):
@@ -513,6 +532,7 @@ class Player:
         c = self.cfg
         D = r.base + r.blk.len
         rb = ("bound", r.b, D, self.t)
+        self.ev = self.t
         if r.it + 1 < r.blk.reps:
             if r.blk.lvl is not None:
                 self._bump(r.blk.lvl % c.nLevels)
@@ -527,13 +547,15 @@ class Player:
 
     def _phase_b(self) -> List[tuple]:
         rs = []
-        if self.mode is None and self.pend:
-            T, b = self.pend.pop(0)
+        if (self.mode is None and self.pend and self.pend[0][0] <= self.t
+                and self.pend[0][2] <= self.t and self._ev_ok()):
+            T, b, _ = self.pend.pop(0)
+            self.ev = self.t
             self.cnt = {}
             self.acc = {}
             rs = [("cmd", b, T, self.t)] + self._enter(b, T)
         # a command of this cycle that is still queued is late now
-        return rs + [("queued", b, T, self.t) for T, b in self.pend if T == self.t]
+        return rs + [("queued", b, T, self.t) for T, b, _ in self.pend if T == self.t]
 
     def _phase_d(self) -> List[tuple]:
         # the lookup decision, dlead cycles before the last iteration's scheduled end
@@ -592,8 +614,10 @@ class Player:
 
     def step(self, inp: Optional[Inp] = None) -> List[tuple]:
         """One clock cycle; returns its records."""
+        rs = [("short", cm.a, cm.b, self.t) for cm in (inp.cmds if inp else [])
+              if cm.kind == "startAt" and cm.b < self.t + self.cfg.cnotice]
         self._apply(inp)
-        rs = self._phase_a()
+        rs += self._phase_a()
         rs += self._phase_b()
         rs += self._phase_d()
         rs += self._phase_c()
@@ -620,7 +644,7 @@ class Player:
 
 def cfg_from_json(d: dict) -> Cfg:
     return Cfg(**{k: d[k] for k in ("spc", "pw", "nFrames", "nSlots", "overlapOK", "rf", "gw",
-                                     "sw", "nLevels", "dlead", "tlead", "lw", "lmin") if k in d})
+                                     "sw", "nLevels", "dlead", "tlead", "lw", "lmin", "cnotice") if k in d})
 
 
 def _src(d) -> Src:

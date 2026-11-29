@@ -87,7 +87,7 @@ theorem late_fault_iff (c : Cfg) (l : List Rec) :
     (∃ f ∈ allFaults c l, f.kind = .late) ↔
       ∃ r ∈ l, (∃ e, r = .pulse e ∧ e.t ≠ e.sched) ∨ (∃ b s t, r = .bound b s t ∧ t ≠ s) ∨
                (∃ b s t, r = .cmd b s t ∧ t ≠ s) ∨ (∃ b s t, r = .overrun b s t) ∨
-               (∃ b s t, r = .queued b s t) ∨
+               (∃ b s t, r = .queued b s t) ∨ (∃ b s t, r = .short b s t) ∨
                (∃ b s t ok, r = .decide b s t ok ∧ t + c.dlead ≠ s) := by
   simp only [allFaults, List.mem_flatMap]
   constructor
@@ -96,10 +96,11 @@ theorem late_fault_iff (c : Cfg) (l : List Rec) :
     cases r <;> simp [Rec.faults] at hf <;> grind
   · rintro ⟨r, hr, h⟩
     rcases h with ⟨e, rfl, he⟩ | ⟨b, s, t, rfl, he⟩ | ⟨b, s, t, rfl, he⟩ | ⟨b, s, t, rfl⟩ |
-      ⟨b, s, t, rfl⟩ | ⟨b, s, t, ok, rfl, he⟩
+      ⟨b, s, t, rfl⟩ | ⟨b, s, t, rfl⟩ | ⟨b, s, t, ok, rfl, he⟩
     · exact ⟨⟨.late, e.t, e.blk, some e.addr⟩, ⟨_, hr, by simp [Rec.faults, he]⟩, rfl⟩
     · exact ⟨⟨.late, t, b, none⟩, ⟨_, hr, by simp [Rec.faults, he]⟩, rfl⟩
     · exact ⟨⟨.late, t, b, none⟩, ⟨_, hr, by simp [Rec.faults, he]⟩, rfl⟩
+    · exact ⟨⟨.late, t, b, none⟩, ⟨_, hr, by simp [Rec.faults]⟩, rfl⟩
     · exact ⟨⟨.late, t, b, none⟩, ⟨_, hr, by simp [Rec.faults]⟩, rfl⟩
     · exact ⟨⟨.late, t, b, none⟩, ⟨_, hr, by simp [Rec.faults]⟩, rfl⟩
     · exact ⟨⟨.late, t, b, none⟩, ⟨_, hr, by simp [Rec.faults, he]⟩, rfl⟩
@@ -232,7 +233,9 @@ theorem phaseA_t (c : Cfg) (v : View) (s : Core) : (phaseA c v s).1.t = s.t := b
 
 theorem startCmd_t (c : Cfg) (v : View) (s : Core) : (startCmd c v s).1.t = s.t := by
   unfold startCmd; split
-  · simp
+  · split
+    · simp
+    · rfl
   · rfl
 
 theorem phaseB_t (c : Cfg) (v : View) (s : Core) : (phaseB c v s).1.t = s.t := by
@@ -304,7 +307,9 @@ theorem phaseA_recs (c : Cfg) (v : View) (s : Core) : pulses (phaseA c v s).2 = 
 
 theorem startCmd_recs (c : Cfg) (v : View) (s : Core) : pulses (startCmd c v s).2 = [] := by
   unfold startCmd; split
-  · dsimp only; rw [pulses_cons_nil _ _ rfl]; exact enter_recs ..
+  · split
+    · dsimp only; rw [pulses_cons_nil _ _ rfl]; exact enter_recs ..
+    · rfl
   · rfl
 
 theorem phaseB_recs (c : Cfg) (v : View) (s : Core) : pulses (phaseB c v s).2 = [] := by
@@ -340,9 +345,18 @@ theorem cstep_t (c : Cfg) (v : View) (s : Core) (i : Inp) : (cstep c v s i).1.t 
   simp only [cstep]
   rw [phaseC_t, phaseD_t, phaseB_t, phaseA_t, applyInp_t]
 
+theorem shorts_recs (c : Cfg) (t : Nat) (i : Inp) : pulses (shorts c t i) = [] := by
+  unfold shorts pulses
+  rw [List.filterMap_filterMap, List.filterMap_eq_nil_iff]
+  intro m _
+  cases m <;> simp only [Option.bind] <;> (try split) <;> (try rfl) <;>
+    (rename_i h; split at h <;> simp at h <;> subst h <;> rfl)
+
 theorem cstep_recs (c : Cfg) (v : View) (s : Core) (i : Inp) :
     pulses (cstep c v s i).2 = [] ∨ ∃ e, pulses (cstep c v s i).2 = [e] ∧ GoodPulse c s.t e := by
-  simp only [cstep, pulses, List.filterMap_append]
+  have hs := shorts_recs c s.t i
+  simp only [pulses] at hs
+  simp only [cstep, pulses, List.filterMap_append, hs, List.nil_append]
   have ha := phaseA_recs c v (applyInp c s i)
   have hb := phaseB_recs c v (phaseA c v (applyInp c s i)).1
   have hd := phaseD_recs c (phaseB c v (phaseA c v (applyInp c s i)).1).1
@@ -408,7 +422,7 @@ theorem pulse_rules (c : Cfg) (tb : Tables) (is : List Inp) :
 macro "crush" : tactic => `(tactic| first | rfl | trivial | omega | (simp_all; done) | (simp_all; omega) | (simp [allFaults, Rec.faults]; omega) | (simp; omega))
 
 /-- An input with no start command. -/
-def NoStart (i : Inp) : Prop := ∀ m ∈ i.cmds, ∀ b, m ≠ .start b
+def NoStart (i : Inp) : Prop := ∀ m ∈ i.cmds, (∀ b, m ≠ .start b) ∧ ∀ b T, m ≠ .startAt b T
 
 theorem applyInp_mode_busy (c : Cfg) (s : Core) (i : Inp) (hn : NoStart i) :
     (applyInp c s i).mode = s.mode ∧ (applyInp c s i).busy = s.busy ∧ (applyInp c s i).t = s.t ∧
@@ -420,7 +434,7 @@ theorem applyInp_mode_busy (c : Cfg) (s : Core) (i : Inp) (hn : NoStart i) :
     intro l; induction l with
     | nil => intro s; exact ⟨rfl, rfl, rfl, rfl⟩
     | cons w l ih => intro s; rw [List.foldl_cons]; exact ih _
-  have hc : ∀ (l : List Cmd), (∀ m ∈ l, ∀ b, m ≠ .start b) → ∀ (s : Core),
+  have hc : ∀ (l : List Cmd), (∀ m ∈ l, (∀ b, m ≠ .start b) ∧ ∀ b T, m ≠ .startAt b T) → ∀ (s : Core),
       (l.foldl (applyCmd c) s).mode = s.mode ∧
       (l.foldl (applyCmd c) s).busy = s.busy ∧ (l.foldl (applyCmd c) s).t = s.t ∧
       (l.foldl (applyCmd c) s).pend = s.pend := by
@@ -429,7 +443,7 @@ theorem applyInp_mode_busy (c : Cfg) (s : Core) (i : Inp) (hn : NoStart i) :
     | cons w l ih =>
       intro hl s; rw [List.foldl_cons]
       obtain ⟨a, b, d, e⟩ := ih (fun m hm => hl m (List.mem_cons_of_mem _ hm)) (applyCmd c s w)
-      have hw : ∀ b, w ≠ .start b := hl w (List.mem_cons_self ..)
+      have hw := hl w (List.mem_cons_self ..)
       refine ⟨?_, ?_, ?_, ?_⟩ <;> (cases w <;> simp_all [applyCmd])
   obtain ⟨a1, b1, c1, d1⟩ := hb i.bus s
   obtain ⟨a2, b2, c2, d2⟩ := hc i.cmds hn (i.bus.foldl applyBus s)
@@ -447,6 +461,25 @@ theorem applyInp_went (c : Cfg) (s : Core) (i : Inp) : (applyInp c s i).went = s
     | cons w l ih => intro s; rw [List.foldl_cons, ih]; cases w <;> rfl
   rw [hc, hb]
 
+theorem applyInp_ev (c : Cfg) (s : Core) (i : Inp) : (applyInp c s i).ev = s.ev := by
+  simp only [applyInp]
+  have hb : ∀ (l : List (Nat × Bool)) (s : Core), (l.foldl applyBus s).ev = s.ev := by
+    intro l; induction l with
+    | nil => intro s; rfl
+    | cons w l ih => intro s; rw [List.foldl_cons, ih]; rfl
+  have hc : ∀ (l : List Cmd) (s : Core), (l.foldl (applyCmd c) s).ev = s.ev := by
+    intro l; induction l with
+    | nil => intro s; rfl
+    | cons w l ih => intro s; rw [List.foldl_cons, ih]; cases w <;> rfl
+  rw [hc, hb]
+
+theorem shorts_nostart (c : Cfg) (t : Nat) (i : Inp) (hn : NoStart i) : shorts c t i = [] := by
+  unfold shorts
+  rw [List.filterMap_eq_nil_iff]
+  intro m hm
+  have := hn m hm
+  cases m <;> simp_all
+
 theorem enter_pend (c : Cfg) (v : View) (s : Core) (b B : Nat) : (enter c v s b B).1.pend = s.pend := by
   unfold enter; split <;> rfl
 
@@ -457,6 +490,7 @@ structure Dense (c : Cfg) (v : View) (b : Nat) (blk : Block) : Prop where
   hb    : v.block b = some blk
   hlen  : 0 < blk.len
   hlmin : c.lmin ≤ blk.len
+  h2    : 2 ≤ blk.len
   hn    : blk.n = blk.len
   hnext : blk.next = .fixed b
   hent  : ∀ j < blk.len, ∃ e p, v.entry (blk.start + j) = some e ∧ e.dt = j ∧
@@ -469,20 +503,24 @@ theorem lvlReset_pend (c : Cfg) (s : Core) (o) : (lvlReset c s o).pend = s.pend 
 
 theorem dense_A (c : Cfg) (v : View) (b : Nat) (blk : Block) (hd : Dense c v b blk)
     (s : Core) (r : Run) (hm : s.mode = .run r) (hrb : r.b = b) (hrk : r.blk = blk)
-    (ht : r.base + r.k = s.t) (hk : r.k ≤ blk.len) (hw : s.went = r.base) :
+    (ht : r.base + r.k = s.t) (hk : r.k ≤ blk.len) (hw : s.went = r.base)
+    (he : s.ev = some r.base) :
     ∃ r', (phaseA c v s).1.mode = .run r' ∧ r'.b = b ∧ r'.blk = blk ∧ r'.base + r'.k = s.t ∧
       r'.k < blk.len ∧ (phaseA c v s).1.busy = s.busy ∧ (phaseA c v s).1.t = s.t ∧
       (phaseA c v s).1.pend = s.pend ∧ allFaults c (phaseA c v s).2 = [] ∧
-      (phaseA c v s).1.went = r'.base := by
+      (phaseA c v s).1.went = r'.base ∧ (phaseA c v s).1.ev = some r'.base := by
   obtain ⟨r_b, r_blk, r_base, r_k, r_it, r_ov⟩ := r
-  simp only at hrb hrk ht hk hw
+  simp only at hrb hrk ht hk hw he
   subst hrb hrk
   have hl := hd.hlen
   have hlm := hd.hlmin
+  have hl2 := hd.h2
   by_cases hkl : r_k = r_blk.len
   · subst hkl
     have hr : ready c s ⟨r_b, r_blk, r_base, r_blk.len, r_it, r_ov⟩ = true := by
-      unfold ready; split <;> simp [Next.isLookup, Next.fetches, hd.hnext] <;> omega
+      have hev : evOk s = true := by simp [evOk, he]; omega
+      unfold ready; rw [hev, Bool.true_and]
+      split <;> simp [Next.isLookup, Next.fetches, hd.hnext] <;> omega
     have hc : r_blk.n ≤ r_blk.len ∧ r_base + r_blk.len ≤ s.t ∧
         ready c s ⟨r_b, r_blk, r_base, r_blk.len, r_it, r_ov⟩ = true :=
       ⟨by rw [hd.hn]; exact Nat.le_refl _, by omega, hr⟩
@@ -490,21 +528,21 @@ theorem dense_A (c : Cfg) (v : View) (b : Nat) (blk : Block) (hd : Dense c v b b
     rw [hm]
     simp only [hc, and_self, ite_true]
     split
-    · refine ⟨_, rfl, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> first | crush | simp [lvlStep_pend]
+    · refine ⟨_, rfl, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> first | crush | simp [lvlStep_pend]
     · have hA : afterLast c v (lvlReset c s r_blk.lvl) ⟨r_b, r_blk, r_base, r_blk.len, r_it, r_ov⟩
             (r_base + r_blk.len) = ({ lvlReset c s r_blk.lvl with
               mode := .run ⟨r_b, r_blk, r_base + r_blk.len, 0, 0, false⟩,
               snap := slotsOf c (lvlReset c s r_blk.lvl), dec := none, went := s.t }, []) := by
         simp [afterLast, hd.hnext, enter, hd.hb]
       rw [hA]
-      refine ⟨_, rfl, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> first | crush | simp [lvlReset_pend]
+      refine ⟨_, rfl, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> first | crush | simp [lvlReset_pend]
   · have hc : ¬ (r_blk.n ≤ r_k ∧ r_base + r_blk.len ≤ s.t ∧
         ready c s ⟨r_b, r_blk, r_base, r_k, r_it, r_ov⟩ = true) := by rw [hd.hn]; omega
     have hc2 : ¬ (r_k < r_blk.n ∧ r_base + r_blk.len ≤ s.t ∧ r_ov = false) := by omega
     unfold phaseA
     rw [hm]
     simp only [hc, hc2, ite_false]
-    refine ⟨_, hm, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> crush
+    refine ⟨_, hm, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> crush
 
 theorem dense_C (c : Cfg) (v : View) (b : Nat) (blk : Block) (hd : Dense c v b blk)
     (s : Core) (r : Run) (hm : s.mode = .run r) (hrb : r.b = b) (hrk : r.blk = blk)
@@ -513,7 +551,7 @@ theorem dense_C (c : Cfg) (v : View) (b : Nat) (blk : Block) (hd : Dense c v b b
     (phaseC c v s).1.busy ≤ (s.t + 1) * c.spc ∧ (phaseC c v s).1.t = s.t ∧
     (phaseC c v s).1.pend = s.pend ∧
     allFaults c (phaseC c v s).2 = [] ∧ (pulses (phaseC c v s).2).map (·.t) = [s.t] ∧
-    (phaseC c v s).1.went = s.went := by
+    (phaseC c v s).1.went = s.went ∧ (phaseC c v s).1.ev = s.ev := by
   obtain ⟨e, p, he, hdt, hp, hto, d, hdd, hdur⟩ := hd.hent r.k hk
   subst hrb hrk
   have hS : r.base + e.dt + toffOf c s.snap p = s.t := by simp [toffOf, hto]; omega
@@ -524,7 +562,7 @@ theorem dense_C (c : Cfg) (v : View) (b : Nat) (blk : Block) (hd : Dense c v b b
     and_self]
   simp only [startPulse, allFaults, Rec.faults, pulses, Rec.ev?, List.filterMap, List.flatMap,
     List.map, ne_eq, not_true_eq_false, ite_false, List.nil_append, hdd, Src.get]
-  refine ⟨by trivial, ?_, by trivial, by trivial, ?_, by trivial, by trivial⟩
+  refine ⟨by trivial, ?_, by trivial, by trivial, ?_, by trivial, by trivial, by trivial⟩
   · have : s.t * c.spc + e.sub % c.spc + d ≤ (s.t + 1) * c.spc := by
       rw [Nat.succ_mul]; omega
     omega
@@ -545,16 +583,18 @@ theorem phaseD_nolookup (c : Cfg) (s : Core) (r : Run) (hm : s.mode = .run r)
 theorem dense_step (c : Cfg) (v : View) (b : Nat) (blk : Block) (hd : Dense c v b blk)
     (s : Core) (r : Run) (hm : s.mode = .run r) (hrb : r.b = b) (hrk : r.blk = blk)
     (ht : r.base + r.k = s.t) (hk : r.k ≤ blk.len) (hbusy : s.busy ≤ s.t * c.spc)
-    (hpe : s.pend = []) (i : Inp) (hn : NoStart i) (hw : s.went = r.base) :
+    (hpe : s.pend = []) (i : Inp) (hn : NoStart i) (hw : s.went = r.base)
+    (he : s.ev = some r.base) :
     ∃ r', (cstep c v s i).1.mode = .run r' ∧ r'.b = b ∧ r'.blk = blk ∧
       r'.base + r'.k = s.t + 1 ∧ r'.k ≤ blk.len ∧ (cstep c v s i).1.busy ≤ (s.t + 1) * c.spc ∧
       (cstep c v s i).1.t = s.t + 1 ∧ (cstep c v s i).1.pend = [] ∧
       allFaults c (cstep c v s i).2 = [] ∧ (pulses (cstep c v s i).2).map (·.t) = [s.t] ∧
-      (cstep c v s i).1.went = r'.base := by
+      (cstep c v s i).1.went = r'.base ∧ (cstep c v s i).1.ev = some r'.base := by
   obtain ⟨m0, b0, t0, p0⟩ := applyInp_mode_busy c s i hn
-  obtain ⟨r1, hm1, hb1, hk1, ht1, hl1, hbu1, htt1, hp1, hf1, hw1⟩ :=
+  have hsh := shorts_nostart c s.t i hn
+  obtain ⟨r1, hm1, hb1, hk1, ht1, hl1, hbu1, htt1, hp1, hf1, hw1, he1⟩ :=
     dense_A c v b blk hd (applyInp c s i) r (m0.trans hm) hrb hrk (by omega) hk
-      (by rw [applyInp_went]; exact hw)
+      (by rw [applyInp_went]; exact hw) (by rw [applyInp_ev]; exact he)
   have hB0 : phaseB c v (phaseA c v (applyInp c s i)).1 = ((phaseA c v (applyInp c s i)).1, []) :=
     phaseB_run c v _ r1 hm1 (by rw [hp1, p0, hpe])
   have hD : phaseD c (phaseA c v (applyInp c s i)).1 = ((phaseA c v (applyInp c s i)).1, []) :=
@@ -563,20 +603,23 @@ theorem dense_step (c : Cfg) (v : View) (b : Nat) (blk : Block) (hd : Dense c v 
       ((phaseA c v (applyInp c s i)).1, []) ∧
       (phaseB c v (phaseA c v (applyInp c s i)).1).2 = [] := by
     rw [hB0]; exact ⟨hD, rfl⟩
-  obtain ⟨cm, cb, ct, cpe, cf, cp, cw⟩ := dense_C c v b blk hd (phaseA c v (applyInp c s i)).1 r1 hm1 hb1 hk1
+  obtain ⟨cm, cb, ct, cpe, cf, cp, cw, ce⟩ := dense_C c v b blk hd (phaseA c v (applyInp c s i)).1 r1 hm1 hb1 hk1
     (by omega) hl1 (by rw [hbu1, b0, htt1, t0]; exact hbusy)
-  refine ⟨{ r1 with k := r1.k + 1 }, ?_, hb1, hk1, ?_, by simp; omega, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨{ r1 with k := r1.k + 1 }, ?_, hb1, hk1, ?_, by simp; omega, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · simp only [cstep, hB.1]; exact cm
   · simp; omega
   · simp only [cstep, hB.1]; rw [htt1, t0] at cb; exact cb
   · simp only [cstep, hB.1]; rw [ct, htt1, t0]
   · simp only [cstep, hB.1]; rw [cpe, hp1, p0, hpe]
-  · simp only [cstep, hB.1, hB.2, allFaults, List.flatMap_append, List.append_nil] at hf1 cf ⊢
+  · simp only [cstep, hB.1, hB.2, hsh, allFaults, List.flatMap_append, List.append_nil,
+      List.nil_append] at hf1 cf ⊢
     rw [hf1, cf]; rfl
   · have ha := phaseA_recs c v (applyInp c s i)
-    simp only [cstep, hB.1, hB.2, pulses, List.filterMap_append, List.append_nil] at cp ha ⊢
+    simp only [cstep, hB.1, hB.2, hsh, pulses, List.filterMap_append, List.append_nil,
+      List.nil_append] at cp ha ⊢
     rw [ha, List.nil_append, cp, htt1, t0]
   · simp only [cstep, hB.1]; rw [cw, hw1]
+  · simp only [cstep, hB.1]; rw [ce, he1]
 
 /-- (c), proved: with the dense program loaded, a start command for its block
 at cycle 0, and after that any inputs without a start command (slot, frame
@@ -594,12 +637,12 @@ theorem every_cycle (c : Cfg) (v : View) (b : Nat) (blk : Block) (hd : Dense c v
       r.base + r.k = s.core.t ∧ r.k ≤ blk.len ∧ s.core.busy ≤ s.core.t * c.spc ∧
       s.core.pend = [] ∧
       allFaults c s.log = [] ∧ (pulses s.log).map (·.t) = List.range s.core.t ∧
-      s.core.went = r.base
+      s.core.went = r.base ∧ s.core.ev = some r.base
   have hstep : ∀ s i, NoStart i → Inv s → Inv (step c v s i) := by
-    rintro s i hn ⟨r, hm, hrb, hrk, ht, hk, hbu, hpe, hf, hp, hw⟩
-    obtain ⟨r', hm', hb', hk', ht', hl', hbu', htt', hpe', hf', hp', hw'⟩ :=
-      dense_step c v b blk hd s.core r hm hrb hrk ht hk hbu hpe i hn hw
-    refine ⟨r', ?_, hb', hk', ?_, hl', ?_, ?_, ?_, ?_, ?_⟩ <;> simp only [step, note]
+    rintro s i hn ⟨r, hm, hrb, hrk, ht, hk, hbu, hpe, hf, hp, hw, he⟩
+    obtain ⟨r', hm', hb', hk', ht', hl', hbu', htt', hpe', hf', hp', hw', he'⟩ :=
+      dense_step c v b blk hd s.core r hm hrb hrk ht hk hbu hpe i hn hw he
+    refine ⟨r', ?_, hb', hk', ?_, hl', ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> simp only [step, note]
     · exact hm'
     · rw [htt']; exact ht'
     · rw [htt']; exact hbu'
@@ -607,6 +650,7 @@ theorem every_cycle (c : Cfg) (v : View) (b : Nat) (blk : Block) (hd : Dense c v
     · simp only [allFaults, List.flatMap_append] at hf hf' ⊢; rw [hf, hf']; rfl
     · rw [htt', List.range_succ, ← hp, ← hp']; simp [pulses, List.filterMap_append]
     · exact hw'
+    · exact he'
   have hall : ∀ (l : List Inp), (∀ i ∈ l, NoStart i) → ∀ s, Inv s → Inv (l.foldl (step c v) s) := by
     intro l; induction l with
     | nil => intro _ s h; exact h
@@ -616,22 +660,24 @@ theorem every_cycle (c : Cfg) (v : View) (b : Nat) (blk : Block) (hd : Dense c v
         (hstep s i (hl i (List.mem_cons_self ..)) h)
   -- cycle 0: the command starts the block, then entry 0 starts (dense_C)
   have h0 : Inv (step c v St.init { cmds := [.start b] }) := by
-    let s0 : Core := { Core.init with pend := [(0, b)] }
+    let s0 : Core := { Core.init with pend := [(0, b, 0)] }
     have hI : applyInp c Core.init { cmds := [.start b] } = s0 := rfl
     have hA : phaseA c v s0 = (s0, []) := rfl
     let s1 : Core := { s0 with pend := [], cnt := fun _ => 0, acc := fun _ _ => 0,
                                mode := .run ⟨b, blk, 0, 0, 0, false⟩,
-                               snap := slotsOf c { s0 with pend := [], cnt := fun _ => 0, acc := fun _ _ => 0 } }
+                               snap := slotsOf c { s0 with pend := [], cnt := fun _ => 0, acc := fun _ _ => 0 },
+                               ev := some 0 }
     have hB : phaseB c v s0 = (s1, [Rec.cmd b 0 0]) := by
-      simp [s0, s1, phaseB, startCmd, enter, hd.hb, Core.init]
-    obtain ⟨cm, cb, ct, cpe, cf, cp, cw⟩ := dense_C c v b blk hd s1 ⟨b, blk, 0, 0, 0, false⟩ rfl rfl rfl
+      simp [s0, s1, phaseB, startCmd, enter, hd.hb, Core.init, evOk]
+    obtain ⟨cm, cb, ct, cpe, cf, cp, cw, ce⟩ := dense_C c v b blk hd s1 ⟨b, blk, 0, 0, 0, false⟩ rfl rfl rfl
       (by simp [s1, s0, Core.init]) hd.hlen (by simp [s1, s0, Core.init])
     have hc : cstep c v Core.init { cmds := [.start b] } =
         ({ (phaseC c v s1).1 with t := (phaseC c v s1).1.t + 1 }, [Rec.cmd b 0 0] ++ (phaseC c v s1).2) := by
       have hD : phaseD c s1 = (s1, []) := phaseD_nolookup c s1 _ rfl (by simp [hd.hnext, Next.isLookup])
-      simp only [cstep, hI, hA, hB, hD, List.nil_append, List.append_nil]
+      have hs : shorts c Core.init.t { cmds := [.start b] } = [] := rfl
+      simp only [cstep, hI, hA, hB, hD, hs, List.nil_append, List.append_nil]
     have ht1 : s1.t = 0 := rfl
-    refine ⟨⟨b, blk, 0, 1, 0, false⟩, ?_, rfl, rfl, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;>
+    refine ⟨⟨b, blk, 0, 1, 0, false⟩, ?_, rfl, rfl, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;>
       simp only [step, note, St.init, hc]
     · exact cm
     · rw [ct, ht1]
@@ -643,7 +689,8 @@ theorem every_cycle (c : Cfg) (v : View) (b : Nat) (blk : Block) (hd : Dense c v
         simp only [pulses, List.nil_append, List.singleton_append]; rw [List.filterMap_cons]; rfl
       rw [this, cp, ct, ht1]; rfl
     · rw [cw]; rfl
-  obtain ⟨r, -, -, -, -, -, -, -, hf, hp, -⟩ := hall js hjs _ h0
+    · rw [ce]
+  obtain ⟨r, -, -, -, -, -, -, -, hf, hp, -, -⟩ := hall js hjs _ h0
   have hb := book_foldl c v js _ (book_step c v St.init { cmds := [.start b] } (book_init c))
   have htt : (js.foldl (step c v) (step c v St.init { cmds := [.start b] })).core.t = js.length + 1 := by
     have : ∀ (l : List Inp) s, (l.foldl (step c v) s).core.t = s.core.t + l.length := by
@@ -732,7 +779,9 @@ theorem accInv_phaseA (c : Cfg) (v : View) (s : Core) (h : AccInv c v s) :
 theorem accInv_phaseB (c : Cfg) (v : View) (s : Core) (h : AccInv c v s) :
     AccInv c v (phaseB c v s).1 := by
   simp only [phaseB]; unfold startCmd; split
-  · apply accInv_enter; intro i j; simp
+  · split
+    · exact accInv_enter c v _ _ _ (by intro i j; simp)
+    · exact h
   · exact h
 
 theorem accInv_phaseD (c : Cfg) (v : View) (s : Core) (h : AccInv c v s) :

@@ -154,20 +154,20 @@ def test_active_reset_lookup():
             assert evs[0].t == 40 and evs[1].t == 40 + 6 + 40
         else:
             assert evs[0].t == 40
-        # each lookup is decided dlead (7) cycles before the branch time, from valid bits
+        # each lookup is decided dlead (8) cycles before the branch time, from valid bits
         decides = [r for r in p.log if r[0] == 'decide']
-        assert decides and all(r[4] and r[3] + 7 == r[2] for r in decides)
+        assert decides and all(r[4] and r[3] + 8 == r[2] for r in decides)
 
 
 def test_active_reset_result_too_late_is_flagged():
-    # the result arrives 45 cycles into a 40-cycle window: stale at the decision (33)
+    # the result arrives 45 cycles into a 40-cycle window: stale at the decision (32)
     p, _ = _active_reset(late_result=True)
-    assert p.flags.stale and p.first.kind == 'stale' and p.first.t == 33
+    assert p.flags.stale and p.first.kind == 'stale' and p.first.t == 32
 
 
 def test_active_reset_decision_lead_edge():
-    # a result written in the decision cycle (33) counts; one cycle later it does not
-    for lat, stale in ((33, False), (34, True)):
+    # a result written in the decision cycle (32) counts; one cycle later it does not
+    for lat, stale in ((32, False), (33, True)):
         p, _ = _active_reset(start_state=1, lat=lat)
         assert p.flags.stale == stale and p.flags.late is False, lat
 
@@ -181,8 +181,8 @@ def test_nested_sweep_no_commands():
     cfg = Cfg()
     tb = Tables(cfg)
     nd, nf = 7, 5
-    d0, dd = 3, 3                            # delay in cycles: d0 + k*dd (>= 3: the second
-                                             # pulse, at dt 1 + offset, is >= tlead = 4)
+    d0, dd = 5, 3                            # delay in cycles: d0 + k*dd (>= 5: the second
+                                             # pulse, at dt 1 + offset, is >= tlead = 6)
     f0, df = 10_000_000, 250_000
     x2a = tb.pulse(freq=Slot(1), gain=9000, dur=16)
     x2b = tb.pulse(freq=Slot(1), gain=9000, dur=16, toff=0)
@@ -291,33 +291,69 @@ def test_late_is_flagged_when_due_not_when_resolved():
     assert res.flags.late and res.first.t == 2 and not res.pulses
     tb2 = Tables(Cfg())
     y = tb2.pulse(dur=16)
-    b = tb2.block([(y, 0), (y, 1), (y, 2), (y, 3)], length=4, next=Fixed(0))  # plays forever
-    res = Player(tb2).run(10, {0: Inp(cmds=[Cmd.start(b)]), 4: Inp(cmds=[Cmd.start(b)])})
+    b = tb2.block([(y, i) for i in range(6)], length=6, next=Fixed(0))  # plays forever
+    res = Player(tb2).run(12, {0: Inp(cmds=[Cmd.start(b)]), 4: Inp(cmds=[Cmd.start(b)])})
     assert res.first.kind == 'late' and res.first.t == 4
-    assert [e.t for e in res.pulses] == list(range(10))
+    assert [e.t for e in res.pulses] == list(range(12))
 
 
 def test_minimum_block_length():
-    """The builder refuses a fixed or loop link out of a block shorter than lmin (4); in
-    raw tables such a link is taken lmin cycles after the block was entered, late."""
+    """The builder refuses a fixed or loop link out of a block shorter than lmin (6) and
+    any block shorter than 2; in raw tables a fixed link out of a 2-cycle block is taken
+    lmin cycles after the block was entered, late."""
     tb = Tables(Cfg())
     x = tb.pulse(dur=16)
     with pytest.raises(ValueError):
         tb.block([(x, 0)], length=2, next=Fixed(0))
+    with pytest.raises(ValueError):
+        tb.block([(x, 0)], length=1, next=Stop())
     tb.block([(x, 0)], length=2, next=Stop())                  # a stop needs no successor
     tb.sched = [Entry(x, 0)]
     tb.blocks = [Block(0, 1, 2, next=Fixed(1)), Block(0, 1, 4)]
     res = Player(tb).run(12, {0: Inp(cmds=[Cmd.start(0)])})
-    assert res.first.kind == 'late' and res.first.t == 4 and [e.t for e in res.pulses] == [0, 4]
+    assert res.first.kind == 'late' and res.first.t == 6 and [e.t for e in res.pulses] == [0, 6]
+
+
+def test_one_boundary_per_two_cycles():
+    """A boundary or a command start in the cycle after another waits one cycle (rule
+    18): a 1-cycle block repeated twice ends at 3, not 2 (late); a start command due one
+    cycle after a chain's stop starts a cycle late; in the stop's own cycle it is on time."""
+    tb = Tables(Cfg())
+    x = tb.pulse(dur=16)
+    tb.sched = [Entry(x, 0)]
+    tb.blocks = [Block(0, 1, 1, reps=2)]
+    res = Player(tb).run(8, {0: Inp(cmds=[Cmd.start(0)])})
+    assert res.first.kind == 'late' and res.first.t == 2 and [e.t for e in res.pulses] == [0, 2]
+    tb2 = Tables(Cfg())
+    y = tb2.pulse(dur=16)
+    b = tb2.block([(y, 0)], length=4)
+    for t2, late in ((4, False), (5, True)):
+        res = Player(tb2).run(14, {0: Inp(cmds=[Cmd.start(b)]), t2: Inp(cmds=[Cmd.start(b)])})
+        assert res.flags.late == late and [e.t for e in res.pulses] == [0, t2 + late], t2
+
+
+def test_command_notice():
+    """A start command with an explicit time arriving less than cnotice (6) cycles ahead
+    is late at its arrival and starts at arrival + 6; with 6 or more it starts on time."""
+    tb = Tables(Cfg())
+    x = tb.pulse(dur=16)
+    b = tb.block([(x, 0)], length=4)
+    for notice in (0, 3, 5, 6, 9):
+        res = Player(tb).run(20, {2: Inp(cmds=[Cmd.start_at(b, 2 + notice)])})
+        short = notice < 6
+        assert res.flags.late == short, notice
+        assert [e.t for e in res.pulses] == [2 + max(notice, 6)], notice
+        if short:
+            assert res.first.t == 2 and res.log[0][0] == "short", notice
 
 
 def test_time_offset_lead():
-    """An entry with a time-offset slot starts no earlier than tlead (4) cycles after its
-    iteration is entered: at dt 3 with offset 0 it waits a cycle (late), at dt 4 it is on
+    """An entry with a time-offset slot starts no earlier than tlead (6) cycles after its
+    iteration is entered: at dt 5 with offset 0 it waits a cycle (late), at dt 6 it is on
     time."""
-    for dt, late in ((3, True), (4, False)):
+    for dt, late in ((5, True), (6, False)):
         tb = Tables(Cfg())
         x = tb.pulse(dur=16, toff=0)
-        b = tb.block([(x, dt)], length=6)
-        res = Player(tb).run(10, {0: Inp(cmds=[Cmd.start(b)])})
-        assert res.flags.late == late and [e.t for e in res.pulses] == [4], dt
+        b = tb.block([(x, dt)], length=8)
+        res = Player(tb).run(12, {0: Inp(cmds=[Cmd.start(b)])})
+        assert res.flags.late == late and [e.t for e in res.pulses] == [6], dt

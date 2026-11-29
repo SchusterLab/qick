@@ -9,7 +9,8 @@ namespace QickPlayer.Break
 open QickPlayer
 
 -- decision lead 3 and no minimum block length: the examples' blocks are short
-def c0 : Cfg := { spc := 2, pw := 4, nFrames := 1, nSlots := 1, nLevels := 1, dlead := 3, lmin := 0 }
+def c0 : Cfg := { spc := 2, pw := 4, nFrames := 1, nSlots := 1, nLevels := 1, dlead := 3, lmin := 0,
+                   tlead := 4 }
 def go (bs : List Block) (es : List Entry) (inps : List Inp) (ps : List Pulse := [{}]) : Flags :=
   (run c0 (Tables.ofLists ps es bs) inps).flags
 def idle (n : Nat) : List Inp := List.replicate n {}
@@ -37,7 +38,7 @@ example : (run c0 (Tables.ofLists [{}] [⟨0, 50, 0⟩] [⟨0, 1, 2, 1, none, .s
 
 /-- Late at the command's time: a start command that cannot start because the
 player runs a block forever is flagged in its own cycle. -/
-example : (run c0 (Tables.ofLists [{}] [⟨0, 0, 0⟩] [⟨0, 1, 1, 1, none, .fixed 0⟩])
+example : (run c0 (Tables.ofLists [{}] [⟨0, 0, 0⟩] [⟨0, 1, 2, 1, none, .fixed 0⟩])
             (start :: idle 2 ++ start :: idle 3)).first = some ⟨.late, 3, 0, none⟩ := by decide
 
 /-- Overlap: a 3-sample pulse (2 samples per clock) followed on the next cycle. -/
@@ -66,10 +67,10 @@ example : (run c0 (Tables.ofLists [{}] [] [⟨0, 0, 2, 1, none, .lookup [0] [non
 /-- The looked-up target starts on time, gapless: a pulse at dt 0 of the target
 starts at the lookup block's end (cycle 5). -/
 example : (run c0 (Tables.ofLists [{}] [⟨0, 0, 0⟩]
-            [⟨0, 0, 5, 1, none, .lookup [0] [none, some 1]⟩, ⟨0, 1, 1, 1, none, .stop⟩])
+            [⟨0, 0, 5, 1, none, .lookup [0] [none, some 1]⟩, ⟨0, 1, 2, 1, none, .stop⟩])
             (start :: { bus := [(0, true)] } :: idle 7)).flags = {} := by decide
 example : (pulses (run c0 (Tables.ofLists [{}] [⟨0, 0, 0⟩]
-            [⟨0, 0, 5, 1, none, .lookup [0] [none, some 1]⟩, ⟨0, 1, 1, 1, none, .stop⟩])
+            [⟨0, 0, 5, 1, none, .lookup [0] [none, some 1]⟩, ⟨0, 1, 2, 1, none, .stop⟩])
             (start :: { bus := [(0, true)] } :: idle 7)).log).map (·.t) = [5] := by decide
 
 /-- Late: an entry with a time-offset slot (value 0) at dt 0 waits tlead (4)
@@ -87,6 +88,21 @@ example : (run { c0 with lmin := 4 } (Tables.ofLists [{}] [⟨0, 0, 0⟩]
 example : (run { c0 with lmin := 4 } (Tables.ofLists [{}] [⟨0, 0, 0⟩]
             [⟨0, 1, 4, 1, none, .fixed 1⟩, ⟨0, 1, 4, 1, none, .stop⟩]) (start :: idle 10)).flags
             = {} := by decide
+
+/-- Late: a boundary in the cycle after another is taken one cycle later (rule 18): a
+one-cycle block repeated twice ends its second iteration at 3, not 2; two-cycle
+blocks chain on time. -/
+example : (run c0 (Tables.ofLists [{}] [⟨0, 0, 0⟩] [⟨0, 1, 1, 2, none, .stop⟩]) (start :: idle 6)).first
+            = some ⟨.late, 2, 0, none⟩ := by decide
+example : go [⟨0, 1, 2, 2, none, .stop⟩] [⟨0, 0, 0⟩] (start :: idle 6) = {} := by decide
+
+/-- Late: a start command with an explicit time and less notice than cnotice (6) is
+late at its arrival and starts at arrival + 6; with 6 cycles of notice it is on time. -/
+example : (run c0 (Tables.ofLists [{}] [⟨0, 0, 0⟩] [⟨0, 1, 2, 1, none, .stop⟩])
+            ({ cmds := [.startAt 0 3] } :: idle 10)).first = some ⟨.late, 0, 0, none⟩ := by decide
+example : (pulses (run c0 (Tables.ofLists [{}] [⟨0, 0, 0⟩] [⟨0, 1, 2, 1, none, .stop⟩])
+            ({ cmds := [.startAt 0 3] } :: idle 10)).log).map (·.t) = [6] := by decide
+example : go [⟨0, 1, 2, 1, none, .stop⟩] [⟨0, 0, 0⟩] ({ cmds := [.startAt 0 6] } :: idle 10) = {} := by decide
 
 /-- Underrun: a block reads past the loaded schedule. -/
 example : (go [⟨0, 2, 3, 1, none, .stop⟩] [⟨0, 0, 0⟩] (start :: idle 4)).underrun = true := by decide

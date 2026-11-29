@@ -66,17 +66,21 @@ structure Cfg where
   nLevels   : Nat := 3
   /-- Decision lead (at least 1): a block's lookup is decided `dlead` cycles before
   its scheduled end (the next block's start), from result bits valid by then. -/
-  dlead     : Nat := 7
+  dlead     : Nat := 8
   /-- Time-offset lead: an entry whose time offset is a slot starts no earlier than
   `tlead` cycles after its iteration was entered (the slot snapshot is summed in
   that time). -/
-  tlead     : Nat := 4
+  tlead     : Nat := 6
   /-- Lookup width: result bits a lookup reads (at most 4; 0 = no lookups). -/
   lw        : Nat := 4
   /-- Minimum block length: the last iteration of a block whose next is fixed or a loop
   ends no earlier than `lmin` cycles after it was entered (its successor's word is
   fetched in that time). -/
-  lmin      : Nat := 4
+  lmin      : Nat := 6
+  /-- Command notice: a start command with an explicit time (`Cmd.startAt`) must arrive
+  at least `cnotice` cycles before that time (its block word is fetched in that time);
+  with less it is late at its arrival and starts no earlier than arrival + cnotice. -/
+  cnotice   : Nat := 6
 deriving Repr, DecidableEq
 
 def Cfg.mask (c : Cfg) : Nat := 2 ^ c.pw
@@ -216,8 +220,11 @@ def Tables.ofLists (ps : List Pulse) (es : List Entry) (bs : List Block)
    fun i => bs.getD i default, bs.length, steps⟩
 
 inductive Cmd where
-  /-- Start block b at this cycle. -/
+  /-- Start block b at this cycle (sent ahead with enough notice; the notice is not
+  modelled). -/
   | start (b : Nat)
+  /-- Start block b at cycle T, sent now (notice T - now, see `Cfg.cnotice`). -/
+  | startAt (b T : Nat)
   /-- Write slot s's base from this cycle. -/
   | slot  (s v : Nat)
   /-- Write frame register f at this cycle (before any pulse of the cycle). -/
@@ -277,6 +284,9 @@ inductive Rec where
   /-- A start command of block b and time `sched` could not start in its own
   cycle (the player was busy, or another command went first). -/
   | queued (b sched t : Nat)
+  /-- A start command of block b and time `sched` arrived at t with less than
+  `cnotice` cycles of notice. -/
+  | short (b sched t : Nat)
   /-- The lookup of block b, whose end is scheduled at `sched`, decided at t (due at
   sched - dlead); `ok` = every bit was valid. -/
   | decide (b sched t : Nat) (ok : Bool)
@@ -305,6 +315,7 @@ def Rec.faults (c : Cfg) : Rec → List Fault
   | .cmd b s t    => if t ≠ s then [⟨.late, t, b, none⟩] else []
   | .overrun b _ t => [⟨.late, t, b, none⟩]
   | .queued b _ t  => [⟨.late, t, b, none⟩]
+  | .short b _ t   => [⟨.late, t, b, none⟩]
   | .decide b s t ok => (if t + c.dlead ≠ s then [⟨.late, t, b, none⟩] else []) ++
                         (if ok then [] else [⟨.stale, t, b, none⟩])
   | .miss w i t b => [⟨.underrun, t, b, if w = .entry then some i else none⟩]
@@ -348,8 +359,8 @@ def upd {α} (f : Nat → α) (i : Nat) (v : α) : Nat → α := fun j => if j =
 structure Core where
   t      : Nat
   mode   : Mode
-  /-- Queued start commands (time, block), in order. -/
-  pend   : List (Nat × Nat)
+  /-- Queued start commands (time, block, earliest start), in order. -/
+  pend   : List (Nat × Nat × Nat)
   /-- Slot bases (written by commands), loop counters, and the per-level
   accumulated steps acc slot level. -/
   base   : Nat → Nat
@@ -366,9 +377,15 @@ structure Core where
   dec    : Option (Nat × Nat) := none
   /-- The cycle the current block iteration was entered. -/
   went   : Nat := 0
+  /-- The last cycle with a boundary (phase A) or a command start (phase B). -/
+  ev     : Option Nat := none
 
 def Core.init : Core :=
-  ⟨0, .idle, [], fun _ => 0, fun _ => 0, fun _ _ => 0, fun _ => 0, fun _ => 0, fun _ => none, 0, none, 0⟩
+  ⟨0, .idle, [], fun _ => 0, fun _ => 0, fun _ _ => 0, fun _ => 0, fun _ => 0, fun _ => none, 0, none, 0, none⟩
+
+/-- No boundary or command start in the previous cycle: the player takes at most one
+boundary per two cycles (it handles two cycles per clock of half the rate; rule 18). -/
+def evOk (s : Core) : Bool := decide (s.ev.map (· + 1) ≠ some s.t)
 
 /-- Player state: the core, the sticky flags with the first-fault latch, and
 the log (output and timing record, oldest first). -/
@@ -383,7 +400,8 @@ def St.init : St := ⟨Core.init, {}, none, []⟩
 /-! Phase 0: inputs. -/
 
 def applyCmd (c : Cfg) (s : Core) : Cmd → Core
-  | .start b   => { s with pend := s.pend ++ [(s.t, b)] }
+  | .start b   => { s with pend := s.pend ++ [(s.t, b, s.t)] }
+  | .startAt b T => { s with pend := s.pend ++ [(T, b, s.t + c.cnotice)] }
   | .slot i v  => { s with base := upd s.base (i % c.nSlots) (v % c.smask) }
   | .frame f v => { s with frames := upd s.frames (f % c.nFrames) (v % c.mask) }
 
@@ -473,6 +491,7 @@ def Next.fetches : Next → Bool
 decision (the target is fetched in that time); one that ends in a fixed or loop link
 only `lmin` cycles after it was entered (the successor is fetched in that time). -/
 def ready (c : Cfg) (s : Core) (r : Run) : Bool :=
+  evOk s &&
   if r.it + 1 < r.blk.reps then true
   else if r.blk.next.isLookup && c.lw ≠ 0 then
     match s.dec with
@@ -490,10 +509,10 @@ def phaseA (c : Cfg) (v : View) (s : Core) : Core × List Rec :=
       if r.it + 1 < r.blk.reps then
         let s' := lvlStep c v s r.blk.lvl
         ({ s' with mode := .run { r with base := r.base + r.blk.len, k := 0, it := r.it + 1, ov := false },
-                   snap := slotsOf c s', dec := none, went := s'.t }, [rb])
+                   snap := slotsOf c s', dec := none, went := s'.t, ev := some s'.t }, [rb])
       else
         let y := afterLast c v (lvlReset c s r.blk.lvl) r (r.base + r.blk.len)
-        (y.1, rb :: y.2)
+        ({ y.1 with ev := some s.t }, rb :: y.2)
     else if r.k < r.blk.n ∧ r.base + r.blk.len ≤ s.t ∧ r.ov = false then
       ({ s with mode := .run { r with ov := true } }, [.overrun r.b (r.base + r.blk.len) s.t])
     else (s, [])
@@ -501,16 +520,18 @@ def phaseA (c : Cfg) (v : View) (s : Core) : Core × List Rec :=
 /-- A start command resets every loop counter. -/
 def startCmd (c : Cfg) (v : View) (s : Core) : Core × List Rec :=
   match s.mode, s.pend with
-  | .idle, (T, b) :: rest =>
-    let y := enter c v { s with pend := rest, cnt := fun _ => 0, acc := fun _ _ => 0 } b T
-    (y.1, Rec.cmd b T s.t :: y.2)
+  | .idle, (T, b, rdy) :: rest =>
+    if T ≤ s.t ∧ rdy ≤ s.t ∧ evOk s = true then
+      let y := enter c v { s with pend := rest, cnt := fun _ => 0, acc := fun _ _ => 0 } b T
+      ({ y.1 with ev := some s.t }, Rec.cmd b T s.t :: y.2)
+    else (s, [])
   | _, _ => (s, [])
 
 /-- Start a queued command if idle; then every command of this cycle still
 queued is recorded as late now. -/
 def phaseB (c : Cfg) (v : View) (s : Core) : Core × List Rec :=
   let x := startCmd c v s
-  (x.1, x.2 ++ (x.1.pend.filter (fun q => q.1 = s.t)).map (fun q => Rec.queued q.2 q.1 s.t))
+  (x.1, x.2 ++ (x.1.pend.filter (fun q => q.1 = s.t)).map (fun q => Rec.queued q.2.1 q.1 s.t))
 
 /-! Phase D: the lookup decision, `dlead` cycles before the last iteration's
 scheduled end (or at once, and late, if that time has passed). -/
@@ -582,6 +603,12 @@ def phaseC (c : Cfg) (v : View) (s : Core) : Core × List Rec :=
           else (s, [])
     else (s, [])
 
+/-- Start commands of this cycle with less than `cnotice` cycles of notice. -/
+def shorts (c : Cfg) (t : Nat) (i : Inp) : List Rec :=
+  i.cmds.filterMap fun
+    | .startAt b T => if T < t + c.cnotice then some (Rec.short b T t) else none
+    | _ => none
+
 /-- One cycle of the core: the new core and the cycle's records. -/
 def cstep (c : Cfg) (v : View) (s : Core) (i : Inp) : Core × List Rec :=
   let s0 := applyInp c s i
@@ -589,7 +616,7 @@ def cstep (c : Cfg) (v : View) (s : Core) (i : Inp) : Core × List Rec :=
   let b := phaseB c v a.1
   let e := phaseD c b.1
   let d := phaseC c v e.1
-  ({ d.1 with t := d.1.t + 1 }, a.2 ++ b.2 ++ e.2 ++ d.2)
+  ({ d.1 with t := d.1.t + 1 }, shorts c s.t i ++ a.2 ++ b.2 ++ e.2 ++ d.2)
 
 /-- Record a cycle's records: log, flags, first fault. -/
 def note (c : Cfg) (s : St) (core : Core) (rs : List Rec) : St :=

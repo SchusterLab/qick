@@ -15,7 +15,8 @@ Intended rules (same as Model.lean, stated on scheduled times only):
   have ended (scheduled) at or before T;
 * iteration of block b at base B: entry k starts at S = B + dt + toff (slot
   values as written at or before B; with a time-offset slot S >= B + tlead); starts strictly increase over the whole
-  run; the last start of an iteration is before B + len and len >= 1;
+  run; the last start of an iteration is before B + len and len >= 2 (one boundary per
+  two cycles); a command does not start in the cycle after the previous chain's end;
 * the iteration ends at B + len; then the next iteration, or the next block
   at B + len; a lookup is decided at B + len - dlead (late if that is before
   B, i.e. len < dlead): it reads each bit's latest write at or before then,
@@ -152,7 +153,8 @@ def chain (c : Cfg) (v : View) (h : Hist) : Nat → IS → Nat → Nat → Nat �
     match v.block b with
     | none => .error (some (.underrun, B))
     | some blk =>
-      if blk.len = 0 then .error (some (.late, B)) else
+      -- one boundary per two cycles (rule 18): an iteration shorter than 2 is late
+      if blk.len < 2 then .error (some (.late, B + blk.len)) else
       match entries c v h b blk B s 0 (blk.n + 1) with
       | .error k => .error (some k)
       | .ok s =>
@@ -188,12 +190,15 @@ def ideal (c : Cfg) (v : View) (inps : List Inp) (fuel : Nat := 200) : Out := Id
   let h : Hist := ⟨inps⟩
   let mut s : IS := ⟨[], none, 0, fun _ => 0, h.frameSets, fun _ => 0, fun _ _ => 0⟩
   let mut free := 0
+  let mut prevEnd : Option Nat := none
   for (T, b) in h.starts do
     if T < free then return .fault .late s.evs T
+    -- a start in the cycle after the previous chain's end waits a cycle (rule 18)
+    if prevEnd.map (· + 1) = some T then return .fault .late s.evs T
     match chain c v h fuel { s with cnt := fun _ => 0, acc := fun _ _ => 0 } b T 0 with
     | .error none => return .long
     | .error (some (k, at_)) => return .fault k s.evs at_
-    | .ok (s', e) => s := s'; free := e
+    | .ok (s', e) => s := s'; free := e; prevEnd := some e
   return .ok s.evs free
 
 end QickPlayer.Spec

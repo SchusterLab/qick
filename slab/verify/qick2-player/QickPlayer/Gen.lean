@@ -81,7 +81,8 @@ def randTables (c : Cfg) (fault : Bool) : IO (List Pulse × List Entry × List B
       dt := dt + gap
     -- dt is now (last dt + gap): an iteration needs len > last dt
     let len ← if fault && (← chance 10) then rnd 0 (dt + 1) else do pure (dt + (← rnd 0 3))
-    let len := if len = 0 && !fault then 1 else len
+    -- one boundary per two cycles: clean tables have iterations of at least 2 cycles
+    let len := if len < 2 && !fault then 2 else len
     let reps ← rnd 0 3
     let fwd (lo : Nat) : IO (Option Nat) := do
       if lo ≥ nB then return none
@@ -114,11 +115,16 @@ def randTables (c : Cfg) (fault : Bool) : IO (List Pulse × List Entry × List B
   return (ps.toList, es.toList, bs.toList, nP, nS, nBl)
 
 /-- Inputs for `ncyc` cycles with activity in the first `act` cycles. -/
-def randInputs (nB : Nat) (fault : Bool) (act ncyc : Nat) (oneStart : Bool := false) : IO (List Inp) := do
+def randInputs (nB : Nat) (fault : Bool) (act ncyc : Nat) (oneStart : Bool := false)
+    (useAt : Bool := false) : IO (List Inp) := do
   let mut out := #[]
-  -- oneStart (export for the RTL): no start command before cycle 5, the RTL's command
-  -- notice (a command reaches the player at least 5 cycles before its time)
-  let cmdFrom := if oneStart then 5 else 0
+  -- oneStart (export for the RTL): no start command before cycle 6, the RTL's command
+  -- notice (a command reaches the player at least 6 cycles before its time).
+  -- useAt: every start is a `startAt` sent at this cycle for a time 0..9 cycles ahead
+  -- (less than cnotice = 6 in about 40%: late at arrival)
+  let cmdFrom := if oneStart then 6 else 0
+  let mk (b : Nat) (t : Nat) : IO Cmd := do
+    if useAt then return .startAt b (t + (← rnd 0 9)) else return .start b
   let t0 ← rnd cmdFrom (cmdFrom + 4)
   let t1 ← rnd 15 act
   let second ← chance 40
@@ -128,14 +134,14 @@ def randInputs (nB : Nat) (fault : Bool) (act ncyc : Nat) (oneStart : Bool := fa
     if t < act then
       if (← chance 6) then cmds := cmds ++ [.slot (← rnd 0 4) (← rnd 0 12)]
       if (← chance 4) then cmds := cmds ++ [.frame (← rnd 0 2) (← rnd 0 255)]
-      if t = t0 then cmds := cmds ++ [.start 0]
-      if second && t = t1 then cmds := cmds ++ [.start (← rnd 0 (nB - 1))]
+      if t = t0 then cmds := cmds ++ [← mk 0 t]
+      if second && t = t1 then cmds := cmds ++ [← mk (← rnd 0 (nB - 1)) t]
       if fault && t ≥ cmdFrom && (← chance 2) then
         let b ← rnd 0 nB
         -- oneStart (export for the RTL, which takes one start command per cycle):
         -- a second start in the same cycle is dropped
-        if !(oneStart && cmds.any (fun c => match c with | .start _ => true | _ => false)) then
-          cmds := cmds ++ [.start b]
+        if !(oneStart && cmds.any (fun c => match c with | .start _ | .startAt _ _ => true | _ => false)) then
+          cmds := cmds ++ [← mk b t]
       for j in [0:4] do
         if (← chance (if fault then 15 else 35)) then bus := bus ++ [(j, ← chance 50)]
     out := out.push ({ cmds, bus } : Inp)
@@ -161,7 +167,8 @@ def randCase (fault : Bool) (act := 60) (ncyc := 400) (cfg? : Option Cfg := none
     (oneStart := false) : IO Case := do
   let c ← match cfg? with | some c => pure c | none => randCfg
   let (ps, es, bs, nP, nS, nB) ← randTables c fault
-  let inps ← randInputs bs.length fault act ncyc oneStart
+  let useAt ← if oneStart then chance 30 else pure false
+  let inps ← randInputs bs.length fault act ncyc oneStart useAt
   return ⟨c, ps, es, bs, nP, nS, nB, inps, ← randSteps c⟩
 
 end QickPlayer.Gen
@@ -203,6 +210,7 @@ def Block.json (b : Block) : String :=
 
 def Cmd.json : Cmd → String
   | .start b => jl ["\"start\"", jn b]
+  | .startAt b T => jl ["\"startAt\"", jn b, jn T]
   | .slot s v => jl ["\"slot\"", jn s, jn v]
   | .frame f v => jl ["\"frame\"", jn f, jn v]
 
@@ -222,6 +230,7 @@ def Rec.json : Rec → String
   | .cmd b s t => jl ["\"cmd\"", jn b, jn s, jn t]
   | .overrun b s t => jl ["\"overrun\"", jn b, jn s, jn t]
   | .queued b s t => jl ["\"queued\"", jn b, jn s, jn t]
+  | .short b s t => jl ["\"short\"", jn b, jn s, jn t]
   | .decide b s t ok => jl ["\"decide\"", jn b, jn s, jn t, jb ok]
   | .miss w i t b => jl ["\"miss\"", w.json, jn i, jn t, jn b]
 
@@ -234,7 +243,7 @@ def Fault.json (f : Fault) : String :=
 def Cfg.json (c : Cfg) : String :=
   jo [("spc", jn c.spc), ("pw", jn c.pw), ("nFrames", jn c.nFrames), ("nSlots", jn c.nSlots),
       ("overlapOK", jb c.overlapOK), ("rf", jn c.rf), ("gw", jn c.gw), ("sw", jn c.sw),
-      ("nLevels", jn c.nLevels), ("dlead", jn c.dlead), ("tlead", jn c.tlead), ("lw", jn c.lw), ("lmin", jn c.lmin)]
+      ("nLevels", jn c.nLevels), ("dlead", jn c.dlead), ("tlead", jn c.tlead), ("lw", jn c.lw), ("lmin", jn c.lmin), ("cnotice", jn c.cnotice)]
 
 end QickPlayer
 
