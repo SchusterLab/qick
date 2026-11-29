@@ -11,6 +11,10 @@ This file and `slab/` exist only in the fork (`SchusterLab/qick`). Read
   `upstream/main`. A lab-only change goes on `lab/<topic>` branched from `main`.
 - Record every difference from upstream in `slab/CHANGES.md`, and keep the
   running log in `slab/NOTEBOOK.md`.
+- `slab/IDEAS.md` tracks every idea, wish and decision the lab head has voiced.
+  Read it at the start of a session and say what has come due; add an entry
+  when he voices something new; update status when work moves; raise an item
+  again when its "bring up again when" event happens.
 - Anything the QICK maintainers would want to know (a bug in upstream code, a
   fix, a new design and its reasoning) also gets an entry in
   `slab/UPSTREAM-LOG.md`.

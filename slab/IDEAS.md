@@ -1,0 +1,99 @@
+# Dave's ideas and requests: the tracker
+
+Every idea, wish or decision Dave has voiced, so that none is lost. Maintained by the
+agents working in this repository:
+
+- **Add** an entry the moment Dave voices something new, in his words where short.
+- **Update** the status and the "where" when work moves.
+- **Resurface**: when the event in the "bring up again when" column happens, raise the
+  item with Dave. At the start of a session, read this file and mention what has come due.
+- Material that is not public (other people's unpublished plans) is not written here; such
+  items say "private notes" only.
+
+Status: **idea** (voiced, nothing done) · **studied** (written up) · **in progress** ·
+**done** · **waiting** (on a board, a person, or a decision) · **dropped**.
+
+## Decisions waiting on Dave
+
+| # | Decision | Context | Since |
+|---|---|---|---|
+| Q1 | Which RISC-V core for the conductor: RISC-Q's, an established open core, or our own | `notes/qick2-sequencer.md`, `notes/qick2-prior-art.md` | 11-28 |
+| Q2 | Conductors per build: one, one per qubit, or groups. Dave: "a big architectural decision so worth thinking about"; full throughput in any reasonable scenario is critical; compilation for many cores is his worry | `notes/qick2-prior-art.md` (last section) | 11-29 |
+| Q3 | tProc core clock in the integer plan: half the base clock (150 MHz, easy timing) or three quarters (225 MHz, tight) | `lab/clock-plan` | 11-28 |
+| Q4 | When to tell the QICK maintainers about the upstream bugs (B1, B2 and others) and to invite them to the repository. Dave is in touch with them; contacting them is his call | `UPSTREAM-LOG.md` | 11-29 |
+| Q5 | Who runs the board tests listed under "Needs a board" below | | 11-28 |
+
+## QICK II: what it must be
+
+| # | Idea (Dave's words where quoted) | Status | Where | Bring up again when |
+|---|---|---|---|---|
+| A1 | All channels sequenced at full rate: "drive all the dacs with pulses every clock cycle (or perhaps with <10ns spacing)", sustained; RB with active reset is the hard case | studied | properties P1-P3; `notes/qick2-sequencer.md` | the player prototype gives a measured spacing |
+| A2 | "any pulse that is not delivered at its scheduled time should result in a flag"; deterministic except explicit feedback | in progress | property P4; `lab/tproc-late-flag` (proved and simulated for today's tProc) | the late flag is in a bitstream; the QICK II model is written |
+| A3 | Equal timing across feedback branches is the programmer's job; the sticky flag covers it | done (decided) | properties, "Not asked for" | someone proposes compiler branch equalisation |
+| A4 | An efficient emulator as a first-class requirement; "if the emulator does a good job of reproducing the late-flag then a program can be tested against it" | studied | properties P13; `notes/tproc-late-flag.md` (whole-processor simulation, 16 s per program) | deciding whether to build the fast core timing model (est. 2-4 days) |
+| A5 | Correctness tools so agents write default-correct code | studied | properties P13-P15 | the compiler design starts |
+| A6 | RISC-V so that "we can use real c compilers and llvm with some small embedded functions for controlling the dacs" | studied | `notes/qick2-sequencer.md`; RISC-Q does this | choosing the core (Q1) |
+| A7 | Real-time processing: nobody wants to write assembler; options are a mini language like QUA, raw assembly (agents may be fine with it), a custom compiler, a standard instruction set with LLVM, the R5 real-time cores, message passing between the pulsing core and the ARM cores | studied | `notes/qick2-sequencer.md` (layers by deadline) | the commercial survey reports on QUA; the R5 round-trip latency is measured |
+| A8 | People writing by hand write "declarative sequences with perhaps a small amount of feedback, we should make it really easy to do that. Agents will do everything else" | studied | properties P10 | the front end is designed; collect the lab's standard experiments as examples |
+| A9 | Backwards compatibility is not a constraint; agents translate. "I'd like this new design to really last so that we don't have to break compatibility again" | done (decided) | properties P16-P17 | any interface is about to be frozen |
+| A10 | Readout has timing constraints too: many fast readouts can overflow buffers or miss timing | studied | properties R1-R6; `notes/readout-limits.md` | readout players are designed; fixes for today's buffers (flags, window counter) are scheduled |
+| A11 | Oscilloscope mode bridged into normal experiments: full-resolution traces as an option on a measurement, long, fast, separate averages per experiment; ideally all ADCs | studied | properties R7-R10; `notes/readout-limits.md` (trace section) | hardware memory and host link are known |
+| A12 | Generators: "designing from scratch and using these as a baseline and if we don't beat them significantly we can just use them" | in progress | `lab/qick2-generator` | the study reports |
+| A13 | A new design is needed because of "central design flaws in the current tproc, it just cannot scale as designed" | done (basis) | `notes/qick2-sequencer.md` | writing to the collaboration |
+| A14 | Use the Lean method (small model, random search, proofs, replay against the implementation) | in progress | `lab/lean-pilot`, `lab/tproc-late-flag` | starting the QICK II rules model |
+
+## QICK II: hardware (urgent: the collaboration is close to finalising it)
+
+| # | Idea | Status | Where | Bring up again when |
+|---|---|---|---|---|
+| H1 | "deeply understand the current hw as well as plans for the next version so we can comment from a place of deep technical understanding" | in progress | `lab/qick2-hardware`; private notes | the review reports; before any meeting with the hardware designers |
+| H2 | Expansion ports "like the qwiic system" but with low-level interfaces into the FPGA, for cameras, time taggers and other things AMO people use; "pretty cheap to add a few breakouts up front" | in progress | hardware review, section "Expansion ports" | the review reports |
+| H3 | More DACs than ADCs are used in practice, but people expect to use all exposed hardware | idea | hardware review (channel mix) | slot and channel questions go to the designers |
+| H4 | Know what the commercial systems chose and why (Quantum Machines, Zurich Instruments, Intermodulation Products, others) | in progress | `lab/qick2-survey` | the survey reports |
+| H5 | Hardware questions from our own findings: output floor at small gain, gain budget, aliasing and filters, self-test loopback | studied | `UPSTREAM-LOG.md` B9, B13; hardware review | someone has box time |
+
+## QICK II: how we work with the collaboration
+
+| # | Idea | Status | Where | Bring up again when |
+|---|---|---|---|---|
+| S1 | The properties list is the most important output; build our best implementation as an existence proof; they can adopt ours, use theirs, negotiate the properties, or decline | in progress | `notes/qick2-properties.md` | a property changes status; before showing them anything |
+| S2 | Credit everyone involved (Maryland, Fermilab, LBNL) "if it makes everyone happy and keeps folks working together"; otherwise make sure the hardware has what we need and use our fork | studied | `notes/qick2-prior-art.md` (credit map) | drafting anything public |
+| S3 | Keep a log for the maintainers: bugs and fixes in existing firmware, new designs and reasoning | done, ongoing | `UPSTREAM-LOG.md` | every new finding |
+
+## Clocks and frequency planning
+
+| # | Idea | Status | Where | Bring up again when |
+|---|---|---|---|---|
+| C1 | Processor and converter clocks as integer (or simple rational) multiples; several plans selectable from software so bad frequencies can be moved | in progress | `lab/clock-plan`; first build queued on `lab/box-firmware` | the build reports timing; a board test |
+| C2 | Use UltraRAM for the big memories (unused today) | idea | noted in the firmware build report; first candidate: tProc program memory | Block RAM limits a build again; QICK II players |
+| C3 | Library functions for bad frequency ranges, where images land, what aliases into the readout band; "wary of making the library too complex" | done | `qick.freqplan` on `main` | someone plans frequencies for a new sample or a new clock plan |
+
+## Lab firmware and library
+
+| # | Idea | Status | Where | Bring up again when |
+|---|---|---|---|---|
+| F1 | One firmware for QICK boxes and bare boards; detect the box and the cards; do "box things" only after detection | waiting (board) | `lab/box-detect`, `lab/box-firmware` | a board is free |
+| F2 | Triggers must be available on a bare board; PMOD0 is a reasonable place | in progress | rebuild on `lab/box-firmware` | the build reports |
+| F3 | Lab releases numbered `<upstream>.<lab>` (0.2.450.x) | done | `main`; `README.md` | each release; each upstream sync |
+| F4 | Ship a description with the package, at least a change log of the firmware in use | done | `qick.lab_release` | each release |
+| F5 | A main lab branch plus variants for people who customise | done | `README.md` | someone needs a variant |
+| F6 | A web-form configurator: standard options, submit, it compiles; builds self-describing (ID in the firmware, description travelling with the bitstream) | idea (groundwork done: presets, build ID, `build.json`) | `lab/box-firmware` | the presets have settled and an image has run on a board |
+| F7 | Chase the output floor at small gain: try the DAC linearity decoder first; if not, an always-positive offset for RF-out channels | waiting (box time) | `UPSTREAM-LOG.md` B9 | the Kiutra box or another RF-board box is free |
+| F8 | If our firmware breaks nothing and fixes things, leave it on shared boxes | done (policy) | - | the next handover of a shared box |
+| F9 | Fix the upstream tProc bugs found by the model (stale push, double dispatch) and add the late flag to lab images | in progress | `lab/tproc-late-flag`, `lab/box-firmware` | the builds report |
+
+## Needs a board (nothing below has run on hardware)
+
+- Lab RF-board image on a bare ZCU216 and on a box: gate, presence lines, build ID, default
+  detection against `rfbox={'probe': True}` (F1).
+- Output floor: decoder mode and DC-offset tests (F7); read back the DAC settings.
+- Gain budget: noise-floor check of the unit conversion; analyser and pad measurement (H5).
+- Integer clock plan: tile lock across N = 35-39, restart time, spur positions (C1); whether
+  a sample-rate override leaves the tProc core in reset (`UPSTREAM-LOG.md` B11).
+- Readout: streamer loop time, time per decimated round, feedback latency, trigger-phase
+  sweep (A10).
+- Late flag and queue fixes in a bitstream (A2, F9).
+
+## Resources
+
+- Long proofs, searches or simulations may run on Sherlock (11-28).
