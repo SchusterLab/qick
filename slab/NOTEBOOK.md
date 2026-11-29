@@ -3,6 +3,34 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-11-29: revision 31 images (held-push fix + late-dispatch flags) (branch `lab/box-firmware`)
+
+Commit c9b24e08, tProc coreRevision 31 (LATE_FLAG 1, FIFO_GUARD 8, checked in
+the .hwh), PMOD0 triggers, same recipe, no polish:
+- `2026-11-29_standard-r31` (UID 0x22DB0931): WNS +0.003, WHS +0.007 (routed
+  +0.003). LUT 159866, FF 271904, Block RAM 1036.5, DSP 2250. bit sha256
+  `d24e985c...`.
+- `2026-11-29_standard-intclk-r31` (UID 0x81B0CE30): WNS +0.011, WHS +0.009.
+  Per clock: DAC0 599.04 +0.011, ADC2 +0.072, DAC2 +0.214, tProc time
+  449.28 +0.025, core +0.550. LUT 161024. bit sha256 `40937d31...`.
+
+Cost of the late-dispatch flags, measured on the routed designs (revision 30
+image of the same variant against revision 31; `report_utilization -cells
+qick_processor_0`, and the worst setup path ending in a `DISPATCHER`
+register per clock):
+
+| | tProc LUT r30 / r31 | tProc FF r30 / r31 | dispatcher worst, time clock, r30 / r31 |
+|---|---|---|---|
+| standard (time clock DAC2 430.08) | 12370 / 13818 (+1448) | 11651 / 11869 | +0.082 / +0.007 ns |
+| intclk (time clock 449.28) | 12868 / 14337 (+1469) | 12138 / 13464 | +0.049 / +0.025 ns |
+
+The out-of-context estimate was +0.237 ns at 449 MHz and about 1600 LUTs:
+the LUT figure holds; in the full design the slack is a tenth of it. In
+both r31 images the worst dispatcher path is the new per-port compare
+(`time_abs_m1_r` -> `TRIG_PORT[n].trig_t_eq_r`); in r30 it was
+`time_en_r` -> a wave FIFO (intclk) and `QPROC_CTRL/time_st` -> `m_axis_tvalid_r`
+(standard). Both met, with little margin. Not run on a board.
+
 ## 2026-11-29: candidate-B generator in a full image: two fixes to the `sg_b` option (branch `lab/box-firmware`)
 
 `lab/qick2-generator` (c6c10fe1) merged; `make_bd.py` without `--sg-b` gives
