@@ -3,6 +3,17 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-11-29: QICK II proposal, draft 2 (branch `lab/qick2-design`)
+
+`slab/notes/qick2-proposal.md`. Written after reading Sandia's Octet papers
+(arXiv:2207.14357, 2305.02311, 2104.00759; gateware not public), FIREQ
+(arXiv:2608.29399; firmware repository private, only .bit/.hwh public), and the
+Zurich Instruments and Qblox sequencer documentation. Changes from draft 1: the
+unit is a tone with its own player (no channel grouping by qubit); three tables
+per tone (pulse, schedule, block); frame registers; branch by lookup on a result
+bus; channel kinds as build parameters; tProc v2 as the first conductor on the
+ZCU216. Nothing built.
+
 ## 2026-11-29: QICK II sequencer, design draft 1 (branch `lab/qick2-design`)
 
 Dave's direction: design the best core we can, without backwards compatibility as a constraint, to last. Draft:
