@@ -380,8 +380,22 @@ class BiasDAC11001:
     CONFIG1 = 0x000e00
 
 
+    # CONFIG1 values that show the DAC was configured by a library (this one or upstream)
+    # since its last power-on; the power-on value is 0x004C80 (data sheet Table 7).
+    CONFIG1_KNOWN = (0x000e00, 0x004e00)
+
     # Constructor.
-    def __init__(self, spi_ip, ch_en, cs_t=""):
+    def __init__(self, spi_ip, ch_en, cs_t="", init="hold"):
+        """
+        init : str
+            "hold" (lab default): if the DAC was configured before (CONFIG1 reads a value a
+            library writes), keep its present code: no output changes when the library
+            starts. A DAC still in its power-on state has no value to hold (it sits at code 0,
+            -10 V, while its output switch is off) and is set to 0 V as before.
+            "zero": always write 0 V, as upstream does.
+        """
+        if init not in ("hold", "zero"):
+            raise ValueError("init must be 'hold' or 'zero', not %r" % (init,))
         # SPI.
         self.ch_en = ch_en
         self.cs_t = cs_t
@@ -390,11 +404,23 @@ class BiasDAC11001:
 
         logger.debug("{}: DAC Channel = {}.".format(self.__class__.__name__, self.ch_en))
 
+        # Lab change: read before writing, so that a restart does not step a live bias.
+        cfg1 = self.read_reg("CONFIG1_REG") if init == "hold" else None
+
         # Initialize control register.
         self.write_reg(reg="CONFIG1_REG", val=self.CONFIG1)
 
-        # Initialize to 0 volts.
-        self.set_volt(0)
+        if init == "hold" and cfg1 in self.CONFIG1_KNOWN:
+            self.code_at_start = self.read_reg("DAC_DATA_REG") >> 4
+            logger.info("%s %d: holding %.6f V (code 0x%05x)" % (self.__class__.__name__, ch_en,
+                        self._reg2volt(self.code_at_start << 4), self.code_at_start))
+        else:
+            if init == "hold":
+                logger.info("%s %d: CONFIG1 reads 0x%06x (not configured since power-on): setting 0 V"
+                            % (self.__class__.__name__, ch_en, cfg1))
+            # Initialize to 0 volts.
+            self.set_volt(0)
+            self.code_at_start = self._volt2reg(0) >> 4
 
     # Compute register value for voltage setting.
     def _volt2reg(self, volt):

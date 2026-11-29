@@ -211,3 +211,58 @@ def test_without_the_wait_frames_are_cut(hw):
     spi.wait_done = False                       # upstream behaviour
     hw.hw.BiasDAC11001(spi, ch_en=2)
     assert dacs[2].truncated >= 1 and dacs[2].config1 == CFG1_POR
+
+
+@pytest.mark.parametrize('cfg1', [0x000E00, 0x004E00])
+def test_start_holds_a_configured_dac(hw, cfg1):
+    """Library restart on a box whose DACs were configured (by this or the upstream
+    library): no DAC-DATA write, the present code is adopted."""
+    codes = [MID + 1000 * i for i in range(8)]
+    spi, regs, dacs = make_bus(hw, codes=codes, config1=cfg1)
+    bias = [hw.hw.BiasDAC11001(spi, ch_en=i) for i in range(8)]
+    for i in range(8):
+        assert [a for a, _ in dacs[i].writes if a != 0] == [2]   # CONFIG1 only (0 = NOP read-out frames)
+        assert dacs[i].data == codes[i]
+        assert bias[i].get_volt() == pytest.approx(bias[i]._reg2volt(codes[i] << 4))
+        assert bias[i].code_at_start == codes[i]
+
+
+def test_start_after_power_on_writes_zero(hw):
+    """A DAC still in its power-on state (CONFIG1 = 004C80h, output at zero scale) has no
+    value to hold: it is set to 0 V as before."""
+    spi, regs, dacs = make_bus(hw, codes=[0] * 8, config1=CFG1_POR)
+    hw.hw.BiasDAC11001(spi, ch_en=5)
+    assert dacs[5].data == MID and (1, MID << 4) in dacs[5].writes
+
+
+def test_start_zero_option(hw):
+    codes = [MID + 777] * 8
+    spi, regs, dacs = make_bus(hw, codes=codes, config1=0x000E00)
+    hw.hw.BiasDAC11001(spi, ch_en=1, init='zero')
+    assert dacs[1].data == MID
+
+
+def test_bad_option(hw):
+    spi, regs, dacs = make_bus(hw)
+    with pytest.raises(ValueError):
+        hw.hw.BiasDAC11001(spi, ch_en=0, init='maybe')
+
+
+def test_mixin_passes_the_option(hw):
+    """RFQickSoc216V1(bitfile, bias_init='zero') reaches the bias drivers; default 'hold'."""
+    seen = {}
+
+    class Base:
+        def __init__(self, bitfile=None, clk_output=None, **kwargs):
+            seen['kwargs'] = kwargs
+
+    class Soc(hw.rfb.RFQickSocMixin, Base):
+        HAS_LO = False
+
+        def _rfb_config(self):
+            seen['init'] = self._bias_init
+
+    Soc('x.bit')
+    assert seen == {'kwargs': {}, 'init': 'hold'}
+    Soc('x.bit', bias_init='zero', other=1)
+    assert seen == {'kwargs': {'other': 1}, 'init': 'zero'}
