@@ -11,6 +11,9 @@ This file and `slab/` exist only in the fork (`SchusterLab/qick`). Read
   `upstream/main`. A lab-only change goes on `lab/<topic>` branched from `main`.
 - Record every difference from upstream in `slab/CHANGES.md`, and keep the
   running log in `slab/NOTEBOOK.md`.
+- Anything the QICK maintainers would want to know (a bug in upstream code, a
+  fix, a new design and its reasoning) also gets an entry in
+  `slab/UPSTREAM-LOG.md`.
 - Do not edit `qick_lib/qick/VERSION`; upstream rewrites it on every pull
   request and an edit will conflict at every sync.
 - Opening a pull request or issue on `openquantumhardware/qick` reaches the

@@ -115,3 +115,6 @@ directory under `/tmp` or `/home/slab` and run
 The licence covers the ZCU216 part only, not the ZCU111 or RFSoC4x2.
 
 [NOTEBOOK.md](NOTEBOOK.md) is the running log of what was tried and found.
+[UPSTREAM-LOG.md](UPSTREAM-LOG.md) is the summary kept for the QICK maintainers: bugs and fixes in the
+existing firmware and library, tools, and new designs with their reasoning. Add an entry whenever a finding
+would matter to upstream.
