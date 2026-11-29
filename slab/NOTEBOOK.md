@@ -3,6 +3,36 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-11-28: frequency-planning module `qick.freqplan`
+
+Dave asked for library functions that say where images land, which bands
+alias into the readout band, and which frequency ranges are bad, without
+making the library hard to use. Added `qick/freqplan.py` (stdlib only, works
+from a saved `QickConfig`): `gen_images`, `ro_aliases`, `check_freq`,
+`bad_ranges` + `describe`, `compare_plans`. Results are plain dicts; every
+issue says whether it rests on exact arithmetic or an estimate. Usage and
+limits in `slab/notes/freqplan.md`; 18 tests in `slab/tests/test_freqplan.py`.
+
+The physics and default margins (±50 MHz at Nyquist edges, ±10 MHz at narrow
+spurs) are those of the clock-plan study (branch `lab/clock-plan`). Checked
+against `clock_plan.py` on today's plan (testbench config, tProc core set to
+215.04 MHz): identical masks in 3-6 GHz and 0.05-1 GHz after allowing for two
+slips found in the study script (one clock harmonic beyond `--harm-max`
+counted; `aliases()` misses h - k fs for harmonics above the ADC rate). In
+5-8.5 GHz `freqplan` gives 63.0 % clean against the study's 56.5 %: it checks
+only the generator's own DAC tile and only images below 10 GHz. Not yet
+done: fixing the two slips on `lab/clock-plan`, which would change its
+tables.
+
+New finding from the model: in the study's family (DAC fs = 4 x ADC fs) the
+DAC image fs_dac - f lands exactly on the readout's digital frequency for
+every f. It is coherent with the tone (a fixed IQ offset, like a leak), so it
+is reported as `info` and not counted as bad, but the readout's analog filter
+should still reject fs_dac - f.
+
+Measured example used as a test: ADC at 2457.6 MS/s, 6950 MHz appears at
+422.8 MHz, and so do 5338.0 and 7795.6 MHz.
+
 ## 2026-11-28: lab version numbers and release notes in the package
 
 At Dave's request, lab releases are numbered `<upstream>.<lab>`: the first is
