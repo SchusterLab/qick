@@ -29,6 +29,94 @@ chip drivers running over it under a pynq stand-in.
   them to no card.
 - Also: `soc['fw_identity']` on every QickSoc (optional `fw_id_gpio` word, lab build by manifest hash or ID).
 
+## 2026-11-28: one ZCU216 firmware, on the RF-board design (branch `lab/box-firmware`)
+
+Dave's decision: the lab has one ZCU216 image, the QICK-box (RF board v2)
+variant, used on boxes and on bare ZCU216 boards. `make_bd.py` now starts from
+`qick_tprocv2_216_rfbv2_standard` (the eval design plus `rfb_control` with 3
+`axi_quad_spi`, 4 more `axi_gpio`, `qick_vec2bit`s, `qick_time_tagger` with its
+DMA, and an eleventh readout); `ios.xdc` is that design's. All lab changes are
+kept (2024.1, weighted buffers 1.3 with the weight DMA and switch, now 11 ports,
+`TIME_SYNC_PERIOD` 28, `FIFO_GUARD` from the IP source). The library's names
+(`rfb_control`, `brd_sel_gpio`, `attn_spi`, `filter_spi`, `bias_spi`,
+`bias_gpio`) are unchanged.
+
+Variants are named presets in `make_bd.py` (`--list`); each build writes
+`bd_2024-1_<variant>.tcl`, and `make_bd.py --info build.json` describes it.
+
+Block RAM. Synthesis of the RF-board design with the hand-made sizes of the
+11-26 weighted-large build (PMEM_AW 14, N_BUF 14 and N_WGT 14 on readouts 0
+and 1): 1071.5 of 1080 tiles (99.2 %), against 1012.5 on the eval design. The
+extra comes from the eleventh readout (weighted buffer about 26 tiles, a third
+`axis_dyn_readout` 16) and the time tagger (12 tiles and 1 URAM). Per IP (out
+of context synthesis): tProc 119.5 tiles at PMEM_AW 14, generator v6_0 96,
+v6_2 64, mixmux8 64, v6_3 48; weighted buffer 43.5 at N_BUF/N_WGT 14/14, 26 at
+12/13, 23 at 10/13. No timing closure is plausible at 99 % (the eval build met
+timing at 93.75 % only with the full recipe), so `standard` drops N_WGT to 13
+on readouts 0 and 1 and PMEM_AW to 13, and keeps 16384-sample decimated
+buffers on readouts 0 and 1; `compact` also takes N_BUF to 13 there.
+
+UltraRAM is unused (0 of 80; 1 in the time tagger). Every large memory here is
+dual-clock (tProc program/data memory: AXI write, core read; envelope tables:
+AXI write, DAC-clock read; readout buffers: ADC write, AXI read; weights: AXI
+write, ADC read), while URAM has one clock for both ports, so moving any of
+them needs a clock-domain crossing in front of the memory, plus ram_style
+"ultra" and output pipelining. The tProc program memory (72 bits wide, 16384
+words = exactly 4 URAM) is the first candidate. Not done.
+
+Output gate (Dave): every FPGA output to the RF-board connectors (bank 84/87
+ADCIO/DACIO: SPI clocks, data and selects, board selects, bias DAC lines, the
+2 MHz sync and the tProc spare triggers SPARE0-4, 27 pins) goes through an
+OBUFT in `hdl/rfb_gate.v`. Enabled = `sw_en & (present | bypass)`, registered;
+high-impedance after configuration. `rfb_gate_gpio` channel 1 (outputs,
+reset 0): bit 0 `sw_en`, bit 1 `bypass`; channel 2 (inputs): bit 0 `present`,
+bit 1 `FANFAILn_1V8`, bit 2 `OVERTEMPn_1V8`, bit 3 outputs enabled. The PMOD
+headers and the CLK104 mux select stay ungated: they are on the ZCU216 itself
+and the eval image drives them too. Presence: the RF main board schematic
+(2024-05 and 2024-08 revisions, published on the QICK s3df page)
+connects ADCIO_04 = `FANFAILn_1V8` and ADCIO_05 = `OVERTEMPn_1V8` from its fan
+controller (MAX6643, 4.7 k pull-ups to 3.3 V) through an SN74AXC4T774
+translator, so the box drives both high unless an alarm is raised; the stock
+design does not use them. Pins AT10 (L10N) and AR10 (L10P) of bank 84 (pin
+names from Vivado's package data; the ADCIO-to-pin pairing follows the stock
+xdc), LVCMOS18 with PULLDOWN, so a bare board reads 0. `present` = either line
+high, so one alarm does not drop the gate. Simulated (xsim, unisim OBUFT):
+outputs Z after reset, Z with enable on a bare board, driven with either line
+high or with bypass, Z with bypass alone. Not checked on hardware; whether an
+XM655 or other card on a bare board connects anything to ADCIO_04/05 was not
+checked.
+
+Firmware identity (Dave, last version): the logic carries only a UID, in the
+bitstream's USR_ACCESS word (`BITSTREAM.CONFIG.USR_ACCESS`, set by `build.tcl`
+just before `write_bitstream`, so it changes no logic), read by a
+USR_ACCESSE2 into `fw_uid_gpio` (channel 1: the UID; channel 2 bit 0:
+DATAVALID). UID = first 4 bytes of sha256 of the compact JSON of {variant,
+options, source commit}. `build.json` next to the .bit/.hwh has the rest. A
+read-only build-information ROM behind AXI was written and simulated first,
+then dropped at Dave's request.
+
+Builds (commit b81a36b2, both variants in parallel, recipe as on 11-25:
+EarlyBlockPlacement, AggressiveExplore phys_opt/route, post-route phys_opt):
+- `standard` (UID 0x7D86A1B2): routed WNS -0.034, post-route phys_opt +0.008.
+  write_bitstream then stopped on DRC CASC-31: phys_opt had put the output
+  register of a two-RAMB36 depth cascade (generator `axis_sg_int4_v2_1`
+  envelope memory) into the cascade while the two halves sat at
+  RAMB36_X5Y47/X5Y48, either side of a clock-region boundary. New
+  `fix_casc.tcl` moves such a pair to the nearest free adjacent pair in one
+  clock region (here X0Y56/X0Y57; only 40 RAMB36 sites were free) and
+  re-routes incrementally: WNS +0.012, WHS +0.010, DRC clean. Block RAM
+  1036.5 tiles (95.97 %), URAM 1, LUT 158290 (37.2 %), DSP 2250 (52.7 %).
+- `compact` (UID 0x131DF35A): WNS +0.013, WHS +0.006 with no repair. Block
+  RAM 1022.5 (94.68 %), LUT 158105.
+`standard` is the lab image. In both .bit files the AXSS register write
+(type-1 header 0x3001A001) carries the UID. Not run on a board; DATAVALID
+behaviour of USR_ACCESSE2 on this part is from the library guide only.
+
+The machine (load about 90) crashed several Vivado runs: two out-of-context
+syntheses with "librdi_*.so is corrupt", the top synthesis on exit (tcmalloc
+abort), and one implementation in timing analysis (segfault). Each relaunch
+of the same run succeeded; the libraries were not changed.
+
 ## 2026-11-28: lab version numbers and release notes in the package
 
 At Dave's request, lab releases are numbered `<upstream>.<lab>`: the first is

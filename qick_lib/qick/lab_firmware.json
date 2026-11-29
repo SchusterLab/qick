@@ -36,6 +36,32 @@
       "hwh_sha256": "76de82c6e439709aa41820e9b72a449160049fe9059f7152330b27eedfbefaf7",
       "summary": "Stock tProc v2 standard design (axis_avg_buffer 1.2, no weights), TIME_SYNC_PERIOD 28, PMEM_AW 14, N_BUF 15 on avg buffers 0 and 1.",
       "status": "not run on a board"
+    },
+    {
+      "name": "slab_tprocv2_216rfb_2026-11-28_standard",
+      "board": "ZCU216 (QICK box RF board v2, or bare)",
+      "release": "unreleased (after 0.2.450.1); the library must enable rfb_gate_gpio before using the RF board",
+      "source": "branch lab/box-firmware, commit b81a36b2, make_bd.py --variant standard",
+      "vivado": "2024.1",
+      "timing": "WNS +0.012 ns, WHS +0.010 ns (one BRAM cascade pair re-placed by fix_casc.tcl for DRC CASC-31)",
+      "bit_sha256": "45d07a2d64cc350aa1e56746dde54d6c0bd57a9fc1472dfdfbcfea621f2dfacb",
+      "hwh_sha256": "1fd8865524ede2f8343e0c945700a554eb5ac8b220dd22bf39bc4aadc49b711e",
+      "uid": "0x7D86A1B2",
+      "summary": "The lab ZCU216 image. RF-board design (qick_tprocv2_216_rfbv2_standard) with the lab changes: weighted buffers 1.3 on all 11 readouts with weight DMA, TIME_SYNC_PERIOD 28, FIFO_GUARD 8. PMEM_AW 13; buffers 0 and 1 N_BUF 14; N_WGT 13 everywhere. RF-board outputs behind rfb_gate (hi-Z at power-up); firmware UID in USR_ACCESS, read at fw_uid_gpio.",
+      "status": "not run on a board"
+    },
+    {
+      "name": "slab_tprocv2_216rfb_2026-11-28_compact",
+      "board": "ZCU216 (QICK box RF board v2, or bare)",
+      "release": "unreleased (after 0.2.450.1); the library must enable rfb_gate_gpio before using the RF board",
+      "source": "branch lab/box-firmware, commit b81a36b2, make_bd.py --variant compact",
+      "vivado": "2024.1",
+      "timing": "WNS +0.013 ns, WHS +0.006 ns",
+      "bit_sha256": "f5c81d11740e86340d54b0ef68abb99dbb09c342bd9cc33180d45616f22a9a1f",
+      "hwh_sha256": "bec0c7ae22365c669f39d8d7dabf5bf9b4820a285ca563d76596508bb3415870",
+      "uid": "0x131DF35A",
+      "summary": "Fallback for the standard image, built in parallel: as standard but N_BUF 13 on buffers 0 and 1.",
+      "status": "not run on a board"
     }
   ]
 }
