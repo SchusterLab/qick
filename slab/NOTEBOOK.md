@@ -3,6 +3,35 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-11-29: tProc triggers on PMOD0; 2026-11-28b images (branch `lab/box-firmware`)
+
+tProc trigger outputs 0-4 now also reach PMOD0 pins 0-4, OR-ed with the
+`pmod_led_gpio` bits already on those pins and not behind `rfb_gate` (the
+PMOD header is on the ZCU216). The OR is module `hdl/pmod_trig.v`
+(combinational, one gate per pin).
+
+| PMOD0 pin | Package pin | xdc name | Drives |
+|---|---|---|---|
+| 0 | G15 | PMOD_LED1 | gpio bit 1 OR trig 0 |
+| 1 | G16 | PMOD_LED3 | gpio bit 3 OR trig 1 |
+| 2 | H14 | PMOD_LED5 | gpio bit 5 OR trig 2 |
+| 3 | H15 | PMOD_LED7 | gpio bit 7 OR trig 3 |
+| 4 | G13 | PMOD_LED0 | gpio bit 0 OR trig 4 |
+| 5-7 | | PMOD_LED2/4/6 | gpio only |
+
+A start input on PMOD1_0 was not done: its pin L17 is already an output
+(`pmod_bits_gpio` dout1), so it would mean taking a GPIO bit away and adding
+an input path into the tProc start.
+
+Builds (commit d577ca70, coreRevision 29, same recipe, no polish, no CASC-31):
+- `2026-11-28b_standard` (UID 0x275C051E): WNS +0.007, WHS +0.010 after
+  post-route phys_opt (routed -0.013). LUT 158655, FF 272113, Block RAM
+  1036.5 (95.97 %), DSP 2250. bit sha256 `534c3490...`.
+- `2026-11-28b_compact` (UID 0x166A882B): WNS +0.012, WHS +0.010. The first
+  implementation segfaulted; resumed from the synthesised design. LUT
+  158264, Block RAM 1022.5 (94.68 %). bit sha256 `e9fbf238...`.
+They supersede the 2026-11-28 pair. Not run on a board.
+
 ## 2026-11-29: integer clock plan as a `make_bd.py` option; first image (branch `lab/box-firmware`)
 
 Option `clocks = "integer"` (variant `standard-intclk`; default variants keep
