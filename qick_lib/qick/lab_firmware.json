@@ -87,7 +87,7 @@
       "hwh_sha256": "eb1f3454e935aee08446bbb0596169fbd1e5a5fd3fd5b409b571e4a62cdc427e",
       "uid": "0x166A882B",
       "summary": "As 2026-11-28b_standard but N_BUF 13 on buffers 0 and 1 (fallback, built in parallel).",
-      "status": "not run on a board"
+      "status": "superseded by slab_tprocv2_216rfb_2026-11-29_standard-r31 (no compact rebuild; standard met timing); not run on a board"
     },
     {
       "name": "slab_tprocv2_216rfb_2026-11-28_standard-intclk",
@@ -113,6 +113,19 @@
       "hwh_sha256": "fcdabb26e3c818ce143e2e87abc496242839c8d7813adf168a0d55cda8ea0950",
       "uid": "0x3A82C78D",
       "summary": "As 2026-11-28b_standard (PMOD0 triggers) with the held-push fix: dispatcher pushes held while the core is stopped are cleared on a core reset (tProc revision 30). No late-dispatch flags.",
+      "status": "superseded by slab_tprocv2_216rfb_2026-11-29_standard-r31 (late-dispatch flags); not run on a board"
+    },
+    {
+      "name": "slab_tprocv2_216rfb_2026-11-29_standard-r31",
+      "board": "ZCU216 (QICK box RF board v2, or bare)",
+      "release": "unreleased (after 0.2.450.1); the library must enable rfb_gate_gpio before using the RF board",
+      "source": "branch lab/box-firmware, commit c9b24e08, make_bd.py --variant standard",
+      "vivado": "2024.1",
+      "timing": "WNS +0.003 ns, WHS +0.007 ns",
+      "bit_sha256": "d24e985c75fe62aded899bcad5809e77779da1997e40fb6a488767183b5fd11f",
+      "hwh_sha256": "632cf2697594310c5776e026b4efe954e67d9486ee230722b02751de1e308073",
+      "uid": "0x22DB0931",
+      "summary": "The lab image candidate: as 2026-11-28b_standard (PMOD0 triggers) with tProc revision 31: lost-push flags (FIFO_GUARD 8), held-push fix (pushes held while the core is stopped are cleared on a core reset), sticky late-dispatch flags (LATE_FLAG 1) and the double-dispatch fix.",
       "status": "not run on a board"
     }
   ]
