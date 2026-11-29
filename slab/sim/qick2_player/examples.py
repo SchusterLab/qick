@@ -1,0 +1,215 @@
+"""The worked examples of slab/tests/test_qick2_player.py as replay cases for the RTL.
+
+    python examples.py OUT.json
+
+Tables and inputs are built as in the tests; the expected log, flags and first fault come
+from the emulator (qick.qick2.player_emu, itself replayed record for record against the
+Lean model). The active-reset example's readout is reactive (it answers the player); its
+inputs are recorded during the emulator run and replayed as fixed inputs, which gives the
+same log (checked here).
+"""
+import json
+import os
+import random
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "..", "..", "qick_lib"))
+from qick.qick2.player_emu import (  # noqa: E402
+    Cfg, Tables, Player, Slot, Stop, Fixed, Lookup, Loop, Inp, Cmd, Entry, Block)
+
+
+def _src(v):
+    return {"slot": v.i} if isinstance(v, Slot) else {"imm": v}
+
+
+def _next(n):
+    if isinstance(n, Stop):
+        return {"stop": True}
+    if isinstance(n, Fixed):
+        return {"fixed": n.b}
+    if isinstance(n, Lookup):
+        return {"bits": list(n.bits), "tgt": list(n.tgt)}
+    return {"loop": [n.lvl, n.count, n.body, n.exit]}
+
+
+def _rec(r):
+    return ["pulse", dict(vars(r[1]))] if r[0] == "pulse" else list(r)
+
+
+def to_case(name, tb, inputs, ncyc):
+    """inputs: dict cycle -> Inp."""
+    c = tb.cfg
+    res = Player(tb).run(ncyc, inputs)
+    steps = [[tb.get_step(i, j) for j in range(c.nLevels)] for i in range(c.nSlots)]
+    ins = []
+    for t in sorted(inputs):
+        i = inputs[t]
+        if i.cmds or i.bus:
+            ins.append([t, [[m.kind, m.a] if m.kind == "start" else [m.kind, m.a, m.b] for m in i.cmds],
+                        [[b, bool(v)] for b, v in i.bus]])
+    return {
+        "name": name, "cfg": vars(c) if hasattr(c, "__dict__") else dict(
+            spc=c.spc, pw=c.pw, nFrames=c.nFrames, nSlots=c.nSlots, overlapOK=c.overlapOK,
+            rf=c.rf, gw=c.gw, sw=c.sw, nLevels=c.nLevels),
+        "pulses": [{"freq": _src(p.freq), "phase": _src(p.phase), "gain": _src(p.gain), "env": p.env,
+                    "dur": _src(p.dur), "frame": p.frame, "inc": _src(p.inc), "when": p.when,
+                    "toff": p.toff, "frate": _src(p.frate), "grate": _src(p.grate),
+                    "rampEnd": p.rampEnd} for p in tb.pulses],
+        "sched": [{"pulse": e.pulse, "dt": e.dt, "sub": e.sub} for e in tb.sched],
+        "blocks": [{"start": b.start, "n": b.n, "len": b.len, "reps": b.reps, "lvl": b.lvl,
+                    "next": _next(b.next)} for b in tb.blocks],
+        "steps": steps,
+        "nP": tb._depth(tb.nP, tb.pulses), "nS": tb._depth(tb.nS, tb.sched),
+        "nB": tb._depth(tb.nB, tb.blocks),
+        "ncycles": ncyc, "inputs": ins,
+        "expect": {"log": [_rec(r) for r in res.log], "flags": vars(res.flags),
+                   "first": None if res.first is None else vars(res.first)},
+    }
+
+
+def cfg_dict(c):
+    return dict(spc=c.spc, pw=c.pw, nFrames=c.nFrames, nSlots=c.nSlots, overlapOK=c.overlapOK,
+                rf=c.rf, gw=c.gw, sw=c.sw, nLevels=c.nLevels)
+
+
+def rb():
+    """2000 random gates (X90, Y90, X180, Y180 x virtual Z as a 'before' frame increment),
+    one per clock, 5 shots back to back: 10000 starts on 10000 consecutive cycles."""
+    cfg = Cfg()
+    rng = random.Random(7)
+    tb = Tables(cfg)
+    f, q = 0x12345678, cfg.mask // 4
+    gates = {}
+    for name, ph in (("X90", 0), ("Y90", q), ("X180", 0), ("Y180", q)):
+        for z in range(4):
+            gates[(name, z)] = tb.pulse(freq=f, phase=ph, gain=8000, dur=16, frame=0, inc=z * q,
+                                        when="before")
+    seq, zsum = [], 0
+    for _ in range(1999):
+        g = (rng.choice(["X90", "Y90", "X180", "Y180"]), rng.randrange(4))
+        seq.append(g)
+        zsum += g[1]
+    seq.append(("X90", (-zsum) % 4))
+    b = tb.block([(gates[g], k) for k, g in enumerate(seq)], length=2000, reps=5)
+    return to_case("ex_rb_10000", tb, {0: Inp(cmds=[Cmd.start(b)])}, 10003)
+
+
+def active_reset(start_state, late_result=False):
+    cfg = Cfg()
+    tb = Tables(cfg)
+    pi = tb.pulse(freq=777, gain=30000, dur=64)
+    x90 = tb.pulse(freq=777, gain=15000, dur=32)
+    MEAS, PI, EXPT = 0, 1, 2
+    tb.block([], length=40, next=Lookup((0,), (EXPT, PI)))
+    tb.block([(pi, 0)], length=6, next=Fixed(MEAS))
+    tb.block([(x90, 0)], length=4, next=Stop())
+    p = Player(tb)
+    p.reset()
+    state, lat = start_state, (45 if late_result else 30)
+    meas_starts, seen, rec = [], 0, {}
+    for t in range(400):
+        inp = Inp(cmds=[Cmd.start(MEAS)] if t == 0 else [])
+        if p.mode is not None and p.mode.b == MEAS and p.mode.base not in meas_starts:
+            meas_starts.append(p.mode.base)
+        for s0 in meas_starts:
+            if t == s0 + lat:
+                inp.bus.append((0, state == 1))
+        p.step(inp)
+        if inp.cmds or inp.bus:
+            rec[t] = inp
+        for e in [r[1] for r in p.log[seen:] if r[0] == "pulse"]:
+            if e.pulse == pi:
+                state ^= 1
+        seen = len(p.log)
+    name = f"ex_reset_{start_state}" + ("_late" if late_result else "")
+    case = to_case(name, tb, rec, 400)
+    assert case["expect"]["log"] == [_rec(r) for r in p.log]       # fixed inputs: same run
+    return case
+
+
+def sweep():
+    cfg = Cfg()
+    tb = Tables(cfg)
+    nd, nf, d0, dd = 7, 5, 2, 3
+    f0, df = 10_000_000, 250_000
+    x2a = tb.pulse(freq=Slot(1), gain=9000, dur=16)
+    x2b = tb.pulse(freq=Slot(1), gain=9000, dur=16, toff=0)
+    length = 1 + d0 + (nd - 1) * dd + 1 + 4
+    b = tb.block([(x2a, 0), (x2b, 1)], length=length, reps=nd, lvl=0)
+    tb.blocks[b].next = Loop(lvl=1, count=nf, body=b, exit=None)
+    tb.step(0, 0, dd)
+    tb.step(1, 1, df)
+    inputs = {0: Inp(cmds=[Cmd.slot(0, d0), Cmd.slot(1, f0), Cmd.start(b)])}
+    return to_case("ex_sweep", tb, inputs, nd * nf * length + 5)
+
+
+def sweep_late():
+    tb = Tables(Cfg())
+    x = tb.pulse(freq=1, dur=16, toff=0)
+    b = tb.block([(x, 0)], length=4, reps=4, lvl=0)
+    tb.step(0, 0, 2)
+    return to_case("ex_sweep_late", tb, {0: Inp(cmds=[Cmd.start(b)])}, 40)
+
+
+def chirp_exact():
+    cfg = Cfg(rf=0, spc=16, pw=32)
+    tb = Tables(cfg)
+    f0, r, dur = 0x01000000, 0x00001234, 1000
+    ch = tb.pulse(freq=f0, frate=r, dur=dur, phase=0, rampEnd="toFrame")
+    flat = tb.pulse(freq=f0, dur=16)
+    nclk, sub = divmod(dur, cfg.spc)
+    b = tb.block([(ch, 0), (flat, nclk, sub)], length=nclk + 1)
+    return to_case("ex_chirp_rf0", tb, {3: Inp(cmds=[Cmd.start(b)])}, nclk + 4)
+
+
+def chirp_frac():
+    cfg = Cfg()
+    tb = Tables(cfg)
+    R = 1 << cfg.rf
+    f0, r, dur, g0, gr = 123456789, 98765, 4096, 1000, -(3 * (1 << 16)) // 7
+    ch = tb.pulse(freq=f0, frate=r, grate=gr % (1 << (cfg.gw + cfg.rf)), gain=g0, dur=dur)
+    b = tb.block([(ch, 0)], length=dur // cfg.spc + 1)
+    assert R
+    return to_case("ex_chirp_rf16", tb, {0: Inp(cmds=[Cmd.start(b)])}, dur // cfg.spc + 3)
+
+
+def late_when_due():
+    tb = Tables(Cfg())
+    x = tb.pulse(dur=16)
+    tb.sched = [Entry(x, 500)]
+    tb.blocks = [Block(0, 1, 2)]
+    a = to_case("ex_overrun_due", tb, {0: Inp(cmds=[Cmd.start(0)])}, 10)
+    tb2 = Tables(Cfg())
+    y = tb2.pulse(dur=16)
+    b = tb2.block([(y, 0)], length=1, next=Fixed(0))
+    c = to_case("ex_queued_due", tb2, {0: Inp(cmds=[Cmd.start(b)]), 4: Inp(cmds=[Cmd.start(b)])}, 10)
+    return [a, c]
+
+
+def late_by_256():
+    """The only fault: an entry started exactly 256 cycles after its time (the previous
+    entry's time-offset slot pushed it back), inside the block: a late compare on few
+    bits of time misses it (the tProc late-flag pilot's lesson)."""
+    tb = Tables(Cfg())
+    a = tb.pulse(freq=5, dur=16, toff=0)
+    b = tb.pulse(freq=7, dur=16)
+    tb.sched = [Entry(a, 0), Entry(b, 45)]
+    tb.blocks = [Block(0, 2, 400)]
+    return to_case("ex_late_256", tb, {0: Inp(cmds=[Cmd.slot(0, 300), Cmd.start(0)])}, 420)
+
+
+def all_cases():
+    out = [rb(), active_reset(0), active_reset(1), active_reset(1, late_result=True), sweep(),
+           sweep_late(), chirp_exact(), chirp_frac(), late_by_256()] + late_when_due()
+    for c in out:
+        c["cfg"] = cfg_dict(Cfg(**c["cfg"]))
+    return out
+
+
+if __name__ == "__main__":
+    cases = all_cases()
+    json.dump(cases, open(sys.argv[1], "w"))
+    for c in cases:
+        n = sum(1 for r in c["expect"]["log"] if r[0] == "pulse")
+        print(f"{c['name']}: {c['ncycles']} cycles, {n} starts, flags {c['expect']['flags']}")

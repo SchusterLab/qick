@@ -63,10 +63,12 @@ value used, pulse phase, t_abs, and where the previous pulses end. Sample n of a
    A command that cannot start in its own cycle (player busy, or another command first)
    is flagged late in that cycle (a *queued* record), and again when it starts. A start
    resets every loop counter. Commands are the only way to start from idle.
-5. **Lookup timing and validity.** The decision is taken at the block's scheduled end D =
-   base + len (of its last iteration). A bit is valid if its latest write is valid from a
-   cycle in [base, D] of that iteration, i.e. the result was produced during the block
-   that waits for it. This needs no clearing of shared bus bits, so several players can
+5. **Lookup timing and validity.** The decision is taken when the block's end is taken:
+   at its scheduled end D = base + len (of its last iteration), or later if the end is
+   late. A bit is valid if its latest write is valid from a cycle in [base, t] of that
+   iteration, t the cycle of the decision (t = D when on time), i.e. the result was
+   produced during the block that waits for it. (Corrected 2026-11-29, from the RTL
+   replay: this said [base, D]; the model reads the bus at t.) This needs no clearing of shared bus bits, so several players can
    branch on one result. Invalid bits read as 0 and set **stale**. Up to 4 bits; bit j of
    the index is the j-th listed bit. A target table shorter than 2^k is an underrun.
 6. **Overlap** is a build option (`overlapOK`). With it off, a start whose first sample is

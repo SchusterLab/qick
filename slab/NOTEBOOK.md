@@ -3,6 +3,41 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-11-29: QICK II tone player in SystemVerilog, simulation (branch `lab/qick2-player`)
+
+Proposal section 8 step 2. Note: `slab/notes/qick2-player-rtl.md`. xsim only; no synthesis.
+- `firmware/ip/qick2_player_v1/src/qick2_player.sv`: one tone, the model's rules cycle for
+  cycle. Control stage = model cycle t; start record, all records, flags and first fault at
+  t + 6. Schedule (synchronous, read one entry ahead) and pulse values (2-cycle read) are
+  registered memories; block table (with a copy of each block's first entry), lookup
+  targets and each pulse's time-offset field are asynchronous, because the model enters a
+  looked-up block and starts its first entry in the cycle of the decision.
+- Replay (`slab/sim/qick2_player/replay.py`), record for record and flag for flag:
+  320 Lean-model runs in 4 build configurations (13,751 records, 7,875 starts, 160 with a
+  flag) and 11 worked examples from the emulator (RB with a pulse on every clock for
+  10,000 cycles, active reset, nested sweep, chirps, flagged-when-due cases): all identical.
+  Same cases with every start command sent up to 7 cycles ahead with its time: all identical.
+- Mutants: eight one-line bugs in the RTL, replayed on 170 cases: seven caught at once
+  (7 to 35 failing cases each). The eighth, the late compare on 8 bits of time, passed
+  everything: a pulse late by a multiple of 256 with no earlier fault never occurred. A
+  directed example (`ex_late_256`: an entry pushed back exactly 256 cycles by the previous
+  entry's time-offset slot, inside the block) now catches it; the RTL passes it.
+- Differences found: none in the final replay. The model note's rule 5 said bits valid in
+  [base, D]; the model (and now the RTL) read them when the end is taken, so [base, t]:
+  note corrected. The export gained a mode with fixed build parameters and one start per
+  cycle (default export unchanged). The model cannot export slot durations near 2^32
+  (unary `tri` overflows the stack): the wide configuration uses SW = 12.
+- Into candidate B (`gen_check.py`, `cand_gen_core` behind a whole-clock adapter):
+  back-to-back pulses, four frequencies, a virtual Z, a phase offset: 768 of 768 samples
+  bit-exact against emulator records x `numerics.cand_rtl_output`, 31 cycles from control
+  stage to DAC word. A pulse at sub-clock offset 5, 40 samples: 48 samples differ, as the
+  generator plays whole clocks. B has no ramps (not compared). What it needs for sample
+  resolution and ramps, with estimates: the note's table.
+- Estimated (from the code) ~4.5k LUT, ~4.5k FF, ~13 DSP, 5 BRAM/URAM per tone. The
+  one-cycle lookup chain is long (rough 20-30 levels): the model's same-cycle lookup rule
+  probably cannot run at 600 MHz; options (decision lead, prefetched successors, slower
+  clock) are listed as an open point.
+
 ## 2026-11-29: QICK II tone player, rules model and emulator (branch `lab/qick2-design`)
 
 Proposal section 8 step 1, including section 2a (ramps; slots stepped per loop level).

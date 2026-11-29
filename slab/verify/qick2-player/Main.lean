@@ -1,6 +1,9 @@
 /-
     lake exe player search [N]          -- random search of properties (b), (c), (d)
     lake exe player export N SEED FILE  -- N random runs with the model's results (JSON)
+    lake exe player export N SEED FILE SPC PW F S OVERLAP_OK RF GW SW L
+                                        -- the same with fixed build parameters and at most
+                                        -- one start command per cycle (RTL replay)
 -/
 import QickPlayer.Gen
 open QickPlayer QickPlayer.Gen QickPlayer.Spec
@@ -57,9 +60,8 @@ def searchMisc (n : Nat) : IO Unit := do
 
 /-- (c): dense programs: every block packed (n = len, dt = 0..len-1), linked in a
 cycle by fixed links and lookups whose bits are written every cycle. -/
-def denseCase (ncyc : Nat) : IO Case := do
-  let c ← randCfg
-  let c := { c with overlapOK := false }
+def denseCase (ncyc : Nat) (cfg? : Option Cfg := none) : IO Case := do
+  let c ← match cfg? with | some c => pure c | none => do pure { (← randCfg) with overlapOK := false }
   let nB ← rnd 1 3
   let nP ← rnd 1 3
   let mut ps := #[]
@@ -162,11 +164,13 @@ def search (n : Nat) : IO Unit := do
   searchC (n / 10) 1000
   searchD n
 
-def exportRuns (n seed : Nat) (file : String) : IO Unit := do
+def exportRuns (n seed : Nat) (file : String) (cfg? : Option Cfg := none) : IO Unit := do
   IO.setRandSeed seed
   let mut out := #[]
+  -- with a fixed configuration (export for the RTL): at most one start command per cycle
+  let one := cfg?.isSome
   for i in [0:n] do
-    let k ← if i % 10 = 9 then denseCase 150 else randCase (i % 2 = 1) 60 140
+    let k ← if i % 10 = 9 then denseCase 150 cfg? else randCase (i % 2 = 1) 60 140 cfg? one
     out := out.push (k.json s!"rand{i}")
   IO.FS.writeFile file (jl out.toList ++ "\n")
   IO.println s!"wrote {n} runs to {file}"
@@ -177,4 +181,11 @@ def main (args : List String) : IO Unit := do
   | ["search", n] => search n.toNat!
   | ["kinds", n] => kinds n.toNat!
   | ["export", n, seed, file] => exportRuns n.toNat! seed.toNat! file
-  | _ => IO.println "usage: player search [N] | player export N SEED FILE"
+  | ["export", n, seed, file, spc, pw, nF, nS, ovl, rf, gw, sw, nL] =>
+    -- fixed build parameters, one start command per cycle: runs for the RTL replay
+    exportRuns n.toNat! seed.toNat! file (some
+      { spc := spc.toNat!, pw := pw.toNat!, nFrames := nF.toNat!, nSlots := nS.toNat!,
+        overlapOK := ovl = "1", rf := rf.toNat!, gw := gw.toNat!, sw := sw.toNat!,
+        nLevels := nL.toNat! })
+  | _ => IO.println "usage: player search [N] | player export N SEED FILE \
+      [SPC PW F S OVERLAP_OK RF GW SW L]"

@@ -113,7 +113,7 @@ def randTables (c : Cfg) (fault : Bool) : IO (List Pulse × List Entry × List B
   return (ps.toList, es.toList, bs.toList, nP, nS, nBl)
 
 /-- Inputs for `ncyc` cycles with activity in the first `act` cycles. -/
-def randInputs (nB : Nat) (fault : Bool) (act ncyc : Nat) : IO (List Inp) := do
+def randInputs (nB : Nat) (fault : Bool) (act ncyc : Nat) (oneStart : Bool := false) : IO (List Inp) := do
   let mut out := #[]
   let t0 ← rnd 0 4
   let t1 ← rnd 15 act
@@ -126,7 +126,12 @@ def randInputs (nB : Nat) (fault : Bool) (act ncyc : Nat) : IO (List Inp) := do
       if (← chance 4) then cmds := cmds ++ [.frame (← rnd 0 2) (← rnd 0 255)]
       if t = t0 then cmds := cmds ++ [.start 0]
       if second && t = t1 then cmds := cmds ++ [.start (← rnd 0 (nB - 1))]
-      if fault && (← chance 2) then cmds := cmds ++ [.start (← rnd 0 nB)]
+      if fault && (← chance 2) then
+        let b ← rnd 0 nB
+        -- oneStart (export for the RTL, which takes one start command per cycle):
+        -- a second start in the same cycle is dropped
+        if !(oneStart && cmds.any (fun c => match c with | .start _ => true | _ => false)) then
+          cmds := cmds ++ [.start b]
       for j in [0:4] do
         if (← chance (if fault then 15 else 35)) then bus := bus ++ [(j, ← chance 50)]
     out := out.push ({ cmds, bus } : Inp)
@@ -147,10 +152,11 @@ def randSteps (c : Cfg) : IO (List (List Nat)) := do
     out := row :: out
   return out
 
-def randCase (fault : Bool) (act := 60) (ncyc := 400) : IO Case := do
-  let c ← randCfg
+def randCase (fault : Bool) (act := 60) (ncyc := 400) (cfg? : Option Cfg := none)
+    (oneStart := false) : IO Case := do
+  let c ← match cfg? with | some c => pure c | none => randCfg
   let (ps, es, bs, nP, nS, nB) ← randTables c fault
-  let inps ← randInputs bs.length fault act ncyc
+  let inps ← randInputs bs.length fault act ncyc oneStart
   return ⟨c, ps, es, bs, nP, nS, nB, inps, ← randSteps c⟩
 
 end QickPlayer.Gen
