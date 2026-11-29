@@ -162,6 +162,6 @@ def test_round_with_flags_raises():
 def test_lab_revisions_compile():
     with open(CFG_PATH) as f:
         cfg = json.load(f)
-    for rev in (28, 29):
+    for rev in (28, 29, 30):
         cfg['tprocs'][0]['revision'] = rev
         Prog(QickConfig(cfg), reps=2, final_delay=1.0).compile()
