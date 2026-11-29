@@ -88,6 +88,10 @@ set files [list \
   [file normalize "${origin_dir}/top/top.srcs/sources_1/bd/d_1/hdl/d_1_wrapper.v" ]\
 ]
 add_files -fileset $obj $files
+# Name the top: with module-reference sources in the fileset (sg_b option),
+# automatic top selection picks axis_sg_b_v1 instead of the wrapper.
+set_property top d_1_wrapper $obj
+update_compile_order -fileset sources_1
 
 set_property strategy "Flow_PerfOptimized_high" [get_runs synth_1]
 #set_property strategy "Flow_AlternateRoutability" [get_runs synth_1]

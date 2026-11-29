@@ -3,6 +3,80 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-11-29: integer clock plan as a `make_bd.py` option; first image (branch `lab/box-firmware`)
+
+Option `clocks = "integer"` (variant `standard-intclk`; default variants keep
+the RF-board design's clocks). Plan H3/2' of `slab/notes/clock-plan.md`
+(branch `lab/clock-plan`) at N = 39, B = 7.68 N = 299.52 MHz: DAC tile 0
+32 B = 9584.64 MS/s, tiles 1-3 16 B = 4792.32 MS/s (x4 interpolation), ADC
+8 B = 2396.16 MS/s; full-speed generators 2 B = 599.04, interpolated
+generators and readouts B = 299.52, tProc time 1.5 B = 449.28, core B/2 =
+149.76 MHz. All tile PLLs FBDIV 39, reference divider 1 (from the .hwh).
+`clk_core` is fed by the ADC tile 2 clock: DIVCLK 1, MULT 4.5 (VCO 1347.84),
+/9 core, /3 time. tProc waveform outputs 4-15 cross from the time clock to
+the tiles 1-3 clock through a new `axis_cdcsync_v1` (`axis_cdcsync_t2i`,
+N 12; a few cycles more latency on those paths); outputs 0-3 still cross in
+`axis_cdcsync_v1_0`, its slave side now on the time clock. New `rst_time`
+resets the time domain. All crossings stay declared asynchronous
+(`timing_standard-intclk.xdc`). 16 B / 32 B per tile with IMR mode was not
+done: I did not find the RFDC 2.6 parameter for IMR, so `int_dac_mult`
+accepts 16 only.
+
+TIME_SYNC_PERIOD 3, checked against `qproc_ctrl.sv`: the time-reset counter
+runs on t_clk and the common period of G, I, R and T is 3 T cycles (G 4,
+I and R 2, T 3), and C (1 per 3 T) divides it.
+
+MMCM reset. UG572: an MMCM whose input clock stops must be reset to relock.
+Stock, `clk_core` is reset by `rst_dac2` (PL reset only), so a DAC tile 2
+sample-rate change leaves `locked` low and `rst_core` holds the tProc in
+reset until the next bitstream load. Fed from ADC tile 2 the same holds for
+an ADC tile 2 rate change. New `hdl/mmcm_relock.v` on pl_clk0 pulses the
+MMCM reset for 16 cycles once `locked` has been low for 2^16 cycles (655 us),
+and repeats while it stays low; `locked` already gates `rst_core` and now
+`rst_time` (dcm_locked). Only in the integer option; the default design has
+the same problem and would take the same module. The generator and readout
+domain resets (`rst_dac2`, `rst_adc2`) do not re-assert after a tile restart
+either; not changed.
+
+Library reading of the .hwh, off board (`QickMetadata` with pynq stubbed,
+tile frequencies from the .hwh): `t_clk_i` traces to ADC tile 2 at 449.28
+and `c_clk_i` at 149.76 (multipliers 1.5 and 0.5 through clk_wiz);
+`time_sync_period` 3; every generator and readout traces to the right tProc
+port through `axis_cdcsync_t2i` (trace_back knows `axis_cdcsync_v1`); DAC
+tiles 1-3 fabric 299.52, out 299.52; ADC 299.52. Nothing misread. The MMCM
+input range [177.8, 355.6] MHz now becomes ADC tile 2's `outclk_limits`.
+`fs_mult` = 39 on every tile, so frequency matching between generators and
+readouts is integer (`fdds_div` = OutDiv x interpolation or decimation). Not
+checkable off board: the PLL settings the library reads from xrfdc at run
+time.
+
+Build (commit 2a51eb7e, coreRevision 30: held-push fix, no late flag; UID
+0x04060244), same recipe, no polish: WNS +0.018 ns, WHS +0.010 ns at the
+first route. Per clock, against the note's estimates for N = 39:
+
+| Domain | Clock | Estimate | Routed |
+|---|---|---|---|
+| G, full-speed generators | DAC0 599.04 | +3 ps | +18 ps |
+| R, readouts | ADC2 299.52 | +128 ps | +90 ps |
+| I, interpolated generators | DAC2 299.52 | | +113 ps |
+| T, tProc time | clk_out2 449.28 | -55 ps | +49 ps |
+| C, tProc core | clk_out1 149.76 | +2164 ps | +464 ps |
+
+T was estimated short and met, so N = 38 was not needed. Block RAM 1036.5
+tiles (95.97 %, as standard), LUT 159625, FF 271822, DSP 2250. bit sha256
+`971b3dbf...`. Not run on a board; superseded by the revision 31 build below
+when that is done.
+
+Machine: one out-of-context synthesis failed with "Badly-structured
+IEEE-1735 file ... cannot be decrypted" on `microblaze_v11_0_vh_rfs.vhd`.
+The generated copy had the right size and one byte different from the
+Vivado install (0xF2 for 0x72, bit 7, at offset 5496783). Restored from the
+install and resumed; the other generated IP sources compared equal to
+another build's. A silent single-bit flip on this machine would also
+explain the earlier "librdi_*.so is corrupt" and segfault crashes. No EDAC
+memory controller is registered (`/sys/devices/system/edac/mc` is empty),
+so ECC errors, if any, are not visible.
+
 ## 2026-11-28: held dispatcher push survives a core reset; fixed (coreRevision 30, merged as 31; branch `lab/box-firmware`)
 
 Found by the Lean model of the dispatcher queue (`lab/lean-pilot`,
