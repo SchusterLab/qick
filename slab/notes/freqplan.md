@@ -64,14 +64,20 @@ DDS range and the interpolation passband of generators with a mixer.
 **A whole band:**
 
 ```python
->>> print(fp.describe(soccfg, 5000, 8500, gen_ch=0, ro_ch=0, min_severity='warning'))
-5000-8500 MHz on gen 0 / ro 0: 57.8 % clean, 92.6 % ignoring estimated spurs ("caution") (edges +-50 MHz, spurs +-10 MHz)
+>>> print(fp.describe(soccfg, 5000, 8500, gen_ch=0, ro_ch=0))
+5000-8500 MHz on gen 0 / ro 0: 68.4 % clean, 92.6 % ignoring estimated spurs ("caution") (edges +-50 MHz, spurs +-10 MHz)
   avoid 6011.1-6031.1 [warning]: DAC image 3563.5 in readout
   avoid 6094.0-6194.0 [warning]: ADC Nyquist edge 6144.0
   avoid 7239.9-7259.9 [warning]: DAC image 2334.7 in readout
   avoid 7322.8-7422.8 [warning]: ADC Nyquist edge 7372.8
   avoid 8468.7-8488.7 [warning]: DAC image 1105.9 in readout
+  plus 40 estimated spur locations (caution); describe(..., detail=True) lists them
 ```
+
+By default `describe` lists only the ranges that rest on exact arithmetic
+(`warning`, `error`) and counts the estimated spur locations in one line;
+`detail=True` lists those too. `check_freq(..., estimates=False)` and
+`bad_ranges(..., estimates=False)` drop every issue whose `exact` is False.
 
 `bad_ranges(...)` returns the same intervals as data
 (`{lo, hi, severity, kinds, reasons}`), and `clean_fraction(ranges, fmin, fmax)`
@@ -82,8 +88,8 @@ the fraction left. The intervals are computed directly, not on a grid.
 
 ```python
 >>> fp.compare_plans(soccfg, [6950, 7190], {'N39': 1, 'N37': 37/39, 'N38': 38/39}, gen_ch=0, ro_ch=0)
-[{'f': 6950, 'clean': ['N38'], 'issues': {'N39': ['clock_spur'], 'N37': ['clock_spur', 'nyquist_edge'], 'N38': []}},
- {'f': 7190, 'clean': ['N39'], 'issues': {'N39': [], 'N37': ['clock_spur'], 'N38': ['clock_spur', 'nyquist_edge']}}]
+[{'f': 6950, 'clean': ['N38'], 'issues': {'N39': ['clock_spur'], 'N37': ['nyquist_edge'], 'N38': []}},
+ {'f': 7190, 'clean': ['N39'], 'issues': {'N39': [], 'N37': ['clock_spur'], 'N38': ['nyquist_edge']}}]
 ```
 
 A plan can also be given as a config of its own instead of a factor.
@@ -98,7 +104,7 @@ A plan can also be given as a config of its own instead of a factor.
 | A DAC image (≤ `rf_max`, 10 GHz) folding onto the readout's digital frequency, ± `spur_margin` (10 MHz) around the crossing | exact | warning |
 | The drive, or its DAC image, folding into the readout band (`ro_freq` given), ± `ro_bw`/2 (10 MHz) | exact | warning |
 | DAC set for the wrong zone (`nqz` given); tone above zone 2 | exact levels; "zones ≥ 3 typically not used" is PG269 guidance | warning |
-| Fabric and tProc clock harmonics up to `harm_max` (3 GHz) on the DAC output and aliased into the ADC, ± 10 MHz | locations exact; whether they are visible is an estimate | caution |
+| Fabric and tProc clock harmonics, orders 1 to `harm_order` (5) and up to `harm_max` (3 GHz), on the DAC output and aliased into the ADC, ± 10 MHz | locations exact; whether they are visible is an estimate | caution |
 | ADC interleaving coincidences at multiples of fs/8 (4-way interleave, `ilv`), ± 10 MHz | locations exact (PG269 spur positions); levels unknown | caution |
 | Interpolation-filter roll-off beyond `passband` (80 %) of ± f_dds/2 | estimate | caution |
 | Outside the DDS range (mixer ± f_dds/2) | exact (QICK refuses it) | error |
@@ -107,8 +113,18 @@ A plan can also be given as a config of its own instead of a factor.
 
 So a "clean" verdict is reliable for aliasing, images and edges; the
 "caution" spurs are the places worth measuring before trusting, and most of
-the dirty fraction of a band comes from them (57.8 % against 92.6 % in the
+the dirty fraction of a band comes from them (68.4 % against 92.6 % in the
 example above). `describe` prints both numbers.
+
+**Why harmonics stop at order 5.** Nothing measured on our boards says which
+clock harmonics are visible. For an ideal square-wave clock the n-th harmonic
+is 1/n of the fundamental (−14 dB at n = 5, −22 dB at n = 13), so the 13th
+harmonic of the 200 MHz core clock should not count as much as the first of
+the 599 MHz fabric clock, yet with a frequency cap alone (3 GHz) the slow
+clocks contribute most of the list. The cap is a choice: `harm_order=0`
+counts every harmonic up to `harm_max`, as the clock-plan study does
+(5-8.5 GHz in the example: 57.8 % clean instead of 68.4 %). A spectrum of a
+board's ADC input with no signal would settle which harmonics to keep.
 
 Not modelled: converter harmonic distortion (2f, 3f), intermodulation between
 tones, the ADC's analog input bandwidth, phase noise, fixed clocks (PS, AXI,
@@ -118,8 +134,9 @@ reference), and everything outside the converters.
 
 `slab/tools/clock_plan.py` (branch `lab/clock-plan`) uses the same rules and
 default margins. Compared on today's plan (tProc core 215.04 MHz, full-speed
-generator and ADC, the study's 0.1 MHz grid), two things in the study script
-make it differ:
+generator and ADC, the study's 0.1 MHz grid, and `harm_order=0`, the study's
+harmonic rule), two things in the study script made it differ (both fixed on
+`lab/clock-plan` on 2026-11-28):
 
 - its `multiples()` takes one clock harmonic beyond `--harm-max` (5 x 599.04 is
   the last below 3 GHz, but 6 x 599.04 = 3594.24 is counted too); `freqplan`
@@ -137,8 +154,10 @@ differences remain by design:
   counts tile 0 and tiles 1-3 together for every band;
 - `freqplan` drops images above `rf_max` (10 GHz). The study also counts the
   points where the image fs_dac + f crosses the readout, which in 5-8.5 GHz is
-  above 14 GHz.
+  above 14 GHz;
+- by default `freqplan` counts clock harmonics only to order 5 (above).
 
 So the numbers differ from the study's tables: 5-8.5 GHz with today's plan is
-63.0 % clean here against 56.5 % there (59.0 % with the two fixes, 62.4 % with
-tile 0 only as well).
+63.0 % clean here with `harm_order=0` (70.5 % with the default) against the
+study's 59.0 % (56.5 % before its fix; 62.4 % with its images restricted to
+tile 0).

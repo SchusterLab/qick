@@ -209,14 +209,32 @@ def test_ranges_agree_with_check_freq():
 
 
 def test_describe():
-    txt = fp.describe(cfg(), 5000, 8500, gen_ch=0, ro_ch=0, max_lines=3)
-    first = txt.splitlines()[0]
+    lines = fp.describe(cfg(), 5000, 8500, gen_ch=0, ro_ch=0).splitlines()
+    first = lines[0]
     assert first.startswith('5000-8500 MHz on gen 0 / ro 0: ') and '% clean' in first
-    assert txt.splitlines()[1].startswith('  avoid ')
-    assert 'more ranges' in txt.splitlines()[-1] and 'ignoring estimated spurs' in first
-    hard = fp.describe(cfg(), 5000, 8500, gen_ch=0, ro_ch=0, min_severity='warning').splitlines()[1:]
-    assert hard and all('[warning]' in x or '[error]' in x for x in hard)
-    assert any('ADC Nyquist edge 7372.8' in x for x in hard)
+    assert 'ignoring estimated spurs' in first
+    # default: only exact-arithmetic ranges listed, estimated spurs counted in one line
+    body = lines[1:-1]
+    assert body and all(x.startswith('  avoid ') and ('[warning]' in x or '[error]' in x) for x in body)
+    assert any('ADC Nyquist edge 7372.8' in x for x in body)
+    n = sum(1 for r in fp.bad_ranges(cfg(), 5000, 8500, 0, 0) if r['severity'] == 'caution')
+    assert lines[-1] == '  plus %d estimated spur locations (caution); describe(..., detail=True) lists them' % n
+    full = fp.describe(cfg(), 5000, 8500, gen_ch=0, ro_ch=0, detail=True, max_lines=3).splitlines()
+    assert len(full) == 5 and 'more ranges' in full[-1]
+
+
+def test_exact_only_and_harmonic_order():
+    c = cfg()
+    f = 6950                         # 7.3 MHz from the 430.08 MHz clock's alias: an estimate
+    assert kinds(fp.check_freq(c, f, 0, 0)) == {'clock_spur'}
+    assert fp.check_freq(c, f, 0, 0, estimates=False) == []
+    assert all(r['severity'] != 'caution' for r in fp.bad_ranges(c, 5000, 8500, 0, 0, estimates=False))
+    # harmonics counted to order 5 by default; harm_order=0 counts all up to harm_max
+    near = 3 * FS_ADC - 13 * 200 + 2       # alias of the 13th harmonic of the 200 MHz clock
+    assert 'clock_spur' not in kinds(fp.check_freq(c, near, ro_ch=0, ilv=1))
+    assert 'clock_spur' in kinds(fp.check_freq(c, near, ro_ch=0, ilv=1, harm_order=0))
+    assert 'clock_spur' in kinds(fp.check_freq(c, 5 * 200 + 2, gen_ch=0))
+    assert 'clock_spur' not in kinds(fp.check_freq(c, 7 * 200 + 2, gen_ch=0))
 
 
 def test_compare_plans():

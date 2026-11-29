@@ -24,9 +24,14 @@ Exact (arithmetic on the sample rates in the config):
     frequency after ADC aliasing.
   - Locations of the clock harmonics and of the ADC interleaving coincidences.
 Estimated (the location is exact, whether it matters is not):
-  - Fabric and tProc clock harmonics (up to ``harm_max``) coupling onto DAC
-    outputs and ADC inputs. Their levels depend on the board; many will be
-    invisible. Fixed clocks (PS, AXI, reference) are not counted.
+  - Fabric and tProc clock harmonics coupling onto DAC outputs and ADC inputs.
+    Their levels depend on the board; many will be invisible. Counted up to
+    order ``harm_order`` (5) and frequency ``harm_max`` (3 GHz): there is no
+    measurement of which harmonics are visible on our boards, and for an ideal
+    square-wave clock the n-th harmonic is 1/n of the fundamental (-14 dB at
+    n = 5), so higher orders of the slow clocks are not given equal weight.
+    harm_order=0 restores the clock-plan study's rule (every harmonic up to
+    harm_max). Fixed clocks (PS, AXI, reference) are not counted.
   - ADC interleaving spurs (PG269: offset spurs at k fs/4, gain/timing spurs at
     +-f + k fs/4 for a 4-way interleaved RF-ADC). Flagged where such a spur lands on
     the tone itself, i.e. f near a multiple of fs/8.
@@ -63,9 +68,11 @@ DEFAULTS = dict(
     spur_margin=10.0,   # MHz each side of a narrow spur or coincidence
     ro_bw=20.0,         # MHz, full width of the readout band (2 x spur_margin by default)
     harm_max=3000.0,    # MHz, highest clock harmonic counted
+    harm_order=5,       # highest harmonic order counted per clock (0: no limit)
     ilv=4,              # RF-ADC interleaving factor (4 for the quad-tile ADC; 1 to ignore)
     rf_max=10000.0,     # MHz, highest RF frequency considered for images and aliases
     passband=0.8,       # fraction of +-f_dds/2 passed flat by an interpolating DAC
+    estimates=True,     # False: only issues that rest on exact arithmetic
 )
 
 
@@ -323,7 +330,10 @@ def _edges(rules, fs, conv, lo, hi, o):
 def _harmonics(soccfg, o):
     out = []
     for fc, name in clocks(soccfg).items():
-        for n in range(1, int(o['harm_max'] / fc + 1e-9) + 1):
+        nmax = int(o['harm_max'] / fc + 1e-9)
+        if o['harm_order']:
+            nmax = min(nmax, int(o['harm_order']))
+        for n in range(1, nmax + 1):
             out.append((n * fc, n, fc, name))
     return out
 
@@ -441,6 +451,8 @@ def _rules(soccfg, lo, hi, gen_ch, ro_ch, ro_freq, nqz, mixer_freq, o):
                                                'readout at %.2f MHz' % (img, ro_freq),
                                             'DAC image %.1f aliases into readout' % img))
             _points(rules, pts, w, lo, hi, 'warning', 'image_in_readout', True)
+    if not o['estimates']:
+        rules = [r for r in rules if r['exact']]
     return rules
 
 
@@ -490,8 +502,9 @@ def check_freq(soccfg, f, gen_ch=None, ro_ch=None, ro_freq=None, nqz=None, mixer
         the interpolation passband are not checked.
     **options
         edge_margin (50 MHz), spur_margin (10), ro_bw (20, full width of the
-        readout band), harm_max (3000), ilv (4), rf_max (10000), passband (0.8);
-        see DEFAULTS.
+        readout band), harm_max (3000), harm_order (5), ilv (4), rf_max (10000),
+        passband (0.8), estimates (True; False keeps only issues resting on exact
+        arithmetic, i.e. drops every ``exact`` False issue); see DEFAULTS.
 
     Returns
     -------
@@ -533,6 +546,8 @@ def bad_ranges(soccfg, fmin, fmax, gen_ch=None, ro_ch=None, ro_freq=None, nqz=No
     out = []
     for r in rules:
         lo, hi = max(r['lo'], fmin), min(r['hi'], fmax)
+        if hi - lo < 1e-9:
+            continue
         if out and lo <= out[-1]['hi']:
             cur = out[-1]
             cur['hi'] = max(cur['hi'], hi)
@@ -556,10 +571,11 @@ def clean_fraction(ranges, fmin, fmax):
 
 
 def describe(soccfg, fmin, fmax, gen_ch=None, ro_ch=None, ro_freq=None, nqz=None, mixer_freq=None,
-             min_severity='caution', max_lines=20, **options):
+             detail=False, max_lines=20, **options):
     """One printable summary of bad_ranges() for a band: the clean fraction with and
-    without the estimated spurs ('caution'), then the ranges to avoid at min_severity
-    or worse, lowest first (at most max_lines of them)."""
+    without the estimated spurs ('caution'), then the ranges to avoid, lowest first
+    (at most max_lines). By default only 'warning' and 'error' ranges are listed and
+    the estimated spur locations are counted in one line; detail=True lists them too."""
     o = _opts(options)
     rs = bad_ranges(soccfg, fmin, fmax, gen_ch, ro_ch, ro_freq, nqz, mixer_freq, **o)
     hard = bad_ranges(soccfg, fmin, fmax, gen_ch, ro_ch, ro_freq, nqz, mixer_freq, min_severity='warning', **o)
@@ -571,12 +587,16 @@ def describe(soccfg, fmin, fmax, gen_ch=None, ro_ch=None, ro_freq=None, nqz=None
              '(edges +-%g MHz, spurs +-%g MHz)'
              % (fmin, fmax, on, 100 * clean_fraction(rs, fmin, fmax), 100 * clean_fraction(hard, fmin, fmax),
                 o['edge_margin'], o['spur_margin'])]
-    shown = rs if min_severity == 'caution' else bad_ranges(soccfg, fmin, fmax, gen_ch, ro_ch, ro_freq, nqz,
-                                                            mixer_freq, min_severity=min_severity, **o)
+    shown = rs if detail else hard
     for r in shown[:max_lines]:
         lines.append('  avoid %.1f-%.1f [%s]: %s' % (r['lo'], r['hi'], r['severity'], '; '.join(r['reasons'])))
     if len(shown) > max_lines:
         lines.append('  ... %d more ranges (bad_ranges() lists them all)' % (len(shown) - max_lines))
+    if not detail:
+        n = sum(1 for r in rs if r['severity'] == 'caution')
+        if n:
+            lines.append('  plus %d estimated spur location%s (caution); describe(..., detail=True) lists them'
+                         % (n, '' if n == 1 else 's'))
     return '\n'.join(lines)
 
 

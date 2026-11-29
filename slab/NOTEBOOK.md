@@ -20,9 +20,7 @@ against `clock_plan.py` on today's plan (testbench config, tProc core set to
 slips found in the study script (one clock harmonic beyond `--harm-max`
 counted; `aliases()` misses h - k fs for harmonics above the ADC rate). In
 5-8.5 GHz `freqplan` gives 63.0 % clean against the study's 56.5 %: it checks
-only the generator's own DAC tile and only images below 10 GHz. Not yet
-done: fixing the two slips on `lab/clock-plan`, which would change its
-tables.
+only the generator's own DAC tile and only images below 10 GHz.
 
 New finding from the model: in the study's family (DAC fs = 4 x ADC fs) the
 DAC image fs_dac - f lands exactly on the readout's digital frequency for
@@ -32,6 +30,16 @@ should still reject fs_dac - f.
 
 Measured example used as a test: ADC at 2457.6 MS/s, 6950 MHz appears at
 422.8 MHz, and so do 5338.0 and 7795.6 MHz.
+
+Follow-up (quieter output): `describe()` now lists only exact-arithmetic
+ranges (warning, error) and counts the estimated spur locations in one line
+(`detail=True` lists them); `estimates=False` on `check_freq`/`bad_ranges`
+keeps only exact issues. Clock harmonics are counted to order 5 per clock by
+default (`harm_order`; 0 = the study's rule): no measurement says which are
+visible, and an ideal square wave's n-th harmonic is 1/n of the fundamental.
+5-8.5 GHz on the testbench config: 68.4 % clean (57.8 % with every harmonic to
+3 GHz), 92.6 % ignoring estimates. The two clock-plan slips are now fixed on
+`lab/clock-plan`.
 
 ## 2026-11-28: lab version numbers and release notes in the package
 
