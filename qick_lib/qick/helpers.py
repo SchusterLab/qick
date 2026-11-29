@@ -292,6 +292,38 @@ def tproc_queue_overflows(reg):
     value of tProc v2 register 9 (lab firmware); empty if none."""
     return [name for bit, name in sorted(TPROC_QUEUE_FLAG_BITS.items()) if (int(reg) >> bit) & 1]
 
+# Lab firmware with the qick_processor parameter LATE_FLAG (revision 30): sticky
+# late-dispatch flags in the same register, set when a timed instruction left its
+# queue later than its scheduled time (dispatch is on time when its output changes
+# at time_abs = scheduled time + 4 t_clk). Bits 23:16 hold the first late dispatch:
+# bit 23 valid, bits 22:21 queue type (0 trigger, 1 data, 2 wave), bits 20:16 port.
+TPROC_LATE_FLAG_BITS = {11: 'trigger', 12: 'data', 13: 'wave'}
+TPROC_QUEUE_TYPES = {0: 'trigger', 1: 'data', 2: 'wave'}
+
+def tproc_late_dispatches(reg):
+    """Names of the dispatcher queue types whose late-dispatch flag is set in the
+    value of tProc v2 register 9 (lab firmware with LATE_FLAG); empty if none."""
+    return [name for bit, name in sorted(TPROC_LATE_FLAG_BITS.items()) if (int(reg) >> bit) & 1]
+
+def tproc_first_late(reg):
+    """(queue type, port) of the first late dispatch recorded in register 9, or None."""
+    reg = int(reg)
+    if not (reg >> 23) & 1:
+        return None
+    return (TPROC_QUEUE_TYPES.get((reg >> 21) & 3, 'unknown'), (reg >> 16) & 0x1f)
+
+def tproc_late_message(names, first=None):
+    """Text of the error raised when tproc_late_dispatches() is not empty."""
+    where = ""
+    if first is not None:
+        where = " The first was on %s port %d of the tProc." % first
+    return ("tProc dispatched a timed %s instruction late (%s port queue%s): an output did not "
+            "change at its scheduled time, so the program did not run as written.%s Usual causes: "
+            "an instruction scheduled less than about 10 tProc clock cycles after the tProc reached "
+            "it, two instructions on one port less than 3 cycles apart, instructions on one port not "
+            "in time order, the core paused on a full queue, or time stopped or updated."
+            % ("/".join(names), ", ".join(names), "s" if len(names) > 1 else "", where))
+
 def tproc_queue_overflow_message(names):
     """Text of the error raised when tproc_queue_overflows() is not empty."""
     return ("tProc dispatcher queue overflow (%s port queue%s): at least one timed %s instruction was "

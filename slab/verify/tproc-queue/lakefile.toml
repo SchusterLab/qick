@@ -12,3 +12,7 @@ name = "TprocQueue"
 [[lean_exe]]
 name = "search"
 root = "Search"
+
+[[lean_exe]]
+name = "latesearch"
+root = "LateSearch"

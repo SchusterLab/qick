@@ -3,6 +3,37 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-11-28: late-dispatch flag, model first (branch `lab/tproc-late-flag`)
+
+Dave's requirement: an output not delivered at its scheduled time must raise
+a flag. The branch was made from `lab/lean-pilot`; `lab/box-firmware` has no
+tProc change, so it was not merged. The note is `slab/notes/tproc-late-flag.md`.
+
+- **On time.** The pop is decided on the comparator registered from
+  time_abs_r = T + 1. Outputs then change at time_abs = T + 4 for trigger,
+  data and wave ports (xsim). An entry needs its port_we at least 10 t_clk
+  before T, and a port pops at most once per 3 t_clk.
+- **Late mechanisms.** The search on the upstream rules found, and kept as
+  checked examples: pushed too late, closer than the pop rate, behind a
+  later entry, core paused, time stopped, time jumped, tready. Also the stale
+  push after a restart, which the flag does not catch: the entry is "on
+  time" in the new frame.
+- **New upstream bug: double dispatch.** The trigger/data FIFO read enable is
+  `time_en_r`, so a pop followed by time_en low dispatches the entry twice.
+  Seen in xsim: two data tvalids for one entry. Fixed (read enable 1).
+- **RTL.** `LATE_FLAG`: a per-port registered equality against a shared
+  time_abs_r - 1, sticky per-type flags and the first late port in register 9
+  (bits 13:11, 23:16). coreRevision 30. The library raises per round.
+- **Proved.** The flag is set if and only if some dispatch since reset was
+  late; no double dispatch with the fix; in the core + dispatcher model every
+  accepted entry is queued or left through a dispatch, every dispatch is on
+  time or flagged, and every non-accepted push sets the lost flag.
+- **First vector replay.** 400 random runs from the model against the RTL in
+  xsim: 4718 pops, cycle-exact agreement in all 400, flags included. The
+  whole-processor bench reads REG9 = 0x009 on an on-time program.
+- **Not done.** No Vivado build (another agent folds this in); the stale
+  push_r fix.
+
 ## 2026-11-28: Lean pilot on the dispatcher queue (branch `lab/lean-pilot`)
 
 A known-answer test of verification-guided development (Lean model and

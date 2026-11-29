@@ -5,7 +5,8 @@ Drivers for the QICK Timed Processor (tProc).
 from pynq.buffer import allocate
 import numpy as np
 from qick.ip import SocIP
-from qick.helpers import tproc_queue_overflows, tproc_queue_overflow_message
+from qick.helpers import tproc_queue_overflows, tproc_queue_overflow_message, \
+        tproc_late_dispatches, tproc_first_late, tproc_late_message
 
 class AxisTProc64x32_x8(SocIP):
     """
@@ -351,6 +352,10 @@ class Axis_QICK_Proc(SocIP):
     Register 9 (lab firmware, which has the FIFO_GUARD parameter):
     bits 3:0 read 9; bits 10:8 are sticky flags {wave, data, trigger}, set when a
     push into a full dispatcher queue was lost, cleared by a core reset or start.
+    With the LATE_FLAG parameter (revision 30): bits 13:11 are sticky flags
+    {wave, data, trigger}, set when an entry was dispatched late, and bits 23:16
+    the first late dispatch {valid, type (0 trigger, 1 data, 2 wave), port}.
+    Cleared by a core reset or start.
     
     
     :param mem: memory address
@@ -416,6 +421,8 @@ class Axis_QICK_Proc(SocIP):
         # sticky lost-push flags. Absent on other firmware.
         self.cfg['queue_flags'] = 'FIFO_GUARD' in description['parameters']
         self.cfg['fifo_guard'] = int(description['parameters'].get('FIFO_GUARD', 0))
+        # lab firmware: sticky late-dispatch flags in register 9. Absent on other firmware.
+        self.cfg['late_flags'] = int(description['parameters'].get('LATE_FLAG', 0)) != 0
 
         #Compatible with previous Version
         self.DMEM_N = int(description['parameters']['DMEM_AW']) 
@@ -584,13 +591,27 @@ class Axis_QICK_Proc(SocIP):
             return []
         return tproc_queue_overflows(self.queue_flags)
 
+    def get_late_dispatches(self):
+        """Dispatcher queue types (trigger, data, wave) that dispatched an entry late
+        since the last core reset or start, and the (type, port) of the first one.
+        Always ([], None) on firmware without the flags.
+        """
+        if not self.cfg.get('late_flags', False):
+            return [], None
+        reg = self.queue_flags
+        return tproc_late_dispatches(reg), tproc_first_late(reg)
+
     def check_queue_overflow(self):
-        """Raise RuntimeError if a dispatcher queue lost a push since the last core
-        reset or start (lab firmware; does nothing on other firmware).
+        """Raise RuntimeError if a dispatcher queue lost a push, or (firmware with
+        LATE_FLAG) dispatched an entry late, since the last core reset or start
+        (lab firmware; does nothing on other firmware).
         """
         names = self.get_queue_overflows()
         if names:
             raise RuntimeError(tproc_queue_overflow_message(names))
+        late, first = self.get_late_dispatches()
+        if late:
+            raise RuntimeError(tproc_late_message(late, first))
 
     def get_start_src(self):
         if self.tproc_cfg & (1 << 10):
