@@ -3,6 +3,32 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-11-29: survey of commercial control systems (branch `lab/qick2-survey`)
+
+Dave: get the publicly available specifications of Quantum Machines, Zurich Instruments,
+Intermodulation Products and the others, to see what choices they made and why. Full write-up
+with sources: [notes/qick2-commercial-survey.md](notes/qick2-commercial-survey.md). Public sources
+only (data sheets, manuals, docs sites, papers, repositories); no logins, forms or contact. Nothing
+measured.
+
+- Every large vendor's newest product is direct RF (QM MW-FEM, Qblox QRC, Keysight M5300A, and ZI's
+  ZQCS of 2026, which reverses ZI's double-superheterodyne choice). Presto runs on a ZCU216.
+- Commercial sequencers are one processor per channel or element (Qblox Q1, ZI AWG cores, QM PPU
+  threads, Keysight HVI engines) or fixed event lists (Presto). None takes C; all keep the last
+  compilation stage closed.
+- Closest to the P4/R1/R3 flags: Qblox's 57 sequencer flags (real-time queue underflow, acquisitions
+  too close, trigger conflict; kind and sequencer, no time) and ARTIQ's first-error channel latch.
+  QM and Keysight check timing at compile time only.
+- Best published feedback figures: QM OPX1000 <120 ns (marketing), Presto 184-254 ns (data sheet;
+  10 ns of it logic), Qblox 388 ns, ZI 350 ns local and about 530-550 ns global (marketing).
+- Readout spacing: Qblox 300 ns sustained, ZI 440 ns; QICK's 13 ns gap is already the best number
+  found. Trace memory: QM, ZI and Qblox about 16 us; Presto about 268 ms shared on the same board;
+  Keysight 1 GSa per channel. R9/R10 are realistic.
+- Unique among the properties: P5, P11, P13 margins, P14, P16, P19, P20 as a tool, per-result time
+  stamps (R6), deadline flags (P12).
+- QM's web pages refused automated access; their marketing figures are marked unverified. Only one
+  public list price exists (ZI HDAWG, CHF 19,400).
+
 ## 2026-11-29: QICK II sequencer, design draft 1 (branch `lab/qick2-design`)
 
 Dave's direction: design the best core we can, without backwards compatibility as a constraint, to last. Draft:
