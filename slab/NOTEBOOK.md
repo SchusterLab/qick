@@ -3,6 +3,32 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-11-29: bias player built and simulated (branch `lab/qick2-bias`)
+
+Dave approved the bias player for current and future hardware. Built for today's box in
+simulation only (xsim 2024.1; no synthesis, no board): `firmware/ip/qick2_bias_player_v1/`,
+model `qick.qick2.bias_emu`, bench `slab/sim/bias_player/`. Note section 7.
+
+- Grid: 8 DAC slots of 1.339 us plus a readback slot that carries both frames of a read at
+  13.44 MHz (FSDO = 0 allows 15 MHz on read): **16.07 us, 62.2 kHz per DAC**, not the 12.05 us
+  of the design. Without readback 10.71 us. One bus per DAC is a parameter change (2.08 us
+  with a 56-T slot, kept under the DAC's default 0.5 MHz update rate).
+- 17 cases pass; DAC updates (496), registers, flags and first faults agree exactly with the
+  model. Measured at the DAC models: SYNC high 111.6 ns between slots, every SPI minimum met
+  (tightest: read-out SCLK high/low 37.2 ns against 33 ns). Two deliberate RTL bugs and one model bug are caught.
+- Rules I had to choose: a DAC is driven only after adoption (readback or supervisor
+  declaration), so reset sends nothing; reset waits for a frame in flight; stop freezes,
+  program end lets ramps finish; handing the bus to Linux invalidates every DAC; grid counted
+  from the player's reset, with its absolute phase readable.
+- Estimated 7.3k FF, 3k LUT, 1 BRAM36 from the code (FFs dominated by per-DAC registers;
+  LUTRAM would cut it). Timing at 430 MHz not tried; the 44/48-bit stages will want splitting.
+- Library, three separate commits, unit-tested against a fake SPI, not run on a board:
+  CONFIG1 = 0x000E00; `send_m` waits for `IPISR.DTR_Empty`; bias start-up holds the present
+  code of a configured DAC (`bias_init='zero'` restores 0 V).
+- Dead end: `slab/sim/bias_player/numbers.py` shadows the standard `numbers` module for any
+  script run from that directory (numpy fails to import); `cases.py` drops its own directory
+  from `sys.path`.
+
 ## 2026-11-29: real-time control of the 20-bit bias DACs (branch `lab/qick2-bias`)
 
 Dave (IDEAS A21): the bias DACs are used only as DC sources set from software; they should be

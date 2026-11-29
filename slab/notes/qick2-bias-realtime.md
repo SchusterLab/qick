@@ -3,8 +3,16 @@
 Status: 2026-11-29, branch `lab/qick2-bias` (from `lab/qick2-design`). A desk study that
 answers the lab head's request (IDEAS A21): "how to manage realtime control of the 20bit dacs.
 Right now we use them only as dc sources set in software but they should be rampable in real
-time at rates that are relevant for some things." Nothing was run on a board, and no RTL was
-written. The arithmetic is in `slab/sim/bias_player/numbers.py` (stdlib Python, no board).
+time at rates that are relevant for some things." The arithmetic is in
+`slab/sim/bias_player/numbers.py` (stdlib Python, no board).
+
+**Update, same day:** the lab head approved the bias player for current and future hardware.
+It is now built for today's box, in simulation only (section 7): RTL in
+`firmware/ip/qick2_bias_player_v1/`, reference model `qick.qick2.bias_emu`, xsim bench with
+DAC11001A and bus-switch models in `slab/sim/bias_player/`, and the three library findings of
+section 5 fixed on this branch (section 7.9). Nothing was synthesised or run on a board.
+Section 7 supersedes sections 3.2-3.8 where they differ (the grid, the readback slot, the
+start-up rule).
 
 How each number is known:
 
@@ -40,6 +48,9 @@ How each number is known:
   about 10-20 V/ms. The staircase is invisible after the 3 kHz filter: under 0.2 uV of ripple at
   1 V/s and about 140 uV at 1 V/ms [C]. Rasters are faithful up to line rates of about 300 Hz
   (-0.04 dB) and usable to about 1 kHz (-0.5 dB, 19 degrees lag) [C].
+- **As built** (section 7, simulation only): the readback slot carries both frames of a read at
+  half SCLK, so the grid is **16.07 us (62.2 kHz per DAC)**, or 10.71 us (93.3 kHz) without
+  readback. 17 xsim cases agree exactly with a Python model of the rules.
 - **Not reachable on this box** without a board change: kHz-100 kHz raster lines and
   simultaneous updates of several DACs. Those are the hardware requests in section 4.
 
@@ -86,7 +97,7 @@ S0-S2 and `ss_o[3]` drives SYNCn. CLRn is `xlconstant` = 1 [hwh]. SWEN is a 1-bi
   LDAC falling edge). The outputs do follow software (the box paper reports their noise, as
   quoted in the hardware review). How an update happens with LDACMODE = 1 and LDAC held low is
   not documented [NF]. It should be measured, or the setting changed to the documented one
-  (section 5).
+  (section 5). (Changed on this branch: `BiasDAC11001.CONFIG1` = 0x000E00, section 7.9.)
 - `set_volt(v)`: code = round(2^20 (v+10)/20), clipped to 2^20-1, written left-justified
   (`code << 4`) into DAC-DATA (address 0x01). This is one 32-bit frame: the byte order in
   `write_reg` together with the 32-bit packing in `spi.send_m` yields `(0x01 << 24) | (code << 4)`,
@@ -98,7 +109,7 @@ S0-S2 and `ss_o[3]` drives SYNCn. CLRn is `xlconstant` = 1 [hwh]. SWEN is a 1-bi
   `receive()` reads the RX FIFO without waiting for the transfer to finish. With 5.12 us on the
   wire this works only because Python is slower than the frame [CODE; A]. A faster caller (C, or
   the R5) would cut frames short. What the DAC does with a short frame is not stated [NF].
-  See section 5.
+  See section 5. (Fixed on this branch: `send_m` waits for `IPISR.DTR_Empty`, section 7.9.)
 
 ### 1.3 Update time and jitter from software
 
@@ -481,3 +492,260 @@ Generic; no particular design is implied.
   allows.
 - Not read: the QICK box paper itself (its numbers are quoted through the hardware review); the
   ZCU111 RF-board schematic; the board layout and BOM, which are not public.
+
+## 7. The bias player as built (simulation only)
+
+Built 2026-11-29 after the lab head approved the design for current and future hardware
+(proposal section 3a on `lab/qick2-design`). Plain SystemVerilog, one clock domain, simulated
+with xsim 2024.1. **Not synthesised, not placed, not run on a board**; no block design uses it.
+
+| What | Where |
+|---|---|
+| RTL, one module (about 760 lines) | `firmware/ip/qick2_bias_player_v1/src/qick2_bias_player.sv` |
+| Reference model of the rules (pure Python) | `qick_lib/qick/qick2/bias_emu.py` |
+| DAC11001A interface model, 8:1 bus-switch model | `slab/sim/bias_player/dac11001a_model.sv` |
+| Testbench, cases (stimulus, model run, checks), runner | `slab/sim/bias_player/{tb.sv,cases.py,run.sh}` |
+| Replay of the stored RTL results without Vivado | `slab/tests/test_qick2_bias.py`, `slab/tests/data/qick2_bias_rtl.json` |
+
+`slab/sim/bias_player/run.sh /tmp/somewhere` compiles once (both bus layouts) and runs every
+case (about 6 minutes on the loaded lab machine).
+
+### 7.1 Grid
+
+Parameters: `N_DAC` (8), `N_BUS` (1), `CLK_DIV` clocks per SCLK period (16), `SLOT_T` SCLK
+periods per slot (36), `RB_EN` readback slot (1), `RB_DIV` readback SCLK divider (2), `LEAD`
+(24 clocks), `TW` time width (48), `SAW` schedule address width (8). The grid follows from them;
+with the defaults on the 430.08 MHz timing clock:
+
+| | clocks | time | |
+|---|---|---|---|
+| T (one SCLK period) | 16 | 37.20 ns | SCLK 26.88 MHz |
+| DAC slot (one 32-bit frame + framing) | 576 | 1.339 us | |
+| readback slot (two frames at SCLK/2) | 2304 | 5.357 us | |
+| **cycle: 8 DAC slots + readback slot** | **6912** | **16.07 us** | **62.2 kHz per DAC** |
+| cycle without readback slot (`RB_EN` = 0) | 4608 | 10.71 us | 93.3 kHz per DAC |
+| one bus per DAC (`N_BUS` = 8, `RB_EN` = 0, `SLOT_T` = 56) | 896 | 2.08 us | 480 kHz per DAC, all eight in the same slot |
+
+- The grid differs from section 3.2 (12.05 us, 83 kHz). The readback slot carries **both**
+  frames of a read (the read command and the frame that clocks the data out), at **SCLK/2 =
+  13.44 MHz**: the library leaves FSDO = 0, for which the data sheet allows 15 MHz on read
+  (§7.8), and putting both frames in one slot avoids two unknowns: whether read data survives
+  the DAC being deselected, and a write to the same DAC landing between the two frames [NF].
+  If a box shows otherwise, `RB_DIV` = 1 with FSDO = 1 gives 13.39 us (74.7 kHz), and
+  `RB_EN` = 0 gives 10.71 us (93.3 kHz) with adoption by declaration only.
+- One bus per DAC (future boards) is a parameter change; the testbench runs it (case `bus8`).
+  `SLOT_T` must keep each DAC at or below its UP_RATE: 36 would give 747 kHz, above the
+  default 0.5 MHz, so the case uses 56.
+- The grid counts from the player's reset, not from absolute time zero (section 3.2 said
+  zero): the tProc may reset its time base between programs while a bias keeps its grid. The
+  absolute time of the latest cycle start is readable (`GRID_T`), so the compiler knows every
+  slot. Commands and entries are compared with the absolute time input at full width (48 bits).
+- In slot k the select lines S2:0 change at slot start (only when a frame follows: a static
+  bus has no edges at all), SYNC falls at 2 T, bit 31 is launched at 3 T, the 32nd falling
+  edge (the DAC's update with LDACMODE = 0) is at 34.5 T, SYNC rises at 35 T. Pins are
+  registered, two clocks after the slot counter. Measured at the DAC models (case `grid`):
+
+| Timing | seen | data sheet minimum |
+|---|---|---|
+| SYNC high, at the FPGA pin between slots | 111.6 ns | 50 ns |
+| SYNC fall to first SCLK fall | 55.8 ns | 18 ns |
+| last SCLK fall to SYNC rise | 18.6 ns | 10 ns |
+| SCLK high / low, period (write) | 18.6 / 18.6 ns, 37.2 ns | 10 / 10 ns, 20 ns |
+| SDI setup / hold | 18.6 / 18.6 ns | 8 / 8 ns |
+| SCLK high / low, period (read-out frame) | 37.2 / 37.2 ns, 74.4 ns | 33 / 33 ns, 66.7 ns (FSDO = 0) |
+
+  The update falls 554 clocks (1.288 us) after the slot start; consecutive updates of one DAC
+  are exactly one cycle apart, and DAC k updates k x 1.339 us after DAC 0 (all 88 intervals of
+  the case). These are logic timings; the translator and bus-switch delays are not modelled.
+
+### 7.2 Update pipeline
+
+For each DAC slot an engine computes the update in 6 clocks (E0-E5), starting `LEAD` = 24
+clocks before the slot; with several buses it computes them one after another
+(`LEAD` >= 6 `N_BUS` + 2). Let S be the slot's start in absolute time.
+
+- **E0** snapshot of the DAC's state and of every register it uses; requests are consumed here
+  (in order: declared or adopted value, stop/abort hold, direct set; a start resets the DAC's
+  program state). Anything written in an earlier clock is seen; a write in the same clock is
+  kept for the next update.
+- **E1-E2** the DAC's next schedule entry (time T = iteration base + dt). If T <= S it is applied:
+  SET v, RAMP to v at a rate, or either with v from a parameter slot (base + level-0 step x
+  counter + level-1 step x counter, kept by addition). One entry per DAC per slot. An entry
+  applied in a later slot than its own (T <= S - cycle) is flagged *late*.
+- **E3** the entry after it: if it is also due by S it cannot have this slot and is flagged
+  *late* now, at its deadline, not when it finally goes out (the player-model lesson).
+  The target is clamped to the window [min, max]; a clamp flags *clipped*.
+- **E4** movement: SET goes to the target, RAMP adds or subtracts the rate (20.24 fixed point)
+  and lands exactly on the target, HOLD stays. The change is limited to `slew` per update
+  (*slew* flag). Reaching the target ends the move (HOLD).
+- **E5** write back; if the integer code changed, a frame is requested for the slot.
+
+The program is one body of `LEN` clocks repeated N0 x N1 times (two loop levels); each DAC has
+its own list of entries, so DACs are independent. A program ends by itself when every DAC
+has applied its last entry; ramps in progress then finish. Start by a timed command, by a
+register write, or by the trigger input (T0 = trigger time + `TRIG_DELAY`); a start whose T0
+leaves less than `LEAD` clocks of notice is flagged late when it arrives.
+
+### 7.3 Rules chosen (where the design left a choice)
+
+1. **Start-up: reset sends nothing, and the player drives a DAC only after it is adopted.**
+   After reset every DAC is "not valid": no frame is ever computed for it. It becomes valid by
+   (a) readback: `ADOPT` mask, the readback slot reads the DAC and loads value, target and last
+   code from it, or (b) the supervisor declaring its present code (`LOAD`), for a box whose
+   Linux knows what it wrote. A start is refused (*refused* flag) while any DAC that has
+   entries is not valid; a direct set to such a DAC is refused. Reason: a freshly loaded or
+   reset player knows nothing about the outputs, and the only values that cannot step a bias
+   are the ones the DACs already hold; reading them is possible on this board (SDO is wired),
+   declaring them covers boards without SDO.
+2. **Reset never cuts a frame.** A reset that arrives during a frame is applied in the clock
+   after the frame ends (at most 1.34 us, 5.4 us for a readback); no frame starts once reset is
+   requested. Reset then gives the bus to Linux. (A cut frame would leave the DAC unchanged in
+   asynchronous mode, but what the part does with it is not stated.)
+3. **Stop and abort hold**: every DAC freezes at its present value at its next update; a ramp
+   stops where it is. The `rest`/`on_stop` option of section 3.6 is not built. A program that
+   ends by itself is not a stop: its ramps finish.
+4. **Ownership**: one owner. A request switches only at a slot boundary when the player's SYNC
+   is high (always, between slots) and Linux's SYNC is high and SCLK low (synchronised, two
+   clocks). Requesting Linux also stops the program. Handing the bus to Linux invalidates
+   every DAC (Linux may write anything); taking it back needs adoption again.
+5. **Bus conflict**: while the player owns the bus, a falling SYNC or rising SCLK from the stock
+   SPI sets *bus*, with the time and the select Linux used; its pins go nowhere.
+6. **Readback** only when asked (`ADOPT`, `VERIFY`), so a static bias has no bus activity.
+   `VERIFY` compares with the last code sent and flags *readback* on a difference (for
+   instance a DAC that reset itself after a brown-out).
+7. **Slew and clip apply to everything**, entries, direct sets and window changes alike: a
+   narrowed window moves a DAC into it at the slew limit, not by a step. The clip window and
+   slew limit are written only through the supervisor port; the user port and the tProc
+   cannot reach them. Default after reset: full range, no slew limit.
+8. **Flags** (sticky, cleared by a register write): *late* per DAC and for commands, *clipped*,
+   *slew*, *readback* per DAC, *bus*, *refused*. The first fault latches kind, channel (DAC,
+   or 15 for a command) and time (the slot start for update faults, the clock for the others);
+   its order is the clock of detection, then engine, command, bus, readback.
+9. A ramp with rate 0 is a set. A direct set (user port, only while stopped) is slew-limited.
+
+### 7.4 Register map (word addresses)
+
+User port: `000` OWNER (bit 0: 1 player), `001` CMD (bit 0 start at `T0`, 1 stop, 2 clear flags),
+`002/003` T0, `004` TRIG_DELAY, `005` TRIG_EN, `006` LEN, `007/008` N0/N1, `009` ADOPT mask,
+`00A` VERIFY mask, `00B` DSET ({dac[27:24], code[19:0]}), `00C` RB_PHASE, `010+d` list of DAC d
+({count[15:8], first[7:0]}), `020+8d+4s+k` slot s of DAC d (k: base, level-0 step, level-1 step),
+`400+4e+w` schedule entry e (w0 dt, w1 {ramp[24], slot[21], from slot[20], code[19:0]}, w2/w3
+rate). Read: `080` status, `081-085` flags, `086-088` first fault, `089/08A` GRID_T, `08B/08C`
+cycle and slot lengths, `090+d` current code, `0A0+d` readback, `0B0/0C0/0D0+d` window and
+slew, `0E0+d` mode. Supervisor port: `00+d` MIN, `10+d` MAX, `20/30+d` SLEW, `40+d` LOAD.
+Timed commands: `cmd_valid`, `cmd_op` (1 start, 2 stop), `cmd_time`; `trig`; `stop_in`.
+
+**No AXI-Lite wrapper**: the ports are plain, in the timing-clock domain. A wrapper needs two
+AXI-Lite slaves in the PS clock domain (user, supervisor) with clock-domain crossing for
+wide registers and for the read-back mux; that is more than a thin shim, so it is left for the
+lab image.
+
+### 7.5 Estimated resources (from the code; not synthesised)
+
+| Part | FF | LUT | BRAM |
+|---|---|---|---|
+| per-DAC state, 8 x about 720 bits (value, target, rate, last code, program position, slot bases/steps/accumulators, window, slew, requests, flags) | 5.8k | 1.5k (8:1 read muxes) | |
+| engine working copy and arithmetic (48-bit time compares and adds, 44-bit ramp/slew, 33-bit clamp, slot sums) | 1.0k | 0.9k | |
+| globals, registers, read mux, flags | 0.4k | 0.4k | |
+| SPI engine, grid counters, Linux sync and pin mux | 0.1k | 0.1k | |
+| schedule memory 256 x 128 bits | | | 1 BRAM36 |
+| **total** | **about 7.3k** | **about 3k** | **1** |
+
+That is under 1 % of the ZU49DR (850k FF, 425k LUT), but about three times the FF estimate of
+section 3.9, because the per-DAC registers are flip-flops; moving them to LUTRAM (one access per
+slot, there is time) would cut it to about 2k FF. **Timing at 430 MHz has not been tried**: E1-E4
+each have a 44- or 48-bit add-compare-select in one clock, which will likely need splitting;
+there are 576 clocks per slot, so more stages cost nothing but `LEAD`.
+
+### 7.6 Tests (xsim, every case against the model)
+
+17 cases, all passing (2026-11-29). In every case the DAC updates seen at the DAC models
+(DAC, clock, code), the registers at the end (flags, first fault, codes, readback values,
+window, mode, status, grid) and the reset instant agree exactly with `bias_emu`; the DAC and
+bus-switch models report no timing error; each case also checks itself without the model.
+**496 DAC updates** compared in total.
+
+| Case | What it shows |
+|---|---|
+| `static` | adopted, a program that sets every DAC to its present code: 0 edges on any bus pin over 248 us |
+| `single_set` | one set per DAC at distinct times: one frame each, in the DAC's first slot at or after the entry's time (wait 285-4993 clocks, under one cycle) |
+| `ramps8` | eight ramps, rates 0.33-5000 codes per update, up and down: code sequences equal the first-principles sequence, each ends exactly on its target (132 frames) |
+| `grid` | 96 updates: cycle 16.077 us at the bench's 429.9 MHz clock in all 88 intervals, DAC k at k x 1.340 us; SPI margins as in 7.1 |
+| `raster` | 5 x 3 raster on two DACs from loop-stepped slots, no commands: x ramps to every point in order, y steps at its iteration starts, the program ends by itself |
+| `clip_slew` | DAC 3 stops at its window edge (clipped); DACs 4 and 5 never move more than 100 codes per update (slew) |
+| `late_entry` | a second entry in the same grid period is flagged late in the slot where it was due, 21 clocks before that slot starts, and goes out one cycle later; an entry timed exactly at a slot start goes out in that slot |
+| `late_start` | a start with too little notice is flagged at its arrival |
+| `trigger` | start by trigger + delay |
+| `hold` | stop, abort and reset during ramps: outputs hold; reset requested 300 clocks into a frame is applied 277 clocks later at its end, sends nothing, gives the bus to Linux; readback afterwards finds the held codes |
+| `startup` | a start refused with no DAC adopted, a direct set refused; accepted after four declared and four read back |
+| `handover` | mock Linux (stock AXI SPI behaviour) configures CONFIG1 from power-on and sets DACs; the player's request during a Linux frame switches at the first slot boundary after it; adoption reads all eight; Linux writes reach the DACs before and after |
+| `bus_conflict` | a Linux write while the player owns the bus: no DAC changes; *bus* flagged 2 clocks after SYNC fell, with select 3 |
+| `verify` | a modelled brown-out of DAC 5 is found by `VERIFY` (readback flag on DAC 5 only) |
+| `rb_phase` | readback sample-phase scan: phases 11-31 of 0-31 read correctly with 20 ns DAC delay and 3 ns path; default 20 |
+| `model_selftest` | the DAC model flags a 20-bit frame, a too-fast SCLK (128 errors of 8 kinds), and counts a write under the power-on LDACMODE = 1 |
+| `bus8` | one bus per DAC: the same ramps, 112 frames, 2.08 us grid, all buses in one slot |
+
+The checks were checked: an RTL ramp that does not clamp at its target fails `ramps8`, and an
+RTL late comparison with `<` in place of `<=` fails `late_entry`; a model that sends one code too
+high fails the replay. `slab/tests/test_qick2_bias.py` replays all 17 stored results (no
+Vivado), plus 240 random ramps on the model against window and slew limits (landing checked for those that fit the run), no frame
+without a change, and no frame for a DAC that is not adopted.
+
+### 7.7 What a lab image needs
+
+In the stock rfbv2 block design (`qick_tprocv2_216_rfbv2_standard/bd_2023-1.tcl:277-336`,
+hierarchy `rfb_control`) the bias pins are driven as follows; the player goes between them:
+
+| Pin (port of `rfb_control`) | Stock net | With the player |
+|---|---|---|
+| `DAC_1V8_BIAS_SCLK` | `bias_spi_sck_o` | player `bus_sclk`; `bias_spi/sck_o` to player `lx_sclk` |
+| `DAC_1V8_BIAS_SDIN` | `bias_spi_io0_o` | player `bus_sdin`; `io0_o` to `lx_mosi` |
+| `DAC_1V8_BIAS_SDO` | `DAC_1V8_BIAS_SDO_1` to `bias_spi/io1_i` | to player `bus_sdo`; player `lx_miso` to `io1_i` |
+| `DAC_1V8_BIAS_S0..S2`, `DAC_1V8_BIAS_SYNCn` | `bias_spi_ss_o` through `bias_spi_bits` (`qick_vec2bit`) `dout0..3` | player `bus_sel[2:0]`, `bus_syncn`; `ss_o` (4 bits) to `lx_ss` directly (`bias_spi_bits` no longer needed) |
+| `DAC_1V8_BIAS_SWEN` | `bias_gpio` | unchanged (Linux) |
+| CLRn | constant 1 | unchanged |
+
+- The stock core keeps working unchanged while Linux owns the bus (the mux passes its pins
+  straight through, combinationally); the library's `bias_spi` driver needs no change except
+  that it should check `OWNER` and refuse to write while the player owns the bus.
+- Clock: the player on the tProc timing clock, with its time input from the tProc's time
+  counter (`t_now`, +1 per clock). The stock SPI stays on `pl_clk0`; its pins are synchronised
+  inside the player for the idle and conflict checks.
+- Registers: two AXI-Lite slaves (user, supervisor) with CDC to the timing clock (not written);
+  timed commands from the tProc need a data port of at least about 50 bits or several pushes
+  (the stock image has one 8-bit port, `OUT_DPORT_DW` = 8).
+- Output registers in the IOBs, and PULLUP on SYNCn and S0-S2 in the XDC (section 3.6).
+- The lab generator (`firmware/projects/slab_tprocv2_216/make_bd.py`, on other branches) was
+  not touched; the change is the table above plus the two AXI slaves.
+
+### 7.8 What needs a box
+
+- The output slope and settling into the 1 uF (amplifier current; section 2.2), and the
+  update instant against the tProc time base, on a scope.
+- Today's software update latency and jitter (`set_volt` from Python, and through the board
+  server): never measured; section 1.3 estimates 0.1-1 ms.
+- What the part does with LDACMODE = 1 and LDAC grounded (today's setting) and with a cut
+  frame; whether read data survives deselection (which decides the readback slot's length).
+- SDO round trip through the translator and bus switch at 13.44 MHz (the phase scan, `RB_PHASE`),
+  and whether 26.88 MHz writes are clean through the same path.
+- Pin behaviour during bitstream load (section 3.6).
+- The three library changes below.
+
+### 7.9 Library changes on this branch (none run on a board)
+
+Three separate commits, each reversible on its own (`slab/CHANGES.md`):
+
+1. `BiasDAC11001.CONFIG1` = 0x000E00 (LDACMODE = 0). Restore: set it to 0x4E00.
+2. `spi.send_m` waits for `IPISR.DTR_Empty` (PG153: last bit out, TX FIFO empty) before it
+   changes the slave select or pulses LE, timeout 0.1 s. This affects every SPI device on the
+   RF board. Restore: `spi.wait_done = False`.
+3. Start-up: `BiasDAC11001(init='hold')`, the default, reads CONFIG1 first; if it holds a value a
+   library writes (0x000E00, or upstream's 0x004E00) the present code is kept (`code_at_start`),
+   no DAC-DATA is written. A DAC still in its power-on state (004C80h) has no value to hold
+   (code 0, -10 V, with its switch off) and is set to 0 V as before. `init='zero'` or
+   `RFQickSoc216V1(..., bias_init='zero')` restores upstream. ZCU111 (AD5781) is unchanged.
+
+Tested in `slab/tests/test_bias_dac_lib.py` against a fake AXI Quad SPI and eight fake
+DAC11001A in which a frame takes longer than a register access: with upstream's send a fast
+caller cuts frames (the finding reproduced); with the wait none is cut; hold, power-on and zero
+start-ups; the option reaching the drivers.
