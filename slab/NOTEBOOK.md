@@ -3,6 +3,26 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-11-29: spin-qubit needs from spinQICK (branch `lab/qick2-spin`)
+
+Dave: "look at the spin qick project to get an idea of their needs" (IDEAS A20).
+Read all of HRL's spinQICK v3.0.0 (`39b506a`), its paper (Wessels et al.,
+arXiv:2610.31998), HRL's QICK fork with the Fermilab crosstalk IP, and the
+upstream real-only generator option. Write-up: `slab/notes/qick2-spin-needs.md`.
+Nothing run.
+
+- Their workarounds are mostly memory and timing: levels held with a 3-clock
+  envelope and `stdysel="last"`, ramps with swept start emulated by at most 29
+  tProc-incremented steps, DAC-sample exchange timing baked into envelopes, DD
+  units looped and predistorted in software on three copies.
+- Not covered by the proposal: virtual gates (a matrix from players to DACs;
+  they use an 11x11 DSP block), real-time predistortion per DAC, slow 20-bit
+  DACs as sequencer channels, table-driven sweeps. Proposed properties S1-S7.
+- Read in the crosstalk IP, not simulated: the sum wraps instead of saturating,
+  and the neighbours' terms look one fabric clock behind the channel's own
+  sample (UPSTREAM-LOG B20, B21).
+- spinQICK does no feedback on results and no on-board thresholding today.
+
 ## 2026-11-29: QICK II proposal, draft 2 (branch `lab/qick2-design`)
 
 `slab/notes/qick2-proposal.md`. Written after reading Sandia's Octet papers
