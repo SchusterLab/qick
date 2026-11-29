@@ -1,0 +1,775 @@
+# QICK II generator: baseline and candidate designs
+
+Status: design study, 2026-11-29. Paper, a bit-level model, two small RTL simulations and
+one out-of-context implementation of one channel's datapath. Nothing here is in a firmware
+build. It fits the sequencer draft (`qick2-sequencer.md`): per-channel players issue timed
+commands that reference a per-channel pulse table.
+
+Dave's question: design the generator from scratch, use today's as the baseline, and keep
+today's unless the new one is significantly better.
+
+**Short answer.** Today's datapath is sound but it is not built to start a pulse every
+cycle. Its sine tables also cost too much block RAM to put sixteen full-speed channels on a
+ZCU216. A from-scratch channel computes every sample from absolute time, with no phase
+accumulator (candidate B below). It starts a pulse on any clock, puts arbitrary pulses at
+full scale, rounds without bias, and plays a flat-top from one command. Per full-speed
+channel it uses 51 DSPs against 83, and 10 to 14 RAMB36 against 32 plus 16 to 64 for the
+envelope, which moves to UltraRAM. One channel's datapath was implemented out of context at 599.04 MHz. It
+used the estimated resources. After one pipeline fix it met timing out of context by only
++9 ps (§5). The control-path fix alone (candidate A) gets the pulse
+rate on today's datapath at today's cost, and is the fallback.
+
+Sources: RTL under `firmware/ip/`; hierarchical utilization and timing reported from the
+routed checkpoint of the 2026-11-27 lab build (`build/slab_tprocv2_216_2026-11-27_plain-large`,
+reports re-run on it today); library `qick_lib/qick/`; `slab/sim/qick2_generator/` (model,
+testbenches, outputs). The RISC-Q, QubiC and Acadia comparisons come from their
+repositories (paths at the end).
+
+## 1. Baseline: today's generators
+
+### 1.1 Datapath
+
+**`axis_signal_gen_v6`** (full speed: 16 real samples per clock at 599.04 MHz,
+DAC 9584.64 MS/s, no RF-DC mixer).
+
+    FIFO (16 x 160 bit, FWFT) -> ctrl_sg_v6 FSM -> per-lane DDS phase and increment
+          |                                         |
+          |                     16 x Xilinx DDS Compiler (32-bit phase, 16-bit out, 96 dB SFDR, resync per pulse)
+          |                                         |
+          +-> envelope address --> 16 x 2 BRAM banks (I, Q) --+
+                                                              v
+                     product: (c*I - s*Q) >> 16     (signal_gen.v:347-356)
+                     outsel mux: product | dds | envelope | zero   (:367-370)
+                     gain: (x*g)[30:15]             (:373-376)
+                     enable / stdysel: output, last sample, or zero   (:381-383)
+
+- Carrier: 16 independent DDS cores, one per lane. At each pulse start the control block
+  computes each lane's phase as `pinc*cnt_n + phase + pinc*i` and an increment
+  `16*pinc`, and resyncs the DDS (`ctrl_sg_v6.sv:437-530`). `cnt_n` is the generator's own
+  sample counter (+16 per clock), zeroed by a `phrst` pulse.
+- Envelope: complex, 16 bits per component. It is stored "pre-split": lane i of word a
+  is sample 16a+i, in 16 BRAM banks per component, all read at the same address. The
+  length in samples is `16 * 2^N` (N = 10, 11, 12 in the lab build: 1.7 to 6.8 us).
+- Product: only the real part, and two's-complement bit slices floor (round toward
+  minus infinity), twice: once at `[31:16]` and again at `[30 -: 16]`. Envelope × DDS
+  peaks at 2^30, so the product path reaches only **half of full scale**. The no-DDS
+  build halves the envelope path "to match product path scaling" (`signal_gen.v:362`),
+  and the library plays flat-top plateaus at half gain to match their ramps
+  (`asm_v2.py:2194-2196`). Only the paths without the product reach full scale:
+  `outsel="dds"` (constant pulses) and `"input"` (the envelope alone, no carrier).
+- Between pulses: output enable off gives either the last sample (`stdysel` 0, the last
+  lane broadcast to all 16) or zero. Periodic mode (`mode` 1) replays the current word
+  until a new one arrives.
+
+**`axis_sg_int4_v2`** (interpolated: 4 complex samples per clock at 430.08 MHz today, to
+the RF-DC with ×4 interpolation and its NCO). It is the same control block with
+`N_DDS = 4`, plus a 21-tap ×4 interpolating FIR (`fir_0`) on a quarter-rate complex
+envelope, complex products, and complex output. Two known defects, both worked
+around in the library: the FIR does not return to zero after a ramp-down, so a dummy
+zero-gain pulse follows every flat-top ("workaround for FIR bug", `asm_v2.py:2253-2255`),
+and FIR overshoot forces `MAXV_SCALE = 0.9` (`drivers/generator.py:303-327`).
+
+**`axis_sg_mixmux8_v1`** (multiplexed readout drive: 8 tones, 4 complex samples per clock).
+- Tone frequency, phase and gain are AXI registers. Only an 8-bit mask and a 32-bit
+  length come per pulse (`ctrl.sv:1-9`).
+- Eight free-running DDS banks are gated by the mask and summed. The sum is
+  shift-scaled by the number of tones on (1, 2, 4 or 8; `sg_mux8.v` output mux), so each
+  tone's amplitude depends on how many others are on.
+- No `phrst` (the library skips muxed generators in `reset_phases()`), and phase is not
+  tied to tProc time.
+
+### 1.2 Wave word (v6 and int4: 160 bits, `ctrl_sg_v6.sv:1-15`)
+
+| Field | Bits | Width | Meaning |
+|---|---|---|---|
+| freq | 31:0 | 32 | phase increment per sample (v6: fs/2^32 = 2.23 Hz at 9584.64 MS/s) |
+| phase | 63:32 | 32 | phase offset |
+| addr | 79:64 | 16 | envelope start word |
+| gain | 111:96 | 16 | signed gain |
+| nsamp | 143:128 | 16 | length in clock cycles |
+| outsel | 145:144 | 2 | product, dds, envelope, zero |
+| mode | 146 | 1 | one-shot, periodic |
+| stdysel | 147 | 1 | hold last sample, zero |
+| phrst | 148 | 1 | zero the sample counter at this pulse |
+
+The other 43 bits are unused. Mixmux8 has a 40-bit word: mask, nsamp.
+
+### 1.3 Minimum pulse length: why 3, and what 1 would need
+
+The library refuses lengths under 3 clocks for every generator and for tProc-configured
+readouts (`asm_v2.py:2132`, `2272`, `2382`). The two control blocks were simulated
+(`slab/sim/qick2_generator/run_ctrl.sh`, outputs `ctrl_v6.txt`, `ctrl_int4.txt`):
+
+- **v6 (`ctrl_sg_v6`)**: lengths 3, 2, 2, 2, 4, 2 play back to back with no gap. Length 2
+  works. Length 1 hangs: the FSM leaves its count state only when the down-counter equals
+  2 (`ctrl_sg_v6.sv:298`), so a 1 wraps through 65535 cycles. Downstream of the FSM
+  everything is a fixed delay line, and the DDS resyncs on every pulse, so 2 should work
+  end to end. That part was not simulated.
+- **int4 (`ctrl`)**: lengths 3, 4, 3, 3 play, then a 2 hangs. Its FSM compares an up-counter
+  with `nsamp - 2` (`ctrl.sv:298`), and in the first count cycle that compare still reads
+  the previous word's `nsamp`, because `fifo_dout_r` is loaded one cycle late. So 3 is
+  the real minimum here.
+- **mixmux8**: READ, CNT0, then CNT until the counter equals nsamp (`ctrl.sv:118-128`),
+  i.e. nsamp + 2 cycles per word.
+
+The 3 is therefore the int4 limit, applied to every generator. For 1, each control block
+needs a pipelined issue stage that loads the next word on the last cycle of the current
+one, as Acadia's DMA does, instead of a READ state. The datapaths need no change. The
+other limits are upstream: the 16-entry FIFO, and the tProc, which issues tens of
+millions of pulses per second for the whole board (`qick2-sequencer.md`).
+
+### 1.4 Latency (RTL count, v6)
+
+From FIFO pop to the first sample on the AXI-Stream output, 29 cycles (48 ns): `en_reg`,
+8 control registers, `en_la` 19, `en_la_r` 1. FIFO write-to-pop, the tProc and the RF-DC
+add to that.
+
+### 1.5 Resources (lab build 2026-11-27, routed, `report_utilization -hierarchical`)
+
+| Instance (lab build) | LUT | FF | RAMB36 | RAMB18 | DSP |
+|---|---|---|---|---|---|
+| sg_v6, N = 12 (envelope 64 k samples) | 6351 | 10416 | 96 | 0 | 83 |
+| sg_v6, N = 10 | 6171 | 10210 | 32 | 32 | 83 |
+| of which datapath + DDS (`signal_gen_i`) | 5853 | 9342 | 32 | 0 | 83 |
+| sg_int4_v2, N = 14 | 1692 | 4211 | 22 | 2 | 91 |
+| sg_int4_v2, N = 13 | 1694 | 4235 | 16 | 0 | 91 |
+| sg_mixmux8_v1 | 5594 | 22673 | 64 | 0 | 176 |
+
+- **v6 DSPs**: 83 = 16 × 2 (DDS cores) + 16 × 2 (product) + 16 × 1 (gain) + 3 (phase
+  multiply). **v6 BRAM**: the 16 DDS cores alone take 32 RAMB36, 2 per lane; the envelope
+  takes 16 to 64 more.
+- **int4** spends 91 DSPs on 4 lanes, most of them in the FIR and the complex products.
+- **Whole build**: the generators (4 × v6, 11 × int4, 1 × mixmux8) use 1509 of the
+  build's 2049 DSPs (35 % of the part's 4272). Their block RAM is about 510 RAMB36
+  equivalents out of 951.5 used, and the build uses 88 % of the part's block RAM.
+- **Sixteen full-speed v6 channels** at N = 12 would need 1536 RAMB36; the part has
+  1080. Block RAM, not DSP, is what stops "every DAC at full speed" with today's block.
+
+### 1.6 Timing at 599.04 MHz
+
+Worst setup slack in the generator clock is +3 ps (`timing_summary.rpt`). The 2026-11-25
+recipe and three post-route passes were needed. The worst paths inside `sg_v6_0` (paths
+from the routed checkpoint, all within 25 ps):
+
+- the lane offsets `pinc*i`: fanout 46 on `pinc_r2`, then a 32-bit add through 4 CARRY8,
+  70 % route (+3 ps on `sg_v6_2`, +21 ps here);
+- the product subtraction `a_r2 - b_r2`, done in fabric after the DSPs (+8 ps);
+- the DDS accumulator input (+16 ps);
+- the gain DSP to the enable/stdysel output mux (+19 ps).
+
+int4 and mixmux8 have +87 ps and +132 ps at 430.08 MHz; at the integer plan's 299.52 MHz
+they are easy.
+
+### 1.7 Numerics (model: `slab/sim/qick2_generator/numerics.py`, output `numerics_output.txt`)
+
+A continuous tone through each output path and a 14-bit DAC (top 14 of 16 bits),
+65536-point coherent FFT. The v6 DDS is idealised (rounded exact sine), so v6 is shown
+slightly better than it is.
+
+| gain | path | amplitude (FS) | SFDR dBc | SINAD dB |
+|---|---|---|---|---|
+| 1.0 | v6 const (dds) | 1.000 | 104.0 | 85.9 |
+| 1.0 | v6 arb (product) | **0.500** | 94.4 | **79.7** |
+| 1.0 | candidate B | 1.000 | 102.1 | 85.8 |
+| 0.1 | v6 arb | 0.050 | 80.7 | 60.1 |
+| 0.1 | candidate B | 0.100 | 92.1 | 66.0 |
+| 0.01 | v6 arb | 0.005 | 55.4 | 40.1 |
+| 0.01 | candidate B | 0.010 | 65.0 | 46.1 |
+
+- An arbitrary-envelope pulse loses 6 dB of range, and 6 dB of SINAD at any gain, to
+  the half-scale product.
+- The floors bias the output by −0.5 LSB16 (dds path) and −0.5 to −1.0 LSB16 (product
+  path), against 0.00 for candidate B. In both cases the DAC's own truncation adds
+  −1.5 LSB16, if it truncates (modelled, not checked).
+- The library also truncates gains toward zero (`to_int(..., trunc=True)`,
+  `asm_v2.py:2203-2208`), to avoid overflow.
+- **The hardware-floor note.** `LAB_RELEASE.md` reports a floor of about 0.0023 of full
+  scale (about 75 LSB16) at small gains on RF-board ZCU216s. The rounding offsets above
+  are about 3 × 10⁻⁵ of full scale, two orders smaller, so they do not explain it. A
+  programmable DC offset (16 adders) would cancel a DC component and would not touch
+  anything at the carrier frequency. Which of the two the floor is has not been measured,
+  so the DC offset is a cheap option, not a known fix.
+
+### 1.8 Phase and resolution today
+
+- **v6**: 32-bit frequency (2.23 Hz at 9584.64 MS/s) and 32-bit phase.
+- **int4**: 32-bit at f_dds = 1720.32 MHz (0.40 Hz).
+- **Phase model**: phase = frequency × the generator's own sample count + offset. The
+  count is exact modulo 2^32. It counts from power-up or from the last `phrst`, not from
+  tProc time.
+- **Coherence between channels**, and with readouts, comes from resetting every channel on
+  the same tick of the 28-cycle clock pattern (the lab's `TIME_SYNC_PERIOD` grid,
+  `phase-reset-usage.md`).
+- **Mixmux8 tones** have no reset at all.
+
+## 2. RISC-Q, QubiC, Acadia
+
+| | RISC-Q | QubiC (zcu216) | Acadia |
+|---|---|---|---|
+| Carrier | 1 CORDIC per clock for amp·e^{iφ(t)}, × 16 per-lane phasors (rebuilt by a shared CORDIC on a frequency change, 37 cycles) | 1 CORDIC, × 16 per-lane phasors precomputed in software and stored per frequency | RF-DC NCO only |
+| Envelope | complex, × per lane (complex multiply); slow envelopes by sample repetition | complex, sample repetition ×4 (qdrv) / ×16 | stored IQ samples, 4 per clock at 200 MHz |
+| Phase | f × absolute time, every cycle, no accumulator | f × free-running 27-bit counter | NCO (48-bit freq, 18-bit phase) |
+| Word widths | freq, phase, amp 16 bits | freq index 9 b, phase 17 b, amp 16 b | descriptor: address, length, hold |
+| Min spacing | 2 batches (timed-queue pop every 2nd cycle) | 3 clocks (processor) | 1 clock (descriptor loaded in last cycle of previous) |
+| Rounding | round to nearest | truncation (`[30:15]`) | n/a |
+| Resources | 97 DSP, 0 BRAM, 4.9 k LUT, 8.9 k FF per generator; 644-727 MHz OOC | not reported | not reported |
+| Clock | 16 samples at ~500-555 MHz | 16 samples at 500 MHz | 4 samples at 200 MHz |
+
+What to take from them:
+- RISC-Q: absolute-time phase with no accumulator, rounding, and a DC/phase offset per
+  channel.
+- Acadia: gapless descriptor chaining and a "hold address" segment for flat tops.
+
+What to avoid:
+- 16-bit frequency words: 146 kHz steps at 9.58 GS/s.
+- Repetition instead of interpolation (§4.3).
+- Per-lane complex phasor multiplies: these are what cost RISC-Q its 97 DSPs.
+
+## 3. QICK II generator: requirements
+
+From the sequencer draft and Dave:
+
+1. **A new pulse on any clock, sustained**: 1.67 ns at G = 599.04 MHz, 3.34 ns on
+   interpolated channels at I = 299.52 MHz. Every pulse can change frequency, phase, gain
+   and envelope.
+2. **Deterministic**: fixed, published latency from command to sample, so the player can
+   issue at T − latency. The generator cannot be late. What it can report is saturation
+   (sticky flag) and, optionally, a pulse cut short by the next one.
+3. **Phase = frequency × absolute time + phase**, from the board's one time base. No reset
+   grid, no history.
+   - With the integer clock plan, readout and generator frequency words of the same
+     physical frequency differ by an exact factor 4 (DAC fs = 4 × ADC fs), so their phases
+     agree with no reset.
+   - Wrap is harmless: with integer increments, pinc × 2^32 ≡ 0 mod 2^32.
+4. **Command**: one short command per pulse referencing the pulse table: `{valid,
+   index[9:0]}` plus slot selects, at most one per clock. Parameter slots from the player
+   apply on top of the entry:
+   - phase: add (virtual Z);
+   - gain: multiply, 1 DSP per channel, not per lane;
+   - frequency: replace.
+5. **Envelopes**:
+   - per-sample complex envelope at 16 samples/clock;
+   - optional interpolation of slow envelopes;
+   - parametric flat-top (rise from memory, hold for n cycles, fall from memory) as one
+     command;
+   - constant pulses without memory.
+6. **DRAG**: the complex envelope carries it. Per-pulse scaling of Q separately from I (for
+   α sweeps without one envelope per α) is an option.
+7. **DC offset**: per channel, or per pulse.
+8. **Several tones per channel**, for multiplexed readout, each with its own per-pulse
+   frequency, phase and gain, and absolute-time phase.
+9. **Numerics**: full scale on every path, unbiased rounding, carrier error under 1 LSB16,
+   optional output dither.
+10. **One block, parameterised**: 16 real lanes at G, or 4 complex lanes at I, with the
+    same table format and the same command.
+
+### 3.1 What "significantly better" means (criteria)
+
+| Criterion | Baseline (sg_v6 unless noted) | Target |
+|---|---|---|
+| Minimum pulse length / spacing | 3 cycles: 5.0 ns at 599 MHz (library; v6 hardware 2); int4 3 cycles: 7.0 ns today at 430.08 MHz, 10.0 ns at 299.52 MHz | 1 cycle (1.67 ns / 3.34 ns) |
+| Sustained pulse rate | FIFO of 16, fed by the tProc; for the board, tens of M/s | 1 per clock per channel, indefinitely |
+| DSP per full-speed channel | 83 | ≤ 55 |
+| BRAM36 per full-speed channel (excluding envelope) | 32 | ≤ 12 |
+| Envelope memory | private BRAM, 16-64 RAMB36 | UltraRAM (80 unused on the part) |
+| Interpolated channel | 91 DSP (int4) | ≤ 30 |
+| Timing at 599.04 MHz | +3 ps in system, after special effort | ≥ +100 ps out of context, no path near the limit by structure |
+| Arbitrary pulse full scale | 0.5 | 1.0 |
+| Rounding bias | −0.5 to −1.0 LSB16 | 0 |
+| Phase | local counter, reset grid of 65.1 ns | absolute time, no reset |
+| Flat-top | 3 waves (+1 on int4), each ≥ 3 cycles | 1 command |
+| Latency | 29 cycles from FIFO pop | ≤ 29 |
+
+## 4. Candidate architectures
+
+All three take the same command and table, and all compute the lane phase the same way.
+
+### Common front end
+
+    cmd {idx, slots} --> pulse table (BRAM, 2 cycles) --> issue: start now, or continue
+                                                         (addr++, hold, count)
+    absolute time T (samples, low 32 bits)
+          --> Phi = pinc*T + phase      (3 DSP, 4 stages, as ctrl_sg_v6.sv:463-491)
+          --> theta_j = Phi + pinc*j    (j = 0..15; pinc*j by at most 2 pipelined adds)
+
+- **No state carries from one cycle to the next** except the address and length counters.
+  Each output word is a pure function of (entry, T, word index, envelope word). A pulse
+  can therefore replace another on any clock, and a bit-exact software model is easy
+  (it was done, §5).
+- **The lane offsets** are today's critical path. Here they are pipelined over two
+  stages, with the shift-add form chosen per lane: 3, 5, 7, 9 and 15 need one add; 11 and
+  13 need two.
+
+### Candidate A: today's datapath, new control
+
+    issue stage (load next entry in the last cycle of the current one; no FSM READ state)
+      --> v6 datapath unchanged (DDS cores resynced per pulse, product, gain)
+      + fix: product taken at [30:15] with rounding (full scale), round in the gain stage
+      + optional DC adder, flat-top hold counter
+
+- **Resources**: as today, 83 DSP and 32 + envelope RAMB36 per channel.
+- **Pulse rate**: one per cycle on clock boundaries, since the DDS resync already works
+  per pulse.
+- **Risk**: the least work, but timing stays at +3 ps and the BRAM problem stays.
+
+### Candidate B: stateless Cartesian, own sine tables (recommended)
+
+    theta_j --> quadrant fold --> quarter-wave sine table, 1024 x 17 bits, one RAMB18 per lane
+               (port A: sin at bin midpoint, port B: cos = sin(pi/2 - x))
+           --> first-order Taylor correction in LUTs: s + d*c, c - d*s
+               (d = 8 bits of residual phase, times the top 8 bits of the other value)
+           --> DSP1: c*I ; DSP2: PCIN - s*Q (+ rounding constant) ; round to 2^-17
+           --> DSP3: x*g + rounding constant ; round to 2^-15
+           --> + dc, saturate --> 16 bits per lane
+
+- **Per full-speed channel**:
+  - DSP: 16 × 3 + 3 = 51;
+  - carrier: 16 RAMB18 (= 8 RAMB36), plus the 256-entry correction ROM (another 8 RAMB18,
+    or about 0.6 k LUTs);
+  - pulse table: 2 RAMB36 for 512 × 128 bits;
+  - envelope: 8 URAM for 4096 words of 16 complex samples, 6.8 us. Using both URAM ports
+    for reading would halve that to 4 URAM per channel, at the price of loading only
+    while the channel is idle.
+- **Interpolated channel** (4 complex lanes at 299.52 MHz): complex output needs 4
+  products + 2 gains per lane, so 4 × 6 + 3 = 27 DSP and 2 RAMB36, against int4's 91 DSP.
+  An interpolator is optional (§4.3), not a FIR.
+- **Multiplexed channel** (K tones at 4 complex lanes): per tone the same carrier, times
+  a per-pulse tone gain (2 DSP per lane), then summed. Eight tones come to
+  8 × (4 × 2 + 3) = 88 DSP and 16 RAMB36, against mixmux8's 176 DSP and 64 RAMB36. Each
+  tone gets per-pulse frequency, phase and gain, and absolute-time phase.
+- **Carrier accuracy** (model, 2 × 10⁶ random phases): max 0.52, rms 0.17 LSB16. The
+  idealised rounded DDS gives max 0.50, rms 0.35. Without the Taylor term the error is
+  50 LSB16 max, so the correction is required.
+- **DRAG option**: a per-pulse Q gain costs 1 more DSP per lane (I·(g_I c) − Q·(g_Q s)), so
+  67 DSP per channel.
+
+### Candidate C: polar
+
+    envelope stored as (A signed, phi);  theta_j + phi_j --> cos only (table + Taylor, as B)
+    DSP1: g*A ; DSP2: (gA)*cos ; round ; + dc
+
+- **Resources**: 2 DSP per lane, 35 per channel, same tables as B.
+- **Costs**:
+  - no per-pulse scaling of the DRAG component: one envelope per α;
+  - interpolating phase near amplitude zeros of a general complex envelope needs care;
+  - complex output (interpolated channels) needs sin too, which gives back most of the
+    saving.
+- **When it pays**: only if DSPs become the binding resource, which they are not (§1.5).
+
+### Rejected: per-lane CORDIC
+
+16 stages × 16 lanes × 3 adders of 18 bits come to about 14 k LUTs and 15 k FFs per
+channel, with 0 DSP for the carrier. Sixteen channels would take about half the part's
+LUTs. RISC-Q's mixed form (one CORDIC plus per-lane phasor multiplies) costs 97 DSPs,
+more than today.
+
+### 4.1 A pulse every cycle, and sub-clock starts
+
+- **On clock boundaries**: all three candidates, by construction of the issue stage. In
+  B the context (pinc, phase, gain, dc, active) travels down the pipeline with its word,
+  as v6's latency registers do today. This was simulated (§5).
+- **Within the 16-sample word (start at lane k)**:
+  - *Envelope shifted at compile time*: store the arbitrary pulse already delayed by k
+    samples. This needs no hardware, and absolute-time phase keeps the carrier right
+    automatically. It costs memory per distinct shift.
+  - *Lane mask for constant and parametric pulses*: lanes below k keep the old context.
+    About 50 LUTs; no memory involved.
+  - *Full hardware start at any lane*: two contexts per lane in the transition word, two
+    envelope reads (both URAM/BRAM ports) and a 16:1 rotation per lane and component.
+    About 2-2.5 k LUTs per channel, and the second read port is lost to loading.
+- **Proposal**: clock-grid starts, plus the first two options; the third only if an
+  experiment needs it.
+
+### 4.2 Between pulses and flat tops
+
+- A pulse-table entry has `rise` (words from memory), `hold` (cycles at the last rise
+  word, which the compiler makes a flat word), then the fall (the rest of the envelope).
+  That is one 16-bit counter and a hold on the address increment.
+- Idle output is zero, the last sample, or the DC offset.
+- CW (continuous wave) is a pulse with an endless hold.
+
+### 4.3 Slow envelopes: interpolation (model, DRAG Gaussian 4σ, max error in 14-bit LSB)
+
+| σ | ×4 hold | ×4 linear | ×4 cubic | ×16 linear | ×16 cubic |
+|---|---|---|---|---|---|
+| 4 ns | 389 | 11 | 0.2 | 176 | 18 |
+| 10 ns | 156 | 1.8 | 0.0 | 28 | 0.9 |
+
+- Sample repetition (what RISC-Q and QubiC do) is wrong by percents of full scale for
+  short pulses.
+- **Linear ×4** costs about 1.7 k LUTs per channel, because the lane weights are fixed
+  dyadic fractions (shift-adds). It is good for σ ≥ 10 ns.
+- **Cubic** (Catmull-Rom) is nearly exact at ×4 and good at ×16 for σ ≥ 10 ns, but needs
+  4 taps per lane and component: about 9 k LUTs, or 128 DSPs, per channel.
+- **Conclusion**: linear ×4 as a build option on full-speed channels; cubic only on the
+  few channels that play long shaped pulses.
+- Polar envelopes interpolate a linear phase ramp (a detuning) exactly. Cartesian ones
+  do not.
+
+## 5. Feasibility check (measured)
+
+- **Bit-exact model against RTL.**
+  - `slab/sim/qick2_generator/cand_gen.sv` is candidate B for one full-speed channel:
+    command input, pulse table, issue stage, phase, 16 lanes, URAM envelope, DC,
+    saturation. There are no slots, flags, interpolation or flat-top hold.
+  - `check_rtl.py` drives it in xsim with random tables and envelopes, and a command on
+    every cycle for the first 20 cycles, then 60 % of cycles, with lengths 1 to 20.
+  - It compares all 640 output words (525 active) against `numerics.cand_rtl_output`:
+    **all match exactly**.
+  - Latency by pipeline count: command presented in cycle 0, first word in cycle 26
+    (43 ns), against v6's 29 from FIFO pop.
+- **Out-of-context implementation** (Vivado 2024.1, xczu49dr-2, 599.04 MHz clock, one run,
+  niced, one thread, on a loaded machine):
+
+  | | LUT | FF | RAMB36 tiles | URAM | DSP | WNS | failing endpoints |
+  |---|---|---|---|---|---|---|---|
+  | post-synthesis | 6846 | 5859 | 14 | 8 | 51 | −0.121 ns | |
+  | post-route (+ phys_opt) | 6685 | 6491 | 14 | 8 | 51 | **−0.132 ns** | 77 of 17002 (TNS −3.2 ns) |
+
+  - Hold met: +43 ps.
+  - **Resources are as estimated.** 14 RAMB36 tiles: 16 RAMB18 for the carrier tables,
+    8 RAMB18 for the correction ROM, 2 RAMB36 for the pulse table. The 8 URAMs hold the
+    envelope.
+  - **Timing misses by 132 ps.** All 20 worst paths are in one place: the Taylor partial
+    products, i.e. the correction ROM (in BRAM, no output register) feeding a 10 × 4 LUT
+    multiplier, 5-7 logic levels in one cycle. The DSP chain, the URAM reads, the phase
+    multiply and the lane adders are not among them.
+  - A first run, with the rounding constant on DSP2, mapped the cascade badly (−0.70 ns
+    after synthesis) and was stopped before placement. Moving the constant to DSP1 fixed
+    it.
+- **Third run (after this note's first version):**
+  - Changes: the correction ROM moved to LUTs, and the Taylor product split into four
+    10 × 2 partial products, two adds and one add, one more cycle.
+  - Still bit-exact against the model: 640/640 words.
+  - New latency: 27 cycles (45 ns) from command to first word.
+
+  | | LUT | FF | RAMB36 tiles | URAM | DSP | WNS | failing endpoints |
+  |---|---|---|---|---|---|---|---|
+  | post-synthesis | | | | | | +0.178 ns | |
+  | post-route (+ phys_opt) | 7251 | 7976 | 10 | 8 | 51 | **+0.009 ns** | 0 of 18615 |
+
+  - Hold met: +45 ps.
+  - **Timing closes, but only by 9 ps.** The worst paths:
+    - the corrected-value add, `c11 = c0 − (cc + 512) >> 10` (4 CARRY8);
+    - the lane phase add, `th = phi + pj` (fan-out of `phi` to 16 lanes, 3 CARRY8).
+  - This is no better than today's +3 ps, and it is out of context, which is optimistic.
+  - The target of ≥ +100 ps still needs more work:
+    - one more stage, splitting the 18-bit correction add;
+    - `phi` replicated per lane group;
+    - the lane phase add done on the top 20 bits only (the model must follow).
+
+  Each of these costs at most one cycle.
+- **Fourth run (this round):**
+  - Changes:
+    - the correction is rounded in one stage and added in the next (`csr`, then `s11`/`c11`);
+    - `Phi` is held in four copies, one per four lanes, with `dont_touch`.
+  - The datapath moved into `firmware/ip/axis_sg_b_v1/src/cand_gen_core.sv`, shared by the
+    feasibility RTL and the lab block. Its tables are now SystemVerilog functions
+    (`cand_gen_pkg.sv`).
+  - Still bit-exact: 640/640 words.
+  - Latency is 28 cycles (46.7 ns) from command, against v6's 29 from FIFO pop.
+
+  | | LUT | FF | RAMB36 tiles | URAM | DSP | WNS | failing endpoints |
+  |---|---|---|---|---|---|---|---|
+  | post-synthesis | | | | | | +0.178 ns | |
+  | post-route (+ phys_opt) | 7239 | 8399 | 10 | 8 | 51 | **+0.169 ns** | 0 of 18734 |
+
+  - Hold met: +43 ps. The run was niced, single-threaded, on a machine at load ~148 on 64
+    cores.
+  - **Target of +100 ps met, out of context.** The worst paths are now:
+    - the DC add into `y`, from the 22-deep `p_dc` delay line (3 levels);
+    - the lane-offset adds `pinc*j` (`pj1`, 5 levels).
+
+    Neither is in the carrier. In-system slack is still to be measured.
+
+## 6. Recommendation
+
+1. **Prototype candidate B, one full-speed channel.** It is the only candidate that beats
+   the baseline on every criterion in §3.1 except timing, which is not yet shown (§5):
+   - pulse rate ×3;
+   - 39 % fewer DSPs per channel;
+   - 10-14 RAMB36 per channel against 48-96, with the envelope in UltraRAM;
+   - full scale and unbiased rounding;
+   - absolute-time phase.
+
+   On the interpolated and multiplexed channels the margin is larger (27 against 91 DSPs,
+   88 against 176).
+2. **Cheapest decisive experiments, in order:**
+   1. done here: the bit-exact model, RTL equality, and an out-of-context run of the
+      datapath;
+   2. done: one more stage on the correction add and replicated `phi`, rerun out of
+      context: +169 ps;
+   3. the same channel placed inside the lab build in place of `axis_signal_gen_v6_0`
+      (written: `make_bd.py --sg-b`, §8; one implementation on the build machine, when it
+      is free), to get in-system slack;
+   4. a board test: the same pulses through v6 and through B into the same DAC, compared
+      with the model, plus the 0.0023 floor measured with and without a DC offset.
+3. **Candidate A stays the fallback.** If B fails in-system timing, the control-path change
+   alone gives a pulse every cycle on today's datapath.
+
+| Criterion | Baseline (v6 / int4 / mixmux8) | A | B | C |
+|---|---|---|---|---|
+| Min pulse | 3 cycles (5.0 ns; int4 7.0 ns today, 10 ns at 299.52 MHz) | 1 cycle | 1 cycle | 1 cycle |
+| Sustained rate | tProc-limited | 1/clock | 1/clock | 1/clock |
+| DSP, full-speed channel | 83 | 83 | 51 (67 with DRAG gain) | 35 |
+| BRAM36, full-speed, excl. envelope | 32 | 32 | 8 + 2 table (+4 ROM) | same as B |
+| Envelope | BRAM | BRAM | URAM | URAM |
+| DSP, interpolated / 8-tone | 91 / 176 | 91 / 176 | 27 / 88 | ~16 / n.a. |
+| Slack at 599 MHz | +3 ps in system | +3 ps | +169 ps OOC (4th run); in system not yet | not built |
+| Arbitrary pulse full scale | 0.5 | 1.0 | 1.0 | 1.0 |
+| Rounding bias (LSB16) | −0.5 to −1.0 | 0 | 0 | 0 |
+| Phase | local, reset grid | local | absolute | absolute |
+| Flat-top | 3-4 waves | 1 command | 1 command | 1 command |
+| Latency | 29 cycles from FIFO | ~29 | 28 from command (lab block: equal to v6) | ~26 |
+| Per-pulse DRAG ratio | no | no | option | no |
+
+**Where today's generators are already good enough.**
+- The v6 carrier is clean: 96 dB SFDR is beyond what a 14-bit DAC shows.
+- 32-bit frequency and phase are fine, and nothing here asks for more.
+- The phase arithmetic is exact. Its only defect is the local time origin.
+- Within one pulse v6 is correct, and its control block plays 2-cycle pulses back to
+  back in simulation (the library says 3).
+- Envelope sizes are adequate for qubit pulses.
+- If the lab keeps four full-speed channels and is content with 5 ns spacing, v6 with
+  the library minimum lowered to 2 and a rounding fix is enough. What it cannot give is
+  1-cycle pulses at sixteen full-speed channels, absolute-time phase, and cheap
+  interpolated and multiplexed channels.
+
+## 7. Scaling to faster converters (estimates, not measured)
+
+Scaling question: a DAC about 1.5 to 2 times faster, fed at a fabric clock of 500-600 MHz,
+so 24 or 32 lanes per clock instead of 16.
+
+How the costs were scaled: the measured 16-lane channel (§5) was scaled per lane. Per
+lane that is 3 DSP (B) or 2 (C), one RAMB18 for the carrier table, about 350 LUT and
+400 FF. Per channel there is a fixed 3 DSP (phase multiply), 2 RAMB36 (pulse table) and
+the envelope memory.
+
+| Lanes | B DSP | B with DRAG Q gain | C DSP | Carrier RAMB36 | Envelope bits/clock (URAM, one port / both ports) | B LUT (est.) |
+|---|---|---|---|---|---|---|
+| 16 | 51 (measured) | 67 | 35 | 8 | 512 (8 / 4) | 6.7 k (measured) |
+| 24 | 75 | 99 | 51 | 12 | 768 (11 / 6) | ~9.5 k |
+| 32 | 99 | 131 | 67 | 16 | 1024 (15 / 8) | ~12.5 k |
+
+Channels per device with about 2,250 DSP slices (DSP only; readouts and the rest of the
+system are not counted):
+
+| Lanes | B, all DSPs | B, half the DSPs | C, all | C, half |
+|---|---|---|---|---|
+| 24 | 30 | 15 | 44 | 22 |
+| 32 | 22 | 11 | 33 | 16 |
+
+- **What does not change with the lane count:**
+  - The per-lane paths stay the same length, so timing at 500-600 MHz is as in §5.
+  - The lane offsets `pinc*j` still need at most two adds for j < 32 (in signed-digit
+    form, a 5-bit j has at most three non-zero digits).
+- **What grows:** the fan-out of `pinc` and `Phi` (registers must be replicated), and the
+  envelope width.
+- **At 24-32 lanes, memory binds before DSP does.** The envelope needs 11-15 URAMs per
+  channel on one port, or 6-8 using both ports for reading. The carrier tables need 12-16
+  RAMB36 per channel.
+- **Carrier tables in LUTs** take them out of block RAM: the 256-entry table variant in
+  `numerics.py` has 1.0 LSB16 max error, at roughly 250 LUT per lane.
+- **C's DSP lead** grows with the lane count (one DSP per lane), but its envelope
+  restrictions (§4) do not change.
+
+### 7.1 Lower internal rate, with the converter's interpolation and mixer
+
+The generator produces Lc complex samples per clock at the fabric rate Fc. The
+converter's hard interpolator raises the rate to the DAC's, and its NCO shifts the band
+to the carrier.
+
+- **Cost.** 4 complex lanes come to about 27 DSP per channel (§4, interpolated
+  channel), so DSP stops being a constraint: about 80 such channels per 2,250 DSPs before
+  anything else.
+- **Bandwidth.** The usable band is roughly ±0.4 × Lc × Fc around the NCO frequency
+  (interpolation filter pass band about 80 % of Nyquist). For example, 4 lanes at
+  600 MHz give about ±1 GHz. Pulses and per-pulse frequency changes are confined to that
+  band; going outside it needs an NCO change.
+- **Minimum pulse spacing.** Commands still take effect on any fabric clock (1.7-2 ns),
+  so the spacing in time is unchanged. What the DAC output can follow is limited by the
+  band: edges are no sharper than about 1/(2 × band). The interpolation filters add a
+  fixed latency (tens of ns, to be measured) and ringing that overlaps adjacent pulses.
+- **Phase model.** The output phase is the NCO phase plus the fabric phase. "Phase =
+  frequency × absolute time" holds only if:
+  1. the NCO accumulator is reset at a known absolute time T0 (the converter's
+     synchronised NCO reset or update event);
+  2. its frequency word is an exact rational of the time base (true with integer clock
+     plans and a wide NCO word).
+
+  The fabric then computes Δf × T + f_nco × T0 + phase, a per-channel constant, and the
+  sum is f × T with no reset per pulse.
+- **NCO frequency changes** go through a synchronised register update, not a pulse
+  command, so they belong between shots or segments (as Acadia does), not every cycle.
+- **The cost** is one-time synchronisation work and a band limit. The gain is DSP and
+  memory: the envelope rate drops by a factor of 8-16.
+
+### 7.2 Implications noticed while building the ZCU216 block (generic, for the next generation)
+
+- **Keep the time base in the generator's clock.** Crossing an absolute time from the
+  tProc clock to the generator clock costs 2-3 cycles of synchroniser and is only
+  deterministic because the two clocks share a short repeat pattern (§8). On a device with
+  more converters and clock domains, distribute one time-zero event (or one shared
+  counter clock) and let every generator count samples locally. Do not send the time
+  value across.
+- **Wide wave words are cheap to keep.** The 160-bit v6 word maps onto B with no
+  loss. The 168-bit tProc word already has unused bits (gain[31:16], addr[23:16]), which
+  could carry a DC offset or a second gain without a new port.
+- **Envelope memory decides the channel count.** Even at 16 lanes, the v6-compatible
+  BRAM envelope (32 RAMB36 at N = 12) outweighs B's own datapath (8 RAMB18 carrier
+  tables). At 24-32 lanes the envelope bus doubles, so plan URAM (or interpolated
+  envelopes) per channel from the start.
+- **Compatibility flags cost nothing in the datapath.** Half-scale v6 behaviour
+  (COMPAT_HALF) is one rounding constant and one shift. A next-generation family can
+  keep an old-library mode in every generator for the transition at no DSP cost.
+
+## 8. Drop-in block for the ZCU216 lab build (axis_sg_b_v1)
+
+Files:
+- `firmware/ip/axis_sg_b_v1/src/`:
+  - `axis_sg_b_v1.v` (top, module reference);
+  - `sg_b_top.sv` (FIFO, envelope memory, issue stage, time zero);
+  - `cand_gen_core.sv` (the datapath, shared with the feasibility RTL);
+  - `cand_gen_pkg.sv` (tables, generated by `slab/sim/qick2_generator/gen_tables.py`).
+- Reused unchanged from `axis_signal_gen_v6`: `axi_slv_sg_v6`, `data_writer`,
+  `synchronizer_n`, `hdl/fifo_xpm`, `hdl/bram_dp_xpm`.
+
+**Ports, as the block design sees them.** They are those of `axis_signal_gen_v6`, plus
+two optional ones:
+
+| Port | Clock | What | Same as v6? |
+|---|---|---|---|
+| `s_axi` | `s_axi_aclk` (PS 100 MHz) | AXI-Lite: START_ADDR_REG (0), WE_REG (1) | yes, same block |
+| `s0_axis` | `s0_axis_aclk` (PS) | envelope load, 32 bits {Q, I} per sample, lane = address mod 16 | yes, same `data_writer` and memory layout |
+| `s1_axis` | `aclk` (DAC tile 0, 599.04 MHz) | 160-bit wave word from `sg_translator` (tProc 168-bit word: freq, phase, addr[15:0], gain[15:0], nsamp[15:0], conf) into a 16-deep FIFO | yes, same word and FIFO |
+| `m_axis` | `aclk` | 16 × 16-bit samples per clock to the RF-DC | yes |
+| `t_clk`, `t_time_abs` | tProc time clock (430.08 MHz) | `qick_processor_0/t_time_abs_o` (48 bits) | new |
+
+**Wave word to B's command.** The issue stage reads the FIFO and follows v6's rules:
+- back-to-back words;
+- nsamp cycles each, any nsamp ≥ 1 (v6's control hangs at 1);
+- periodic mode replays the word while the FIFO is empty;
+- stdysel picks last sample or zero when idle;
+- outsel: product, dds, input or zero.
+
+Per cycle it hands the core the state (active, sample time, envelope address, pinc, phase,
+gain, outsel). The pulse table of §5 is not used here: the tProc sends the parameters in
+every word, as today.
+
+**Phase reference and time.**
+- The core needs a sample time. In the wrapper this is a 32-bit sample counter in the
+  generator clock (+16 per cycle).
+- `phrst` zeroes the counter when its word starts. This is exactly v6's rule: phase =
+  phase + freq × (samples since the last phrst).
+- With TIME_ZERO = 1 (set by the make_bd option), the counter is also loaded with TZ_LOAD
+  when the tProc time leaves zero, i.e. at the start of each program. Without phrst, every
+  pulse then has phase = freq × (time since program start) + phase: absolute-time phase.
+- 32 bits of samples wrap at 0.45 s. The phase is exact anyway, because
+  pinc × t mod 2^32 only needs t mod 2^32.
+- The tProc's time_init and time_updt offsets are not followed.
+
+**Clock crossing.**
+- The tProc time base runs on `t_clk`, which here is clk_dac2, 430.08 MHz. The generator
+  runs on clk_dac0, 599.04 MHz. The two clocks are asynchronous groups in `timing.xdc`.
+- Only one event crosses, not the 48-bit time:
+  - in `t_clk`, "time was 0 and is not now" toggles a flag;
+  - in `aclk`, the flag goes through two ASYNC_REG flops and an edge detect;
+  - the edge loads the counter.
+- Delay: 2-3 generator cycles. Measured in xsim: 4.31 ns from the `t_clk` edge to the
+  counter load.
+- 599.04 / 430.08 = 39/28, and TIME_SYNC_PERIOD = 28 aligns time zero to the clocks'
+  common period. The relative phase of the two clocks at time zero is therefore the same
+  at every reset, and so is the delay. It is a fixed offset, absorbed into TZ_LOAD, or
+  into the phase calibration that every channel needs anyway.
+- If the clocks' relative phase lands within setup/hold of the synchroniser, the delay
+  could be either of two values from one power-up to the next. Check this on the board
+  (a phase step of 16 × pinc between runs). If it happens, add a delay tap.
+
+**Latency.** EXTRA_LAT = 4 output registers make wave-push-to-DAC-word latency equal to
+v6's. Measured in xsim: first output word in the same cycle. The core alone is 4 cycles
+faster.
+
+**v6 against B, same commands (xsim, `slab/sim/qick2_generator/v6_vs_b/run_compare.py`).**
+- What was played:
+  - one envelope load through AXI-Lite and s0_axis;
+  - eleven wave words: phrst, back-to-back lengths 10/2/7/5/3/2/4, negative gain, the
+    dds/input/zero outsels, last-value and zero idle, periodic mode, and a 64-cycle pulse.
+- The DDS Compiler in v6 is replaced by an ideal behavioural model
+  (`dds_compiler_0_model.sv`: resync, latency 10, round(32767·cos/sin)). Carrier
+  differences of 1 LSB are therefore B's table error, not v6's.
+- Result, measured:
+
+  | | COMPAT_HALF = 1 (v6 scale) | COMPAT_HALF = 0 (full scale) |
+  |---|---|---|
+  | latency difference | 0 cycles | 0 cycles |
+  | pulse words (169), max \|B − v6\| | 2 LSB16 | \|B − 2·v6\| ≤ 4 |
+  | mean (B − v6) | +0.93 LSB16 | |
+  | idle "last value" | differs (below) | |
+  | after a TIME_ZERO event, without phrst | phase differs, as intended | |
+
+- Expected differences:
+  1. **Full scale.** v6's product is (c·I − s·Q) >> 16 with c, s ≤ 32767, so at most half
+     of full scale. B gives the same with COMPAT_HALF = 1 and twice that with 0.
+  2. **Rounding.** v6 floors twice (product and gain), so it is biased by −0.5 to −1
+     LSB16; B rounds. This is the +0.93 mean.
+  3. **Carrier table.** B's quarter-wave table plus Taylor correction, against the DDS
+     core: ≤ 1 LSB16 (§1.7).
+  4. **Latency.** Equal with EXTRA_LAT = 4.
+  5. **Phase reference.** Identical with phrst. With TIME_ZERO, pulses without phrst take
+     their phase from program start, not from the last phrst.
+  6. **Idle last value.** v6 holds lane 15 of the second-to-last word of the pulse
+     (`signal_gen.v` latches `last_r` on `en_la` but outputs on `en_la_r`, one cycle
+     later). B holds the last sample of the last word. This is a v6 bug (upstream log
+     candidate).
+
+**Resources, estimated.** About 51 DSP (B) against 83 (v6). Carrier tables are 8 RAMB18
+against 32 RAMB36 for the DDS cores. The envelope memory is identical, 32 RAMB36 at
+N = 12, as v6. LUT and FF are about as §5 plus the FIFO and 4 × 256 output flops. Not
+yet implemented inside the build.
+
+**Library.**
+- `qick_lib/qick/drivers/generator.py`: `AxisSgB(AxisSignalGen)` binds
+  `xilinx.com:module_ref:axis_sg_b_v1:1.0`. It sets N_DDS = 16 and reads COMPAT_HALF
+  and TIME_ZERO into the channel config.
+- `asm_v1.py` and `asm_v2.py`: the type uses the v6 pulse managers and accepts phrst.
+- `slab/tests/test_sg_b_driver.py` (fake pynq): config, registers, and a program
+  compiled for a v6 channel and for a B channel give identical tProc code and envelopes.
+
+**Build (written, not run).**
+- `python3 make_bd.py --sg-b` replaces `axis_signal_gen_v6_0` (DAC tile 0, channel 0)
+  with `axis_sg_b_v1_0`:
+  - the B sources are added to the project at the top of the block design script;
+  - same connections and address (0x4001C0000);
+  - `t_clk` goes on the tProc time-clock net and `t_time_abs` on
+    `qick_processor_0/t_time_abs_o`;
+  - CONFIG N = 12, COMPAT_HALF = 1, TIME_ZERO = 1.
+- Without the flag the output is unchanged (regenerated, no diff).
+- To merge into `lab/box-firmware`:
+  1. take `firmware/ip/axis_sg_b_v1/`, the make_bd.py change, the driver, the asm entries
+     and the test;
+  2. run `python3 make_bd.py --sg-b` (on top of that branch's own presets) and build.
+- No new IP needs packaging and no XDC change is needed: the clock groups already cover
+  dac0/dac2/PS.
+- Risks to check in the first build:
+  - module-reference interface inference (AXI-Lite segment name `reg0`);
+  - URAM is not used, so placement is like v6's;
+  - in-system slack of the core at 599.04 MHz.
+
+## Open questions
+
+- Does the RF-DC truncate or round the two bits it drops? It changes the −1.5 LSB16 DC
+  term and whether output rounding to 14 bits is worth adding.
+- The 0.0023 floor: DC or at the carrier? Measure before building the offset in as a fix.
+- URAM at 599.04 MHz in the full design: the clock-plan note lists 600 MHz with output
+  register for -2 (the data-sheet page rendered badly). The out-of-context run says only
+  that it closes in isolation.
+- How long and how many envelopes do real programs need? This sets URAM per channel (4
+  or 8) and whether interpolation is worth building.
+
+Sources for §2:
+- RISC-Q: `/home/projects/riscq` (`docs/dsp/PulseGenerator.md`,
+  `src/riscq/dsp/pulse/*.scala`, `docs/soc/QUBIC_DATAPATH_COMPARISON.md`).
+- QubiC: `ext/qubic-gateware/dsp/ammod.v`, `element.sv`, `phtime.v`;
+  `ext/qubic-distributed_processor/python/distproc/hwconfig.py:94`.
+- Acadia: `ext/acadia/logic/src/acadia_dma.vhd`, `docs/docs/hardware.rst`.
+- QubiC's CORDIC submodule is not checked out, so its rounding is unverified.

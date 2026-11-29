@@ -242,6 +242,105 @@ Lean 4.36.0 was installed with elan in `~/.elan`.
   and the lab fix. Not fixed yet; the fix is clearing `push_r` on
   `core_rst`.
 
+## 2026-11-29: QICK II generator, baseline and candidates (branch `lab/qick2-generator`)
+
+Dave asked for the generators to be designed from scratch, with today's as the baseline.
+Note: [notes/qick2-generator.md](notes/qick2-generator.md). Files: `sim/qick2_generator/`.
+
+**Baseline (measured on the 2026-11-27 routed checkpoint)**
+- `sg_v6`: 83 DSP, ~6.2 k LUT, 32 RAMB36 of DDS tables plus 16-64 for the envelope.
+- `int4`: 91 DSP. `mixmux8`: 176 DSP, 64 RAMB36.
+- The generators use 1509 of the build's 2049 DSPs. Sixteen full-speed v6 channels would
+  need more block RAM than the part has.
+- Worst generator path (+3 ps): the per-lane `pinc*i` adds.
+
+**Baseline (simulated in xsim)**
+- The v6 control block plays 2-cycle pulses back to back and hangs on 1.
+- The int4 block hangs on 2: its count compare reads the previous word's `nsamp`.
+  That is where the library's minimum of 3 comes from.
+
+**Baseline (model)**
+- The product path reaches only half of full scale: −6 dB range and SINAD for every
+  arbitrary pulse.
+- Both bit-slice floors bias the output by −0.5 to −1 LSB16. That is far too small to
+  explain the 0.0023 FS floor seen on RF boards.
+
+**Candidate B** (stateless: phase from absolute time, own quarter-wave tables with a LUT
+Taylor correction, 3 DSPs per lane, URAM envelope, pulse table)
+- RTL matches the numpy model bit for bit over 640 words, with a new pulse on every
+  cycle.
+- One out-of-context run at 599.04 MHz, niced on a loaded machine: 51 DSP, 6.7 k LUT,
+  14 RAMB36, 8 URAM. WNS −132 ps (77 endpoints), all in the Taylor partial-product stage;
+  the fix (an extra pipeline stage) is known and was not run.
+- A first run mapped the DSP cascade badly and was stopped after synthesis.
+- Third run, with the correction ROM in LUTs and the Taylor product split over one more
+  cycle: still bit-exact, 51 DSP, 7.3 k LUT, 8.0 k FF, 10 RAMB36, 8 URAM, WNS +9 ps,
+  latency 27 cycles. Not yet the +100 ps target.
+- Added an estimates-only scaling section: 24 and 32 lanes, a device with about 2,250
+  DSPs, and the option of a lower rate with the converter's interpolation and NCO.
+
+**Recommendation**: prototype B. Candidate A (today's datapath with a new issue stage)
+is the fallback.
+
+**Drop-in block for the ZCU216 (Dave: build what can be tested now)**
+- Fourth OOC run, with the correction add split and `Phi` held in 4 copies: bit-exact,
+  51 DSP, 7.2 k LUT, 8.4 k FF, 10 RAMB36, 8 URAM, **WNS +169 ps** (measured), latency 28.
+- `firmware/ip/axis_sg_b_v1`: B behind v6's ports (AXI-Lite, s0 envelope load, s1
+  160-bit wave word, m_axis). It adds the tProc time-zero event over a toggle
+  synchroniser, and an output delay that makes its latency equal to v6's.
+- xsim, the same envelope and 11 wave words through v6 (ideal DDS model) and through B:
+  - same latency; pulse words within 2 LSB16, mean +0.93 (v6's floors);
+  - exactly 2× with full scale;
+  - v6's idle "last value" is the second-to-last word's sample, a v6 bug.
+- `make_bd.py --sg-b` (written, not built) puts it on channel 0. Driver `AxisSgB`, asm
+  entries, and `slab/tests/test_sg_b_driver.py` (passes; a program compiles identically
+  for v6 and B).
+
+## 2026-11-29: QICK II sequencer, design draft 1 (branch `lab/qick2-design`)
+
+Dave's direction: design the best core we can, without backwards compatibility as a constraint, to last. Draft:
+[notes/qick2-sequencer.md](notes/qick2-sequencer.md). Per-channel schedule players, RISC-V conductor(s) programmed in
+C with the standard toolchain, one time base, sticky late/lost flags, declarative sequences as the user layer, a
+Lean model as the reference for emulator and firmware. A proposal only; nothing built.
+
+## 2026-11-28: frequency-planning module `qick.freqplan`
+
+Dave asked for library functions that say where images land, which bands
+alias into the readout band, and which frequency ranges are bad, without
+making the library hard to use. Added `qick/freqplan.py` (stdlib only, works
+from a saved `QickConfig`): `gen_images`, `ro_aliases`, `check_freq`,
+`bad_ranges` + `describe`, `compare_plans`. Results are plain dicts; every
+issue says whether it rests on exact arithmetic or an estimate. Usage and
+limits in `slab/notes/freqplan.md`; 18 tests in `slab/tests/test_freqplan.py`.
+
+The physics and default margins (±50 MHz at Nyquist edges, ±10 MHz at narrow
+spurs) are those of the clock-plan study (branch `lab/clock-plan`). Checked
+against `clock_plan.py` on today's plan (testbench config, tProc core set to
+215.04 MHz): identical masks in 3-6 GHz and 0.05-1 GHz after allowing for two
+slips found in the study script (one clock harmonic beyond `--harm-max`
+counted; `aliases()` misses h - k fs for harmonics above the ADC rate). In
+5-8.5 GHz `freqplan` gives 63.0 % clean against the study's 56.5 %: it checks
+only the generator's own DAC tile and only images below 10 GHz.
+
+New finding from the model: in the study's family (DAC fs = 4 x ADC fs) the
+DAC image fs_dac - f lands exactly on the readout's digital frequency for
+every f. It is coherent with the tone (a fixed IQ offset, like a leak), so it
+is reported as `info` and not counted as bad, but the readout's analog filter
+should still reject fs_dac - f.
+
+Measured example used as a test: ADC at 2457.6 MS/s, 6950 MHz appears at
+422.8 MHz, and so do 5338.0 and 7795.6 MHz.
+
+Follow-up (quieter output): `describe()` now lists only exact-arithmetic
+ranges (warning, error) and counts the estimated spur locations in one line
+(`detail=True` lists them); `estimates=False` on `check_freq`/`bad_ranges`
+keeps only exact issues. Clock harmonics are counted to order 5 per clock by
+default (`harm_order`; 0 = the study's rule): no measurement says which are
+visible, and an ideal square wave's n-th harmonic is 1/n of the fundamental.
+5-8.5 GHz on the testbench config: 68.4 % clean (57.8 % with every harmonic to
+3 GHz), 92.6 % ignoring estimates. The two clock-plan slips are now fixed on
+`lab/clock-plan`.
+
 ## 2026-11-28: lab version numbers and release notes in the package
 
 At Dave's request, lab releases are numbered `<upstream>.<lab>`: the first is

@@ -32,6 +32,8 @@ Options (defaults in DEFAULTS):
   clocks            "stock" (the RF-board design's clocks) or "integer" (the integer clock plan, below)
   int_n             integer plan: tile PLL feedback divider N, base clock B = 7.68 N MHz
   int_dac_mult      integer plan: {DAC tile: sample rate / B} for tiles 1-3 (16 only, for now)
+  sg_b              generator channel 0 is axis_sg_b_v1 (QICK II candidate B), step 8 below.
+                    --sg-b sets it on any variant and adds "-sgb" to the variant name.
 
 Changes relative to stock, for every variant:
 1. Vivado 2024.1 (the version the lab can run).
@@ -53,6 +55,12 @@ Changes relative to stock, for every variant:
    GPIO only. Pin table in hdl/pmod_trig.v.
 6. clocks = "integer" (variants that ask for it): the integer clock plan of
    slab/notes/clock-plan.md (branch lab/clock-plan), see step 7 below.
+8. sg_b (experimental, off by default; from lab/qick2-generator): generator
+   channel 0 (axis_signal_gen_v6_0, DAC tile 0) becomes axis_sg_b_v1_0, the
+   QICK II candidate-B generator (firmware/ip/axis_sg_b_v1, a module
+   reference) with the same ports, register map and wave word, plus the tProc
+   time base (t_clk, t_time_abs) so its sample counter can start at tProc time
+   zero. See slab/notes/qick2-generator.md.
 """
 import argparse
 import datetime
@@ -68,7 +76,7 @@ N_BUFFERS = 11
 VIVADO = "2024.1"
 
 DEFAULTS = dict(buffers="weighted", n_buf={}, n_wgt={}, pmem_aw=12, time_sync_period=28, rfb_gate=True,
-                clocks="stock", int_n=39, int_dac_mult={1: 16, 2: 16, 3: 16})
+                clocks="stock", int_n=39, int_dac_mult={1: 16, 2: 16, 3: 16}, sg_b=False)
 VARIANTS = {
     # the lab image (NOTEBOOK 2026-11-28): 8192 program words, 16384-sample decimated buffers on readouts 0 and 1,
     # 8192 weights everywhere. The full weighted-large sizes need 99 % of the Block RAM on the RF-board design.
@@ -84,6 +92,8 @@ VARIANTS = {
     # standard sizes on the integer clock plan (H3/2', N = 39, tiles 1-3 at 16 B). Experimental: not run on a board.
     # The common period of G, I, R and T is 3 tProc time-clock cycles.
     "standard-intclk": dict(buffers="weighted", pmem_aw=13, n_buf={0: 14, 1: 14}, clocks="integer", int_n=39, time_sync_period=3),
+    # standard with the QICK II candidate-B generator on channel 0. Experimental: not run on a board.
+    "standard-sgb":   dict(buffers="weighted", pmem_aw=13, n_buf={0: 14, 1: 14}, sg_b=True),
 }
 
 
@@ -99,6 +109,7 @@ ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDe
 ap.add_argument("--variant", default="standard", choices=sorted(VARIANTS))
 ap.add_argument("--list", action="store_true", help="print the variants and their options, and exit")
 ap.add_argument("--info", metavar="FILE", help="also write the build description (JSON) to FILE")
+ap.add_argument("--sg-b", action="store_true", help="generator channel 0 becomes axis_sg_b_v1 (adds -sgb to the variant name)")
 args = ap.parse_args()
 if args.list:
     for name in VARIANTS:
@@ -106,6 +117,9 @@ if args.list:
     raise SystemExit
 variant = args.variant
 opt = variant_options(variant)
+if args.sg_b and not opt["sg_b"]:
+    variant += "-sgb"
+    opt["sg_b"] = True
 weighted = opt["buffers"] == "weighted"
 assert opt["buffers"] in ("weighted", "plain")
 assert weighted or not opt["n_wgt"]
@@ -415,6 +429,40 @@ s = s.replace(first_ex, "\n".join(assign) + "\n" + first_ex, 1)
 if exclude:
     last_ex = [l for l in s.split("\n") if l.strip().startswith("exclude_bd_addr_seg")][-1]
     s = s.replace(last_ex, last_ex + "\n" + "\n".join(exclude), 1)
+
+# 8. optional: candidate-B generator on channel 0 (lab/qick2-generator)
+SG_B_SOURCES = ["ip/axis_sg_b_v1/src/axis_sg_b_v1.v", "ip/axis_sg_b_v1/src/sg_b_top.sv",
+                "ip/axis_sg_b_v1/src/cand_gen_core.sv", "ip/axis_sg_b_v1/src/cand_gen_pkg.sv",
+                "ip/axis_signal_gen_v6/src/axi_slv_sg_v6.vhd", "ip/axis_signal_gen_v6/src/data_writer.vhd",
+                "ip/axis_signal_gen_v6/src/synchronizer_n.vhd", "hdl/fifo_xpm.sv", "hdl/bram_dp_xpm.sv"]
+
+
+def add_sg_b(s):
+    old, new = "axis_signal_gen_v6_0", "axis_sg_b_v1_0"
+    s = once(r"  set %s \[ create_bd_cell -type ip -vlnv QICK:QICK:axis_signal_gen_v6:1\.0 %s \]\n" % (old, old),
+             "  set %s [ create_bd_cell -type module -reference axis_sg_b_v1 %s ]\n" % (new, new), s)
+    s = once(r"  set_property CONFIG\.N \{12\} \$%s\n" % old,
+             "  set_property -dict [list CONFIG.N {12} CONFIG.COMPAT_HALF {1} CONFIG.TIME_ZERO {1}] $%s\n" % new, s)
+    s = re.sub(r"%s(?!\d)" % old, new, s)                    # every pin, net and address of the cell
+    # its HDL must be in the project before the module reference is created
+    files = " \\\n".join('    [file normalize "$sgb_fw/%s"]' % f for f in SG_B_SOURCES)
+    s = once(r"(proc create_root_design \{ parentCell \} \{\n)", lambda m: (
+        "# axis_sg_b_v1 sources (module reference)\n"
+        "set sgb_fw [file normalize [file join [file dirname [info script]] ../..]]\n"
+        "add_files -norecurse -fileset sources_1 [list \\\n%s \\\n]\n"
+        "set_property file_type SystemVerilog [get_files -of_objects [get_filesets sources_1] *.sv]\n"
+        "update_compile_order -fileset sources_1\n\n" % files) + m.group(1), s)
+    # tProc time base: its time clock (the net that drives qick_processor_0/t_clk_i) and t_time_abs_o
+    net = re.findall(r"  connect_bd_net -net (\S+) [^\n]*\[get_bd_pins qick_processor_0/t_clk_i\]", s)[-1]
+    s = extend_net(s, net, ["%s/t_clk" % new])
+    assert "qick_processor_0/t_time_abs_o" not in s
+    k = s.rindex(marker) + len(marker)
+    s = s[:k] + "  connect_bd_net -net qick_processor_0_t_time_abs_o [get_bd_pins qick_processor_0/t_time_abs_o] [get_bd_pins %s/t_time_abs]\n" % new + s[k:]
+    return s
+
+
+if opt["sg_b"]:
+    s = add_sg_b(s)
 
 out = "bd_2024-1_%s.tcl" % variant
 (here / out).write_text(s)
