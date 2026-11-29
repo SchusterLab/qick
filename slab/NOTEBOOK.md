@@ -3,6 +3,34 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-11-28: Lean pilot on the dispatcher queue (branch `lab/lean-pilot`)
+
+A known-answer test of verification-guided development (Lean model and
+random search with `plausible`, proofs) on the 11-25 queue overflow. The
+note is `slab/notes/lean-pilot.md` and the code `slab/verify/tproc-queue/`.
+Lean 4.36.0 was installed with elan in `~/.elan`.
+
+- Upstream's pause logic is proved lossless in the model, which agrees with
+  the 11-25 simulation. The model cannot explain the board loss either.
+  The search finds the TPROC_CFG[11] = 1 loss, median 25 draws at depth 8
+  (9 cycles after shrinking), but not at depth 512 with default sizes.
+- Lab fix proved: no loss for any `FIFO_GUARD`, any depth ≥ 8; the flag is
+  always set on a loss; nothing dispatched early. The in-flight pushes need
+  G ≥ 1 with XPM and G ≥ 2 with the behavioural FIFO. The clamp to 5 is
+  XPM's `PROG_FULL_THRESH` range, not latency, which corrects the 11-25
+  entry's "at least 5 to cover the pushes in flight". Both latencies were
+  read from the sources (xpm_fifo.sv 2024.1), not measured.
+- New: the dispatcher's push register survives a core reset (cleared only
+  by `c_rst_ni`). Stopping and restarting the core while a push is held
+  replays the old program's entry, with its old time stamp, into the new
+  program's queue. The search found it unprompted (median 10 draws, 3
+  cycles). It is confirmed in xsim on the real sources
+  (`slab/verify/tproc-queue/sim/run.sh`): a readout-trigger entry with time
+  120844 entered the new run's queue at time 48, and the new run gave 0
+  readout-trigger edges in 20 us against 29 pin edges. It affects upstream
+  and the lab fix. Not fixed yet; the fix is clearing `push_r` on
+  `core_rst`.
+
 ## 2026-11-28: lab version numbers and release notes in the package
 
 At Dave's request, lab releases are numbered `<upstream>.<lab>`: the first is
