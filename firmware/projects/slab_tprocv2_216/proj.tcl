@@ -48,6 +48,7 @@ set obj [get_filesets sources_1]
 set files [list \
 	[ file normalize "$origin_dir/hdl/rfb_gate.v"]	\
 	[ file normalize "$origin_dir/hdl/fw_uid.v"]	\
+	[ file normalize "$origin_dir/hdl/pmod_trig.v"]	\
 ]
 add_files -norecurse -fileset $obj $files
 update_compile_order -fileset sources_1

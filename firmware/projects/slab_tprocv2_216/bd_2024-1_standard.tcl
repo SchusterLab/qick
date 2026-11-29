@@ -897,6 +897,10 @@ proc create_root_design { parentCell } {
   ] $fw_uid_gpio
 
 
+  # Create instance: pmod_trig (lab: tProc triggers 0-4 OR GPIO on PMOD0, hdl/pmod_trig.v)
+  set pmod_trig [ create_bd_cell -type module -reference pmod_trig pmod_trig ]
+
+
   # Create instance: axi_dma_mr, and set properties
   set axi_dma_mr [ create_bd_cell -type ip -vlnv xilinx.com:ip:axi_dma:7.1 axi_dma_mr ]
   set_property -dict [list \
@@ -2880,6 +2884,11 @@ Port;FD4A0000;FD4AFFFF;0|FPD;DPDMA;FD4C0000;FD4CFFFF;0|FPD;DDR_XMPU5_CFG;FD05000
   connect_bd_net -net rfb_gate_status [get_bd_pins rfb_gate/status] [get_bd_pins rfb_gate_gpio/gpio2_io_i]
   connect_bd_net -net fw_uid_uid [get_bd_pins fw_uid/uid] [get_bd_pins fw_uid_gpio/gpio_io_i]
   connect_bd_net -net fw_uid_valid [get_bd_pins fw_uid/valid] [get_bd_pins fw_uid_gpio/gpio2_io_i]
+  connect_bd_net -net pmod_trig_pmod0_0 [get_bd_pins pmod_trig/pmod0_0] [get_bd_ports PMOD_LED1]
+  connect_bd_net -net pmod_trig_pmod0_1 [get_bd_pins pmod_trig/pmod0_1] [get_bd_ports PMOD_LED3]
+  connect_bd_net -net pmod_trig_pmod0_2 [get_bd_pins pmod_trig/pmod0_2] [get_bd_ports PMOD_LED5]
+  connect_bd_net -net pmod_trig_pmod0_3 [get_bd_pins pmod_trig/pmod0_3] [get_bd_ports PMOD_LED7]
+  connect_bd_net -net pmod_trig_pmod0_4 [get_bd_pins pmod_trig/pmod0_4] [get_bd_ports PMOD_LED0]
   connect_bd_net -net DAC_1V8_BIAS_SDO_1 [get_bd_ports DAC_1V8_BIAS_SDO] [get_bd_pins rfb_control/DAC_1V8_BIAS_SDO]
   connect_bd_net -net DB_1V8_SDO_1 [get_bd_ports DB_1V8_SDO] [get_bd_pins rfb_control/DB_1V8_SDO]
   connect_bd_net -net SPARE5_1V8_1 [get_bd_ports SPARE5_1V8] [get_bd_pins qick_processor_0/proc_start_i]
@@ -2897,7 +2906,7 @@ Port;FD4A0000;FD4AFFFF;0|FPD;DPDMA;FD4C0000;FD4CFFFF;0|FPD;DDR_XMPU5_CFG;FD05000
   connect_bd_net -net ddr4_0_c0_ddr4_ui_clk [get_bd_pins ddr4/c0_ddr4_ui_clk] [get_bd_pins zynq_ultra_ps_e_0/maxihpm1_fpd_aclk]
   connect_bd_net -net pmod_bits_gpio_gpio_io_o [get_bd_pins pmod_bits_gpio/gpio_io_o] [get_bd_pins qick_vec2bit_gpio/din]
   connect_bd_net -net pmod_led_gpio_gpio_io_o [get_bd_pins pmod_led_gpio/gpio_io_o] [get_bd_pins qick_vec2bit_led/din]
-  connect_bd_net -net qick_processor_0_trig_0_o [get_bd_pins qick_processor_0/trig_0_o] [get_bd_pins rfb_gate/SPARE0_1V8_i]
+  connect_bd_net -net qick_processor_0_trig_0_o [get_bd_pins qick_processor_0/trig_0_o] [get_bd_pins rfb_gate/SPARE0_1V8_i] [get_bd_pins pmod_trig/trig_0]
   connect_bd_net -net qick_processor_0_trig_10_o [get_bd_pins qick_processor_0/trig_10_o] [get_bd_pins axis_weighted_buffer_0/trigger]
   connect_bd_net -net qick_processor_0_trig_11_o [get_bd_pins qick_processor_0/trig_11_o] [get_bd_pins axis_weighted_buffer_1/trigger]
   connect_bd_net -net qick_processor_0_trig_12_o [get_bd_pins qick_processor_0/trig_12_o] [get_bd_pins axis_weighted_buffer_2/trigger]
@@ -2907,10 +2916,10 @@ Port;FD4A0000;FD4AFFFF;0|FPD;DPDMA;FD4C0000;FD4CFFFF;0|FPD;DDR_XMPU5_CFG;FD05000
   connect_bd_net -net qick_processor_0_trig_16_o [get_bd_pins qick_processor_0/trig_16_o] [get_bd_pins axis_weighted_buffer_6/trigger]
   connect_bd_net -net qick_processor_0_trig_17_o [get_bd_pins qick_processor_0/trig_17_o] [get_bd_pins axis_weighted_buffer_7/trigger]
   connect_bd_net -net qick_processor_0_trig_18_o [get_bd_pins qick_processor_0/trig_18_o] [get_bd_pins axis_weighted_buffer_10/trigger]
-  connect_bd_net -net qick_processor_0_trig_1_o [get_bd_pins qick_processor_0/trig_1_o] [get_bd_pins rfb_gate/SPARE1_1V8_i]
-  connect_bd_net -net qick_processor_0_trig_2_o [get_bd_pins qick_processor_0/trig_2_o] [get_bd_pins rfb_gate/SPARE2_1V8_i]
-  connect_bd_net -net qick_processor_0_trig_3_o [get_bd_pins qick_processor_0/trig_3_o] [get_bd_pins rfb_gate/SPARE3_1V8_i]
-  connect_bd_net -net qick_processor_0_trig_4_o [get_bd_pins qick_processor_0/trig_4_o] [get_bd_pins rfb_gate/SPARE4_1V8_i]
+  connect_bd_net -net qick_processor_0_trig_1_o [get_bd_pins qick_processor_0/trig_1_o] [get_bd_pins rfb_gate/SPARE1_1V8_i] [get_bd_pins pmod_trig/trig_1]
+  connect_bd_net -net qick_processor_0_trig_2_o [get_bd_pins qick_processor_0/trig_2_o] [get_bd_pins rfb_gate/SPARE2_1V8_i] [get_bd_pins pmod_trig/trig_2]
+  connect_bd_net -net qick_processor_0_trig_3_o [get_bd_pins qick_processor_0/trig_3_o] [get_bd_pins rfb_gate/SPARE3_1V8_i] [get_bd_pins pmod_trig/trig_3]
+  connect_bd_net -net qick_processor_0_trig_4_o [get_bd_pins qick_processor_0/trig_4_o] [get_bd_pins rfb_gate/SPARE4_1V8_i] [get_bd_pins pmod_trig/trig_4]
   connect_bd_net -net qick_processor_0_trig_5_o [get_bd_pins qick_processor_0/trig_5_o] [get_bd_pins qick_time_tagger_0/arm_i]
   connect_bd_net -net qick_processor_0_trig_6_o [get_bd_pins qick_processor_0/trig_6_o] [get_bd_pins axis_weighted_buffer_8/trigger]
   connect_bd_net -net qick_processor_0_trig_7_o [get_bd_pins qick_processor_0/trig_7_o] [get_bd_pins axis_weighted_buffer_9/trigger]
@@ -2924,14 +2933,14 @@ Port;FD4A0000;FD4AFFFF;0|FPD;DPDMA;FD4C0000;FD4CFFFF;0|FPD;DDR_XMPU5_CFG;FD05000
   connect_bd_net -net qick_vec2bit_gpio_dout5 [get_bd_pins qick_vec2bit_gpio/dout5] [get_bd_ports PMOD_IO_5]
   connect_bd_net -net qick_vec2bit_gpio_dout6 [get_bd_pins qick_vec2bit_gpio/dout6] [get_bd_ports PMOD_IO_6]
   connect_bd_net -net qick_vec2bit_gpio_dout7 [get_bd_pins qick_vec2bit_gpio/dout7] [get_bd_ports PMOD_IO_7]
-  connect_bd_net -net qick_vec2bit_led_dout0 [get_bd_pins qick_vec2bit_led/dout0] [get_bd_ports PMOD_LED0]
-  connect_bd_net -net qick_vec2bit_led_dout1 [get_bd_pins qick_vec2bit_led/dout1] [get_bd_ports PMOD_LED1]
+  connect_bd_net -net qick_vec2bit_led_dout0 [get_bd_pins qick_vec2bit_led/dout0] [get_bd_pins pmod_trig/gpio_4]
+  connect_bd_net -net qick_vec2bit_led_dout1 [get_bd_pins qick_vec2bit_led/dout1] [get_bd_pins pmod_trig/gpio_0]
   connect_bd_net -net qick_vec2bit_led_dout2 [get_bd_pins qick_vec2bit_led/dout2] [get_bd_ports PMOD_LED2]
-  connect_bd_net -net qick_vec2bit_led_dout3 [get_bd_pins qick_vec2bit_led/dout3] [get_bd_ports PMOD_LED3]
+  connect_bd_net -net qick_vec2bit_led_dout3 [get_bd_pins qick_vec2bit_led/dout3] [get_bd_pins pmod_trig/gpio_1]
   connect_bd_net -net qick_vec2bit_led_dout4 [get_bd_pins qick_vec2bit_led/dout4] [get_bd_ports PMOD_LED4]
-  connect_bd_net -net qick_vec2bit_led_dout5 [get_bd_pins qick_vec2bit_led/dout5] [get_bd_ports PMOD_LED5]
+  connect_bd_net -net qick_vec2bit_led_dout5 [get_bd_pins qick_vec2bit_led/dout5] [get_bd_pins pmod_trig/gpio_2]
   connect_bd_net -net qick_vec2bit_led_dout6 [get_bd_pins qick_vec2bit_led/dout6] [get_bd_ports PMOD_LED6]
-  connect_bd_net -net qick_vec2bit_led_dout7 [get_bd_pins qick_vec2bit_led/dout7] [get_bd_ports PMOD_LED7]
+  connect_bd_net -net qick_vec2bit_led_dout7 [get_bd_pins qick_vec2bit_led/dout7] [get_bd_pins pmod_trig/gpio_3]
   connect_bd_net -net rfb_control_DAC_1V8_BIAS_CLRn [get_bd_pins rfb_control/DAC_1V8_BIAS_CLRn] [get_bd_pins rfb_gate/DAC_1V8_BIAS_CLRn_i]
   connect_bd_net -net rfb_control_DAC_1V8_BIAS_S0 [get_bd_pins rfb_control/DAC_1V8_BIAS_S0] [get_bd_pins rfb_gate/DAC_1V8_BIAS_S0_i]
   connect_bd_net -net rfb_control_DAC_1V8_BIAS_S1 [get_bd_pins rfb_control/DAC_1V8_BIAS_S1] [get_bd_pins rfb_gate/DAC_1V8_BIAS_S1_i]

@@ -44,6 +44,10 @@ Changes relative to stock, for every variant:
    DACIO pins) goes through an OBUFT, driven only when the software enable bit
    is set and the RF board is detected (or the bypass bit is set). After
    configuration the outputs are high-impedance. Register map in rfb_gate.v.
+5. pmod_trig: tProc triggers 0..4 also drive the ZCU216 PMOD0 header at the
+   eval design's positions (trig_n -> PMOD0_n), OR-ed with the software GPIO
+   the RF-board design puts there (pmod_led_gpio), not gated. PMOD0_5..7 stay
+   GPIO only. Pin table in hdl/pmod_trig.v.
 """
 import argparse
 import datetime
@@ -248,6 +252,19 @@ new_cells.append("""  # Create instance: fw_uid (lab: USR_ACCESSE2, hdl/fw_uid.v
 new_nets += ["  connect_bd_net -net fw_uid_uid [get_bd_pins fw_uid/uid] [get_bd_pins fw_uid_gpio/gpio_io_i]",
              "  connect_bd_net -net fw_uid_valid [get_bd_pins fw_uid/valid] [get_bd_pins fw_uid_gpio/gpio2_io_i]"]
 axi_slaves.append(("fw_uid_gpio/S_AXI", "fw_uid_gpio/s_axi_aclk", "fw_uid_gpio/s_axi_aresetn", "fw_uid_gpio/S_AXI/Reg"))
+
+# 5b. tProc triggers 0..4 also on PMOD0 (eval-design pins, trig_n -> PMOD0_n), OR-ed with the existing
+# software GPIO there, ungated. ios.xdc: PMOD0_0..4 are PMOD_LED1, LED3, LED5, LED7, LED0.
+PMOD0_TRIG = [(0, "PMOD_LED1", 1), (1, "PMOD_LED3", 3), (2, "PMOD_LED5", 5), (3, "PMOD_LED7", 7), (4, "PMOD_LED0", 0)]
+new_cells.append("""  # Create instance: pmod_trig (lab: tProc triggers 0-4 OR GPIO on PMOD0, hdl/pmod_trig.v)
+  set pmod_trig [ create_bd_cell -type module -reference pmod_trig pmod_trig ]
+
+""")
+for n, port, bit in PMOD0_TRIG:
+    s = once(r"(  connect_bd_net -net qick_vec2bit_led_dout%d \[get_bd_pins qick_vec2bit_led/dout%d\] )\[get_bd_ports %s\]" % (bit, bit, port),
+             r"\1[get_bd_pins pmod_trig/gpio_%d]" % n, s)
+    new_nets.append("  connect_bd_net -net pmod_trig_pmod0_%d [get_bd_pins pmod_trig/pmod0_%d] [get_bd_ports %s]" % (n, n, port))
+    s = extend_net(s, "qick_processor_0_trig_%d_o" % n, ["pmod_trig/trig_%d" % n])
 
 # 6. wire up: cells, ports, AXI-Lite slaves on new interconnect ports, addresses
 s = once(r"(  # Create instance: axi_dma_mr, and set properties\n)", lambda m: "\n".join(new_cells) + "\n" + m.group(1), s)
