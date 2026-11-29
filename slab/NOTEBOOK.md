@@ -3,6 +3,33 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-11-29: candidate-B generator in a full image: two fixes to the `sg_b` option (branch `lab/box-firmware`)
+
+`lab/qick2-generator` (c6c10fe1) merged; `make_bd.py` without `--sg-b` gives
+byte-identical standard, compact and standard-intclk block designs. The
+option had only been built out of context. In the full project it failed
+twice, both times without a wrong bitstream:
+1. Synthesis ran with `-top axis_sg_b_v1`: the module-reference sources sit
+   in `sources_1` before the block design exists, and automatic top
+   selection picked the generator. Implementation then stopped in IO
+   placement (526 ports for 408 pins). `proj.tcl` now names `d_1_wrapper`
+   as top (no effect on the other variants: their top was already the
+   wrapper).
+2. `qick_processor_0/t_time_abs_o` exists on the IP only with `OUT_TIME = 1`
+   (or DEBUG > 2); the RTL drives it regardless. Without it the net had no
+   source, the block design grounded the generator's `t_time_abs`
+   (BD 41-759) and opt_design stopped on Opt 31-67 (a `tz_prev` LUT in
+   `sg_b_top` with an unconnected input). `add_sg_b` now sets
+   `CONFIG.OUT_TIME {1}`. A full build had to be run to find either.
+
+## 2026-11-29: standard image with the held-push fix, revision 30 (branch `lab/box-firmware`)
+
+Started before the late-flag merge and delivered as is (commit 2a51eb7e,
+UID 0x3A82C78D, `2026-11-29_standard-r30`): routed WNS -0.006, post-route
+phys_opt 0.000 (TNS 0, no failing endpoint), WHS +0.010. LUT 158137, FF
+272374, Block RAM 1036.5, DSP 2250. bit sha256 `e14c2665...`. Met with no
+margin; superseded by the revision 31 image. Not run on a board.
+
 ## 2026-11-29: tProc triggers on PMOD0; 2026-11-28b images (branch `lab/box-firmware`)
 
 tProc trigger outputs 0-4 now also reach PMOD0 pins 0-4, OR-ed with the
