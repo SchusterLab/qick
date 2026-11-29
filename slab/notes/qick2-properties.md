@@ -38,6 +38,15 @@ a model; **sim** = shown in simulation of firmware; **board** = shown on hardwar
 | R5 | Results used for feedback take a path with fixed latency (P8) that does not depend on the host path's load. | Simulation with the host reader stalled | draft |
 | R6 | Every stored result can be matched to the window that produced it (index or time stamp), so a fault cannot shift later results onto the wrong shots. | Model; replay | draft |
 
+### Traces (oscilloscope mode)
+
+| # | Property | How it is checked | Status |
+|---|---|---|---|
+| R7 | Any capture window can be declared a trace: instead of one weighted sum it stores the down-converted samples at full time resolution (or at a stated decimation). It is an option on a measurement in the ordinary sequence, not a separate firmware or acquisition path, and can be mixed with ordinary measurements in one program. | Example: a standard experiment with one measurement switched to a trace | draft |
+| R8 | Traces can be stored per shot, or averaged in real time per measurement and per point of a sweep (different experiments in one run keep separate averages). | Emulator; board | draft |
+| R9 | Trace length is limited by a stated shared memory (target: milliseconds per channel in the board's memory, not microseconds), and trace transfer to the host by a stated rate; both are in the board description and checked by the compiler. Overflow is a flagged fault (R3). | Board measurement | draft |
+| R10 | Every ADC channel can take traces, and all at once within the stated memory and rate; a limit is a stated number, never a channel that silently cannot. | Board: all channels tracing together | draft |
+
 ## Programming
 
 | # | Property | How it is checked | Status |
