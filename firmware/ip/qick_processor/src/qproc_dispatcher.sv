@@ -10,7 +10,12 @@ module qproc_dispatcher # (
    // Free entries kept in every queue: the core is paused when fewer remain,
    // so that pushes already on their way still fit. 0: pause only on a full
    // queue (combinational, the original behaviour). Otherwise at least 5.
-   parameter FIFO_GUARD     =  8
+   parameter FIFO_GUARD     =  8 ,
+   // 1: sticky late-dispatch flags. An entry is on time when it is popped in the
+   // cycle its comparator first sees time_abs_r = entry time + 1 (outputs then
+   // change at time_abs = entry time + 4); any other pop sets the flag of its
+   // queue type and, for the first one, records the port. 0: no flags.
+   parameter LATE_FLAG      =  1
 )(
    input  wire          c_clk_i        ,
    input  wire          c_rst_ni       ,
@@ -29,6 +34,8 @@ module qproc_dispatcher # (
    output wire          some_fifo_full ,
    output wire          fifo_stall     , // pause the core (c_clk)
    output wire  [2:0]   fifo_ovf       , // sticky: a push into a full {wave, data, trigger} queue was lost
+   output wire  [2:0]   t_late         , // sticky (t_clk): a {wave, data, trigger} entry was dispatched late
+   output wire  [7:0]   t_late_first   , // {valid, type (0 trig, 1 data, 2 wave), port[4:0]} of the first late dispatch
    // TRIGGERS 
    output wire          port_trig_o  [OUT_TRIG_QTY] ,
    // DATA OUTPUT INTERFACE
@@ -53,6 +60,7 @@ module qproc_dispatcher # (
 // .p_time > c_fifo_time_in_r 
 // .p_data > c_fifo_data_in_r
 reg  [ 47:0]               time_abs_r ;
+reg  [ 47:0]               time_abs_m1_r ;  // time_abs_r - 1 (LATE_FLAG)
 
 reg  [ 47:0]               c_fifo_time_in_r ; // TIME from the CORE > To the FIFOs
 reg  [167:0]               c_fifo_data_in_r ; // DATA from the CORE > To the FIFOs
@@ -60,6 +68,7 @@ reg  [167:0]               c_fifo_data_in_r ; // DATA from the CORE > To the FIF
 wire [47:0]                t_fifo_wave_time  [OUT_WPORT_QTY-1:0]; // TIME from the FIFO > To the Comparator
 wire [167:0]               t_fifo_wave_dt    [OUT_WPORT_QTY-1:0]; // DATA from the FIFO > TO the WPORT
 reg  [OUT_WPORT_QTY-1:0]   wave_t_gr_r;                           // Abs Time greater than Time from W FIFO
+reg  [OUT_WPORT_QTY-1:0]   wave_t_eq_r;                           // Abs Time equal to Time from W FIFO + 1
 reg  [OUT_WPORT_QTY-1:0]   c_fifo_wave_push, c_fifo_wave_push_r, c_fifo_wave_push_s; 
 reg  [OUT_WPORT_QTY-1:0]   wave_pop, wave_pop_prev;
 reg  [OUT_WPORT_QTY-1:0]   wave_pop_r, wave_pop_r2;
@@ -67,6 +76,7 @@ reg  [OUT_WPORT_QTY-1:0]   wave_pop_r, wave_pop_r2;
 wire [47:0]                t_fifo_data_time  [OUT_DPORT_QTY-1:0]; // TIME from the FIFO > To the Comparator
 wire [OUT_DPORT_DW-1 :0]   t_fifo_data_dt    [OUT_DPORT_QTY-1:0]; // DATA from the FIFO > TO the DPORT
 reg  [OUT_DPORT_QTY-1:0]   data_t_gr_r;                           // Abs Time greater than Time from D FIFO
+reg  [OUT_DPORT_QTY-1:0]   data_t_eq_r;
 reg  [OUT_DPORT_QTY-1:0]   c_fifo_data_push, c_fifo_data_push_r, c_fifo_data_push_s ; 
 reg                        data_pop[OUT_DPORT_QTY], data_pop_prev[OUT_DPORT_QTY];
 reg                        data_pop_r[OUT_DPORT_QTY], data_pop_r2[OUT_DPORT_QTY];
@@ -74,6 +84,7 @@ reg                        data_pop_r[OUT_DPORT_QTY], data_pop_r2[OUT_DPORT_QTY]
 wire [47:0]                t_fifo_trig_time  [OUT_TRIG_QTY];      // TIME from the FIFO > To the Comparator
 wire                       t_fifo_trig_dt    [OUT_TRIG_QTY];      // DATA from the FIFO > TO the WPORT
 reg  [OUT_TRIG_QTY-1:0]    trig_t_gr_r;                           // Abs Time greater than Time from T FIFO
+reg  [OUT_TRIG_QTY-1:0]    trig_t_eq_r;
 reg  [OUT_TRIG_QTY-1:0]    c_fifo_trig_push, c_fifo_trig_push_r, c_fifo_trig_push_s ; 
 reg                        trig_pop[OUT_TRIG_QTY], trig_pop_prev[OUT_TRIG_QTY];
 reg                        trig_pop_r[OUT_TRIG_QTY], trig_pop_r2[OUT_TRIG_QTY];
@@ -214,6 +225,7 @@ end
 always_ff @ (posedge t_clk_i, negedge t_rst_ni) begin
    if (!t_rst_ni) begin
       time_abs_r           <= '{default:'0} ;
+      time_abs_m1_r        <= '{default:'1} ;
       trig_pop_r           <= '{default:'0} ;
       trig_pop_r2          <= '{default:'0} ;
       data_pop_r           <= '{default:'0} ;
@@ -225,6 +237,7 @@ always_ff @ (posedge t_clk_i, negedge t_rst_ni) begin
       t_fifo_wave_empty_r  <= '{default:'0} ;
    end else begin
       time_abs_r           <= time_abs_i;
+      time_abs_m1_r        <= time_abs_i - 1'b1;
       trig_pop_r           <= trig_pop;
       trig_pop_r2          <= trig_pop_r;
       data_pop_r           <= data_pop;
@@ -258,7 +271,7 @@ generate
          .flush_i    ( core_rst     ),
          .rd_clk_i   ( t_clk_i      ) ,
          .rd_rst_ni  ( t_rst_ni     ) ,
-         .rd_en_i    ( time_en_r    ) ,
+         .rd_en_i    ( 1'b1         ) , // was time_en_r: a pop followed by a time stop was dispatched twice
          .pop_i      ( trig_pop_r        [ind_tfifo] ) ,
          .data_o     ( {t_fifo_trig_dt[ind_tfifo], t_fifo_trig_time[ind_tfifo]} ) ,
          .async_empty_o ( t_fifo_trig_empty [ind_tfifo] ) , // SYNC with RD_CLK
@@ -268,6 +281,7 @@ generate
       // Time Comparator
       always @(posedge t_clk_i) begin
          trig_t_gr_r[ind_tfifo]  <= $signed({1'b0,time_abs_r}) > $signed({1'b0,t_fifo_trig_time[ind_tfifo]});
+         trig_t_eq_r[ind_tfifo]  <= (time_abs_m1_r == t_fifo_trig_time[ind_tfifo]);
       end
       // POP Generator
       always_comb begin : TRIG_DISPATCHER
@@ -311,6 +325,7 @@ generate
       // Time Comparator
       always @(posedge t_clk_i) begin
          wave_t_gr_r[ind_wfifo]  <= $signed({1'b0,time_abs_r}) > $signed({1'b0,t_fifo_wave_time[ind_wfifo]});
+         wave_t_eq_r[ind_wfifo]  <= (time_abs_m1_r == t_fifo_wave_time[ind_wfifo]);
       end
       // POP Generator
       always_comb begin : WAVE_DISPATCHER
@@ -343,7 +358,7 @@ generate
          .flush_i    ( core_rst     ),
          .rd_clk_i   ( t_clk_i      ) ,
          .rd_rst_ni  ( t_rst_ni     ) ,
-         .rd_en_i    ( time_en_r    ) ,
+         .rd_en_i    ( 1'b1         ) , // was time_en_r (see the trigger FIFO)
          .pop_i      ( data_pop_r        [ind_dfifo] ) ,
          .data_o     ( {t_fifo_data_dt[ind_dfifo], t_fifo_data_time[ind_dfifo]} ) ,
          .async_empty_o ( t_fifo_data_empty [ind_dfifo] ) , // SYNC with RD_CLK
@@ -353,6 +368,7 @@ generate
       // Time Comparator
       always @(posedge t_clk_i) begin
          data_t_gr_r[ind_dfifo]  <= $signed({1'b0,time_abs_r}) > $signed({1'b0,t_fifo_data_time[ind_dfifo]});
+         data_t_eq_r[ind_dfifo]  <= (time_abs_m1_r == t_fifo_data_time[ind_dfifo]);
       end
       // POP Generator
       always_comb begin : DATA_DISPATCHER
@@ -365,6 +381,53 @@ generate
    end //FOR      
 endgenerate
 
+
+///////////////////////////////////////////////////////////////////////////////
+// LATE DISPATCH FLAGS (t_clk)
+///////////////////////////////////////////////////////////////////////////////
+// A pop is late when the equality comparator, registered from the same head
+// entry and time as the existing greater-than comparator, is not set.
+// Cleared by core reset / start (core_rst, brought into t_clk).
+generate
+   if (LATE_FLAG) begin : LATE
+      wire [OUT_TRIG_QTY-1:0]  trig_late;
+      wire [OUT_DPORT_QTY-1:0] data_late;
+      wire [OUT_WPORT_QTY-1:0] wave_late;
+      genvar il;
+      for (il=0; il<OUT_TRIG_QTY;  il=il+1) begin : TL assign trig_late[il] = trig_pop[il] & ~trig_t_eq_r[il]; end
+      for (il=0; il<OUT_DPORT_QTY; il=il+1) begin : DL assign data_late[il] = data_pop[il] & ~data_t_eq_r[il]; end
+      for (il=0; il<OUT_WPORT_QTY; il=il+1) begin : WL assign wave_late[il] = wave_pop[il] & ~wave_t_eq_r[il]; end
+      (* ASYNC_REG = "TRUE" *) reg core_rst_cdc, core_rst_t;
+      reg [2:0] late_r;
+      reg [7:0] first_r;
+      reg [7:0] first_nxt;
+      integer ip;
+      always_comb begin
+         first_nxt = 8'd0;
+         for (ip=OUT_WPORT_QTY-1; ip>=0; ip=ip-1) if (wave_late[ip]) first_nxt = {1'b1, 2'd2, ip[4:0]};
+         for (ip=OUT_DPORT_QTY-1; ip>=0; ip=ip-1) if (data_late[ip]) first_nxt = {1'b1, 2'd1, ip[4:0]};
+         for (ip=OUT_TRIG_QTY-1;  ip>=0; ip=ip-1) if (trig_late[ip]) first_nxt = {1'b1, 2'd0, ip[4:0]};
+      end
+      always_ff @(posedge t_clk_i, negedge t_rst_ni)
+         if (!t_rst_ni) begin
+            core_rst_cdc <= 1'b0; core_rst_t <= 1'b0;
+            late_r       <= 3'b000; first_r <= 8'd0;
+         end else begin
+            core_rst_cdc <= core_rst; core_rst_t <= core_rst_cdc;
+            if (core_rst_t) begin
+               late_r  <= 3'b000; first_r <= 8'd0;
+            end else begin
+               late_r  <= late_r | { |wave_late, |data_late, |trig_late };
+               if (!first_r[7]) first_r <= first_nxt;
+            end
+         end
+      assign t_late       = late_r;
+      assign t_late_first = first_r;
+   end else begin : NO_LATE
+      assign t_late       = 3'b000;
+      assign t_late_first = 8'd0;
+   end
+endgenerate
 
 ///////////////////////////////////////////////////////////////////////////////
 // OUTPUTS

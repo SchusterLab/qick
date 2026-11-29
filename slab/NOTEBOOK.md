@@ -154,6 +154,79 @@ syntheses with "librdi_*.so is corrupt", the top synthesis on exit (tcmalloc
 abort), and one implementation in timing analysis (segfault). Each relaunch
 of the same run succeeded; the libraries were not changed.
 
+## 2026-11-28: late-dispatch flag, model first (branch `lab/tproc-late-flag`)
+
+Dave's requirement: an output not delivered at its scheduled time must raise
+a flag. The branch was made from `lab/lean-pilot`; `lab/box-firmware` has no
+tProc change, so it was not merged. The note is `slab/notes/tproc-late-flag.md`.
+
+- **On time.** The pop is decided on the comparator registered from
+  time_abs_r = T + 1. Outputs then change at time_abs = T + 4 for trigger,
+  data and wave ports (xsim). An entry needs its port_we at least 10 t_clk
+  before T, and a port pops at most once per 3 t_clk.
+- **Late mechanisms.** The search on the upstream rules found, and kept as
+  checked examples: pushed too late, closer than the pop rate, behind a
+  later entry, core paused, time stopped, time jumped, tready. Also the stale
+  push after a restart, which the flag does not catch: the entry is "on
+  time" in the new frame.
+- **New upstream bug: double dispatch.** The trigger/data FIFO read enable is
+  `time_en_r`, so a pop followed by time_en low dispatches the entry twice.
+  Seen in xsim: two data tvalids for one entry. Fixed (read enable 1).
+- **RTL.** `LATE_FLAG`: a per-port registered equality against a shared
+  time_abs_r - 1, sticky per-type flags and the first late port in register 9
+  (bits 13:11, 23:16). coreRevision 30. The library raises per round.
+- **Proved.** The flag is set if and only if some dispatch since reset was
+  late; no double dispatch with the fix; in the core + dispatcher model every
+  accepted entry is queued or left through a dispatch, every dispatch is on
+  time or flagged, and every non-accepted push sets the lost flag.
+- **First vector replay.** 400 random runs from the model against the RTL in
+  xsim: 4718 pops, cycle-exact agreement in all 400, flags included. The
+  whole-processor bench reads REG9 = 0x009 on an on-time program.
+- **OOC timing at 449 MHz.** The dispatcher alone, stock sizes:
+  WNS +0.237 ns against +0.253 ns upstream, with +1597 LUTs and +103
+  registers. The worst path is unchanged.
+- **Off-board testing of programs.**
+  - QickEmu exists only on upstream `fusesoc-hog`. It runs a port of the
+    upstream tProc with the double-dispatch bug and no lab flags, and it
+    models no AXI read data, so it cannot report the flag yet.
+  - The lab xsim bench of the whole processor runs the real RTL in about 16 s
+    per program and reads REG9 as the board would.
+  - Real asm_v2 loops at 0.2 us read 0x009 (clean). At 0.1 us the 10-instruction
+    body takes about 24.5 core cycles against a 21.5-cycle period, and the
+    flag sets after about 69 iterations, with nothing lost. At 0.01 us and
+    unrolled at 0.003 us the flag sets too.
+  - A fast check needs a core timing model; it is estimated, not built.
+- **Not done.** No Vivado build (another agent folds this in); the stale
+  push_r fix.
+
+## 2026-11-28: Lean pilot on the dispatcher queue (branch `lab/lean-pilot`)
+
+A known-answer test of verification-guided development (Lean model and
+random search with `plausible`, proofs) on the 11-25 queue overflow. The
+note is `slab/notes/lean-pilot.md` and the code `slab/verify/tproc-queue/`.
+Lean 4.36.0 was installed with elan in `~/.elan`.
+
+- Upstream's pause logic is proved lossless in the model, which agrees with
+  the 11-25 simulation. The model cannot explain the board loss either.
+  The search finds the TPROC_CFG[11] = 1 loss, median 25 draws at depth 8
+  (9 cycles after shrinking), but not at depth 512 with default sizes.
+- Lab fix proved: no loss for any `FIFO_GUARD`, any depth ≥ 8; the flag is
+  always set on a loss; nothing dispatched early. The in-flight pushes need
+  G ≥ 1 with XPM and G ≥ 2 with the behavioural FIFO. The clamp to 5 is
+  XPM's `PROG_FULL_THRESH` range, not latency, which corrects the 11-25
+  entry's "at least 5 to cover the pushes in flight". Both latencies were
+  read from the sources (xpm_fifo.sv 2024.1), not measured.
+- New: the dispatcher's push register survives a core reset (cleared only
+  by `c_rst_ni`). Stopping and restarting the core while a push is held
+  replays the old program's entry, with its old time stamp, into the new
+  program's queue. The search found it unprompted (median 10 draws, 3
+  cycles). It is confirmed in xsim on the real sources
+  (`slab/verify/tproc-queue/sim/run.sh`): a readout-trigger entry with time
+  120844 entered the new run's queue at time 48, and the new run gave 0
+  readout-trigger edges in 20 us against 29 pin edges. It affects upstream
+  and the lab fix. Not fixed yet; the fix is clearing `push_r` on
+  `core_rst`.
+
 ## 2026-11-28: lab version numbers and release notes in the package
 
 At Dave's request, lab releases are numbered `<upstream>.<lab>`: the first is
@@ -169,6 +242,12 @@ Counter rule chosen: it restarts at 0 on each new upstream number (the sync
 script does this), so `.0` always means unreleased. Not yet done: the firmware
 itself does not carry the version (a constant register or the bitstream's
 USR_ACCESS word would let the library read it from the loaded image).
+
+Variants (Dave: a main lab version plus variants people can customise):
+firmware variants are named presets of the lab design generator, on `main`;
+code variants are `variant/<name>` branches that merge `main` in and label
+their version `+<name>` through `qick_lib/qick/LAB_VARIANT`. Rules in
+`slab/README.md`.
 
 ## 2026-11-26: first runs of the lab images on a board; larger-memory weighted build
 

@@ -20,7 +20,8 @@ from tqdm.auto import tqdm
 import qick  # before the pynq stand-in, so the package imports as on a PC
 from qick import QickConfig
 from qick.asm_v2 import AveragerProgramV2
-from qick.helpers import tproc_queue_overflows, tproc_queue_overflow_message
+from qick.helpers import tproc_queue_overflows, tproc_queue_overflow_message, \
+    tproc_late_dispatches, tproc_first_late, tproc_late_message
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CFG_PATH = os.path.join(HERE, '..', '..', 'firmware', 'testbench', 'qick_testbench', 'soccfg.json')
@@ -36,6 +37,19 @@ def test_decode():
     assert tproc_queue_overflows(0x709) == ['trigger', 'data', 'wave']
     msg = tproc_queue_overflow_message(['trigger'])
     assert 'trigger' in msg and 'queue' in msg
+
+
+def test_decode_late():
+    assert tproc_late_dispatches(0x9) == []
+    assert tproc_late_dispatches(0x809) == ['trigger']
+    assert tproc_late_dispatches(0x1009) == ['data']
+    assert tproc_late_dispatches(0x2009) == ['wave']
+    assert tproc_late_dispatches(0x3809) == ['trigger', 'data', 'wave']
+    assert tproc_first_late(0x809) is None
+    assert tproc_first_late(0x809 | (0b1_00_00011 << 16)) == ('trigger', 3)
+    assert tproc_first_late(0x2009 | (0b1_10_00101 << 16)) == ('wave', 5)
+    msg = tproc_late_message(['wave'], ('wave', 5))
+    assert 'late' in msg and 'wave port 5' in msg
 
 
 # --- the driver, with a stand-in for pynq -----------------------------------
@@ -83,6 +97,34 @@ def test_stock_firmware_has_no_flags(tproc_class):
     assert tp['queue_flags'] is False
     tp.mmio.array[9] = 0x709          # whatever register 9 holds, it is not read
     assert tp.get_queue_overflows() == []
+    tp.check_queue_overflow()
+
+
+def test_late_flags_off_without_parameter(tproc_class):
+    # lab firmware before LATE_FLAG (revision 29): bits 13:11 are not read
+    tp = tproc_class(_description({'FIFO_GUARD': 8}))
+    assert tp['late_flags'] is False
+    tp.mmio.array[9] = 0x3809 | (0x80 << 16)
+    assert tp.get_late_dispatches() == ([], None)
+    tp.check_queue_overflow()
+
+
+def test_late_flags(tproc_class):
+    tp = tproc_class(_description({'FIFO_GUARD': 8, 'LATE_FLAG': 1}))
+    assert tp['late_flags'] is True
+    tp.mmio.array[9] = 0x9
+    tp.check_queue_overflow()
+    tp.mmio.array[9] = 0x1009 | (0b1_01_00000 << 16)
+    assert tp.get_late_dispatches() == (['data'], ('data', 0))
+    with pytest.raises(RuntimeError, match='late'):
+        tp.check_queue_overflow()
+    # a lost push is reported first (it usually causes the late ones)
+    tp.mmio.array[9] = 0x909
+    with pytest.raises(RuntimeError, match='overflow'):
+        tp.check_queue_overflow()
+    # LATE_FLAG = 0 in the build: no flags
+    tp = tproc_class(_description({'FIFO_GUARD': 8, 'LATE_FLAG': 0}))
+    tp.mmio.array[9] = 0x3809
     tp.check_queue_overflow()
 
 
@@ -162,6 +204,6 @@ def test_round_with_flags_raises():
 def test_lab_revisions_compile():
     with open(CFG_PATH) as f:
         cfg = json.load(f)
-    for rev in (28, 29, 30):
+    for rev in (28, 29, 30, 31):
         cfg['tprocs'][0]['revision'] = rev
         Prog(QickConfig(cfg), reps=2, final_delay=1.0).compile()

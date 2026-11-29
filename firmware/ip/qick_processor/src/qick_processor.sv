@@ -23,6 +23,7 @@ module qick_processor # (
    parameter TIME_SYNC_PERIOD = 0 ,
    parameter FIFO_DEPTH     =  8 ,
    parameter FIFO_GUARD     =  8 ,
+   parameter LATE_FLAG      =  1 ,
    parameter PMEM_AW        =  8 ,
    parameter DMEM_AW        =  8 ,
    parameter WMEM_AW        =  8 ,
@@ -130,6 +131,8 @@ wire [31:0]    c_time_usr  ; // User time "current_user_time"
 // DISPATCHER queue state
 wire           fifo_stall             ; // pause the core (queue full or nearly full)
 wire [2:0]     c_fifo_ovf, ps_fifo_ovf; // sticky lost-push flags {wave, data, trigger}
+wire [2:0]     t_late, ps_late;         // sticky late-dispatch flags {wave, data, trigger}
+wire [7:0]     t_late_first, ps_late_first; // {valid, type, port} of the first late dispatch
 
 // AXI REGISTERS
 wire [15:0]    xreg_TPROC_CTRL  , xreg_TPROC_CFG       ;
@@ -428,7 +431,7 @@ qproc_axi_reg QPROC_xREG (
    .TPROC_R_DT1      ( xreg_TPROC_R_DT[0]  ) ,
    .TPROC_R_DT2      ( xreg_TPROC_R_DT[1]  ) ,
    .TIME_USR         ( c_time_usr        ) ,
-   .TPROC_ERR        ( ps_fifo_ovf         ) ,
+   .TPROC_ERR        ( {ps_late_first, 2'b00, ps_late, ps_fifo_ovf} ) ,
    .TPROC_STATUS     ( xreg_TPROC_STATUS   ) ,
    .TPROC_DEBUG      ( xreg_TPROC_DEBUG    ) );
 
@@ -714,10 +717,18 @@ sync_reg # (.DW ( 3 ) ) sync_fifo_ovf_ps (
    .clk_i     ( ps_clk_i    ) ,
    .rst_ni    ( ps_rst_ni   ) ,
    .dt_o      ( ps_fifo_ovf ) );
+// Sticky late-dispatch flags and first late port (t_clk), in AXI register 9.
+// Static once set, so a plain two-register synchroniser is enough.
+sync_reg # (.DW ( 11 ) ) sync_late_ps (
+   .dt_i      ( {t_late_first, t_late} ) ,
+   .clk_i     ( ps_clk_i    ) ,
+   .rst_ni    ( ps_rst_ni   ) ,
+   .dt_o      ( {ps_late_first, ps_late} ) );
 
 qproc_dispatcher # (
    .FIFO_DEPTH     ( FIFO_DEPTH    ),
    .FIFO_GUARD     ( FIFO_GUARD    ),
+   .LATE_FLAG      ( LATE_FLAG     ),
    .IN_PORT_QTY    ( IN_PORT_QTY   ),
    .OUT_TRIG_QTY   ( OUT_TRIG_QTY  ),
    .OUT_DPORT_QTY  ( OUT_DPORT_QTY ),
@@ -739,6 +750,8 @@ qproc_dispatcher # (
    .some_fifo_full ( some_fifo_full ),
    .fifo_stall     ( fifo_stall    ) ,
    .fifo_ovf       ( c_fifo_ovf    ) ,
+   .t_late         ( t_late        ) ,
+   .t_late_first   ( t_late_first  ) ,
    .port_we        ( port_we       ) ,
    .out_port_data  ( out_port_data ) ,
    // TRIGGERS
