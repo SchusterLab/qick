@@ -20,6 +20,7 @@ Status: **idea** (voiced, nothing done) · **studied** (written up) · **in prog
 | Q1 | Which RISC-V core for the conductor: RISC-Q's, an established open core, or our own | `notes/qick2-sequencer.md`, `notes/qick2-prior-art.md` | 11-28 |
 | Q2 | Conductors per build: one, one per qubit, or groups. Dave: "a big architectural decision so worth thinking about"; full throughput in any reasonable scenario is critical; compilation for many cores is his worry | `notes/qick2-prior-art.md` (last section) | 11-29 |
 | Q3 | tProc core clock in the integer plan: half the base clock (150 MHz, easy timing) or three quarters (225 MHz, tight) | `lab/clock-plan` | 11-28 |
+| Q7 | Player timing rules chosen by the agent to make 600 MHz reachable, for Dave to confirm or overrule: all tables single-port memories; minimum block length 4 clocks (compiler merges shorter); branch decided 7 clocks (11.7 ns) before the block ends; commands need 5 clocks (8.3 ns) notice; player logic at half the generator clock handling two entries per cycle (pulses still start on any clock) | `lab/qick2-player`: `notes/qick2-player-rtl.md` | 11-29 |
 | Q6 | Which hardware requests and questions to send to the QICK II designers, and when (drafted, with each marked "hardware, now" or "firmware") | private notes; `notes/qick2-hardware-review.md` Part D | 11-29 |
 | Q5 | Who runs the board tests listed under "Needs a board" below | | 11-28 |
 
