@@ -2043,7 +2043,7 @@ class AbsGenManager(AbsRegisterManager):
     PARAMS_OPTIONAL = {}
     PARAMS_NUMERIC = []
     # generators that support phase reset
-    PHRST_GENS = ['axis_signal_gen_v6', 'axis_sg_int4_v1', 'axis_sg_int4_v2']
+    PHRST_GENS = ['axis_signal_gen_v6', 'axis_sg_b_v1', 'axis_sg_int4_v1', 'axis_sg_int4_v2']
 
     def check_phrst(self):
         """Raise the same errors as add_pulse(..., phrst=1) if this generator can't do a phase reset."""
@@ -2402,6 +2402,7 @@ class QickProgramV2(AsmV2, AbsQickProgram):
     gentypes = {'axis_signal_gen_v4': StandardGenManager,
                 'axis_signal_gen_v5': StandardGenManager,
                 'axis_signal_gen_v6': StandardGenManager,
+                'axis_sg_b_v1': StandardGenManager,
                 'axis_sg_int4_v1': StandardGenManager,
                 'axis_sg_int4_v2': StandardGenManager,
                 'axis_sg_mux4_v1': MultiplexedGenManager,
