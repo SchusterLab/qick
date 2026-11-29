@@ -27,6 +27,17 @@ a model; **sim** = shown in simulation of firmware; **board** = shown on hardwar
 | P8 | The delay from the end of a readout window to the earliest pulse that can depend on its result is a stated constant per feedback path. | Simulation; board | draft |
 | P9 | Clocks of all sequencing and signal blocks are in small integer ratios, with the common period stated. | By construction; board description | draft (`clock-plan.md`) |
 
+## Readout
+
+| # | Property | How it is checked | Status |
+|---|---|---|---|
+| R1 | Every capture window opens at exactly its scheduled time and has exactly its programmed length, or a sticky flag is set (as P4). A trigger that arrives while a window is still open, or before the previous result has been stored, is a flagged fault, never a silently dropped, merged or shortened measurement. | Model; replay; simulation of back-to-back windows | draft |
+| R2 | The minimum time between the end of one window and the start of the next on the same readout is a stated constant (target: zero, back to back), and so is the shortest window. | Simulation; board description | draft |
+| R3 | No result is ever lost or overwritten without a flag: result buffers (accumulated, decimated, raw) and the path to the host report overflow, with the count of results stored. A round's results are either complete or the round fails. | Model; simulation with the host reader stalled | draft |
+| R4 | The sustained rate of readouts per channel that the host path can carry indefinitely, and the burst the buffers hold beyond it, are stated in the board description; the compiler and emulator check a program against them. | Board measurement; emulator | draft |
+| R5 | Results used for feedback take a path with fixed latency (P8) that does not depend on the host path's load. | Simulation with the host reader stalled | draft |
+| R6 | Every stored result can be matched to the window that produced it (index or time stamp), so a fault cannot shift later results onto the wrong shots. | Model; replay | draft |
+
 ## Programming
 
 | # | Property | How it is checked | Status |
