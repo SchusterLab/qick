@@ -34,6 +34,11 @@ Taylor correction, 3 DSPs per lane, URAM envelope, pulse table)
   14 RAMB36, 8 URAM. WNS −132 ps (77 endpoints), all in the Taylor partial-product stage;
   the fix (an extra pipeline stage) is known and was not run.
 - A first run mapped the DSP cascade badly and was stopped after synthesis.
+- Third run, with the correction ROM in LUTs and the Taylor product split over one more
+  cycle: still bit-exact, 51 DSP, 7.3 k LUT, 8.0 k FF, 10 RAMB36, 8 URAM, WNS +9 ps,
+  latency 27 cycles. Not yet the +100 ps target.
+- Added an estimates-only scaling section: 24 and 32 lanes, a device with about 2,250
+  DSPs, and the option of a lower rate with the converter's interpolation and NCO.
 
 **Recommendation**: prototype B. Candidate A (today's datapath with a new issue stage)
 is the fallback.

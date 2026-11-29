@@ -15,8 +15,8 @@ accumulator (candidate B below). It starts a pulse on any clock, puts arbitrary 
 full scale, rounds without bias, and plays a flat-top from one command. Per full-speed
 channel it uses 51 DSPs against 83, and 10 to 14 RAMB36 against 32 plus 16 to 64 for the
 envelope, which moves to UltraRAM. One channel's datapath was implemented out of context at 599.04 MHz. It
-used the estimated resources and missed timing by 132 ps, all of it in one LUT stage that
-has a known fix (§5). The control-path fix alone (candidate A) gets the pulse
+used the estimated resources. After one pipeline fix it met timing out of context by only
++9 ps (§5). The control-path fix alone (candidate A) gets the pulse
 rate on today's datapath at today's cost, and is the fallback.
 
 Sources: RTL under `firmware/ip/`; hierarchical utilization and timing reported from the
@@ -437,10 +437,28 @@ more than today.
   - A first run, with the rounding constant on DSP2, mapped the cascade badly (−0.70 ns
     after synthesis) and was stopped before placement. Moving the constant to DSP1 fixed
     it.
-  - **The fix is known and was not run** (two runs was the budget): register the ROM
-    output (or move the ROM to LUTs), and give the partial products a stage of their own.
-    That adds 1-2 cycles of latency. Until a run shows otherwise, candidate B is "51 DSP,
-    close to closing in isolation", not "closes at 599 MHz".
+- **Third run (after this note's first version):**
+  - Changes: the correction ROM moved to LUTs, and the Taylor product split into four
+    10 × 2 partial products, two adds and one add, one more cycle.
+  - Still bit-exact against the model: 640/640 words.
+  - New latency: 27 cycles (45 ns) from command to first word.
+
+  | | LUT | FF | RAMB36 tiles | URAM | DSP | WNS | failing endpoints |
+  |---|---|---|---|---|---|---|---|
+  | post-synthesis | | | | | | +0.178 ns | |
+  | post-route (+ phys_opt) | 7251 | 7976 | 10 | 8 | 51 | **+0.009 ns** | 0 of 18615 |
+
+  - Hold met: +45 ps.
+  - **Timing closes, but only by 9 ps.** The worst paths:
+    - the corrected-value add, `c11 = c0 − (cc + 512) >> 10` (4 CARRY8);
+    - the lane phase add, `th = phi + pj` (fan-out of `phi` to 16 lanes, 3 CARRY8).
+  - This is no better than today's +3 ps, and it is out of context, which is optimistic.
+  - The target of ≥ +100 ps still needs more work:
+    - one more stage, splitting the 18-bit correction add;
+    - `phi` replicated per lane group;
+    - the lane phase add done on the top 20 bits only (the model must follow).
+
+  Each of these costs at most one cycle.
 
 ## 6. Recommendation
 
@@ -457,8 +475,8 @@ more than today.
 2. **Cheapest decisive experiments, in order:**
    1. done here: the bit-exact model, RTL equality, and an out-of-context run of the
       datapath;
-   2. next: pipeline the Taylor stage and rerun out of context, one run; it must reach
-      ≥ +100 ps;
+   2. next: one more stage on the correction add and replicated `phi`, then rerun out of
+      context; it must reach ≥ +100 ps;
    3. the same channel placed inside the lab build in place of `axis_signal_gen_v6_0`
       (one implementation on the build machine, when it is free), to get in-system slack
       and see the URAM placement;
@@ -475,12 +493,12 @@ more than today.
 | BRAM36, full-speed, excl. envelope | 32 | 32 | 8 + 2 table (+4 ROM) | same as B |
 | Envelope | BRAM | BRAM | URAM | URAM |
 | DSP, interpolated / 8-tone | 91 / 176 | 91 / 176 | 27 / 88 | ~16 / n.a. |
-| Slack at 599 MHz | +3 ps in system | +3 ps | −132 ps OOC, all in the Taylor stage (fix known, not run) | not built |
+| Slack at 599 MHz | +3 ps in system | +3 ps | +9 ps OOC (3rd run); +100 ps needs ~1 more stage | not built |
 | Arbitrary pulse full scale | 0.5 | 1.0 | 1.0 | 1.0 |
 | Rounding bias (LSB16) | −0.5 to −1.0 | 0 | 0 | 0 |
 | Phase | local, reset grid | local | absolute | absolute |
 | Flat-top | 3-4 waves | 1 command | 1 command | 1 command |
-| Latency | 29 cycles from FIFO | ~29 | 26 from command | ~25 |
+| Latency | 29 cycles from FIFO | ~29 | 27 from command | ~26 |
 | Per-pulse DRAG ratio | no | no | option | no |
 
 **Where today's generators are already good enough.**
@@ -494,6 +512,75 @@ more than today.
   the library minimum lowered to 2 and a rounding fix is enough. What it cannot give is
   1-cycle pulses at sixteen full-speed channels, absolute-time phase, and cheap
   interpolated and multiplexed channels.
+
+## 7. Scaling to faster converters (estimates, not measured)
+
+Scaling question: a DAC about 1.5 to 2 times faster, fed at a fabric clock of 500-600 MHz,
+so 24 or 32 lanes per clock instead of 16.
+
+How the costs were scaled: the measured 16-lane channel (§5) was scaled per lane. Per
+lane that is 3 DSP (B) or 2 (C), one RAMB18 for the carrier table, about 350 LUT and
+400 FF. Per channel there is a fixed 3 DSP (phase multiply), 2 RAMB36 (pulse table) and
+the envelope memory.
+
+| Lanes | B DSP | B with DRAG Q gain | C DSP | Carrier RAMB36 | Envelope bits/clock (URAM, one port / both ports) | B LUT (est.) |
+|---|---|---|---|---|---|---|
+| 16 | 51 (measured) | 67 | 35 | 8 | 512 (8 / 4) | 6.7 k (measured) |
+| 24 | 75 | 99 | 51 | 12 | 768 (11 / 6) | ~9.5 k |
+| 32 | 99 | 131 | 67 | 16 | 1024 (15 / 8) | ~12.5 k |
+
+Channels per device with about 2,250 DSP slices (DSP only; readouts and the rest of the
+system are not counted):
+
+| Lanes | B, all DSPs | B, half the DSPs | C, all | C, half |
+|---|---|---|---|---|
+| 24 | 30 | 15 | 44 | 22 |
+| 32 | 22 | 11 | 33 | 16 |
+
+- **What does not change with the lane count:**
+  - The per-lane paths stay the same length, so timing at 500-600 MHz is as in §5.
+  - The lane offsets `pinc*j` still need at most two adds for j < 32 (in signed-digit
+    form, a 5-bit j has at most three non-zero digits).
+- **What grows:** the fan-out of `pinc` and `Phi` (registers must be replicated), and the
+  envelope width.
+- **At 24-32 lanes, memory binds before DSP does.** The envelope needs 11-15 URAMs per
+  channel on one port, or 6-8 using both ports for reading. The carrier tables need 12-16
+  RAMB36 per channel.
+- **Carrier tables in LUTs** take them out of block RAM: the 256-entry table variant in
+  `numerics.py` has 1.0 LSB16 max error, at roughly 250 LUT per lane.
+- **C's DSP lead** grows with the lane count (one DSP per lane), but its envelope
+  restrictions (§4) do not change.
+
+### 7.1 Lower internal rate, with the converter's interpolation and mixer
+
+The generator produces Lc complex samples per clock at the fabric rate Fc. The
+converter's hard interpolator raises the rate to the DAC's, and its NCO shifts the band
+to the carrier.
+
+- **Cost.** 4 complex lanes come to about 27 DSP per channel (§4, interpolated
+  channel), so DSP stops being a constraint: about 80 such channels per 2,250 DSPs before
+  anything else.
+- **Bandwidth.** The usable band is roughly ±0.4 × Lc × Fc around the NCO frequency
+  (interpolation filter pass band about 80 % of Nyquist). For example, 4 lanes at
+  600 MHz give about ±1 GHz. Pulses and per-pulse frequency changes are confined to that
+  band; going outside it needs an NCO change.
+- **Minimum pulse spacing.** Commands still take effect on any fabric clock (1.7-2 ns),
+  so the spacing in time is unchanged. What the DAC output can follow is limited by the
+  band: edges are no sharper than about 1/(2 × band). The interpolation filters add a
+  fixed latency (tens of ns, to be measured) and ringing that overlaps adjacent pulses.
+- **Phase model.** The output phase is the NCO phase plus the fabric phase. "Phase =
+  frequency × absolute time" holds only if:
+  1. the NCO accumulator is reset at a known absolute time T0 (the converter's
+     synchronised NCO reset or update event);
+  2. its frequency word is an exact rational of the time base (true with integer clock
+     plans and a wide NCO word).
+
+  The fabric then computes Δf × T + f_nco × T0 + phase, a per-channel constant, and the
+  sum is f × T with no reset per pulse.
+- **NCO frequency changes** go through a synchronised register update, not a pulse
+  command, so they belong between shots or segments (as Acadia does), not every cycle.
+- **The cost** is one-time synchronisation work and a band limit. The gain is DSP and
+  memory: the envelope rate drops by a factor of 8-16.
 
 ## Open questions
 

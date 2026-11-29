@@ -13,7 +13,7 @@
 // Carrier: quarter-wave sine table (1024 x 17 bits, sampled at bin midpoints) in one
 // RAMB18 per lane, read on both ports (sin and cos), first-order Taylor correction in
 // LUTs. Output: round(round(c*I - s*Q, 17) * g, 15) + dc, saturated, 16 bits per lane.
-// Latency: a command presented in cycle 0 gives its first output word in cycle 26 (43 ns).
+// Latency: a command presented in cycle 0 gives its first output word in cycle 27 (45 ns).
 `timescale 1ns/1ps
 module cand_gen #(
    parameter L   = 16,   // lanes (samples per clock)
@@ -79,18 +79,18 @@ end
 // ------------------------------------------------------------------ phase: Phi = pinc*t + phase
 // 32x32 -> low 32 bits from three 17x17 partial products (as ctrl_sg_v6.sv:463-491).
 reg [31:0] p_pinc [1:8];  reg [31:0] p_ph [1:4];  reg [31:0] p_t;
-reg [15:0] p_gain [1:17]; reg [15:0] p_dc [1:20]; reg p_act [1:21];
-reg [NE-1:0] p_ea [1:10];
+reg [15:0] p_gain [1:18]; reg [15:0] p_dc [1:21]; reg p_act [1:22];
+reg [NE-1:0] p_ea [1:11];
 integer k;
 always @(posedge clk) begin
    p_pinc[1] <= pinc_a;  p_ph[1] <= phase_a;  p_t <= tcnt;
    p_gain[1] <= gain_a;  p_dc[1] <= dc_a;     p_act[1] <= act;  p_ea[1] <= eaddr;
    for (k=2;k<=8;k=k+1)  p_pinc[k] <= p_pinc[k-1];
    for (k=2;k<=4;k=k+1)  p_ph[k]   <= p_ph[k-1];
-   for (k=2;k<=17;k=k+1) p_gain[k] <= p_gain[k-1];
-   for (k=2;k<=20;k=k+1) p_dc[k] <= p_dc[k-1];
-   for (k=2;k<=21;k=k+1) p_act[k] <= p_act[k-1];
-   for (k=2;k<=10;k=k+1) p_ea[k] <= p_ea[k-1];
+   for (k=2;k<=18;k=k+1) p_gain[k] <= p_gain[k-1];
+   for (k=2;k<=21;k=k+1) p_dc[k] <= p_dc[k-1];
+   for (k=2;k<=22;k=k+1) p_act[k] <= p_act[k-1];
+   for (k=2;k<=11;k=k+1) p_ea[k] <= p_ea[k-1];
 end
 reg [33:0] m0; reg [29:0] m1, m2;          // stage 2 (M)
 reg [33:0] m0r; reg [29:0] m1r, m2r;       // stage 3 (P)
@@ -129,7 +129,7 @@ end endgenerate
 // sine table (per lane, below): T[i] = round((2^17-2) * sin((i+1/2) * (pi/2) / 1024)).
 // 2^17-2, not -1, so that the corrected value cannot pass 2^17-1.
 // residual-phase constant: dk[d] = round(d * pi), d = -128..127 (10-bit signed)
-reg signed [9:0] dkrom [0:255];
+(* rom_style = "distributed" *) reg signed [9:0] dkrom [0:255];
 initial $readmemh("dkrom.hex", dkrom);
 
 // envelope memory: URAM, read issued so that data meets the carrier at the multiplier
@@ -137,7 +137,7 @@ initial $readmemh("dkrom.hex", dkrom);
 reg [L*32-1:0] env_q1, env_q2, env_q3;
 always @(posedge clk) begin
    if (env_we) env[env_waddr] <= env_din;
-   env_q1 <= env[p_ea[10]];  env_q2 <= env_q1;  env_q3 <= env_q2;
+   env_q1 <= env[p_ea[11]];  env_q2 <= env_q1;  env_q3 <= env_q2;
 end
 
 generate for (j=0;j<L;j=j+1) begin : G_lane
@@ -158,17 +158,23 @@ generate for (j=0;j<L;j=j+1) begin : G_lane
       q8 <= q7; q9 <= q8;
       dk8 <= dkrom[fd7 ^ 8'h80];  dk9 <= dk8;   // fd - 128 as an 8-bit two's-complement index
    end
-   // stages 10-11: Taylor products in LUTs: dk * top 8 bits of the other value,
-   // as two 10x4 partial products and an add
-   (* use_dsp = "no" *) reg signed [14:0] csh, csl, cch, ccl;
+   // stages 10-12: Taylor products in LUTs: dk * top 8 bits of the other value,
+   // as four 10x2 partial products (stage 10), two adds (11), one add (12)
+   (* use_dsp = "no" *) reg signed [12:0] cp0, cp1, cp2, cp3, sp0, sp1, sp2, sp3;
+   (* use_dsp = "no" *) reg signed [16:0] csa, csb, cca, ccb;
    (* use_dsp = "no" *) reg signed [18:0] cs, cc;
-   reg [16:0] s9b, c9b, s10, c10; reg [1:0] q9b, q10;
+   reg [16:0] s9b, c9b, s9c, c9c, s10, c10; reg [1:0] q9b, q9c, q10;
    always @(posedge clk) begin
-      csh <= dk9 * $signed({1'b0, c0[16:13]});  csl <= dk9 * $signed({1'b0, c0[12:9]});
-      cch <= dk9 * $signed({1'b0, s0[16:13]});  ccl <= dk9 * $signed({1'b0, s0[12:9]});
+      cp0 <= dk9 * $signed({1'b0, c0[10:9]});   cp1 <= dk9 * $signed({1'b0, c0[12:11]});
+      cp2 <= dk9 * $signed({1'b0, c0[14:13]});  cp3 <= dk9 * $signed({1'b0, c0[16:15]});
+      sp0 <= dk9 * $signed({1'b0, s0[10:9]});   sp1 <= dk9 * $signed({1'b0, s0[12:11]});
+      sp2 <= dk9 * $signed({1'b0, s0[14:13]});  sp3 <= dk9 * $signed({1'b0, s0[16:15]});
       s9b <= s0; c9b <= c0; q9b <= q9;
-      cs <= (csh <<< 4) + csl;  cc <= (cch <<< 4) + ccl;
-      s10 <= s9b; c10 <= c9b; q10 <= q9b;
+      csa <= cp0 + (cp1 <<< 2);  csb <= cp2 + (cp3 <<< 2);
+      cca <= sp0 + (sp1 <<< 2);  ccb <= sp2 + (sp3 <<< 2);
+      s9c <= s9b; c9c <= c9b; q9c <= q9b;
+      cs <= csa + (csb <<< 4);   cc <= cca + (ccb <<< 4);
+      s10 <= s9c; c10 <= c9c; q10 <= q9c;
    end
    // stage 12: corrected values (round the 2^-10 scale), stage 13: quadrant folding
    reg signed [17:0] s11, c11; reg [1:0] q11;
@@ -201,15 +207,15 @@ generate for (j=0;j<L;j=j+1) begin : G_lane
    // stages 18-20: y = round(x * g, 15)
    reg signed [17:0] xa; reg signed [15:0] ga; reg signed [33:0] ym, yp;
    always @(posedge clk) begin
-      xa <= x;  ga <= p_gain[17];
+      xa <= x;  ga <= p_gain[18];
       ym <= xa * ga;
       yp <= ym + 34'sd16384;
    end
    // stages 21-22: dc offset, then saturation
    reg signed [19:0] y;
    always @(posedge clk) begin
-      y <= (yp >>> 15) + $signed(p_dc[20]);
-      dout[16*j +: 16] <= (!p_act[21]) ? 16'd0 :
+      y <= (yp >>> 15) + $signed(p_dc[21]);
+      dout[16*j +: 16] <= (!p_act[22]) ? 16'd0 :
                           (y > 20'sd32767) ? 16'h7fff : (y < -20'sd32768) ? 16'h8000 : y[15:0];
    end
 end endgenerate
