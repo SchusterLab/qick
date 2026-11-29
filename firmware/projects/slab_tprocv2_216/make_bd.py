@@ -441,6 +441,16 @@ info = dict(variant=variant, options=opt, uid="0x%08X" % uid, uid_from=ident, bo
             source_commit=commit, source_dirty=dirty, date=datetime.date.today().isoformat(), vivado=VIVADO,
             buffers={str(i): buf_cfg[i] for i in range(N_BUFFERS)},
             registers={k: "0x%X" % v for k, v in addr.items()})
+if opt["clocks"] == "integer":
+    B = 245.76 * opt["int_n"] / 32
+    info["clock_plan"] = dict(
+        family="H3/2' (slab/notes/clock-plan.md, branch lab/clock-plan)", refclk_MHz=245.76, N=opt["int_n"], B_MHz=B,
+        dac0_fs_MSps=32 * B, adc_fs_MSps=8 * B,
+        dac_fs_MSps={str(t): m * B for t, m in sorted(opt["int_dac_mult"].items())},
+        full_speed_gen_clock_MHz=2 * B, int_gen_clock_MHz=B, readout_clock_MHz=B,
+        tproc_time_clock_MHz=1.5 * B, tproc_core_clock_MHz=B / 2,
+        mmcm="clk_core fed by the readout clock: DIVCLK 1, MULT 4.5 (VCO %.2f MHz), CLKOUT0 /9 core, CLKOUT1 /3 time" % (4.5 * B),
+        time_sync_period=opt["time_sync_period"])
 if args.info:
     Path(args.info).write_text(json.dumps(info, indent=1, sort_keys=True) + "\n")
 print("variant %s: wrote %s from %s%s" % (variant, out, STOCK, (" and " + args.info) if args.info else ""))
