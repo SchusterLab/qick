@@ -21,6 +21,7 @@ Status: **idea** (voiced, nothing done) · **studied** (written up) · **in prog
 | Q2 | Conductors per build: one, one per qubit, or groups. Dave: "a big architectural decision so worth thinking about"; full throughput in any reasonable scenario is critical; compilation for many cores is his worry | `notes/qick2-prior-art.md` (last section) | 11-29 |
 | Q3 | tProc core clock in the integer plan: half the base clock (150 MHz, easy timing) or three quarters (225 MHz, tight) | `lab/clock-plan` | 11-28 |
 | Q4 | When to tell the QICK maintainers about the upstream bugs (B1, B2 and others) and to invite them to the repository. Dave is in touch with them; contacting them is his call | `UPSTREAM-LOG.md` | 11-29 |
+| Q6 | Which hardware requests and questions to send to the QICK II designers, and when (drafted, with each marked "hardware, now" or "firmware") | private notes; `notes/qick2-hardware-review.md` Part D | 11-29 |
 | Q5 | Who runs the board tests listed under "Needs a board" below | | 11-28 |
 
 ## QICK II: what it must be
@@ -50,10 +51,10 @@ Status: **idea** (voiced, nothing done) · **studied** (written up) · **in prog
 
 | # | Idea | Status | Where | Bring up again when |
 |---|---|---|---|---|
-| H1 | "deeply understand the current hw as well as plans for the next version so we can comment from a place of deep technical understanding" | in progress | `lab/qick2-hardware`; private notes | the review reports; before any meeting with the hardware designers |
-| H2 | Expansion ports "like the qwiic system" but with low-level interfaces into the FPGA, for cameras, time taggers and other things AMO people use; "pretty cheap to add a few breakouts up front". Also (11-29): "having some kind of i2c/spi breakout would be useful even if it's slow" | in progress | hardware review, section "Expansion ports" | the review reports |
+| H1 | "deeply understand the current hw as well as plans for the next version so we can comment from a place of deep technical understanding" | studied | `lab/qick2-hardware`: `notes/qick2-hardware-review.md` (18 requests, 13 questions, 12 one-day measurements); private notes | before any meeting with the hardware designers; Dave decides what to send them (Q6) |
+| H2 | Expansion ports "like the qwiic system" but with low-level interfaces into the FPGA, for cameras, time taggers and other things AMO people use; "pretty cheap to add a few breakouts up front". Also (11-29): "having some kind of i2c/spi breakout would be useful even if it's slow" | studied | hardware review, section C13: fast ports compatible with the Sinara EEM standard plus a slow I2C/SPI port | the designers' pin budget and I/O voltages are known |
 | H3 | More DACs than ADCs are used in practice, but people expect to use all exposed hardware | idea | hardware review (channel mix) | slot and channel questions go to the designers |
-| H4 | Know what the commercial systems chose and why (Quantum Machines, Zurich Instruments, Intermodulation Products, others) | in progress | `lab/qick2-survey` | the survey reports |
+| H4 | Know what the commercial systems chose and why (Quantum Machines, Zurich Instruments, Intermodulation Products, others) | studied | `lab/qick2-survey`: `notes/qick2-commercial-survey.md` | a property target is negotiated; a vendor releases new specifications |
 | H5 | Hardware questions from our own findings: output floor at small gain, gain budget, aliasing and filters, self-test loopback | studied | `UPSTREAM-LOG.md` B9, B13; hardware review | someone has box time |
 
 ## QICK II: how we work with the collaboration
