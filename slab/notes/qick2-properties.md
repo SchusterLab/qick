@@ -1,6 +1,6 @@
 # QICK II: the properties we ask of it
 
-Status: draft 1, 2026-11-29. This list is the proposal to the QICK collaboration; the lab's
+Status: draft 2, 2026-11-29 (readout section revised after `readout-limits.md`). This list is the proposal to the QICK collaboration; the lab's
 implementation (`qick2-sequencer.md`) is meant as an existence proof that the list can be
 met, not as the only way to meet it. Each property is written so that it can be checked,
 and says how. Numbers marked (target) are open to negotiation.
@@ -31,12 +31,12 @@ a model; **sim** = shown in simulation of firmware; **board** = shown on hardwar
 
 | # | Property | How it is checked | Status |
 |---|---|---|---|
-| R1 | Every capture window opens at exactly its scheduled time and has exactly its programmed length, or a sticky flag is set (as P4). A trigger that arrives while a window is still open, or before the previous result has been stored, is a flagged fault, never a silently dropped, merged or shortened measurement. | Model; replay; simulation of back-to-back windows | draft |
-| R2 | The minimum time between the end of one window and the start of the next on the same readout is a stated constant (target: zero, back to back), and so is the shortest window. | Simulation; board description | draft |
-| R3 | No result is ever lost or overwritten without a flag: result buffers (accumulated, decimated, raw) and the path to the host report overflow, with the count of results stored. A round's results are either complete or the round fails. | Model; simulation with the host reader stalled | draft |
-| R4 | The sustained rate of readouts per channel that the host path can carry indefinitely, and the burst the buffers hold beyond it, are stated in the board description; the compiler and emulator check a program against them. | Board measurement; emulator | draft |
-| R5 | Results used for feedback take a path with fixed latency (P8) that does not depend on the host path's load. | Simulation with the host reader stalled | draft |
-| R6 | Every stored result can be matched to the window that produced it (index or time stamp), so a fault cannot shift later results onto the wrong shots. | Model; replay | draft |
+| R1 | Every capture window opens at exactly its scheduled time, with a fixed latency that does not depend on the phase of the trigger relative to the readout clock, and has exactly its programmed length, or a sticky flag is set (as P4). A trigger that arrives while a window is still open, or before the previous result has been stored, is a flagged fault, never a silently dropped, merged or shortened measurement. | Model; replay; simulation of back-to-back windows | draft |
+| R2 | The minimum time between the end of one window and the start of the next on the same readout is a stated constant (target: zero, back to back, which needs two accumulators per readout), and so are the shortest window and the settling and lead times of a readout reconfiguration (frequency, phase). A reconfiguration inside an open window is a flagged fault. | Simulation; board description | draft |
+| R3 | No result is ever lost or overwritten without a flag: result buffers (accumulated, decimated, raw) and the path to the host report overflow, with the count of results stored. Each readout counts its windows; a round whose stored results do not match the count fails. | Model; simulation with the host reader stalled | draft |
+| R4 | The sustained rate of readouts per channel that the board can store, the rate that can leave the board to the host, and the burst the buffers hold beyond them, are stated separately in the board description; the compiler and emulator check a program against them. | Board measurement; emulator | draft |
+| R5 | Results used for feedback take a path with fixed latency (P8) that does not depend on the host path's load. A feedback read that comes before its result is ready blocks until it is, or is a flagged fault; it never returns the previous result. | Simulation with the host reader stalled | draft |
+| R6 | Every stored result carries the index of the window that produced it (or its time stamp), so a fault cannot shift later results onto the wrong shots. | Model; replay | draft |
 
 ### Traces (oscilloscope mode)
 
@@ -44,8 +44,8 @@ a model; **sim** = shown in simulation of firmware; **board** = shown on hardwar
 |---|---|---|---|
 | R7 | Any capture window can be declared a trace: instead of one weighted sum it stores the down-converted samples at full time resolution (or at a stated decimation). It is an option on a measurement in the ordinary sequence, not a separate firmware or acquisition path, and can be mixed with ordinary measurements in one program. | Example: a standard experiment with one measurement switched to a trace | draft |
 | R8 | Traces can be stored per shot, or averaged in real time per measurement and per point of a sweep (different experiments in one run keep separate averages). | Emulator; board | draft |
-| R9 | Trace length is limited by a stated shared memory (target: milliseconds per channel in the board's memory, not microseconds), and trace transfer to the host by a stated rate; both are in the board description and checked by the compiler. Overflow is a flagged fault (R3). | Board measurement | draft |
-| R10 | Every ADC channel can take traces, and all at once within the stated memory and rate; a limit is a stated number, never a channel that silently cannot. | Board: all channels tracing together | draft |
+| R9 | Trace length is limited by a stated shared memory (target: at least 100 ms per channel in the board's memory, not microseconds), and trace transfer off the board by a separately stated rate; both are in the board description and checked by the compiler. Overflow is a flagged fault (R3). | Board measurement | draft |
+| R10 | Every ADC channel can take traces, and all at once up to a stated total rate (about 10 GB/s of samples into memory looks reachable on a ZCU216; sixteen channels at full rate would need about 19 GB/s); a limit is a stated number, never a channel that silently cannot. | Board: all channels tracing together | draft |
 
 ## Programming
 
