@@ -87,6 +87,12 @@ the QICK-box (RF board v2) design and used on boxes and bare ZCU216 boards
 alike. Its project `firmware/projects/slab_tprocv2_216` is set up for 2024.1.
 Variants (buffer type, memory sizes, ...) are named presets in `make_bd.py`
 (`python3 make_bd.py --list`); `standard` is the lab image.
+On every variant the tProc triggers 0-4 also come out, ungated, on the
+ZCU216 PMOD0 header at the eval design's pins (trig_n on PMOD0_n, OR-ed with
+the `pmod_led_gpio` bits that the RF-board design puts there), and on the
+gated SPARE0-4 lines of the RF board. `standard-intclk` is the same image on
+the integer clock plan (`clocks = "integer"`, see `slab/notes/clock-plan.md`
+on `lab/clock-plan`); it is experimental until it has run on a board.
 
     cd firmware/projects/slab_tprocv2_216
     python3 make_bd.py --variant standard --info <out>/build.json

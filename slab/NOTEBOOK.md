@@ -3,6 +3,69 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-11-28: held dispatcher push survives a core reset; fixed, coreRevision 30 (branch `lab/box-firmware`)
+
+Found by the Lean model of the dispatcher queue (`lab/lean-pilot`,
+`slab/notes/lean-pilot.md`, result 4). In `qproc_dispatcher.sv` the push
+registers `c_fifo_{trig,data,wave}_push_r` (and the entry they carry) were
+reset only by `c_rst_ni`. The push reaches a queue one enabled core cycle after
+the instruction (`push_s = push_r` while `core_en`), so a push is held whenever
+the core stops or pauses in that cycle, and the core pauses on a nearly full
+queue in that state.
+
+Which reset the library asserts (`drivers/tproc.py`, `qproc_ctrl.sv`):
+`stop()` (TPROC_CTRL bit 3) stops core and time, no reset; `reset()` (bit 6)
+and `start()` (bit 2) both pass through the core-reset states of the control
+state machine (`core_rst`: core pipeline restart, queues flushed via
+`flush_i`, time reference and lost-push flags cleared; `start()` also resets
+time). `clear_tproc_counter`, which the lab `prepare_round` calls, is
+`reset()`. `c_rst_ni` is the port reset from `rst_core`, asserted only by a PL
+reset (bitstream load); no library call reaches it. So the queues were flushed,
+but the held push was not, and it entered the new program's empty queue in the
+first run cycle, ahead of everything, with the old program's absolute time.
+
+Reached by today's library: yes, by an aborted acquisition (interrupt, timeout,
+`start_readout` cleaning up a running job) followed by the next program, when
+the stopped program was paused on a nearly full queue, which is where a long
+program spends most of its time. `run()` calls `stop()`, then `prepare_round`
+calls `reset()`, then `start()`. A program that ended normally sits in its end
+loop with nothing held, so ordinary rounds do not reach it.
+
+The lost readouts of the 2026-11-25 report are probably not this: that loss
+recurred in every repetition of one program (about 255 of 300, 511 / 2 of a
+trigger queue, cured by `wait(0)` every 32 triggers), while a held push puts at
+most one entry in one queue per restart. The same program lost 14.7 % on the
+2024 image (rev 21) and nothing on the rev-29 image (11-26), and both have the
+held push. It can produce the other symptom of that report ("the next program's
+data were shifted"): a held readout-trigger entry delays the next program's
+triggers until time reaches the old stamp, or adds an edge. The 11-25 entry
+explained that shift by a dropped trigger clear and the arm-before-reset order,
+inferred and not seen on hardware; both mechanisms need a stopped program.
+
+Fix: clear the three push registers on `core_rst` (6 lines). Nothing else in
+the path had the same omission: the core pipeline registers that drive
+`port_we` clear on `restart_i = core_rst`, the queues flush on `core_rst`, the
+output registers clear on the time reset, and the entry data registers are
+harmless once the push is gone. coreRevision 29 -> 30 so the image says it has
+the fix; the assembler accepts 30 (`ASM_REVISIONS`), test
+`test_lab_revisions_compile` covers 28-30 (58 tests pass).
+
+xsim, `slab/verify/tproc-queue/sim/run.sh` (copied from `lab/lean-pilot`),
+N = 500 at 1 us, stopped at 30 us while paused, restarted:
+
+| Sources | held at stop | first run cycle | restarted run, 20 us |
+|---|---|---|---|
+| before (rev 29) | trigger push port 10, time 120844 | STALE push into port 10, time 120844, time_abs 48 | 0 readout-trigger edges, 29 pin edges |
+| after (rev 30) | the same | nothing pushed | 29 readout-trigger edges, 29 pin edges, 0 lost |
+
+`slab/sim/fifo_overflow/run.sh` (the 11-25 cases n300, n300_nostall_restart,
+n500, w500, loop2000) gives identical RESULT lines before and after (600/600,
+538/600 with 244 lost when TPROC_CFG = 0x800, 2000/2000 in the loop).
+`slab/sim/time_sync` simulates `qproc_ctrl` only and is unaffected.
+
+Candidate for an upstream pull request (upstream has the same code); not
+proposed.
+
 ## 2026-11-28: one ZCU216 firmware, on the RF-board design (branch `lab/box-firmware`)
 
 Dave's decision: the lab has one ZCU216 image, the QICK-box (RF board v2)
