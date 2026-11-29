@@ -47,7 +47,7 @@ Status: **idea** (voiced, nothing done) · **studied** (written up) · **in prog
 | # | Idea | Status | Where | Bring up again when |
 |---|---|---|---|---|
 | H1 | "deeply understand the current hw as well as plans for the next version so we can comment from a place of deep technical understanding" | in progress | `lab/qick2-hardware`; private notes | the review reports; before any meeting with the hardware designers |
-| H2 | Expansion ports "like the qwiic system" but with low-level interfaces into the FPGA, for cameras, time taggers and other things AMO people use; "pretty cheap to add a few breakouts up front" | in progress | hardware review, section "Expansion ports" | the review reports |
+| H2 | Expansion ports "like the qwiic system" but with low-level interfaces into the FPGA, for cameras, time taggers and other things AMO people use; "pretty cheap to add a few breakouts up front". Also (11-29): "having some kind of i2c/spi breakout would be useful even if it's slow" | in progress | hardware review, section "Expansion ports" | the review reports |
 | H3 | More DACs than ADCs are used in practice, but people expect to use all exposed hardware | idea | hardware review (channel mix) | slot and channel questions go to the designers |
 | H4 | Know what the commercial systems chose and why (Quantum Machines, Zurich Instruments, Intermodulation Products, others) | in progress | `lab/qick2-survey` | the survey reports |
 | H5 | Hardware questions from our own findings: output floor at small gain, gain budget, aliasing and filters, self-test loopback | studied | `UPSTREAM-LOG.md` B9, B13; hardware review | someone has box time |
