@@ -5,6 +5,12 @@ What the Schuster lab fork has found, fixed and designed that the QICK collabora
 One entry per item; newest findings are added at the top of each section. Nothing here has
 been reported upstream unless the entry says so.
 
+**Plan (lab head, 2026-11-29):** keep this list complete during the current campaign and
+send it to the maintainers when the campaign is done. Every bug found in the existing
+firmware and libraries is to be reported, whether or not the fork has a fix. The new
+firmware designs are not necessarily offered as pull requests; they are listed here for
+information. Sending is the lab head's step.
+
 Status words: **board** = seen or run on hardware; **sim** = reproduced in simulation of the
 RTL; **model** = shown in a model or by reading the code only; **open** = not understood yet.
 
@@ -15,7 +21,7 @@ request as it stands.
 
 | # | Item | Status | Where | Upstream-ready? |
 |---|---|---|---|---|
-| B19 | **`axis_signal_gen_v6`: idle "hold last value" holds the wrong sample.** With the steady-value option set to "last", the output held between pulses is a sample from the word before the last one, not the final sample. | sim | `lab/qick2-generator`: `slab/notes/qick2-generator.md`, `slab/sim/qick2_generator/` | Needs a look by the IP's author |
+| B19 | **`axis_signal_gen_v6`: idle "hold last value" holds the wrong sample.** With the steady-value option set to "last", the output held between pulses is a sample from the word before the last one, not the final sample. | sim, and read in the code: `last_r` is updated on `en_la` (`signal_gen.v:326`) but the output is gated by the one-clock-later `en_la_r` (`:381`), so the register stops one clock early | `lab/qick2-generator`: `slab/notes/qick2-generator.md`, `slab/sim/qick2_generator/` | Likely a one-line fix (update on the delayed enable); not yet made or tested |
 | B20 | **Generator control blocks hang on short pulses; the library's 3-cycle minimum comes from the interpolated generator only.** The v6 control block plays 2-cycle pulses back to back and hangs on 1; the int4 block hangs on 2 because its count compare reads the previous pulse's length. The library applies 3 to every generator. | sim | `lab/qick2-generator`: `slab/sim/qick2_generator/run_ctrl.sh` | Library: allow 2 on v6. RTL: a new issue stage would allow 1 |
 | B21 | **`axis_signal_gen_v6`: arbitrary-envelope pulses reach half of full scale**, and the two truncations bias the output by 0.5 to 1 LSB downward. Costs 6 dB of range on envelope pulses. | model | `lab/qick2-generator`: `slab/notes/qick2-generator.md` section 1.7 | Design note; a fix changes amplitudes, so as an option |
 | B14 | **Readout buffers drop triggers silently.** The accumulated buffer (`avg.sv`) ignores a trigger that rises before it is back in `TRIGGER_ST`: spacing under L + 4 readout cycles (decimated buffer `buffer.sv`: L + 2), and one cycle more for the tProc-to-readout quantisation (at 13.57 readout cycles for L = 10, 8 of 12 triggers were stored). The open window is not affected; the lost one leaves no entry, so every later result shifts by one and the last is stale. No flag or window counter exists (the AXI registers read back only what was written). The library warns only when a trigger is before the previous window's nominal end (`asm_v2.py:1101`), not within the re-arm time, and does not raise. Same RTL in `axis_weighted_buffer`. | sim | `lab/readout-limits`: `slab/notes/readout-limits.md`, `slab/sim/readout_limits/` | Library check: yes. Sticky busy flag and window counter: as an optional firmware change |

@@ -20,7 +20,6 @@ Status: **idea** (voiced, nothing done) · **studied** (written up) · **in prog
 | Q1 | Which RISC-V core for the conductor: RISC-Q's, an established open core, or our own | `notes/qick2-sequencer.md`, `notes/qick2-prior-art.md` | 11-28 |
 | Q2 | Conductors per build: one, one per qubit, or groups. Dave: "a big architectural decision so worth thinking about"; full throughput in any reasonable scenario is critical; compilation for many cores is his worry | `notes/qick2-prior-art.md` (last section) | 11-29 |
 | Q3 | tProc core clock in the integer plan: half the base clock (150 MHz, easy timing) or three quarters (225 MHz, tight) | `lab/clock-plan` | 11-28 |
-| Q4 | When to tell the QICK maintainers about the upstream bugs (B1, B2 and others) and to invite them to the repository. Dave is in touch with them; contacting them is his call | `UPSTREAM-LOG.md` | 11-29 |
 | Q6 | Which hardware requests and questions to send to the QICK II designers, and when (drafted, with each marked "hardware, now" or "firmware") | private notes; `notes/qick2-hardware-review.md` Part D | 11-29 |
 | Q5 | Who runs the board tests listed under "Needs a board" below | | 11-28 |
 
@@ -64,6 +63,7 @@ Status: **idea** (voiced, nothing done) · **studied** (written up) · **in prog
 | S1 | The properties list is the most important output; build our best implementation as an existence proof; they can adopt ours, use theirs, negotiate the properties, or decline | in progress | `notes/qick2-properties.md` | a property changes status; before showing them anything |
 | S2 | Credit everyone involved (Maryland, Fermilab, LBNL) "if it makes everyone happy and keeps folks working together"; otherwise make sure the hardware has what we need and use our fork | studied | `notes/qick2-prior-art.md` (credit map) | drafting anything public |
 | S4 | (11-29) "focus on the firmware we can build, test, and use right away, and keep tracking implications for next gen": build QICK II blocks on the ZCU216 first; note next-generation consequences as they appear | done (direction) | all `lab/qick2-*` branches; private notes for next-generation hardware | a block works on the ZCU216 (then: try it on the next-generation evaluation board, see Resources) |
+| S5 | (11-29) "Bugs like that in firmware are always bad. Let's keep a list and then submit them after we are done with our campaign." Notify the maintainers of every bug found in current firmware and libraries; the new firmware is not necessarily submitted as a pull request. Sending is Dave's step | in progress | `UPSTREAM-LOG.md` (B1-B21) | the campaign is done; before that, make each entry ready to send: a minimal reproduction and, where we have one, a fix on a `feat/` branch |
 | S3 | Keep a log for the maintainers: bugs and fixes in existing firmware, new designs and reasoning | done, ongoing | `UPSTREAM-LOG.md` | every new finding |
 
 ## Clocks and frequency planning
