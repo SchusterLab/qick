@@ -50,6 +50,11 @@ set files [list \
 	[ file normalize "$origin_dir/hdl/fw_uid.v"]	\
 	[ file normalize "$origin_dir/hdl/pmod_trig.v"]	\
 ]
+# modules only some variants use (integer clock plan): added when the block design references them
+set fp [open "$origin_dir/bd_2024-1_${variant}.tcl"]; set bdtext [read $fp]; close $fp
+foreach m {mmcm_relock} {
+  if {[string first "-reference $m " $bdtext] >= 0} { lappend files [file normalize "$origin_dir/hdl/$m.v"] }
+}
 add_files -norecurse -fileset $obj $files
 update_compile_order -fileset sources_1
 
@@ -61,6 +66,8 @@ set files [list \
 	[ file normalize "$origin_dir/timing.xdc"] 	\
 	[ file normalize "$origin_dir/ios.xdc"] 	\
 ]
+# variant-specific timing constraints written by make_bd.py (integer clock plan)
+if {[file exists "$origin_dir/timing_${variant}.xdc"]} { lappend files [file normalize "$origin_dir/timing_${variant}.xdc"] }
 add_files -fileset $obj $files
 
 # Source Block Design.

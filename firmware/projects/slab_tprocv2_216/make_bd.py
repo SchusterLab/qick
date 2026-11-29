@@ -29,6 +29,9 @@ Options (defaults in DEFAULTS):
   pmem_aw           tProc program memory, 2**pmem_aw 72-bit words (stock 12)
   time_sync_period  qick_processor TIME_SYNC_PERIOD (0 = stock behaviour)
   rfb_gate          gate the RF-board outputs (rfb_gate, rfb_gate_gpio)
+  clocks            "stock" (the RF-board design's clocks) or "integer" (the integer clock plan, below)
+  int_n             integer plan: tile PLL feedback divider N, base clock B = 7.68 N MHz
+  int_dac_mult      integer plan: {DAC tile: sample rate / B} for tiles 1-3 (16 only, for now)
 
 Changes relative to stock, for every variant:
 1. Vivado 2024.1 (the version the lab can run).
@@ -48,6 +51,8 @@ Changes relative to stock, for every variant:
    eval design's positions (trig_n -> PMOD0_n), OR-ed with the software GPIO
    the RF-board design puts there (pmod_led_gpio), not gated. PMOD0_5..7 stay
    GPIO only. Pin table in hdl/pmod_trig.v.
+6. clocks = "integer" (variants that ask for it): the integer clock plan of
+   slab/notes/clock-plan.md (branch lab/clock-plan), see step 7 below.
 """
 import argparse
 import datetime
@@ -62,7 +67,8 @@ STOCK = "qick_tprocv2_216_rfbv2_standard"
 N_BUFFERS = 11
 VIVADO = "2024.1"
 
-DEFAULTS = dict(buffers="weighted", n_buf={}, n_wgt={}, pmem_aw=12, time_sync_period=28, rfb_gate=True)
+DEFAULTS = dict(buffers="weighted", n_buf={}, n_wgt={}, pmem_aw=12, time_sync_period=28, rfb_gate=True,
+                clocks="stock", int_n=39, int_dac_mult={1: 16, 2: 16, 3: 16})
 VARIANTS = {
     # the lab image (NOTEBOOK 2026-11-28): 8192 program words, 16384-sample decimated buffers on readouts 0 and 1,
     # 8192 weights everywhere. The full weighted-large sizes need 99 % of the Block RAM on the RF-board design.
@@ -75,6 +81,9 @@ VARIANTS = {
     "plain-large":    dict(buffers="plain", pmem_aw=14, n_buf={0: 15, 1: 15}),
     # stock sizes, weighted buffers (N_WGT = N_AVG)
     "weighted-stock": dict(buffers="weighted"),
+    # standard sizes on the integer clock plan (H3/2', N = 39, tiles 1-3 at 16 B). Experimental: not run on a board.
+    # The common period of G, I, R and T is 3 tProc time-clock cycles.
+    "standard-intclk": dict(buffers="weighted", pmem_aw=13, n_buf={0: 14, 1: 14}, clocks="integer", int_n=39, time_sync_period=3),
 }
 
 
@@ -266,6 +275,112 @@ for n, port, bit in PMOD0_TRIG:
     new_nets.append("  connect_bd_net -net pmod_trig_pmod0_%d [get_bd_pins pmod_trig/pmod0_%d] [get_bd_ports %s]" % (n, n, port))
     s = extend_net(s, "qick_processor_0_trig_%d_o" % n, ["pmod_trig/trig_%d" % n])
 
+
+# 7. integer clock plan (slab/notes/clock-plan.md on lab/clock-plan, family H3/2'): B = 7.68 N MHz,
+# DAC tile 0 32 B (G = 2 B), ADC 8 B (R = B), DAC tiles 1-3 16 B x4 (I = B), tProc time T = 1.5 B and core
+# C = B/2 from the clk_core MMCM, now fed by the readout clock R (D1, M 4.5, divide 3 and 9). The tProc
+# time clock is no longer the tiles 1-3 clock, so its waveform outputs 4-15 cross to I through a new
+# axis_cdcsync_v1 (as outputs 0-3 already cross to G); rst_time resets the T domain; mmcm_relock resets
+# the MMCM after it loses lock. Crossings stay asynchronous (timing_<variant>.xdc).
+def drop_pins(text, net, pins):
+    pat = re.compile(r"(  connect_bd_net -net %s [^\n]*)\n" % re.escape(net))
+    m = list(pat.finditer(text))[-1]
+    line = m.group(1)
+    for p in pins:
+        tok = " [get_bd_pins %s]" % p
+        assert line.count(tok) == 1, (net, p)
+        line = line.replace(tok, "")
+    return text[:m.start(1)] + line + text[m.end(1):]
+
+
+extra_xdc = None
+if opt["clocks"] == "integer":
+    N = opt["int_n"]
+    B = 245.76 * N / 32
+    assert sorted(opt["int_dac_mult"]) == [1, 2, 3], opt["int_dac_mult"]
+    if any(v != 16 for v in opt["int_dac_mult"].values()):
+        # 32 B needs x8 interpolation and the DAC IMR mode; its RFDC parameters were not worked out yet
+        raise SystemExit("int_dac_mult other than 16 is not implemented")
+    assert 800 <= B * 4.5 <= 1600, B   # MMCM VCO
+    fmt = lambda x: ("%.6f" % x).rstrip("0").rstrip(".")
+    rfdc = {"ADC1_Sampling_Rate": 8 * B / 1000, "ADC2_Sampling_Rate": 8 * B / 1000, "ADC2_Outclk_Freq": B,
+            "DAC0_Sampling_Rate": 32 * B / 1000, "DAC0_Outclk_Freq": 2 * B}
+    for t in (1, 2, 3):
+        rfdc["DAC%d_Sampling_Rate" % t] = opt["int_dac_mult"][t] * B / 1000
+        rfdc["DAC%d_Outclk_Freq" % t] = B
+    for k, v in rfdc.items():
+        s = once(r"    CONFIG\.%s \{[0-9.]+\} \\\n" % k, "    CONFIG.%s {%s} \\\n" % (k, fmt(v) if "Sampling" in k else "%.3f" % v), s)
+    s = once(r"(  set clk_core \[ create_bd_cell [^\n]*\n  set_property -dict \[list \\\n)(.*?)(  \] \$clk_core\n)",
+             lambda m: m.group(1) + "".join("    CONFIG.%s {%s} \\\n" % kv for kv in [
+                 ("PRIM_IN_FREQ", "%.3f" % B), ("NUM_OUT_CLKS", "2"),
+                 ("CLKOUT1_REQUESTED_OUT_FREQ", "%.3f" % (B / 2)),
+                 ("CLKOUT2_USED", "true"), ("CLKOUT2_REQUESTED_OUT_FREQ", "%.3f" % (1.5 * B)),
+                 ("MMCM_DIVCLK_DIVIDE", "1"), ("MMCM_CLKFBOUT_MULT_F", "4.500"),
+                 ("MMCM_CLKOUT0_DIVIDE_F", "9.000"), ("MMCM_CLKOUT1_DIVIDE", "3"),
+                 ("OPTIMIZE_CLOCKING_STRUCTURE_EN", "true"), ("PRIM_SOURCE", "Global_buffer"),
+                 ("RESET_PORT", "reset"), ("RESET_TYPE", "ACTIVE_HIGH")]) + m.group(3), s, re.S)
+    # clocks: the MMCM input moves from the tiles 1-3 clock to the readout clock; T leaves the tiles 1-3 clock
+    dac2 = "usp_rf_data_converter_0_clk_dac4"     # the stock name of the clk_dac2 net
+    s = drop_pins(s, dac2, ["qick_processor_0/t_clk_i", "clk_core/clk_in1", "axis_cdcsync_v1_0/s_axis_aclk"])
+    s = extend_net(s, dac2, ["axis_cdcsync_t2i/m_axis_aclk"])
+    s = extend_net(s, "usp_rf_data_converter_0_clk_adc2", ["clk_core/clk_in1"])
+    s = drop_pins(s, "rst_dac3_peripheral_aresetn", ["qick_processor_0/t_resetn", "axis_cdcsync_v1_0/s_axis_aresetn"])
+    s = extend_net(s, "rst_dac3_peripheral_aresetn", ["axis_cdcsync_t2i/m_axis_aresetn"])
+    s = once(r"  connect_bd_net -net rst_dac2_peripheral_reset \[get_bd_pins rst_dac2/peripheral_reset\] \[get_bd_pins clk_core/reset\]\n",
+             "  connect_bd_net -net rst_adc2_peripheral_reset [get_bd_pins rst_adc2/peripheral_reset] [get_bd_pins mmcm_relock/rst_i]\n", s)
+    s = extend_net(s, "clk_core_locked", ["mmcm_relock/locked", "rst_time/dcm_locked"])
+    s = extend_net(s, "rst_100_peripheral_reset", ["rst_time/ext_reset_in"])
+    s = extend_net(s, "zynq_ultra_ps_e_0_pl_clk0", ["mmcm_relock/clk"])
+    new_nets += [
+        "  connect_bd_net -net mmcm_relock_rst_o [get_bd_pins mmcm_relock/rst_o] [get_bd_pins clk_core/reset]",
+        "  connect_bd_net -net clk_core_clk_out2 [get_bd_pins clk_core/clk_out2] [get_bd_pins rst_time/slowest_sync_clk]"
+        " [get_bd_pins qick_processor_0/t_clk_i] [get_bd_pins axis_cdcsync_v1_0/s_axis_aclk] [get_bd_pins axis_cdcsync_t2i/s_axis_aclk]",
+        "  connect_bd_net -net rst_time_peripheral_aresetn [get_bd_pins rst_time/peripheral_aresetn] [get_bd_pins qick_processor_0/t_resetn]"
+        " [get_bd_pins axis_cdcsync_v1_0/s_axis_aresetn] [get_bd_pins axis_cdcsync_t2i/s_axis_aresetn]"]
+    # tProc waveform outputs 4..15 (tiles 1-3 generators and the readout mux) through the new crossing
+    for j, k in enumerate(range(4, 16)):
+        pat = re.compile(r"  connect_bd_intf_net -intf_net qick_processor_0_m%d_axis (\[get_bd_intf_pins [\w/]+\]) (\[get_bd_intf_pins [\w/]+\])\n" % k)
+        m = pat.search(s)
+        assert m and len(pat.findall(s)) == 1, k
+        dst = [x for x in m.groups() if "qick_processor_0/" not in x]
+        assert len(dst) == 1, m.group(0)
+        s = s[:m.start()] + s[m.end():]
+        new_intf += ["  connect_bd_intf_net -intf_net qick_processor_0_m%d_axis [get_bd_intf_pins qick_processor_0/m%d_axis] [get_bd_intf_pins axis_cdcsync_t2i/s%d_axis]" % (k, k, j),
+                     "  connect_bd_intf_net -intf_net axis_cdcsync_t2i_m%d_axis [get_bd_intf_pins axis_cdcsync_t2i/m%d_axis] %s" % (j, j, dst[0])]
+    new_cells.append("""  # Create instance: axis_cdcsync_t2i (lab: tProc time clock to tiles 1-3 clock, waveform outputs 4-15), and set properties
+  set axis_cdcsync_t2i [ create_bd_cell -type ip -vlnv QICK:QICK:axis_cdcsync_v1:1.0 axis_cdcsync_t2i ]
+  set_property -dict [list \\
+    CONFIG.B {168} \\
+    CONFIG.N {12} \\
+  ] $axis_cdcsync_t2i
+
+  # Create instance: rst_time (lab: tProc time-clock reset), and set properties
+  set rst_time [ create_bd_cell -type ip -vlnv xilinx.com:ip:proc_sys_reset:5.0 rst_time ]
+  set_property -dict [list \\
+    CONFIG.RESET_BOARD_INTERFACE {Custom} \\
+    CONFIG.USE_BOARD_FLOW {true} \\
+  ] $rst_time
+
+  # Create instance: mmcm_relock (lab: reset clk_core after a loss of lock, hdl/mmcm_relock.v)
+  set mmcm_relock [ create_bd_cell -type module -reference mmcm_relock mmcm_relock ]
+
+""")
+    extra_xdc = """# Integer clock plan (make_bd.py, clocks = integer): the tProc time clock comes from clk_core/clk_out2.
+# All its crossings stay asynchronous, as with the stock clocks.
+set clk_axi  [get_clocks -of_objects [get_nets -of_objects [get_pins -hier -filter {name =~ */usp_rf_data_converter_0/s_axi_aclk}]]]
+set clk_core [get_clocks -of_objects [get_nets -of_objects [get_pins -hier -filter {name =~ */clk_core/clk_out1}]]]
+set clk_time [get_clocks -of_objects [get_nets -of_objects [get_pins -hier -filter {name =~ */clk_core/clk_out2}]]]
+set clk_adc2 [get_clocks -of_objects [get_nets -of_objects [get_pins -hier -filter {name =~ */usp_rf_data_converter_0/clk_adc2}]]]
+set clk_dac0 [get_clocks -of_objects [get_nets -of_objects [get_pins -hier -filter {name =~ */usp_rf_data_converter_0/clk_dac0}]]]
+set clk_dac2 [get_clocks -of_objects [get_nets -of_objects [get_pins -hier -filter {name =~ */usp_rf_data_converter_0/clk_dac2}]]]
+set_clock_groups -name intclk_time_axi  -asynchronous -group $clk_time -group $clk_axi
+set_clock_groups -name intclk_time_core -asynchronous -group $clk_time -group $clk_core
+set_clock_groups -name intclk_time_adc2 -asynchronous -group $clk_time -group $clk_adc2
+set_clock_groups -name intclk_time_dac0 -asynchronous -group $clk_time -group $clk_dac0
+set_clock_groups -name intclk_time_dac2 -asynchronous -group $clk_time -group $clk_dac2
+set_false_path -through [get_pins -hier -filter {name =~ */rst_time/peripheral_aresetn[0]}]
+"""
+
 # 6. wire up: cells, ports, AXI-Lite slaves on new interconnect ports, addresses
 s = once(r"(  # Create instance: axi_dma_mr, and set properties\n)", lambda m: "\n".join(new_cells) + "\n" + m.group(1), s)
 if new_ports:
@@ -303,6 +418,11 @@ if exclude:
 
 out = "bd_2024-1_%s.tcl" % variant
 (here / out).write_text(s)
+xdc = here / ("timing_%s.xdc" % variant)
+if extra_xdc:
+    xdc.write_text(extra_xdc)
+elif xdc.exists():
+    xdc.unlink()
 
 
 def git(*a):
