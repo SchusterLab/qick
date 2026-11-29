@@ -92,10 +92,13 @@ Variants (buffer type, memory sizes, ...) are named presets in `make_bd.py`
     python3 make_bd.py --variant standard --info <out>/build.json
     vivado -mode batch -source build.tcl -tclargs standard 0x<uid from build.json>
     vivado -mode batch -source polish.tcl -tclargs <routed.dcp> <outdir> 0x<uid>   # if short on timing
+    vivado -mode batch -source fix_casc.tcl -tclargs <routed.dcp> <outdir> 0x<uid> # if write_bitstream stops on DRC CASC-31
     python3 finish_build.py <out> --bit ... --hwh ... --timing ... --util ...
 
 `make_bd.py` must run in the git checkout (it records the commit); commit
-first so the build description names a clean commit. On the lab machine Vivado runs in a container that cannot
+first so the build description names a clean commit. Machine load has
+crashed Vivado runs here ("library is corrupt", segfaults); reopen the
+project and relaunch the failed run, the libraries are fine. On the lab machine Vivado runs in a container that cannot
 see `/home/projects`, so copy `firmware/` (without the other projects) to a
 directory under `/tmp` or `/home/slab` and run
 `/opt/xilinx/vivado-shell vivado ...` there.
