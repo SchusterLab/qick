@@ -515,7 +515,7 @@ more than today.
 | BRAM36, full-speed, excl. envelope | 32 | 32 | 8 + 2 table (+4 ROM) | same as B |
 | Envelope | BRAM | BRAM | URAM | URAM |
 | DSP, interpolated / 8-tone | 91 / 176 | 91 / 176 | 27 / 88 | ~16 / n.a. |
-| Slack at 599 MHz | +3 ps in system | +3 ps | +169 ps OOC (4th run); in system not yet | not built |
+| Slack at 599 MHz | +3 ps in system | +3 ps | +169 ps OOC (4th run); with sample resolution and ramps +90 ps OOC (5th run); in system not yet | not built |
 | Arbitrary pulse full scale | 0.5 | 1.0 | 1.0 | 1.0 |
 | Rounding bias (LSB16) | −0.5 to −1.0 | 0 | 0 | 0 |
 | Phase | local, reset grid | local | absolute | absolute |
@@ -887,7 +887,55 @@ and compares every output word and every ramp-end report with the model:
 
 ### 9.4 Resources and timing
 
-OOC_RESULTS_PLACEHOLDER
+**One out-of-context run, with everything on (SR = 1, RAMPS = 1, carrier), measured.** Vivado
+2024.1, xczu49dr-2, 599.04 MHz, niced, one thread, load about 75 on 64 cores:
+
+| | LUT | FF | RAMB36 tiles | URAM | DSP | WNS | failing endpoints |
+|---|---|---|---|---|---|---|---|
+| post-synthesis | 21257 | 26047 | 76 | 0 | 59 | +0.190 ns | |
+| post-route (+ phys_opt) | **20001** | **26570** | **76** | **0** | **59** | **+0.090 ns** | 0 of 42259 |
+
+- Hold is met (+28 ps). The +100 ps target is **missed by 10 ps**. The worst paths:
+  - `s11 → pp1`: Vivado pulled the quadrant-fold registers (`cosv`, `ca`) into the DSP
+    input, so the fold's negation (3 CARRY8) now feeds the DSP A port directly. A
+    `dont_touch` or `keep` on `cosv` and `ca` should restore the earlier +169 ps on this
+    path.
+  - The envelope rotate: the per-state rotate amount fans out to 512 select bits (one
+    LUT, long route, +99 ps). Replicating the rotate amount per lane group would fix it.
+
+  Neither fix has been run: one run only.
+- **The envelope went to block RAM, not UltraRAM.** That is 64 RAMB36 tiles, against 16
+  URAM intended. The bank template read on the write port ("invalid write mode" for
+  UltraRAM). It is fixed in `cand_gen.sv` (no-change mode) and still bit-exact in xsim,
+  but not implemented. The 76 tiles are 64 envelope, 8 carrier tables (16 RAMB18) and 4
+  for the 256-bit pulse table. With the fix: about 12 RAMB36 and 16 URAM (estimate).
+- **DSP 59 = 51 + 8.** The 8 are the ramp-end report: 6 for frate × tri(dur) and 2 for
+  dur × (dur − 1). The ramps themselves use no DSP.
+
+**Per option (baseline measured earlier, increments estimated from the code and by
+difference from the one run; marked).**
+
+| Build | DSP | LUT | FF | Envelope memory | Slack at 599.04 MHz | Latency (command to DAC word) |
+|---|---|---|---|---|---|---|
+| B baseline (4th run, stateless core) | 51 | 7.2 k | 8.4 k | 8 URAM | +169 ps (measured) | 28 (measured) |
+| B, event-driven core, options off | 51 (est.) | ~7.5 k (est.) | ~9.5 k (est.) | 8 URAM | ~+170 ps (est.: nothing added on the old critical paths) | 30 (measured, xsim) |
+| + sample resolution | 51 (est.) | ~11.5 k (est.: second state selects ~1.2 k, two rotators ~2 k, per-bank addresses ~0.2 k, hold scan ~0.6 k) | ~15 k (est.) | 16 URAM, both ports (est.) | ~+100 ps (est., the rotate path seen in the run) | 33 (measured, xsim) |
+| + ramps (= everything on) | **59** | **20.0 k** | **26.6 k** | 64 RAMB36 in this run (16 URAM after the fix, est.) | **+90 ps** (measured) | 35 (measured, xsim) |
+| ramps alone, by difference | +8 | ~+8.5 k | ~+11.5 k | | | +2 |
+
+- **Where the ramp cost goes (estimate from the code):**
+  - 48-bit lane phase: 5 adders × 48 bits × 16 lanes, about 4 k LUT;
+  - 54-bit lane gain: 3 adders × 54 bits × 16 lanes, about 2.6 k LUT;
+  - their pipeline registers, about 9 k FF;
+  - the prepare pipeline, about 1 k LUT and 2 k FF.
+- **A cheaper ramp build:**
+  - bound the ramp duration to 2^16 samples, which gives a 49-bit gain accumulator;
+  - drop the ramp-end report and leave it to the player, which already computes it
+    (−8 DSP);
+  - use a 32-bit fractional phase ramp if 2^-16 of a phase step per sample² is enough.
+    That would be a model change, not proposed yet.
+- **Baseband (BB = 1)** removes the carrier: 32 of the 51 DSPs and the 8 carrier-table
+  tiles (estimate). The bit-exact run was in xsim only.
 
 ### 9.5 For the next generation (generic)
 

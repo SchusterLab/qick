@@ -43,6 +43,24 @@ Taylor correction, 3 DSPs per lane, URAM envelope, pulse table)
 **Recommendation**: prototype B. Candidate A (today's datapath with a new issue stage)
 is the fallback.
 
+**Sample resolution, ramps and baseband (Dave: sample-resolution start and length required; chirps wanted)**
+- `gen_model.py` first, then `cand_gen_core` rewritten as event-driven, with three build
+  options:
+  - SR: sample-resolution start and duration, a second pulse state for two pulses in one
+    clock, a banked envelope with per-bank addresses and a rotate, and the true
+    last-sample hold;
+  - RAMPS: frequency and gain ramps in the player model's convention, exact, plus the
+    ramp-end report q;
+  - BB: baseband, gain-exact landing.
+- xsim: six configurations bit-exact over 960 clocks (lane offsets, 10 ns stepped by one
+  sample, shared clocks, dense, chirps, landing). Two RTL bugs were found and fixed.
+- One OOC run with SR + ramps: 59 DSP, 20.0 k LUT, 26.6 k FF, **+90 ps** (target 100,
+  measured).
+  - The envelope mapped to BRAM because of the write mode (fixed in source, not run).
+  - Worst paths: the quadrant fold pulled into the DSP, and the rotate select fan-out.
+- Latency 30 / 33 / 35 cycles (base / SR / SR + ramps) from command. The drop-in now
+  matches v6 with EXTRA_LAT = 0.
+
 **Drop-in block for the ZCU216 (Dave: build what can be tested now)**
 - Fourth OOC run, with the correction add split and `Phi` held in 4 copies: bit-exact,
   51 DSP, 7.2 k LUT, 8.4 k FF, 10 RAMB36, 8 URAM, **WNS +169 ps** (measured), latency 28.

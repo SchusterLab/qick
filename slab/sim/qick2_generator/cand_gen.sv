@@ -68,8 +68,9 @@ end else begin : G_env16
       wire [NE-1:0] aa = env_we ? env_waddr : ra_c[b*NE +: NE];
       reg [31:0] qa1, qa2, qa3, qb1, qb2, qb3;
       always @(posedge clk) begin                    // port A: write, or read for the current pulse
-         if (env_we) bk[aa] <= env_din[32*b +: 32];
-         qa1 <= bk[aa];  qa2 <= qa1;  qa3 <= qa2;
+         if (env_we) bk[aa] <= env_din[32*b +: 32];     // no-change mode (UltraRAM needs it)
+         else        qa1 <= bk[aa];
+         qa2 <= qa1;  qa3 <= qa2;
       end
       always @(posedge clk) begin                    // port B: read for the new pulse
          qb1 <= bk[ra_n[b*NE +: NE]];  qb2 <= qb1;  qb3 <= qb2;
