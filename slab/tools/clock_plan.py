@@ -203,10 +203,11 @@ def multiples(step, lo=0.0, hi=FMAX):
 
 
 def aliases(f0, fs, hi=FMAX):
-    """All f in [0, hi] with f = +-f0 mod fs."""
+    """All f in [0, hi] with f = +-f0 mod fs (k runs negative too, so f0 > fs
+    also gives f0 - k fs)."""
     fs = float(fs)
     out = []
-    for k in range(int(hi / fs) + 2):
+    for k in range(-int(f0 / fs) - 1, int(hi / fs) + 2):
         out += [k * fs + f0, k * fs - f0]
     return [x for x in out if 0 <= x <= hi]
 
@@ -230,7 +231,7 @@ def bad_freqs(p, kind, args):
     if args.narrow > 0:
         harm = []
         for fc in set(p.clocks().values()):
-            harm += multiples(fc, 0, args.harm_max)[1:]
+            harm += [h for h in multiples(fc, 0, args.harm_max)[1:] if h <= args.harm_max]
         if kind == 'adc':
             for h in harm:
                 out += [(f, args.narrow, 'clk') for f in aliases(h, fs)]

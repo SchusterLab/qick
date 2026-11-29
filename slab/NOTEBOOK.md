@@ -3,6 +3,19 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-11-28: clock-plan study corrected
+
+Two slips in `slab/tools/clock_plan.py`, found while cross-checking it against
+the new `qick.freqplan` module (branch `lab/freq-check`): one clock harmonic
+above `--harm-max` was counted, and aliases h - k fs of harmonics above the
+ADC rate were missed. Fixed; Tables 7-11 and 13 of `slab/notes/clock-plan.md`
+regenerated. Today's plan: 67.3 / 94.6 / 56.5 % -> 61.5 / 96.5 / 59.0 % clean
+(0.05-1, 3-6, 5-8.5 GHz); N39+N37 and N39+N37+N38 unchanged; recommendation
+unchanged. Added to the note: in every family plan (DAC fs = 4 x ADC fs) the
+DAC image fs_dac - f folds onto the readout frequency for every f; coherent,
+so a fixed IQ offset, but the analog filter before the ADC must reject it,
+and the XM655 card has no high-pass that would.
+
 ## 2026-11-28: clock-plan study for a future ZCU216 firmware
 
 - Question (Dave): which clocks make the generator, readout and tProc

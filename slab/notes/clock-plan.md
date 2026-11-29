@@ -6,6 +6,19 @@ several software-selectable plans so every frequency is clean in at least
 one. A study only: no firmware changed or built. `slab/tools/clock_plan.py`
 (stdlib + numpy) prints every table; its defaults are the model used here.
 
+**Correction, 2026-11-28 (later the same day).** Two slips in `clock_plan.py`
+are fixed and Tables 7-11 and 13 regenerated: `bad_freqs()` counted one
+clock harmonic above `--harm-max` (e.g. 6 x 599.04 = 3594.24 MHz), and
+`aliases()` missed h - k fs for clock harmonics above the ADC rate (e.g.
+13 x 215.04 = 2795.52 MHz folds to 337.92 MHz). Today's plan moves from
+67.3 / 94.6 / 56.5 % to 61.5 / 96.5 / 59.0 % clean (0.05-1 GHz, 3-6 GHz,
+5-8.5 GHz, full-speed generators); single family members gain up to 2 points
+in 3-6 GHz; the plan sets N39+N37 (98.2 / 100.0 / 95.8 %) and N39+N37+N38
+(98.2 / 100.0 / 98.2 %) are unchanged, except that the one 1 MHz hole left at
+3135 MHz in 3-6 GHz is gone. The recommendation does not change. Added: the
+DAC image that lands on the readout frequency in every family plan (under
+"Bad frequencies and coverage").
+
 ## Answer
 
 One family of plans, made from the stock 245.76 MHz reference by changing
@@ -36,7 +49,7 @@ only the tile PLL feedback divider N:
   - 0.05-1 GHz: 98 %
   - 5-8.5 GHz readout: 96 %
   - with N38 added, 5-8.5 GHz reaches 98 %.
-- Today's plan: 95 %, 67 % and 57 %.
+- Today's plan: 96.5 %, 61.5 % and 59 %.
 
 Costs:
 
@@ -217,7 +230,7 @@ assuming the same logic per domain (the int4 gens move from T to I = R in the H 
 
 | plan | count | frequencies |
 |---|---|---|
-| P0 today | 16 | 61.4, 92.2, 122.9, 215, 245.8, 307.2, 430.1, 522.2, 599, 614.4, 645.1, 660.5, 737.3, 860.2, 921.6, 952.3 |
+| P0 today | 19 | 61.4, 92.2, 122.9, 215, 245.8, 307.2, 337.9, 430.1, 522.2, 537.6, 599, 614.4, 645.1, 660.5, 737.3, 860.2, 921.6, 952.3, 983 |
 | H3/2' N=39 | 6 | 149.8, 299.5, 449.3, 599, 748.8, 898.6 |
 | H3/2' N=38 | 6 | 145.9, 291.8, 437.8, 583.7, 729.6, 875.5 |
 
@@ -228,7 +241,7 @@ assuming the same logic per domain (the int4 gens move from T to I = R in the H 
 - **Bad frequencies**: DAC edges are a subset of ADC edges, the DAC image of
   a readout tone aliases onto an ADC edge, and clock harmonics and
   interleaving coincidences share one lattice (B/2 in H3/2', B/4 in H3/2):
-  6 narrow bad frequencies below 1 GHz instead of 16.
+  6 narrow bad frequencies below 1 GHz instead of 19.
 
 ## Bad frequencies and coverage
 
@@ -250,29 +263,54 @@ a practical 3-8 GHz filter rejects by 20-40 dB.
 IMR band. **Not counted**: fixed 100/333 MHz clocks, sinc roll-off, ADC input
 bandwidth.
 
+**The DAC image on the readout frequency (every family plan).** With
+DAC fs = 4 x ADC fs (32 B and 8 B), the DAC image of a readout tone at
+fs_dac - f differs from -f by exactly 4 fs_adc, so the ADC folds it onto the
+tone's own digital frequency for every f, not only near the crossing points
+above (today, fs_dac/fs_adc = 3.9, it does not). For a 5-8.5 GHz readout at
+N = 39 the image is at 4.58-1.08 GHz, and with the DAC in mix-mode its ideal
+level is 0.4 dB (at 5 GHz) to 11.9 dB (at 8.5 GHz) below the tone at the DAC
+output (sinc arithmetic; `qick.freqplan.gen_images`).
+- It is coherent with the tone: same digital frequency, phase locked to the
+  drive. It is not counted as a bad frequency, but it adds a fixed complex
+  offset to the measured IQ, proportional to the drive, like a leak. It only
+  hurts if it is large or if the path it takes (out of band, so not through
+  the resonator) changes.
+- It must be removed by the analog filter in front of the ADC. To keep it
+  40 dB below the tone at the ADC, the path must attenuate 1.1-4.6 GHz by
+  about 28-40 dB more than the readout band (40 dB minus the levels above),
+  most where the image is closest, at the low end of the readout band.
+- The XM655 card does not do this. AMD describes it as baluns and band-pass
+  filters for four sub-6 GHz bands (10 MHz-1 GHz, 1-4, 4-5, 5-6 GHz), and the
+  kit's filters are low-pass DC-2.5 GHz and band-pass 3.0-4.3 and
+  4.9-6.2 GHz. No high-pass is documented, and none of its bands covers a
+  6-8.5 GHz readout. So the rejection has to come from our own filter: a
+  high-pass or band-pass on the readout line with at least the attenuation
+  above at the image frequency. It has not been measured on our setup.
+
 ### Table 8. Clean fraction per plan (wide 50 MHz, narrow 10 MHz, ADC interleave 4)
 
 | plan | 0.05-1 GHz, gen+ro | 3-6 GHz qubits, full-speed gen | 3-6 GHz qubits, int gen | 5-8.5 GHz readout, full-speed gen+ADC | 5-8.5 GHz readout, int gen+ADC |
 |---|---|---|---|---|---|
-| P0 today | 67.3 | 94.6 | 94.6 | 56.5 | 29.2 |
-| H3/2' N=40 | 87.4 | 95.3 | 65.9 | 82.3 | 34.7 |
-| H3/2' N=39 | 87.4 | 94.5 | 65.9 | 80.0 | 33.6 |
-| H3/2' N=38 | 87.4 | 94.7 | 66.9 | 79.4 | 32.6 |
-| H3/2' N=37 | 85.7 | 95.3 | 68.4 | 79.4 | 31.5 |
-| H3/2' N=36 | 85.3 | 95.3 | 69.2 | 78.9 | 27.2 |
-| H3/2' N=35 | 85.3 | 95.3 | 70.0 | 78.3 | 22.9 |
-| H3/2' N=39 int16 | 87.4 | 94.5 | 55.9 | 80.0 | 0.0 |
+| P0 today | 61.5 | 96.5 | 96.5 | 59.0 | 31.2 |
+| H3/2' N=40 | 87.4 | 96.7 | 67.2 | 82.3 | 34.7 |
+| H3/2' N=39 | 87.4 | 96.5 | 67.9 | 80.0 | 33.6 |
+| H3/2' N=38 | 87.4 | 96.7 | 68.9 | 79.4 | 32.6 |
+| H3/2' N=37 | 85.7 | 96.7 | 69.7 | 79.4 | 31.5 |
+| H3/2' N=36 | 85.3 | 96.7 | 70.5 | 78.9 | 27.2 |
+| H3/2' N=35 | 85.3 | 96.7 | 71.3 | 78.3 | 22.9 |
+| H3/2' N=39 int16 | 87.4 | 96.5 | 57.9 | 80.0 | 0.0 |
 
 ### Table 9. Plan sets from one bitstream (H3/2' family, N <= 39), clean in at least one plan (%)
 
 | set | 0.05-1 GHz, gen+ro | 3-6 GHz qubits, full-speed gen | 3-6 GHz qubits, int gen | 5-8.5 GHz readout, full-speed gen+ADC | 5-8.5 GHz readout, int gen+ADC | mean, full-speed rows |
 |---|---|---|---|---|---|---|
-| N39 | 87.4 | 94.5 | 65.9 | 80.0 | 33.6 | 87.3 |
-| N38 | 87.4 | 94.7 | 66.9 | 79.4 | 32.6 | 87.2 |
-| N37 | 85.7 | 95.3 | 68.4 | 79.4 | 31.5 | 86.8 |
+| N39 | 87.4 | 96.5 | 67.9 | 80.0 | 33.6 | 87.9 |
+| N38 | 87.4 | 96.7 | 68.9 | 79.4 | 32.6 | 87.8 |
+| N37 | 85.7 | 96.7 | 69.7 | 79.4 | 31.5 | 87.3 |
 | N39 + N35 | 99.5 | 100.0 | 86.1 | 96.1 | 44.3 | 98.6 |
 | N39 + N36 | 99.1 | 100.0 | 81.6 | 96.0 | 44.4 | 98.4 |
-| N38 + N35 | 99.1 | 99.8 | 82.2 | 95.4 | 40.8 | 98.1 |
+| N38 + N35 | 99.1 | 100.0 | 82.4 | 95.4 | 40.8 | 98.2 |
 | N39 + N38 + N35 | 99.5 | 100.0 | 86.1 | 99.3 | 46.7 | 99.6 |
 | N39 + N37 + N35 | 99.5 | 100.0 | 86.1 | 99.2 | 46.9 | 99.6 |
 | N39 + N36 + N35 | 99.5 | 100.0 | 86.1 | 98.7 | 46.0 | 99.4 |
@@ -281,39 +319,39 @@ bandwidth.
 
 | tProc clocks | set | 0.05-1 GHz, gen+ro | 3-6 GHz qubits, full-speed gen | 3-6 GHz qubits, int gen | 5-8.5 GHz readout, full-speed gen+ADC | 5-8.5 GHz readout, int gen+ADC |
 |---|---|---|---|---|---|---|
-| H3/2 | N39 | 81.0 | 94.5 | 65.9 | 68.0 | 29.1 |
-| H3/2 | N39+N37 | 97.2 | 100.0 | 77.0 | 89.5 | 40.2 |
-| H3/2 | N39+N38+N36 | 98.8 | 100.0 | 81.6 | 97.2 | 43.9 |
-| H3/2' | N39 | 87.4 | 94.5 | 65.9 | 80.0 | 33.6 |
-| H3/2' | N39+N37 | 98.2 | 100.0 | 77.0 | 95.8 | 44.3 |
+| H3/2 | N39 | 76.8 | 96.5 | 67.9 | 69.7 | 30.2 |
+| H3/2 | N39+N37 | 95.5 | 100.0 | 77.1 | 91.1 | 41.9 |
+| H3/2 | N39+N38+N36 | 97.3 | 100.0 | 81.6 | 98.5 | 45.2 |
+| H3/2' | N39 | 87.4 | 96.5 | 67.9 | 80.0 | 33.6 |
+| H3/2' | N39+N37 | 98.2 | 100.0 | 77.1 | 95.8 | 44.3 |
 | H3/2' | N39+N38+N36 | 99.1 | 100.0 | 81.6 | 98.7 | 46.2 |
-| H4/3 | N39 | 86.1 | 94.5 | 65.9 | 79.9 | 33.6 |
+| H4/3 | N39 | 86.1 | 96.5 | 67.9 | 79.9 | 33.6 |
 | H4/3 | N39+N37 | 98.5 | 100.0 | 77.1 | 95.7 | 45.6 |
 | H4/3 | N39+N38+N36 | 99.5 | 100.0 | 81.6 | 99.1 | 47.6 |
-| Hint | N39 | 93.7 | 95.2 | 66.5 | 86.3 | 35.9 |
+| Hint | N39 | 93.7 | 96.5 | 67.9 | 86.3 | 35.9 |
 | Hint | N39+N37 | 99.5 | 100.0 | 77.1 | 98.5 | 46.2 |
 | Hint | N39+N38+N36 | 100.0 | 100.0 | 81.6 | 100.0 | 47.7 |
-| Hslow | N39 | 87.4 | 94.5 | 65.9 | 80.0 | 33.6 |
-| Hslow | N39+N37 | 98.2 | 100.0 | 77.0 | 95.8 | 44.3 |
+| Hslow | N39 | 87.4 | 96.5 | 67.9 | 80.0 | 33.6 |
+| Hslow | N39+N37 | 98.2 | 100.0 | 77.1 | 95.8 | 44.3 |
 | Hslow | N39+N38+N36 | 99.1 | 100.0 | 81.6 | 98.7 | 46.2 |
 
 ### Table 10. Remaining holes (MHz) for selected sets
 
 | set | band | clean % | holes | total MHz | first holes |
 |---|---|---|---|---|---|
-| P0 today | 0.05-1 GHz, gen+ro | 67.3 | 14 | 309 | 52-71, 82-102, 113-133, 205-225, 236-256, 297-317, 420-440, 512-532 ... |
-| P0 today | 3-6 GHz qubits, full-speed gen | 94.6 | 4 | 160 | 3000-3020, 3062-3082, 3584-3604, 4742-4842 |
-| P0 today | 3-6 GHz qubits, int gen | 94.6 | 4 | 160 | 3000-3020, 3062-3082, 3391-3491, 3584-3604 |
-| P0 today | 5-8.5 GHz readout, full-speed gen+ADC | 56.5 | 60 | 1516 | 5000-5017, 5028-5048, 5120-5140, 5151-5171, 5212-5232, 5243-5263, 5335-5355, 5428-5478 ... |
-| P0 today | 5-8.5 GHz readout, int gen+ADC | 29.2 | 32 | 2476 | 5000-5017, 5028-5048, 5120-5140, 5151-5171, 5212-5232, 5243-5263, 5335-5355, 5428-5478 ... |
+| P0 today | 0.05-1 GHz, gen+ro | 61.5 | 16 | 364 | 52-71, 82-102, 113-133, 205-225, 236-256, 297-317, 328-348, 420-440 ... |
+| P0 today | 3-6 GHz qubits, full-speed gen | 96.5 | 2 | 105 | 3000-3005, 4742-4842 |
+| P0 today | 3-6 GHz qubits, int gen | 96.5 | 2 | 105 | 3000-3005, 3391-3491 |
+| P0 today | 5-8.5 GHz readout, full-speed gen+ADC | 59.0 | 57 | 1430 | 5000-5017, 5028-5048, 5120-5140, 5151-5171, 5212-5232, 5243-5263, 5335-5355, 5428-5463 ... |
+| P0 today | 5-8.5 GHz readout, int gen+ADC | 31.2 | 30 | 2406 | 5000-5017, 5028-5048, 5120-5140, 5151-5171, 5212-5232, 5243-5263, 5335-5355, 5428-5463 ... |
 | H3/2' N39 | 0.05-1 GHz, gen+ro | 87.4 | 6 | 119 | 140-160, 290-310, 439-459, 589-609, 739-759, 889-909 |
-| H3/2' N39 | 3-6 GHz qubits, full-speed gen | 94.5 | 5 | 165 | 3000-3005, 3135-3155, 3285-3305, 3584-3604, 4742-4842 |
-| H3/2' N39 | 3-6 GHz qubits, int gen | 65.9 | 5 | 1023 | 3000-3005, 3135-3155, 3285-3305, 3584-3604, 4313-5271 |
+| H3/2' N39 | 3-6 GHz qubits, full-speed gen | 96.5 | 2 | 105 | 3000-3005, 4742-4842 |
+| H3/2' N39 | 3-6 GHz qubits, int gen | 67.9 | 2 | 964 | 3000-3005, 4313-5271 |
 | H3/2' N39 | 5-8.5 GHz readout, full-speed gen+ADC | 80.0 | 23 | 698 | 5082-5102, 5232-5252, 5381-5401, 5531-5551, 5681-5701, 5831-5851, 5940-6040, 6130-6150 ... |
 | H3/2' N39 | 5-8.5 GHz readout, int gen+ADC | 33.6 | 11 | 2321 | 5000-5272, 5381-5401, 5531-5551, 5681-5701, 5831-5851, 5940-6040, 6130-6150, 6280-6300 ... |
 | H3/2' N39+N37 | 0.05-1 GHz, gen+ro | 98.2 | 2 | 17 | 140-152, 290-294 |
-| H3/2' N39+N37 | 3-6 GHz qubits, full-speed gen | 100.0 | 1 | 1 | 3135-3136 |
-| H3/2' N39+N37 | 3-6 GHz qubits, int gen | 77.0 | 2 | 689 | 3135-3136, 4313-5001 |
+| H3/2' N39+N37 | 3-6 GHz qubits, full-speed gen | 100.0 | 0 | 0 | none |
+| H3/2' N39+N37 | 3-6 GHz qubits, int gen | 77.1 | 1 | 688 | 4313-5001 |
 | H3/2' N39+N37 | 5-8.5 GHz readout, full-speed gen+ADC | 95.8 | 11 | 147 | 5247-5252, 5389-5401, 5531-5551, 5681-5701, 5831-5835, 5957-5977, 7236-7238, 7927-7947 ... |
 | H3/2' N39+N37 | 5-8.5 GHz readout, int gen+ADC | 44.3 | 11 | 1948 | 5000-5001, 5105-5125, 5247-5267, 5389-5401, 5531-5551, 5681-5701, 5831-5835, 5957-5977 ... |
 | H3/2' N39+N37+N38 | 0.05-1 GHz, gen+ro | 98.2 | 2 | 17 | 140-152, 290-294 |
@@ -322,8 +360,8 @@ bandwidth.
 | H3/2' N39+N37+N38 | 5-8.5 GHz readout, full-speed gen+ADC | 98.2 | 6 | 62 | 5247-5252, 5389-5401, 5535-5551, 5681-5701, 5831-5835, 5973-5977 |
 | H3/2' N39+N37+N38 | 5-8.5 GHz readout, int gen+ADC | 45.5 | 11 | 1906 | 5000-5001, 5105-5125, 5247-5263, 5389-5401, 5535-5551, 5681-5701, 5831-5835, 5973-5977 ... |
 | H3/2 N39+N37 | 0.05-1 GHz, gen+ro | 98.2 | 2 | 17 | 140-152, 290-294 |
-| H3/2 N39+N37 | 3-6 GHz qubits, full-speed gen | 100.0 | 1 | 1 | 3135-3136 |
-| H3/2 N39+N37 | 3-6 GHz qubits, int gen | 77.0 | 2 | 689 | 3135-3136, 4313-5001 |
+| H3/2 N39+N37 | 3-6 GHz qubits, full-speed gen | 100.0 | 0 | 0 | none |
+| H3/2 N39+N37 | 3-6 GHz qubits, int gen | 77.1 | 1 | 688 | 4313-5001 |
 | H3/2 N39+N37 | 5-8.5 GHz readout, full-speed gen+ADC | 95.8 | 11 | 147 | 5247-5252, 5389-5401, 5531-5551, 5681-5701, 5831-5835, 5957-5977, 7236-7238, 7927-7947 ... |
 | H3/2 N39+N37 | 5-8.5 GHz readout, int gen+ADC | 44.3 | 11 | 1948 | 5000-5001, 5105-5125, 5247-5267, 5389-5401, 5531-5551, 5681-5701, 5831-5835, 5957-5977 ... |
 
@@ -331,11 +369,11 @@ bandwidth.
 
 | set | w25 n0 | w50 n0 | w100 n0 | w150 n0 | w50 n5 | w50 n10 | w50 n20 | w100 n10 |
 |---|---|---|---|---|---|---|---|---|
-| P0 today | 98.5 | 97.0 | 92.1 | 86.4 | 84.5 | 72.8 | 56.3 | 70.8 |
-| H3/2' N39 | 98.0 | 96.0 | 90.3 | 84.9 | 91.7 | 87.3 | 78.5 | 81.6 |
-| H3/2' N39+N37 | 100.0 | 100.0 | 98.2 | 95.9 | 99.4 | 98.0 | 92.9 | 95.5 |
+| P0 today | 98.5 | 97.0 | 92.1 | 86.4 | 84.2 | 72.3 | 55.6 | 70.0 |
+| H3/2' N39 | 98.0 | 96.0 | 90.3 | 84.9 | 92.0 | 87.9 | 79.8 | 82.2 |
+| H3/2' N39+N37 | 100.0 | 100.0 | 98.2 | 95.9 | 99.4 | 98.0 | 93.1 | 95.5 |
 | H3/2' N39+N37+N38 | 100.0 | 100.0 | 98.2 | 95.9 | 99.7 | 98.8 | 95.0 | 96.7 |
-| H3/2 N39+N37 | 100.0 | 100.0 | 98.2 | 95.9 | 99.4 | 98.0 | 92.9 | 95.5 |
+| H3/2 N39+N37 | 100.0 | 100.0 | 98.2 | 95.9 | 99.4 | 98.0 | 93.1 | 95.5 |
 
 
 - Edges alone cost about 4 %; narrow spurs leave one plan 13-45 % dirty in
@@ -356,20 +394,20 @@ N39, N39+N37, N39+N37+N38, with the common period and the worst estimated slack 
 
 | plan | period, T cycles (G,I,R,T / with C) | coverage 1 / 2 / 3 plans | worst est. slack ps | T ns |
 |---|---|---|---|---|
-| H3/2' | 3 / 3 | 87.3 / 98.0 / 98.8 | -55 | 2.226 |
-| H3/2 | 3 / 6 | 81.2 / 95.6 / 97.5 | -62 | 2.226 |
-| H4/3 | 4 / 4 | 86.9 / 98.1 / 99.0 | +3 | 2.504 |
-| Hint | 2 / 2 | 91.7 / 99.3 / 99.8 | -1175 | 1.669 |
-| Hslow | 1 / 2 | 87.3 / 98.0 / 98.8 | +3 | 3.339 |
-| P0 today | 28 / 28 | 72.8 (no family) | +3 | 2.325 |
+| H3/2' | 3 / 3 | 87.9 / 98.0 / 98.8 | -55 | 2.226 |
+| H3/2 | 3 / 6 | 81.0 / 95.6 / 97.3 | -62 | 2.226 |
+| H4/3 | 4 / 4 | 87.5 / 98.1 / 99.0 | +3 | 2.504 |
+| Hint | 2 / 2 | 92.2 / 99.3 / 99.8 | -1175 | 1.669 |
+| Hslow | 1 / 2 | 87.9 / 98.0 / 98.8 | +3 | 3.339 |
+| P0 today | 28 / 28 | 72.3 (no family) | +3 | 2.325 |
 
 
 1. **`H3/2'`** (recommended): 3-cycle grid, C divides all, coverage
-   87 / 98 / 99 %; risk only T at 449 MHz.
+   88 / 98 / 99 %; risk only T at 449 MHz.
 2. **`H4/3`** if T does not close: same coverage, resolution 8 % worse.
 3. **`H3/2`** keeps a 215-class core: ~60 ps short in two domains, more spurs.
 4. **Strictly integer**: `Hint` needs the tProc at 599 MHz (~1.2 ns short);
-   `Hslow` loses 44 % resolution. Today: 28 cycles, 73 %, no family.
+   `Hslow` loses 44 % resolution. Today: 28 cycles, 72 %, no family.
 
 ## What a rational ratio costs relative to integer
 
