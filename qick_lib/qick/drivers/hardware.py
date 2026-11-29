@@ -344,6 +344,13 @@ class BiasDAC11001:
             'STATUS_REG'        : 0x05  ,
             'CONFIG2_REG'       : 0x06  }
 
+    # CONFIG1 (data sheet SLASEL0B, Table 7): LDACMODE = 0 (update at the 32nd SCLK falling
+    # edge, as the data sheet asks when LDAC is tied to ground, section 8.5.3.2; the QICK box
+    # main board grounds every LDAC pin), DSDO = 1 (SDO on, for readback), FSET = 1 (enhanced
+    # THD, the default), VREFVAL = 1000 (20 V span). Lab change: upstream writes 0x4e00
+    # (LDACMODE = 1, update on an LDAC falling edge). Set CONFIG1 = 0x4e00 to restore it.
+    CONFIG1 = 0x000e00
+
 
     # Constructor.
     def __init__(self, spi_ip, ch_en, cs_t=""):
@@ -356,7 +363,7 @@ class BiasDAC11001:
         logger.debug("{}: DAC Channel = {}.".format(self.__class__.__name__, self.ch_en))
 
         # Initialize control register.
-        self.write_reg(reg="CONFIG1_REG", val=0x4e00)
+        self.write_reg(reg="CONFIG1_REG", val=self.CONFIG1)
 
         # Initialize to 0 volts.
         self.set_volt(0)
