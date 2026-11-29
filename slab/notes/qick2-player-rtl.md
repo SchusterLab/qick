@@ -1,8 +1,9 @@
 # QICK II tone player in SystemVerilog (proposal section 8, step 2)
 
-Status: 2026-11-29 (second version: fixed decision lead, no table read and used in the
-same cycle). Simulation only (xsim 2024.1). No synthesis or implementation was run. Branch `lab/qick2-player`, from `lab/qick2-design`, with `lab/qick2-generator`
-merged in.
+Status: 2026-11-29, third version: control arithmetic as relative counters, lookup
+width a parameter, time-offset lead. Simulated in xsim 2024.1. **One out-of-context
+synthesis was run; it misses timing.** It was stopped before placement (see "Out-of-context
+run"). Branch `lab/qick2-player`, from `lab/qick2-design`, with `lab/qick2-generator` merged in.
 
 | What | Where |
 |---|---|
@@ -12,7 +13,8 @@ merged in.
 | Player into candidate B, DAC samples compared | `slab/sim/qick2_player/gen_check.py` (bench: `tb_replay.sv` with `-d GEN`) |
 | Mutants (does the replay catch bugs?) | `slab/sim/qick2_player/mutants.py` |
 | Everything in order | `slab/sim/qick2_player/run.sh WORK_DIR` |
-| Model export with fixed build parameters | `lake exe player export N SEED FILE SPC PW F S OVERLAP_OK RF GW SW L DLEAD` |
+| Model export with fixed build parameters | `lake exe player export N SEED FILE SPC PW F S OVERLAP_OK RF GW SW L DLEAD TLEAD LW` |
+| Out-of-context script | `slab/sim/qick2_player/ooc.tcl` |
 
 The rules are those of `qick2-player-model.md` (the Lean model `QickPlayer/Model.lean`).
 The RTL follows the model cycle for cycle: same phases in the same order, same records,
@@ -20,29 +22,46 @@ same flags, same first-fault latch.
 
 ## Results
 
+Third version (2026-11-29):
+
+| Check | Runs | Outcome |
+|---|---|---|
+| Lean model with the two new rules (time-offset lead, bus validity since entry) and the lookup width; proofs rebuilt | `lake build`; search 20000 draws | 0 failures (numbers in the model note) |
+| Replay of Lean-model runs | 320 random runs in 4 configurations, lookup widths 4, 2, 0, 4 | all identical |
+| Worked examples | 15 cases (new: `ex_stream_wait`, the schedule stream queue filling behind a waiting entry) | all identical |
+| All cases, commands 2 and 7 cycles ahead | 334 + 334 before the new example; the 15 examples again after it | all identical (21,778 records, 17,440 starts) |
+| Mutants | 17 (new for the counters, the stream, the time-offset lead, the read-ahead) | 17 of 17 caught (1 to 327 failing cases). 16 were caught on the full set; the stream-queue mutant was caught only by `ex_stream_wait`, which was added for it |
+| Player records into candidate B | 2 sequences | 768 of 768 samples bit-exact, offset now 41 cycles (P_OUT 6 -> 16) |
+| Out-of-context synthesis at 599.04 MHz | 1 | **WNS -2.323 ns after synthesis**, 4102 failing endpoints. The block table was built from flip-flops, not LUT RAM. Stopped before placement (below) |
+
+The four configurations (SPC, PW, RF, GW, SW, F, S, L, overlap allowed, D_LEAD, LW):
+(4, 8, 3, 10, 8, 2, 4, 3, no, 3, 4), (3, 6, 0, 10, 5, 3, 3, 2, yes, 3, 2),
+(1, 5, 2, 10, 10, 1, 1, 1, no, 5, 0), (16, 32, 16, 16, 32, 2, 4, 3, no, 3, 4). Small widths
+reach every wrap; SPC = 3 and F = S = 3 exercise the "taken mod N" rules with
+non-powers of two; the last is the emulator's default configuration. Every export uses
+the RTL's time-offset lead (tlead = 4).
+
+**Visible timing in this version**:
+- command notice: 2 cycles, unchanged;
+- decision lead: D_LEAD = 3, unchanged (5.0 ns at 599 MHz; at the pins, a bus write in
+  cycle D - 3 reaches the start record at D + 16);
+- **new: time-offset lead tlead = 4.** An entry with a time-offset slot starts no
+  earlier than 4 cycles after its iteration was entered.
+- **new: a lookup bit counts if written since the iteration was entered** (not since
+  its scheduled start). This differs only for an iteration that is already late.
+- P_OUT = 16: the multipliers are pipelined. Not model-visible.
+
+Run time: about 3 minutes per 334-case replay and about 35 minutes for the mutants,
+niced, on the loaded machine.
+
+### Second version (superseded numbers, kept for the record)
+
 | Check | Runs | Outcome |
 |---|---|---|
 | Replay of Lean-model runs, record for record and flag for flag | 320 random runs in 4 build configurations (11,546 records, 7,293 pulse starts, 577 lookup decisions of which 42 late and 125 stale; every record kind occurs) | all identical |
-| Worked examples (expected log from the emulator) | 14 cases: RB-like sequence with a pulse on every clock for 10,000 cycles; active reset by lookup (ground, excited, result too late, result exactly at the decision cycle and one cycle after it); a lookup block shorter than the lead; nested delay x frequency sweep and a swept offset past the block end; chirp with rf = 0 and with rf = 16 plus a gain ramp; overrun and queued command flagged when due; an entry late by exactly 256 cycles | all identical (10,097 starts) |
-| All 334 cases with commands sent 2 cycles ahead (the least the RTL takes) and 7 cycles ahead | 334 + 334 | all identical (21,740 records, 17,390 starts) |
-| Mutants (one-line bugs in the RTL) | 13 | all 13 caught (1 to 221 failing cases each; the 8-bit late compare only by `ex_late_256`) |
-| Player records into candidate B's datapath | 2 short sequences | back-to-back sequence: all 768 samples of 48 clocks bit-exact; sub-clock pulse: 48 samples differ, as expected (see "Generator") |
-
-The four configurations (SPC, PW, RF, GW, SW, F, S, L, overlap allowed, D_LEAD):
-(4, 8, 3, 10, 8, 2, 4, 3, no, 3), (3, 6, 0, 10, 5, 3, 3, 2, yes, 3),
-(1, 5, 2, 10, 10, 1, 1, 1, no, 5), (16, 32, 16, 16, 32, 2, 4, 3, no, 3). Small widths
-reach every wrap; SPC = 3 and F = S = 3 exercise the "taken mod N" rules with
-non-powers of two; the last is the emulator's default configuration (SW = 32 now
-exports: `tri` has a compiled closed form). The worked examples run in the default
-configuration and in rf = 0.
-
-**Feedback cost** (result valid to the first conditional pulse start): **D_LEAD = 3
-cycles = 5.0 ns at 599 MHz** in player time (the result must be valid by D - 3 for a
-branch at D; the target's first pulse starts at D). At the pins: a bus write in cycle
-D - 3 to the start record at D + 6 is 9 cycles (15.0 ns); the first version needed 6
-(10.0 ns), with the whole lookup in one cycle.
-
-Run time: about 3 minutes per 334-case replay, niced, on the loaded machine.
+| Worked examples | 14 cases | all identical (10,097 starts) |
+| Commands 2 and 7 cycles ahead | 334 + 334 | all identical |
+| Mutants | 13 | all 13 caught |
 
 ## Design
 
@@ -65,6 +84,10 @@ Run time: about 3 minutes per 334-case replay, niced, on the loaded machine.
   trace of every record of the cycle, used by the replay.
 
 ### Pipeline and the mapping of model time
+
+(Second version below. In the third: pulse table 2-cycle BRAM read, sources resolved at
+t+3, products MP = 5 stages each, frame stage FS = 15, outputs at t + 16, adapter
+offset to the DAC word 41. See "Control stage, third version".)
 
 ```
 cycle t      control stage: model cycle t, phases 0 (inputs), A (boundary), B (command),
@@ -229,7 +252,112 @@ the model's start-phase rule. Envelope memory: 256 words, 3-cycle read, as in `c
 | Gain ramp | one gain per word | per-lane gain `G_k + grate x j` (shift-adds, ~1k LUT); the per-lane gain multiply exists; saturation and the *clipped* flag (~0.3k LUT) |
 | Interface | the drop-in takes v6's 160-bit wave word, played back to back | an issue stage taking the player's record and the shared time (the adapter in the bench is 20 lines) |
 
-## Estimated resources (from the code, default parameters; no synthesis)
+## Control stage, third version: relative counters and candidates
+
+The coordinator asked for no stage deeper than about 6 logic levels. The second
+version's control stage did 48-bit time arithmetic in its loop (base + len <= t, the
+slot snapshot sum, S = base + dt + offset <= t, the lookup condition, the bus validity
+compares). This version keeps no absolute time in any decision:
+
+- **Relative counters.** `r_r = D - t - 1` counts down; its sign means "the end is due".
+  `el_r = t - base` and `elB_r = t - T` (the queue head) count up. `rel_r[i] = el - snap[i]`
+  is set when the snapshot is ready. All are RW bits signed: 35 at the defaults, so they
+  wrap after 2^34 cycles of one stall. An entry is due when `el - dt >= 0`, or
+  `rel[toff] - dt >= 0` with a time offset: one subtract and a sign. Absolute base and
+  end are kept only for the records, as accumulators beside the loop. S is summed in the
+  record pipeline.
+- **Candidates from registers.** The three possible entries of a cycle are a repeat (R),
+  phase A's successor (A) and the command head (B). For each, the first-entry start,
+  underrun flags, lookup decision, next-cycle counters and loop test are computed from
+  registers in parallel. The cycle's decisions only choose among them.
+- **Current entry in a register** (`ec_r`), with its underrun flags. The next entry comes
+  from the block word's four copies (head0-3) or from the schedule stream.
+- **Schedule and pulse table in block RAM with output registers** (2-cycle reads). The
+  stream reads entries 4.. from the cycle after entry, into a 4-entry queue; entry j is
+  in `s_q2` by cycle went + j - 1, just in time for one start per cycle. A simulation
+  assertion stops the run if an entry is not there.
+- **Slot snapshot in 2 pipeline stages** after the entry (sbase + acc0 + acc1, then
+  + acc2 + acc3). It is ready in the third cycle; `rel` follows in the fourth. Hence the
+  model's new rule 16 (tlead = 4). Tokens resolve their slot sources 3 cycles after their
+  start, when `snap_r` belongs to their iteration (proved in the comment: a later entry
+  updates it 3 cycles after that entry).
+- **Bus validity** is one "written since entered" bit per bus bit, cleared on entry.
+  Hence the model change in rule 5 (bits valid since `went`).
+- **Lookup width `LW`** (0, 2 or 4) sizes the bits, count and target-count fields of the
+  block word. LW = 0 removes the target table, the lookup pipeline and the TW read port.
+  A lookup block then stops the chain; the model has the same rule.
+- **Datapath:** the three wide products have MP = 5 register stages each. The frame
+  stage was reduced to one add per output: f0 + (incb + inca + q), f0 + incb, and
+  f0 + (ft + incb + ph0). The faults other than overlap are found one stage earlier.
+
+## Out-of-context run (2026-11-29, one run, measured)
+
+Vivado 2024.1, xczu49dr-ffvf1760-2-e, clk 1.669 ns (599.04 MHz). One thread, niced, on a
+loaded machine (load about 73 on 64 cores). Inputs had an input delay of 0.2 ns.
+Configuration, the "typical drive tone": SPC 16, PW 32, RF 16, GW 16, SW 32, F 2, S 4,
+L 3, LW 4, D_LEAD 3, TW 48. Depths: 256 pulses, 4096 schedule entries, 256 blocks, 256
+lookup targets, 16 bus bits, 8 queued commands. Synthesis took 26 minutes.
+
+| post-synthesis (measured) | value | estimate before the run |
+|---|---|---|
+| LUT | **137,132** (136,174 logic, 958 memory) | ~13k (7.6k block table + control + datapath) |
+| FF | **76,588** | ~7k |
+| DSP | 14 | 12-14 |
+| Block RAM | 14 tiles (4 RAMB36 + 20 RAMB18): pulse table and schedule | 8 RAMB36 |
+| URAM | 0 | 0 |
+| WNS | **-2.323 ns**, TNS -2870 ns, 4102 failing endpoints of 153,288 | > 0 |
+
+1. **The block table was not mapped to LUT RAM.** `bmem` is an array of a packed
+   struct with seven read ports. Vivado built it from 256 x 273 = 69,888 flip-flops and
+   wide multiplexers ("Potential runtime issue for 3D-RAM or RAM from record/structs").
+   That accounts for about 70k FF and most of the 137k LUT. Fix: declare it
+   `logic [BWW-1:0] bmem [256]` and cast on read, or instantiate one RAM256X1D column per
+   port with a macro. Not run.
+2. **The worst path is the decision chain, not arithmetic** (13 LUT levels, -2.32 ns,
+   unplaced estimate):
+   - condC_r -> phase A's successor-is-missing flag -> entA / "still running after A";
+   - -> `popped` (phase B waits for A);
+   - -> `ent`;
+   - -> `goC` (phase C waits for "no entry") -> `take`;
+   - -> stream queue count -> queue write enable.
+
+   The 1000 worst endpoints have 8-14 levels. The counters did their job: no 48-bit
+   compare or add appears on the reported paths. The phase order A -> B -> C is still
+   evaluated in series in one cycle.
+3. The run was **stopped after synthesis, at the start of opt_design**. The result is a
+   miss, and placing 137k LUT of register-file multiplexers would have taken hours on
+   one thread without saying anything about the intended design. No further run without
+   checking back.
+
+What I would change next, in order:
+1. The block table as a plain-vector LUT RAM (above). Then confirm the ~7.6k LUT estimate.
+2. **Cut the serial phase chain:**
+   - register A's outcome flags one cycle ahead (`A_stop`, `A_bm` and `runA` depend
+     only on registers, except `fireA`);
+   - compute `goC`, `take` and the queue's push/pop for "no entry" and for each candidate,
+     and select by `ent` last;
+   - give the stream queue a one-hot count;
+   - keep `popped` = idle & due & word-ready as a registered prediction where possible.
+   The target is ~6 levels: decisions as ANDs of registered flags feeding final muxes.
+3. Then one more out-of-context run. The next deepest items, by estimate: the 16:1
+   bus-bit selects, the queue's 48-bit due compares from `t_now + 1`, and the frame
+   stage's 32-bit adds.
+
+## Lookup width: block word and LUT estimate (estimate, not measured)
+
+A block word is 113 bits of fields + 4 x 32 bits of entry copies + the lookup fields.
+Each 256-deep distributed-RAM read port costs about 4 LUT per bit.
+
+| LW | lookup fields | word (bits) | read ports | block table LUT |
+|---|---|---|---|---|
+| 4 | 5 + 8 + 16 + 3 = 32 | 273 | 7 | ~7.6k |
+| 2 | 3 + 8 + 8 + 2 = 21 | 262 | 7 | ~7.3k |
+| 0 | none (pruned) | 241 | 6 (no TW port, no target table) | ~5.8k |
+
+The lookup fields are a small part of the word. The four entry copies (128 bits) and the
+seven ports dominate. A shorter copy or fewer ports would save more (see below).
+
+## Estimated resources, second version (from the code, default parameters; no synthesis)
 
 Defaults: SPC 16, PW 32, RF 16, SW 32, F 2, S 4, L 3, TW 48, 256 pulses, 4096 schedule
 entries, 256 blocks, 256 targets, 16 bus bits, 8 queued commands.
@@ -256,11 +384,9 @@ For comparison, candidate B is 51 DSP, 7.2k LUT, 10 RAMB36, 8 URAM per channel.
 
 ## Open points
 
-- **Clock rate.** The table chain is gone (above); the control stage's arithmetic
-  (~12-16 levels, estimate) is now the critical path. Not measured: no synthesis was
-  allowed.
-- Out-of-context synthesis of the player when the build queue is free (resources and the
-  critical path above).
+- **Clock rate.** Measured once: -2.32 ns after synthesis, from the serial A -> B -> C
+  decision chain, with the block table mapped to flip-flops. See "Out-of-context run"
+  for the fixes, not yet run.
 - Command queue depth, and flag clearing other than by reset.
 - Sample-resolution start and duration in the generator (table above): the player already
   delivers sub-clock offset and duration in samples.

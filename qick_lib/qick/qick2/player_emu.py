@@ -50,6 +50,9 @@ class Cfg:
     nLevels: int = 3       # loop levels that step slots; level index taken mod this
     dlead: int = 3         # decision lead: a lookup is decided dlead cycles before the
                            # block's scheduled end, from result bits valid by then
+    tlead: int = 4         # an entry with a time-offset slot starts no earlier than tlead
+                           # cycles after its iteration was entered
+    lw: int = 4            # lookup width: result bits a lookup reads (0..4)
 
     @property
     def mask(self) -> int:
@@ -385,6 +388,7 @@ class Player:
         self.bus: Dict[int, Tuple[bool, int]] = {}
         self.busy = 0
         self.dec: Optional[Tuple[int, int]] = None   # current block's lookup: (index, cycle)
+        self.went = 0                                 # cycle the current iteration was entered
         self.flags = Flags()
         self.first: Optional[Fault] = None
         self.log: List[tuple] = []
@@ -432,6 +436,7 @@ class Player:
         self.mode = _Run(b, blk, base, 0, 0)
         self.snap = self._slots()
         self.dec = None
+        self.went = self.t
         return []
 
     def _target(self, b: int, D: int, tg) -> List[tuple]:
@@ -444,11 +449,12 @@ class Player:
             return []
         return self._enter(tg[1], D)
 
-    def _read_bits(self, base: int, bits: Sequence[int]) -> Tuple[int, bool]:
+    def _read_bits(self, went: int, bits: Sequence[int]) -> Tuple[int, bool]:
+        # a bit is valid if written since the iteration was entered (cycle went)
         v, ok = 0, True
         for j in reversed(list(bits)):
             w = self.bus.get(j)
-            if w is not None and base <= w[1]:
+            if w is not None and went <= w[1]:
                 v = (1 if w[0] else 0) + 2 * v
             else:
                 v, ok = 2 * v, False
@@ -463,7 +469,10 @@ class Player:
         if isinstance(nx, Fixed):
             return self._enter(nx.b, D)
         if isinstance(nx, Lookup):
-            # decided earlier (phase D), dlead cycles ahead
+            # decided earlier (phase D), dlead cycles ahead; no lookups without bits
+            if c.lw == 0:
+                self.mode = None
+                return []
             x = self.dec[0] if self.dec is not None else 0
             tg = ("some", nx.tgt[x]) if x < len(nx.tgt) else None
             return self._target(r.b, D, tg)
@@ -478,7 +487,7 @@ class Player:
 
     def _ready(self, r: _Run) -> bool:
         # a last iteration that ends in a lookup ends only dlead cycles after its decision
-        if r.it + 1 < r.blk.reps or not isinstance(r.blk.next, Lookup):
+        if r.it + 1 < r.blk.reps or not isinstance(r.blk.next, Lookup) or self.cfg.lw == 0:
             return True
         return self.dec is not None and self.dec[1] + self.cfg.dlead <= self.t
 
@@ -500,6 +509,7 @@ class Player:
             self.mode = _Run(r.b, r.blk, D, 0, r.it + 1)
             self.snap = self._slots()
             self.dec = None
+            self.went = self.t
             return [rb]
         if r.blk.lvl is not None:
             self._clear(r.blk.lvl % c.nLevels)
@@ -521,12 +531,12 @@ class Player:
         r = self.mode
         if r is None or not isinstance(r.blk.next, Lookup) or self.dec is not None:
             return []
-        if r.it + 1 < r.blk.reps:
+        if r.it + 1 < r.blk.reps or self.cfg.lw == 0:
             return []
         D = r.base + r.blk.len
         if D > self.t + self.cfg.dlead:
             return []
-        x, ok = self._read_bits(r.base, list(r.blk.next.bits)[:4])
+        x, ok = self._read_bits(self.went, list(r.blk.next.bits)[:min(self.cfg.lw, 4)])
         self.dec = (x, self.t)
         return [("decide", r.b, D, self.t, ok)]
 
@@ -547,7 +557,7 @@ class Player:
         snap, nS = self.snap, c.nSlots
         toff = 0 if p.toff is None else snap[p.toff % nS]
         S = r.base + e.dt + toff
-        if S > self.t:
+        if S > self.t or (p.toff is not None and self.t < self.went + c.tlead):
             return []
         # start the pulse
         fi = p.frame % c.nFrames
@@ -600,7 +610,7 @@ class Player:
 
 def cfg_from_json(d: dict) -> Cfg:
     return Cfg(**{k: d[k] for k in ("spc", "pw", "nFrames", "nSlots", "overlapOK", "rf", "gw",
-                                     "sw", "nLevels", "dlead") if k in d})
+                                     "sw", "nLevels", "dlead", "tlead", "lw") if k in d})
 
 
 def _src(d) -> Src:

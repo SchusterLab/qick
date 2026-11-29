@@ -31,11 +31,11 @@ RTL = os.environ.get("QICK2_PLAYER_RTL",            # another copy, e.g. a mutan
 
 def cfg_key(c):
     return (c["spc"], c["pw"], c["rf"], c["gw"], c["sw"], c["nFrames"], c["nSlots"],
-            c["nLevels"], int(c["overlapOK"]), c.get("dlead", 3))
+            c["nLevels"], int(c["overlapOK"]), c.get("dlead", 3), c.get("lw", 4))
 
 
 def generics(k):
-    names = ("SPC", "PW", "RF", "GW", "SW", "NF", "NS", "NL", "OVERLAP_OK", "D_LEAD")
+    names = ("SPC", "PW", "RF", "GW", "SW", "NF", "NS", "NL", "OVERLAP_OK", "D_LEAD", "LW")
     return " ".join(f"-generic_top {n}={v}" for n, v in zip(names, k))
 
 
@@ -113,7 +113,9 @@ def main():
     keys = sorted(groups)
     for i, k in enumerate(keys):
         cfg = groups[k][0]["cfg"]
-        W = Widths(spc=cfg["spc"], pw=cfg["pw"], rf=cfg["rf"], gw=cfg["gw"], sw=cfg["sw"])
+        if cfg.get("tlead", 4) != 4:
+            raise SystemExit("the RTL's time-offset lead is 4 cycles (Cfg.tlead)")
+        W = Widths(spc=cfg["spc"], pw=cfg["pw"], rf=cfg["rf"], gw=cfg["gw"], sw=cfg["sw"], LW=cfg.get("lw", 4))
         with open(os.path.join(work, f"vec{i}.txt"), "w") as f:
             for c in groups[k]:
                 f.write("\n".join(case_vectors(c, W, cfg["nSlots"], cfg["nLevels"], cfg["nFrames"], early)) + "\n")
@@ -132,7 +134,7 @@ def main():
             npulse += sum(1 for r in c["expect"]["log"] if r[0] == "pulse")
             nrec += len(c["expect"]["log"])
             nflag += any(c["expect"]["flags"].values())
-        print(f"config SPC,PW,RF,GW,SW,F,S,L,overlapOK,D_LEAD = {k}: {len(groups[k])} cases, {gf} failures")
+        print(f"config SPC,PW,RF,GW,SW,F,S,L,overlapOK,D_LEAD,LW = {k}: {len(groups[k])} cases, {gf} failures")
     print(f"total: {len(cases)} cases, {nrec} records ({npulse} pulse starts), "
           f"{nflag} with a flag set; failures {nfail}")
     return 1 if nfail else 0

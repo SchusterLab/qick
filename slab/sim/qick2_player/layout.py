@@ -29,6 +29,20 @@ class Widths:
     SIW: int = 3
     FIW: int = 2
     LIW: int = 2
+    LW: int = 4          # lookup width (0, 2 or 4 result bits)
+    HN: int = 4          # schedule entries copied into a block word
+
+    @property
+    def LWX(self):
+        return max(1, self.LW)
+
+    @property
+    def NBW(self):
+        return 3 if self.LW > 2 else (2 if self.LW > 0 else 1)
+
+    @property
+    def TAWX(self):
+        return self.TAW if self.LW > 0 else 1
 
     @property
     def SUBW(self):
@@ -90,7 +104,7 @@ def entry_word(e, W, pulses):
 
 
 def block_word(b, heads, tbase, W, pulses):
-    """heads: copies of the block's first two schedule entries."""
+    """heads: copies of the block's first HN schedule entries."""
     nx = b["next"]
     kind, fixed, loop, look = 0, 0, (0, 0, 0, 1, 0), (0, 0, 0, 0)
     if "fixed" in nx:
@@ -99,7 +113,9 @@ def block_word(b, heads, tbase, W, pulses):
         l, n, body, ex = nx["loop"]
         kind, loop = 3, (l, n, body, 1 if ex is None else 0, 0 if ex is None else ex)
     elif "bits" in nx:
-        bits = nx["bits"][:4]
+        bits = nx["bits"][:W.LW]
+        if len(nx["tgt"]) > (1 << W.LW):
+            raise ValueError("more lookup targets than the lookup width reaches")
         bw = 0
         for j, x in enumerate(bits):
             if x >= (1 << W.BIW):
@@ -110,8 +126,9 @@ def block_word(b, heads, tbase, W, pulses):
          (0 if b["lvl"] is None else b["lvl"], W.LIW), (0 if b["lvl"] is None else 1, 1),
          (kind, 2), (fixed, W.BAW),
          (loop[0], W.LIW), (loop[1], W.CNTW), (loop[2], W.BAW), (loop[3], 1), (loop[4], W.BAW),
-         (look[0], 3), (look[1], 4 * W.BIW), (look[2], W.TAW), (look[3], 5)]
-    f += entry_fields(heads[0], W, pulses) + entry_fields(heads[1], W, pulses)
+         (look[0], W.NBW), (look[1], W.LWX * W.BIW), (look[2], W.TAWX), (look[3], W.LW + 1)]
+    for h in heads[:W.HN]:
+        f += entry_fields(h, W, pulses)
     return pack(f)[0]
 
 
@@ -135,7 +152,8 @@ def case_vectors(case, W, nslots, nlevels, nframes, early=2):
             tg.extend(b["next"]["tgt"])
     zero = {"pulse": 0, "dt": 0, "sub": 0}
     for i, b in enumerate(case["blocks"]):
-        heads = [case["sched"][a] if a < len(case["sched"]) else zero for a in (b["start"], b["start"] + 1)]
+        heads = [case["sched"][a] if a < len(case["sched"]) else zero
+                 for a in range(b["start"], b["start"] + W.HN)]
         out.append(f"b {i} {block_word(b, heads, tbase[i], W, case['pulses']):x}")
     for i, t in enumerate(tg):
         out.append(f"g {i} {target_word(t, W):x}")

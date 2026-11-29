@@ -14,7 +14,7 @@ Intended rules (same as Model.lean, stated on scheduled times only):
 * command j (time T, block b) starts its chain at T; the previous chain must
   have ended (scheduled) at or before T;
 * iteration of block b at base B: entry k starts at S = B + dt + toff (slot
-  values as written at or before B); starts strictly increase over the whole
+  values as written at or before B; with a time-offset slot S >= B + tlead); starts strictly increase over the whole
   run; the last start of an iteration is before B + len and len >= 1;
 * the iteration ends at B + len; then the next iteration, or the next block
   at B + len; a lookup is decided at B + len - dlead (late if that is before
@@ -114,6 +114,7 @@ def entries (c : Cfg) (v : View) (h : Hist) (b : Nat) (blk : Block) (B : Nat) :
         let S := B + e.dt + toffOf c snap p
         if (match s.lastS with | some l => decide (S ≤ l) | none => false) then .error (.late, S) else
         if B + blk.len ≤ S then .error (.late, S) else
+        if p.toff.isSome && S < B + c.tlead then .error (.late, S) else
         let s := applyFrames c s S
         let get := Src.get snap c.nSlots
         let fi := p.frame % c.nFrames
@@ -165,7 +166,7 @@ def chain (c : Cfg) (v : View) (h : Hist) : Nat → IS → Nat → Nat → Nat �
         | .lookup bits tgt =>
           if blk.len < c.dlead then .error (some (.late, B)) else
           let Td := D - c.dlead
-          let (x, ok) := bitsAt h B Td (bits.take 4)
+          let (x, ok) := bitsAt h B Td (bits.take (min c.lw 4))
           if !ok then .error (some (.stale, Td)) else
           match tgt[x]? with
           | none => .error (some (.underrun, D))

@@ -9,6 +9,7 @@ module tb_replay;
 parameter int SPC = 16, PW = 32, RF = 16, GW = 16, SW = 32, NF = 2, NS = 4, NL = 3;
 parameter bit OVERLAP_OK = 1'b0;
 parameter int D_LEAD = 3;
+parameter int LW = 4;
 localparam int TW = 48, PAW = 8, SAW = 12, BAW = 8, TAW = 8, BIW = 4;
 localparam int SUBW = (SPC > 1) ? $clog2(SPC) : 1, NBUS = 1 << BIW;
 localparam int MAXC = 16384;
@@ -46,7 +47,7 @@ wire [3:0] tr_q_n; wire [SAW+1:0] tr_c_idx;
 
 qick2_player #(.SPC(SPC), .PW(PW), .RF(RF), .GW(GW), .SW(SW), .NF(NF), .NS(NS), .NL(NL),
                .OVERLAP_OK(OVERLAP_OK), .TW(TW), .PAW(PAW), .SAW(SAW), .BAW(BAW), .TAW(TAW),
-               .BIW(BIW), .D_LEAD(D_LEAD)) dut (
+               .BIW(BIW), .D_LEAD(D_LEAD), .LW(LW)) dut (
    .clk(clk), .rst(rst), .t_now(t_now),
    .pt_we(pt_we), .pt_addr(pt_addr), .pt_data(wdata),
    .st_we(st_we), .st_addr(st_addr), .st_data(wdata),
@@ -85,7 +86,7 @@ logic [31:0]   tcnt_g, pinc_g, phase_g;
 logic [NE-1:0] eaddr_g;
 logic [15:0]   gain_g, left_g;
 always @(posedge clk) begin
-   tcnt_g <= 32'((t_now - 6) * L);           // player time of the record now at ps_*
+   tcnt_g <= 32'((t_now - dut.P_OUT) * L);           // player time of the record now at ps_*
    if (rst) act_g <= 1'b0;
    else if (ps_valid) begin
       act_g <= (ps_dur != 0);  left_g <= 16'((ps_dur + L - 1) / L - 1);  eaddr_g <= NE'(ps_env);

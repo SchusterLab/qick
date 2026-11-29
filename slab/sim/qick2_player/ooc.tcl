@@ -1,0 +1,26 @@
+# Out-of-context implementation of qick2_player alone at 599.04 MHz.
+#   vivado -mode batch -source ooc.tcl -tclargs WORKDIR
+#   (on the lab machine: through /opt/xilinx/vivado-shell, niced, WORKDIR holding qick2_player.sv)
+set W [lindex $argv 0]
+cd $W
+set_param general.maxThreads 1
+read_verilog -sv qick2_player.sv
+synth_design -top qick2_player -part xczu49dr-ffvf1760-2-e -mode out_of_context
+create_clock -name clk -period 1.669 [get_ports clk]
+# inputs as if from registers next to the player; outputs are registered
+set_input_delay -clock clk 0.2 [get_ports -filter {DIRECTION == IN && NAME != clk}]
+report_timing_summary -file synth_timing.txt
+report_utilization -file synth_util.txt
+report_design_analysis -logic_level_distribution -file synth_levels.txt
+opt_design
+place_design
+phys_opt_design
+route_design
+report_timing_summary -file timing.txt
+report_utilization -file util.txt
+report_utilization -hierarchical -file util_hier.txt
+report_ram_utilization -file ram.txt
+report_timing -max_paths 30 -nworst 1 -unique_pins -file paths.txt
+report_design_analysis -logic_level_distribution -file levels.txt
+report_design_analysis -timing -max_paths 30 -file paths_analysis.txt
+write_checkpoint -force routed.dcp

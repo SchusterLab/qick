@@ -71,6 +71,12 @@ example : (pulses (run c0 (Tables.ofLists [{}] [⟨0, 0, 0⟩]
             [⟨0, 0, 5, 1, none, .lookup [0] [none, some 1]⟩, ⟨0, 1, 1, 1, none, .stop⟩])
             (start :: { bus := [(0, true)] } :: idle 7)).log).map (·.t) = [5] := by decide
 
+/-- Late: an entry with a time-offset slot (value 0) at dt 0 waits tlead (4)
+cycles after its iteration is entered; at dt 4 it is on time. -/
+example : (run c0 (Tables.ofLists [{ toff := some 0 }] [⟨0, 0, 0⟩] [⟨0, 1, 6, 1, none, .stop⟩])
+            (start :: idle 8)).first = some ⟨.late, 4, 0, some 0⟩ := by decide
+example : go [⟨0, 1, 6, 1, none, .stop⟩] [⟨0, 4, 0⟩] (start :: idle 8) [{ toff := some 0 }] = {} := by decide
+
 /-- Underrun: a block reads past the loaded schedule. -/
 example : (go [⟨0, 2, 3, 1, none, .stop⟩] [⟨0, 0, 0⟩] (start :: idle 4)).underrun = true := by decide
 

@@ -217,7 +217,7 @@ theorem afterLast_t (c : Cfg) (v : View) (s : Core) (r : Run) (D : Nat) :
   unfold afterLast; split
   · rfl
   · simp
-  · simp
+  · split <;> simp
   · split <;> simp
 
 theorem phaseA_t (c : Cfg) (v : View) (s : Core) : (phaseA c v s).1.t = s.t := by
@@ -285,7 +285,9 @@ theorem afterLast_recs (c : Cfg) (v : View) (s : Core) (r : Run) (D : Nat) :
   unfold afterLast; split
   · rfl
   · exact enter_recs ..
-  · exact target_recs ..
+  · split
+    · rfl
+    · exact target_recs ..
   · split
     · exact enter_recs ..
     · exact target_recs ..
@@ -330,7 +332,7 @@ theorem phaseC_recs (c : Cfg) (v : View) (s : Core) :
           · rename_i hS
             right; refine ⟨_, rfl, ?_⟩
             simp only [GoodPulse]
-            exact ⟨trivial, hS, trivial, trivial⟩
+            exact ⟨trivial, hS.1, trivial, trivial⟩
           · left; rfl
     · left; rfl
 
@@ -477,7 +479,7 @@ theorem dense_A (c : Cfg) (v : View) (b : Nat) (blk : Block) (hd : Dense c v b b
     · have hA : afterLast c v (lvlReset c s r_blk.lvl) ⟨r_b, r_blk, r_base, r_blk.len, r_it, r_ov⟩
             (r_base + r_blk.len) = ({ lvlReset c s r_blk.lvl with
               mode := .run ⟨r_b, r_blk, r_base + r_blk.len, 0, 0, false⟩,
-              snap := slotsOf c (lvlReset c s r_blk.lvl), dec := none }, []) := by
+              snap := slotsOf c (lvlReset c s r_blk.lvl), dec := none, went := s.t }, []) := by
         simp [afterLast, hd.hnext, enter, hd.hb]
       rw [hA]
       refine ⟨_, rfl, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> first | crush | simp [lvlReset_pend]
@@ -502,7 +504,8 @@ theorem dense_C (c : Cfg) (v : View) (b : Nat) (blk : Block) (hd : Dense c v b b
   have hk' : r.k < r.blk.n := by rw [hd.hn]; exact hk
   unfold phaseC
   rw [hm]
-  simp only [hk', ite_true, he, hp, hS, Nat.le_refl]
+  simp only [hk', ite_true, he, hp, hS, Nat.le_refl, hto, Option.isNone_none, Bool.true_or,
+    and_self]
   simp only [startPulse, allFaults, Rec.faults, pulses, Rec.ev?, List.filterMap, List.flatMap,
     List.map, ne_eq, not_true_eq_false, ite_false, List.nil_append, hdd, Src.get]
   refine ⟨by trivial, ?_, by trivial, by trivial, ?_, by trivial⟩
@@ -684,7 +687,9 @@ theorem accInv_afterLast (c : Cfg) (v : View) (s : Core) (r : Run) (D : Nat) (h 
   unfold afterLast; split
   · exact h
   · exact accInv_enter c v s _ _ h
-  · exact accInv_target c v s _ _ _ h
+  · split
+    · exact h
+    · exact accInv_target c v s _ _ _ h
   · split
     · exact accInv_enter c v _ _ _ (accInv_bump c v s _ h)
     · exact accInv_target c v _ _ _ _ (accInv_clear c v s _ h)

@@ -3,6 +3,44 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-11-29: tone player, control counters, lookup width, first out-of-context run (branch `lab/qick2-player`)
+
+The coordinator asked for two things: control arithmetic no deeper than about 6 levels,
+and a lookup-width parameter. Then one out-of-context run.
+
+- **Model** (two new rules, plus `lw`):
+  - an entry with a time-offset slot starts no earlier than tlead = 4 cycles after its
+    iteration is entered;
+  - a lookup bit counts if written since the iteration was entered (it was: since its
+    scheduled start; this differs only for a late iteration);
+  - `lw` (0..4) is the lookup width; with lw = 0 a lookup stops the chain.
+  The proofs were rebuilt. The search (20000 draws) has 0 failures.
+- **Emulator and tests.** The emulator follows the model; traces were re-exported. A new
+  test covers the time-offset lead. The sweep test's minimum delay is now 3.
+- **RTL changes:**
+  - relative counters (`r = D - t - 1`, `el = t - base`, `rel = el - snap`) and per-candidate
+    precomputation;
+  - block RAM for the schedule (streamed, 4 entry copies in the block word) and the pulse
+    table;
+  - slot snapshot in 2 stages;
+  - pipelined products (P_OUT 16);
+  - `LW` parameter.
+- **Replay and mutants.** The replay of 320 runs at LW 4/2/0 plus 15 examples, with
+  commands 2 and 7 ahead, is all identical. All 17 mutants were caught. The
+  stream-queue mutant needed a new example, `ex_stream_wait`; random runs never fill the
+  queue.
+- **Generator check:** 768/768 bit-exact, offset 41.
+- **Out-of-context run (measured, after synthesis only):** 137k LUT, 77k FF, 14 DSP,
+  14 BRAM tiles, 0 URAM; **WNS -2.323 ns.**
+  - The block table (an array of structs) was built from 70k FF, not LUT RAM.
+  - The worst path is the serial phase chain A -> B -> C into the stream queue (13 LUT
+    levels), not arithmetic.
+  - Stopped at opt_design. Placing that would take hours and measure the wrong design.
+- **Next:** the block table as a plain vector; flatten the phase chain into registered
+  flags and final muxes. Then rerun.
+- The run used `scratchpad/ooc`, which the generator agent had used before. Its
+  `vivado.log` there was overwritten; its `.rpt` files are intact.
+
 ## 2026-11-29: tone player, fixed decision lead and registered tables (branch `lab/qick2-player`)
 
 The coordinator chose this (the lab head can overrule it). A lookup is now decided

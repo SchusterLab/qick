@@ -67,6 +67,12 @@ structure Cfg where
   /-- Decision lead (at least 1): a block's lookup is decided `dlead` cycles before
   its scheduled end (the next block's start), from result bits valid by then. -/
   dlead     : Nat := 3
+  /-- Time-offset lead: an entry whose time offset is a slot starts no earlier than
+  `tlead` cycles after its iteration was entered (the slot snapshot is summed in
+  that time). -/
+  tlead     : Nat := 4
+  /-- Lookup width: result bits a lookup reads (at most 4; 0 = no lookups). -/
+  lw        : Nat := 4
 deriving Repr, DecidableEq
 
 def Cfg.mask (c : Cfg) : Nat := 2 ^ c.pw
@@ -354,9 +360,11 @@ structure Core where
   busy   : Nat
   /-- The current block's lookup, once decided: index and the cycle of the decision. -/
   dec    : Option (Nat × Nat) := none
+  /-- The cycle the current block iteration was entered. -/
+  went   : Nat := 0
 
 def Core.init : Core :=
-  ⟨0, .idle, [], fun _ => 0, fun _ => 0, fun _ _ => 0, fun _ => 0, fun _ => 0, fun _ => none, 0, none⟩
+  ⟨0, .idle, [], fun _ => 0, fun _ => 0, fun _ _ => 0, fun _ => 0, fun _ => 0, fun _ => none, 0, none, 0⟩
 
 /-- Player state: the core, the sticky flags with the first-fault latch, and
 the log (output and timing record, oldest first). -/
@@ -402,11 +410,13 @@ def clear (s : Core) (l : Nat) : Core :=
 def enter (c : Cfg) (v : View) (s : Core) (b base : Nat) : Core × List Rec :=
   match v.block b with
   | none     => ({ s with mode := .idle }, [.miss .block b s.t b])
-  | some blk => ({ s with mode := .run ⟨b, blk, base, 0, 0, false⟩, snap := slotsOf c s, dec := none }, [])
+  | some blk =>
+    ({ s with mode := .run ⟨b, blk, base, 0, 0, false⟩, snap := slotsOf c s, dec := none, went := s.t }, [])
 
 /-- Read up to 4 result bits for a decision at the current cycle t by an
-iteration that started at `base`. A bit is valid if its latest write is
-valid from a cycle in [base, t]. Invalid bits read as 0. -/
+iteration entered at cycle `went`. A bit is valid if its latest write is
+valid from a cycle in [went, t] (for an iteration entered on time, went is its
+scheduled start). Invalid bits read as 0. -/
 def readBits (s : Core) (base : Nat) : List Nat → Nat × Bool
   | [] => (0, true)
   | j :: js =>
@@ -437,8 +447,10 @@ def afterLast (c : Cfg) (v : View) (s : Core) (r : Run) (D : Nat) : Core × List
   | .stop => ({ s with mode := .idle }, [])
   | .fixed b' => enter c v s b' D
   | .lookup _ tgt =>
-    -- decided earlier (phase D), dlead cycles ahead
-    target c v s r.b D (tgt[(s.dec.map Prod.fst).getD 0]?)
+    -- decided earlier (phase D), dlead cycles ahead; a build without result bits
+    -- (lw = 0) has no lookups: the chain stops
+    if c.lw = 0 then ({ s with mode := .idle }, [])
+    else target c v s r.b D (tgt[(s.dec.map Prod.fst).getD 0]?)
   | .loop l n body exit =>
     if s.cnt (l % c.nLevels) + 1 < n then enter c v (bump c v s (l % c.nLevels)) body D
     else target c v (clear s (l % c.nLevels)) r.b D (some exit)
@@ -451,7 +463,7 @@ def Next.isLookup : Next → Bool
 decision (the target is fetched in that time). -/
 def ready (c : Cfg) (s : Core) (r : Run) : Bool :=
   if r.it + 1 < r.blk.reps then true
-  else if r.blk.next.isLookup then
+  else if r.blk.next.isLookup && c.lw ≠ 0 then
     match s.dec with
     | some (_, td) => decide (td + c.dlead ≤ s.t)
     | none => false
@@ -466,7 +478,7 @@ def phaseA (c : Cfg) (v : View) (s : Core) : Core × List Rec :=
       if r.it + 1 < r.blk.reps then
         let s' := lvlStep c v s r.blk.lvl
         ({ s' with mode := .run { r with base := r.base + r.blk.len, k := 0, it := r.it + 1, ov := false },
-                   snap := slotsOf c s', dec := none }, [rb])
+                   snap := slotsOf c s', dec := none, went := s'.t }, [rb])
       else
         let y := afterLast c v (lvlReset c s r.blk.lvl) r (r.base + r.blk.len)
         (y.1, rb :: y.2)
@@ -497,9 +509,9 @@ def phaseD (c : Cfg) (s : Core) : Core × List Rec :=
   | .run r =>
     match r.blk.next, s.dec with
     | .lookup bits _, none =>
-      if r.it + 1 < r.blk.reps then (s, [])
+      if r.it + 1 < r.blk.reps ∨ c.lw = 0 then (s, [])
       else if r.base + r.blk.len ≤ s.t + c.dlead then
-        let x := readBits s r.base (bits.take 4)
+        let x := readBits s s.went (bits.take (min c.lw 4))
         ({ s with dec := some (x.1, s.t) }, [.decide r.b (r.base + r.blk.len) s.t x.2])
       else (s, [])
     | _, _ => (s, [])
@@ -553,7 +565,9 @@ def phaseC (c : Cfg) (v : View) (s : Core) : Core × List Rec :=
         | none => ({ s with mode := .run { r with k := r.k + 1 } }, [.miss .pulse e.pulse s.t r.b])
         | some p =>
           let S := r.base + e.dt + toffOf c s.snap p
-          if S ≤ s.t then startPulse c s r a e p S else (s, [])
+          -- a time-offset slot: not before tlead cycles after the iteration was entered
+          if S ≤ s.t ∧ (p.toff.isNone || decide (s.went + c.tlead ≤ s.t)) then startPulse c s r a e p S
+          else (s, [])
     else (s, [])
 
 /-- One cycle of the core: the new core and the cycle's records. -/

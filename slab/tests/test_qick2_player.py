@@ -181,7 +181,8 @@ def test_nested_sweep_no_commands():
     cfg = Cfg()
     tb = Tables(cfg)
     nd, nf = 7, 5
-    d0, dd = 2, 3                            # delay in cycles: d0 + k*dd
+    d0, dd = 3, 3                            # delay in cycles: d0 + k*dd (>= 3: the second
+                                             # pulse, at dt 1 + offset, is >= tlead = 4)
     f0, df = 10_000_000, 250_000
     x2a = tb.pulse(freq=Slot(1), gain=9000, dur=16)
     x2b = tb.pulse(freq=Slot(1), gain=9000, dur=16, toff=0)
@@ -294,3 +295,15 @@ def test_late_is_flagged_when_due_not_when_resolved():
     res = Player(tb2).run(10, {0: Inp(cmds=[Cmd.start(b)]), 4: Inp(cmds=[Cmd.start(b)])})
     assert res.first.kind == 'late' and res.first.t == 4
     assert [e.t for e in res.pulses] == list(range(10))
+
+
+def test_time_offset_lead():
+    """An entry with a time-offset slot starts no earlier than tlead (4) cycles after its
+    iteration is entered: at dt 3 with offset 0 it waits a cycle (late), at dt 4 it is on
+    time."""
+    for dt, late in ((3, True), (4, False)):
+        tb = Tables(Cfg())
+        x = tb.pulse(dur=16, toff=0)
+        b = tb.block([(x, dt)], length=6)
+        res = Player(tb).run(10, {0: Inp(cmds=[Cmd.start(b)])})
+        assert res.flags.late == late and [e.t for e in res.pulses] == [4], dt

@@ -91,6 +91,7 @@ def randTables (c : Cfg) (fault : Bool) : IO (List Pulse × List Entry × List B
     let r ← rnd 0 2
     let lvl ← if (← chance 40) then pure (some (← rnd 0 3)) else pure none
     let r ← if (← chance 20) then pure 3 else pure r
+    let r := if r = 2 && c.lw = 0 then 1 else r          -- no lookups without result bits
     let next ← if r = 3 then do
         let body ← if fault then rnd 0 (nB - 1) else rnd 0 i
         pure (Next.loop (← rnd 0 3) (← rnd 0 3) body (← fwd (i + 1)))
@@ -100,7 +101,7 @@ def randTables (c : Cfg) (fault : Bool) : IO (List Pulse × List Entry × List B
         | some b => pure (Next.fixed b)
         | none => pure Next.stop
       else do
-        let k ← rnd 1 2
+        let k ← rnd 1 (min 2 c.lw)
         let mut bits := []
         for _ in [0:k] do bits := (← rnd 0 3) :: bits
         let m := if fault && (← chance 10) then 2 ^ k - 1 else 2 ^ k
@@ -143,7 +144,8 @@ def randInputs (nB : Nat) (fault : Bool) (act ncyc : Nat) (oneStart : Bool := fa
 def randCfg : IO Cfg := do
   return { spc := ← rnd 1 4, pw := ← rnd 3 8, nFrames := ← rnd 1 3, nSlots := ← rnd 1 4,
            overlapOK := ← chance 25, rf := ← rnd 0 3, gw := ← rnd 4 10, sw := ← rnd 3 10,
-           nLevels := ← rnd 1 3, dlead := ← rnd 1 4 }
+           nLevels := ← rnd 1 3, dlead := ← rnd 1 4, tlead := ← rnd 0 5,
+           lw := ← rnd 0 4 }
 
 def randSteps (c : Cfg) : IO (List (List Nat)) := do
   let mut out := []
@@ -232,7 +234,7 @@ def Fault.json (f : Fault) : String :=
 def Cfg.json (c : Cfg) : String :=
   jo [("spc", jn c.spc), ("pw", jn c.pw), ("nFrames", jn c.nFrames), ("nSlots", jn c.nSlots),
       ("overlapOK", jb c.overlapOK), ("rf", jn c.rf), ("gw", jn c.gw), ("sw", jn c.sw),
-      ("nLevels", jn c.nLevels), ("dlead", jn c.dlead)]
+      ("nLevels", jn c.nLevels), ("dlead", jn c.dlead), ("tlead", jn c.tlead), ("lw", jn c.lw)]
 
 end QickPlayer
 

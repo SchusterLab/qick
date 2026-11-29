@@ -56,7 +56,7 @@ def to_case(name, tb, inputs, ncyc):
     return {
         "name": name, "cfg": vars(c) if hasattr(c, "__dict__") else dict(
             spc=c.spc, pw=c.pw, nFrames=c.nFrames, nSlots=c.nSlots, overlapOK=c.overlapOK,
-            rf=c.rf, gw=c.gw, sw=c.sw, nLevels=c.nLevels, dlead=c.dlead),
+            rf=c.rf, gw=c.gw, sw=c.sw, nLevels=c.nLevels, dlead=c.dlead, tlead=c.tlead, lw=c.lw),
         "pulses": [{"freq": _src(p.freq), "phase": _src(p.phase), "gain": _src(p.gain), "env": p.env,
                     "dur": _src(p.dur), "frame": p.frame, "inc": _src(p.inc), "when": p.when,
                     "toff": p.toff, "frate": _src(p.frate), "grate": _src(p.grate),
@@ -75,7 +75,7 @@ def to_case(name, tb, inputs, ncyc):
 
 def cfg_dict(c):
     return dict(spc=c.spc, pw=c.pw, nFrames=c.nFrames, nSlots=c.nSlots, overlapOK=c.overlapOK,
-                rf=c.rf, gw=c.gw, sw=c.sw, nLevels=c.nLevels, dlead=c.dlead)
+                rf=c.rf, gw=c.gw, sw=c.sw, nLevels=c.nLevels, dlead=c.dlead, tlead=c.tlead, lw=c.lw)
 
 
 def rb():
@@ -138,7 +138,7 @@ def active_reset(start_state, late_result=False, lat=None, name=None):
 def sweep():
     cfg = Cfg()
     tb = Tables(cfg)
-    nd, nf, d0, dd = 7, 5, 2, 3
+    nd, nf, d0, dd = 7, 5, 3, 3
     f0, df = 10_000_000, 250_000
     x2a = tb.pulse(freq=Slot(1), gain=9000, dur=16)
     x2b = tb.pulse(freq=Slot(1), gain=9000, dur=16, toff=0)
@@ -216,12 +216,23 @@ def short_lookup():
     return to_case("ex_short_lookup", tb, {2: Inp(cmds=[Cmd.start(0)], bus=[(1, True)])}, 10)
 
 
+def stream_wait():
+    """Ten entries, the fifth (the first from the schedule stream) waiting 40 cycles: the
+    stream queue fills behind it and the entries after it come out of the queue in order,
+    each on its own pulse (distinct frequencies)."""
+    tb = Tables(Cfg())
+    ps = [tb.pulse(freq=10 + i, dur=16) for i in range(10)]
+    dts = [0, 1, 2, 3, 40, 41, 42, 50, 51, 52]
+    tb.block([(p, d) for p, d in zip(ps, dts)], length=60)
+    return to_case("ex_stream_wait", tb, {2: Inp(cmds=[Cmd.start(0)])}, 70)
+
+
 def all_cases():
     # the result at the decision cycle (MEAS block start + 37) counts; one cycle later it
     # is stale
     edge = [active_reset(1, lat=37, name="ex_reset_edge37"), active_reset(1, lat=38, name="ex_reset_edge38")]
     out = edge + [short_lookup(), rb(), active_reset(0), active_reset(1), active_reset(1, late_result=True), sweep(),
-           sweep_late(), chirp_exact(), chirp_frac(), late_by_256()] + late_when_due()
+           sweep_late(), chirp_exact(), chirp_frac(), late_by_256(), stream_wait()] + late_when_due()
     for c in out:
         c["cfg"] = cfg_dict(Cfg(**c["cfg"]))
     return out
