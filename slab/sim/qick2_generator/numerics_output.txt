@@ -1,0 +1,49 @@
+Carrier error, 2e6 random 32-bit phases (16-bit LSB of full scale)
+  cand_gen.sv (Q=10, midpoint table, dk*top8) max   0.52  rms  0.17
+  cand BRAM18 Q=10 BT=18 BD=8 BS=8         max   0.63  rms  0.21
+  cand BRAM18 Q=10 BT=18 BD=6 BS=6         max   1.74  rms  0.66
+  cand LUTROM Q=8  BT=18 BD=10 BS=10       max   1.04  rms  0.33
+  cand Q=10, no Taylor (BD=0)              max  50.38  rms 26.24
+  v6 DDS (idealised, rounded 16 bit)       max   0.50  rms  0.35
+
+CW tone through the output stage and a 14-bit DAC, 65536-point coherent FFT
+  gain   path                       amplitude(FS)  DC(LSB16)  SFDR dBc  SINAD dB
+  1.0    v6 const (outsel=dds)         0.99995      -2.00     104.0      85.9
+  1.0    v6 arb (outsel=product)       0.49996      -2.50      94.4      79.7
+  1.0    candidate (cand_gen.sv)       0.99992      -1.50     102.1      85.8
+  0.1    v6 const (outsel=dds)         0.09997      -2.00      89.7      66.0
+  0.1    v6 arb (outsel=product)       0.04999      -2.05      80.7      60.1
+  0.1    candidate (cand_gen.sv)       0.09997      -1.49      92.1      66.0
+  0.01   v6 const (outsel=dds)         0.00998      -2.00      61.7      46.2
+  0.01   v6 arb (outsel=product)       0.00499      -2.00      55.4      40.1
+  0.01   candidate (cand_gen.sv)       0.00998      -1.53      65.0      46.1
+  0.001  v6 const (outsel=dds)         0.00096      -2.00      35.0      25.6
+  0.001  v6 arb (outsel=product)       0.00047      -2.00      27.0      19.5
+  0.001  candidate (cand_gen.sv)       0.00097      -1.39      38.4      25.6
+
+Mean output for a zero-mean random drive (bias added by rounding), 16-bit LSB
+  gain   v6 product  v6 dds  candidate
+  1.0         -1.00   -0.50      -0.00
+  0.1         -0.55   -0.50       0.00
+  0.01        -0.51   -0.50      -0.00
+
+Envelope interpolation: DRAG Gaussian (4 sigma, |Q|max ~0.3), max error in 14-bit LSB
+  sigma(ns)  R   kind    max err
+     4.0    4  hold       388.5
+     4.0    4  linear      11.1
+     4.0    4  cubic        0.2
+     4.0    8  hold       904.6
+     4.0    8  linear      44.5
+     4.0    8  cubic        1.9
+     4.0   16  hold      1917.8
+     4.0   16  linear     175.5
+     4.0   16  cubic       18.0
+    10.0    4  hold       155.5
+    10.0    4  linear       1.8
+    10.0    4  cubic        0.0
+    10.0    8  hold       362.4
+    10.0    8  linear       7.1
+    10.0    8  cubic        0.1
+    10.0   16  hold       773.4
+    10.0   16  linear      28.4
+    10.0   16  cubic        0.9
