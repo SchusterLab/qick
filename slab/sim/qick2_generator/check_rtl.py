@@ -38,21 +38,16 @@ with open(f"{work}/env.hex", "w") as f:
         for j in range(L):
             w |= (u(env[a, j, 1], 16) << (32 * j + 16)) | (u(env[a, j, 0], 16) << (32 * j))
         f.write(f"{w:0{L*8}x}\n")
-with open(f"{work}/sintab.hex", "w") as f:
-    f.writelines(f"{int(v):05x}\n" for v in m.RTL_TAB)
-with open(f"{work}/dkrom.hex", "w") as f:
-    # index = (fd - 128) mod 256 as cand_gen.sv uses it (fd ^ 0x80); value round(d*pi), d = signed index
-    vals = [int(np.round((i - 256 if i >= 128 else i) * np.pi)) for i in range(256)]
-    f.writelines(f"{v & 0x3ff:03x}\n" for v in vals)
 valid = rng.random(NC) < 0.6
 valid[:20] = True                                   # a pulse on every cycle at the start
 idx = rng.integers(0, nt, NC)
 with open(f"{work}/sched.hex", "w") as f:
     f.writelines(f"{(int(v) << NT) | int(i):03x}\n" for v, i in zip(valid, idx))
 
-for name in ["cand_gen.sv", "tb_cand_gen.sv"]:
-    subprocess.run(["cp", f"{here}/{name}", work], check=True)
-script = ("set -e; cd %s; xvlog -sv cand_gen.sv tb_cand_gen.sv > xvlog.log; "
+ip = os.path.normpath(f"{here}/../../../firmware/ip/axis_sg_b_v1/src")
+for name in [f"{here}/cand_gen.sv", f"{ip}/cand_gen_core.sv", f"{ip}/cand_gen_pkg.sv", f"{here}/tb_cand_gen.sv"]:
+    subprocess.run(["cp", name, work], check=True)
+script = ("set -e; cd %s; xvlog -sv cand_gen_pkg.sv cand_gen_core.sv cand_gen.sv tb_cand_gen.sv > xvlog.log; "
           "xelab -debug off tb_cand_gen -s tb > xelab.log; xsim tb -R > xsim.log" % work)
 subprocess.run(["/opt/xilinx/vivado-shell", "bash", "-c", script], check=True)
 
@@ -91,7 +86,7 @@ def model(lat, t0):
     return out
 
 best = None
-for lat in range(14, 26):
+for lat in range(14, 30):
     for t0 in range(-64, 65, 16):
         mo = model(lat, t0)
         ok = (mo == got).all(axis=1).sum()

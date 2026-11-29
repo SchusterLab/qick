@@ -13,9 +13,21 @@ Changes relative to stock:
    axis_switch_wgt): the existing envelope switch has no free ports.
 4. qick_processor has TIME_SYNC_PERIOD = 28, so time zero always falls on the
    same point of the 28-cycle pattern of the tProc, generator and readout clocks.
+
+Option --sg-b (experimental, off by default): generator channel 0
+(axis_signal_gen_v6_0, DAC tile 0) becomes axis_sg_b_v1_0, the QICK II candidate-B
+generator (firmware/ip/axis_sg_b_v1, a module reference) with the same ports,
+register map and wave word, plus the tProc time base (t_clk, t_time_abs) so its
+sample counter can start at tProc time zero. See slab/notes/qick2-generator.md.
 """
+import argparse
 import re
 from pathlib import Path
+
+ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+ap.add_argument("--sg-b", action="store_true", help="replace generator channel 0 with axis_sg_b_v1")
+ap.add_argument("--out", default="bd_2024-1.tcl", help="output file (default bd_2024-1.tcl)")
+args = ap.parse_args()
 
 here = Path(__file__).resolve().parent
 src = here.parent / "qick_tprocv2_216_standard" / "bd_2023-1.tcl"
@@ -110,5 +122,35 @@ s = s.replace(last_ex, last_ex + "\n" + "\n".join(exclude), 1)
 # 4. tProc time reset aligned to the common period of the clocks
 s = once(r"(    CONFIG\.OUT_TRIG_QTY \{\d+\} \\\n)", r"\1    CONFIG.TIME_SYNC_PERIOD {%d} \\\n" % TIME_SYNC_PERIOD, s)
 
-(here / "bd_2024-1.tcl").write_text(s)
-print("wrote bd_2024-1.tcl: %d weighted buffers, DMA on axi_smc/S%02d_AXI, registers at 0x%X and 0x%X" % (N_BUFFERS, smc_port, top, top + 0x10000))
+# 5. optional: candidate-B generator on channel 0
+SG_B_SOURCES = ["ip/axis_sg_b_v1/src/axis_sg_b_v1.v", "ip/axis_sg_b_v1/src/sg_b_top.sv",
+                "ip/axis_sg_b_v1/src/cand_gen_core.sv", "ip/axis_sg_b_v1/src/cand_gen_pkg.sv",
+                "ip/axis_signal_gen_v6/src/axi_slv_sg_v6.vhd", "ip/axis_signal_gen_v6/src/data_writer.vhd",
+                "ip/axis_signal_gen_v6/src/synchronizer_n.vhd", "hdl/fifo_xpm.sv", "hdl/bram_dp_xpm.sv"]
+def add_sg_b(s):
+    old, new = "axis_signal_gen_v6_0", "axis_sg_b_v1_0"
+    s = once(r"  set %s \[ create_bd_cell -type ip -vlnv QICK:QICK:axis_signal_gen_v6:1\.0 %s \]\n" % (old, old),
+             "  set %s [ create_bd_cell -type module -reference axis_sg_b_v1 %s ]\n" % (new, new), s)
+    s = once(r"  set_property CONFIG\.N \{12\} \$%s\n" % old,
+             "  set_property -dict [list CONFIG.N {12} CONFIG.COMPAT_HALF {1} CONFIG.TIME_ZERO {1}] $%s\n" % new, s)
+    s = re.sub(r"%s(?!\d)" % old, new, s)                    # every pin, net and address of the cell
+    # its HDL must be in the project before the module reference is created
+    files = " \\\n".join('    [file normalize "$sgb_fw/%s"]' % f for f in SG_B_SOURCES)
+    s = once(r"(proc create_root_design \{ parentCell \} \{\n)", lambda m: (
+        "# axis_sg_b_v1 sources (module reference)\n"
+        "set sgb_fw [file normalize [file join [file dirname [info script]] ../..]]\n"
+        "add_files -norecurse -fileset sources_1 [list \\\n%s \\\n]\n"
+        "set_property file_type SystemVerilog [get_files -of_objects [get_filesets sources_1] *.sv]\n"
+        "update_compile_order -fileset sources_1\n\n" % files) + m.group(1), s)
+    # tProc time base: its time clock (the net that drives qick_processor_0/t_clk_i) and t_time_abs_o
+    net = re.search(r"  connect_bd_net -net (\S+) [^\n]*\[get_bd_pins qick_processor_0/t_clk_i\]", s).group(1)
+    s = extend_net(s, net, ["%s/t_clk" % new])
+    assert "qick_processor_0/t_time_abs_o" not in s
+    k = s.rindex(marker) + len(marker)
+    s = s[:k] + "  connect_bd_net -net qick_processor_0_t_time_abs_o [get_bd_pins qick_processor_0/t_time_abs_o] [get_bd_pins %s/t_time_abs]\n" % new + s[k:]
+    return s
+if args.sg_b:
+    s = add_sg_b(s)
+
+(here / args.out).write_text(s)
+print("wrote %s%s: %d weighted buffers, DMA on axi_smc/S%02d_AXI, registers at 0x%X and 0x%X" % (args.out, " (channel 0: axis_sg_b_v1)" if args.sg_b else "", N_BUFFERS, smc_port, top, top + 0x10000))

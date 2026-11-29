@@ -459,6 +459,28 @@ more than today.
     - the lane phase add done on the top 20 bits only (the model must follow).
 
   Each of these costs at most one cycle.
+- **Fourth run (this round):**
+  - Changes:
+    - the correction is rounded in one stage and added in the next (`csr`, then `s11`/`c11`);
+    - `Phi` is held in four copies, one per four lanes, with `dont_touch`.
+  - The datapath moved into `firmware/ip/axis_sg_b_v1/src/cand_gen_core.sv`, shared by the
+    feasibility RTL and the lab block. Its tables are now SystemVerilog functions
+    (`cand_gen_pkg.sv`).
+  - Still bit-exact: 640/640 words.
+  - Latency is 28 cycles (46.7 ns) from command, against v6's 29 from FIFO pop.
+
+  | | LUT | FF | RAMB36 tiles | URAM | DSP | WNS | failing endpoints |
+  |---|---|---|---|---|---|---|---|
+  | post-synthesis | | | | | | +0.178 ns | |
+  | post-route (+ phys_opt) | 7239 | 8399 | 10 | 8 | 51 | **+0.169 ns** | 0 of 18734 |
+
+  - Hold met: +43 ps. The run was niced, single-threaded, on a machine at load ~148 on 64
+    cores.
+  - **Target of +100 ps met, out of context.** The worst paths are now:
+    - the DC add into `y`, from the 22-deep `p_dc` delay line (3 levels);
+    - the lane-offset adds `pinc*j` (`pj1`, 5 levels).
+
+    Neither is in the carrier. In-system slack is still to be measured.
 
 ## 6. Recommendation
 
@@ -475,11 +497,11 @@ more than today.
 2. **Cheapest decisive experiments, in order:**
    1. done here: the bit-exact model, RTL equality, and an out-of-context run of the
       datapath;
-   2. next: one more stage on the correction add and replicated `phi`, then rerun out of
-      context; it must reach ≥ +100 ps;
+   2. done: one more stage on the correction add and replicated `phi`, rerun out of
+      context: +169 ps;
    3. the same channel placed inside the lab build in place of `axis_signal_gen_v6_0`
-      (one implementation on the build machine, when it is free), to get in-system slack
-      and see the URAM placement;
+      (written: `make_bd.py --sg-b`, §8; one implementation on the build machine, when it
+      is free), to get in-system slack;
    4. a board test: the same pulses through v6 and through B into the same DAC, compared
       with the model, plus the 0.0023 floor measured with and without a DC offset.
 3. **Candidate A stays the fallback.** If B fails in-system timing, the control-path change
@@ -493,12 +515,12 @@ more than today.
 | BRAM36, full-speed, excl. envelope | 32 | 32 | 8 + 2 table (+4 ROM) | same as B |
 | Envelope | BRAM | BRAM | URAM | URAM |
 | DSP, interpolated / 8-tone | 91 / 176 | 91 / 176 | 27 / 88 | ~16 / n.a. |
-| Slack at 599 MHz | +3 ps in system | +3 ps | +9 ps OOC (3rd run); +100 ps needs ~1 more stage | not built |
+| Slack at 599 MHz | +3 ps in system | +3 ps | +169 ps OOC (4th run); in system not yet | not built |
 | Arbitrary pulse full scale | 0.5 | 1.0 | 1.0 | 1.0 |
 | Rounding bias (LSB16) | −0.5 to −1.0 | 0 | 0 | 0 |
 | Phase | local, reset grid | local | absolute | absolute |
 | Flat-top | 3-4 waves | 1 command | 1 command | 1 command |
-| Latency | 29 cycles from FIFO | ~29 | 27 from command | ~26 |
+| Latency | 29 cycles from FIFO | ~29 | 28 from command (lab block: equal to v6) | ~26 |
 | Per-pulse DRAG ratio | no | no | option | no |
 
 **Where today's generators are already good enough.**
@@ -581,6 +603,157 @@ to the carrier.
   command, so they belong between shots or segments (as Acadia does), not every cycle.
 - **The cost** is one-time synchronisation work and a band limit. The gain is DSP and
   memory: the envelope rate drops by a factor of 8-16.
+
+### 7.2 Implications noticed while building the ZCU216 block (generic, for the next generation)
+
+- **Keep the time base in the generator's clock.** Crossing an absolute time from the
+  tProc clock to the generator clock costs 2-3 cycles of synchroniser and is only
+  deterministic because the two clocks share a short repeat pattern (§8). On a device with
+  more converters and clock domains, distribute one time-zero event (or one shared
+  counter clock) and let every generator count samples locally. Do not send the time
+  value across.
+- **Wide wave words are cheap to keep.** The 160-bit v6 word maps onto B with no
+  loss. The 168-bit tProc word already has unused bits (gain[31:16], addr[23:16]), which
+  could carry a DC offset or a second gain without a new port.
+- **Envelope memory decides the channel count.** Even at 16 lanes, the v6-compatible
+  BRAM envelope (32 RAMB36 at N = 12) outweighs B's own datapath (8 RAMB18 carrier
+  tables). At 24-32 lanes the envelope bus doubles, so plan URAM (or interpolated
+  envelopes) per channel from the start.
+- **Compatibility flags cost nothing in the datapath.** Half-scale v6 behaviour
+  (COMPAT_HALF) is one rounding constant and one shift. A next-generation family can
+  keep an old-library mode in every generator for the transition at no DSP cost.
+
+## 8. Drop-in block for the ZCU216 lab build (axis_sg_b_v1)
+
+Files:
+- `firmware/ip/axis_sg_b_v1/src/`:
+  - `axis_sg_b_v1.v` (top, module reference);
+  - `sg_b_top.sv` (FIFO, envelope memory, issue stage, time zero);
+  - `cand_gen_core.sv` (the datapath, shared with the feasibility RTL);
+  - `cand_gen_pkg.sv` (tables, generated by `slab/sim/qick2_generator/gen_tables.py`).
+- Reused unchanged from `axis_signal_gen_v6`: `axi_slv_sg_v6`, `data_writer`,
+  `synchronizer_n`, `hdl/fifo_xpm`, `hdl/bram_dp_xpm`.
+
+**Ports, as the block design sees them.** They are those of `axis_signal_gen_v6`, plus
+two optional ones:
+
+| Port | Clock | What | Same as v6? |
+|---|---|---|---|
+| `s_axi` | `s_axi_aclk` (PS 100 MHz) | AXI-Lite: START_ADDR_REG (0), WE_REG (1) | yes, same block |
+| `s0_axis` | `s0_axis_aclk` (PS) | envelope load, 32 bits {Q, I} per sample, lane = address mod 16 | yes, same `data_writer` and memory layout |
+| `s1_axis` | `aclk` (DAC tile 0, 599.04 MHz) | 160-bit wave word from `sg_translator` (tProc 168-bit word: freq, phase, addr[15:0], gain[15:0], nsamp[15:0], conf) into a 16-deep FIFO | yes, same word and FIFO |
+| `m_axis` | `aclk` | 16 × 16-bit samples per clock to the RF-DC | yes |
+| `t_clk`, `t_time_abs` | tProc time clock (430.08 MHz) | `qick_processor_0/t_time_abs_o` (48 bits) | new |
+
+**Wave word to B's command.** The issue stage reads the FIFO and follows v6's rules:
+- back-to-back words;
+- nsamp cycles each, any nsamp ≥ 1 (v6's control hangs at 1);
+- periodic mode replays the word while the FIFO is empty;
+- stdysel picks last sample or zero when idle;
+- outsel: product, dds, input or zero.
+
+Per cycle it hands the core the state (active, sample time, envelope address, pinc, phase,
+gain, outsel). The pulse table of §5 is not used here: the tProc sends the parameters in
+every word, as today.
+
+**Phase reference and time.**
+- The core needs a sample time. In the wrapper this is a 32-bit sample counter in the
+  generator clock (+16 per cycle).
+- `phrst` zeroes the counter when its word starts. This is exactly v6's rule: phase =
+  phase + freq × (samples since the last phrst).
+- With TIME_ZERO = 1 (set by the make_bd option), the counter is also loaded with TZ_LOAD
+  when the tProc time leaves zero, i.e. at the start of each program. Without phrst, every
+  pulse then has phase = freq × (time since program start) + phase: absolute-time phase.
+- 32 bits of samples wrap at 0.45 s. The phase is exact anyway, because
+  pinc × t mod 2^32 only needs t mod 2^32.
+- The tProc's time_init and time_updt offsets are not followed.
+
+**Clock crossing.**
+- The tProc time base runs on `t_clk`, which here is clk_dac2, 430.08 MHz. The generator
+  runs on clk_dac0, 599.04 MHz. The two clocks are asynchronous groups in `timing.xdc`.
+- Only one event crosses, not the 48-bit time:
+  - in `t_clk`, "time was 0 and is not now" toggles a flag;
+  - in `aclk`, the flag goes through two ASYNC_REG flops and an edge detect;
+  - the edge loads the counter.
+- Delay: 2-3 generator cycles. Measured in xsim: 4.31 ns from the `t_clk` edge to the
+  counter load.
+- 599.04 / 430.08 = 39/28, and TIME_SYNC_PERIOD = 28 aligns time zero to the clocks'
+  common period. The relative phase of the two clocks at time zero is therefore the same
+  at every reset, and so is the delay. It is a fixed offset, absorbed into TZ_LOAD, or
+  into the phase calibration that every channel needs anyway.
+- If the clocks' relative phase lands within setup/hold of the synchroniser, the delay
+  could be either of two values from one power-up to the next. Check this on the board
+  (a phase step of 16 × pinc between runs). If it happens, add a delay tap.
+
+**Latency.** EXTRA_LAT = 4 output registers make wave-push-to-DAC-word latency equal to
+v6's. Measured in xsim: first output word in the same cycle. The core alone is 4 cycles
+faster.
+
+**v6 against B, same commands (xsim, `slab/sim/qick2_generator/v6_vs_b/run_compare.py`).**
+- What was played:
+  - one envelope load through AXI-Lite and s0_axis;
+  - eleven wave words: phrst, back-to-back lengths 10/2/7/5/3/2/4, negative gain, the
+    dds/input/zero outsels, last-value and zero idle, periodic mode, and a 64-cycle pulse.
+- The DDS Compiler in v6 is replaced by an ideal behavioural model
+  (`dds_compiler_0_model.sv`: resync, latency 10, round(32767·cos/sin)). Carrier
+  differences of 1 LSB are therefore B's table error, not v6's.
+- Result, measured:
+
+  | | COMPAT_HALF = 1 (v6 scale) | COMPAT_HALF = 0 (full scale) |
+  |---|---|---|
+  | latency difference | 0 cycles | 0 cycles |
+  | pulse words (169), max \|B − v6\| | 2 LSB16 | \|B − 2·v6\| ≤ 4 |
+  | mean (B − v6) | +0.93 LSB16 | |
+  | idle "last value" | differs (below) | |
+  | after a TIME_ZERO event, without phrst | phase differs, as intended | |
+
+- Expected differences:
+  1. **Full scale.** v6's product is (c·I − s·Q) >> 16 with c, s ≤ 32767, so at most half
+     of full scale. B gives the same with COMPAT_HALF = 1 and twice that with 0.
+  2. **Rounding.** v6 floors twice (product and gain), so it is biased by −0.5 to −1
+     LSB16; B rounds. This is the +0.93 mean.
+  3. **Carrier table.** B's quarter-wave table plus Taylor correction, against the DDS
+     core: ≤ 1 LSB16 (§1.7).
+  4. **Latency.** Equal with EXTRA_LAT = 4.
+  5. **Phase reference.** Identical with phrst. With TIME_ZERO, pulses without phrst take
+     their phase from program start, not from the last phrst.
+  6. **Idle last value.** v6 holds lane 15 of the second-to-last word of the pulse
+     (`signal_gen.v` latches `last_r` on `en_la` but outputs on `en_la_r`, one cycle
+     later). B holds the last sample of the last word. This is a v6 bug (upstream log
+     candidate).
+
+**Resources, estimated.** About 51 DSP (B) against 83 (v6). Carrier tables are 8 RAMB18
+against 32 RAMB36 for the DDS cores. The envelope memory is identical, 32 RAMB36 at
+N = 12, as v6. LUT and FF are about as §5 plus the FIFO and 4 × 256 output flops. Not
+yet implemented inside the build.
+
+**Library.**
+- `qick_lib/qick/drivers/generator.py`: `AxisSgB(AxisSignalGen)` binds
+  `xilinx.com:module_ref:axis_sg_b_v1:1.0`. It sets N_DDS = 16 and reads COMPAT_HALF
+  and TIME_ZERO into the channel config.
+- `asm_v1.py` and `asm_v2.py`: the type uses the v6 pulse managers and accepts phrst.
+- `slab/tests/test_sg_b_driver.py` (fake pynq): config, registers, and a program
+  compiled for a v6 channel and for a B channel give identical tProc code and envelopes.
+
+**Build (written, not run).**
+- `python3 make_bd.py --sg-b` replaces `axis_signal_gen_v6_0` (DAC tile 0, channel 0)
+  with `axis_sg_b_v1_0`:
+  - the B sources are added to the project at the top of the block design script;
+  - same connections and address (0x4001C0000);
+  - `t_clk` goes on the tProc time-clock net and `t_time_abs` on
+    `qick_processor_0/t_time_abs_o`;
+  - CONFIG N = 12, COMPAT_HALF = 1, TIME_ZERO = 1.
+- Without the flag the output is unchanged (regenerated, no diff).
+- To merge into `lab/box-firmware`:
+  1. take `firmware/ip/axis_sg_b_v1/`, the make_bd.py change, the driver, the asm entries
+     and the test;
+  2. run `python3 make_bd.py --sg-b` (on top of that branch's own presets) and build.
+- No new IP needs packaging and no XDC change is needed: the clock groups already cover
+  dac0/dac2/PS.
+- Risks to check in the first build:
+  - module-reference interface inference (AXI-Lite segment name `reg0`);
+  - URAM is not used, so placement is like v6's;
+  - in-system slack of the core at 599.04 MHz.
 
 ## Open questions
 

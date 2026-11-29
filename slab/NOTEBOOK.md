@@ -43,6 +43,20 @@ Taylor correction, 3 DSPs per lane, URAM envelope, pulse table)
 **Recommendation**: prototype B. Candidate A (today's datapath with a new issue stage)
 is the fallback.
 
+**Drop-in block for the ZCU216 (Dave: build what can be tested now)**
+- Fourth OOC run, with the correction add split and `Phi` held in 4 copies: bit-exact,
+  51 DSP, 7.2 k LUT, 8.4 k FF, 10 RAMB36, 8 URAM, **WNS +169 ps** (measured), latency 28.
+- `firmware/ip/axis_sg_b_v1`: B behind v6's ports (AXI-Lite, s0 envelope load, s1
+  160-bit wave word, m_axis). It adds the tProc time-zero event over a toggle
+  synchroniser, and an output delay that makes its latency equal to v6's.
+- xsim, the same envelope and 11 wave words through v6 (ideal DDS model) and through B:
+  - same latency; pulse words within 2 LSB16, mean +0.93 (v6's floors);
+  - exactly 2× with full scale;
+  - v6's idle "last value" is the second-to-last word's sample, a v6 bug.
+- `make_bd.py --sg-b` (written, not built) puts it on channel 0. Driver `AxisSgB`, asm
+  entries, and `slab/tests/test_sg_b_driver.py` (passes; a program compiles identically
+  for v6 and B).
+
 ## 2026-11-29: QICK II sequencer, design draft 1 (branch `lab/qick2-design`)
 
 Dave's direction: design the best core we can, without backwards compatibility as a constraint, to last. Draft:
