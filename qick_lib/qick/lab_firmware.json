@@ -100,7 +100,7 @@
       "hwh_sha256": "7f8099ddd521419eb2e2ab524185d2b05a61f6572898ae0ea826bb34e47d5b82",
       "uid": "0x04060244",
       "summary": "Integer clock plan (N = 39, B = 299.52 MHz): DAC tile 0 9584.64 MS/s, tiles 1-3 4792.32 MS/s, ADC 2396.16 MS/s; generators 599.04 / 299.52, readouts 299.52, tProc time 449.28, core 149.76 MHz from ADC tile 2 with MMCM relock; TIME_SYNC_PERIOD 3. As 2026-11-28b_standard otherwise (PMOD0 triggers), with the held-push fix (tProc revision 30), no late-dispatch flags.",
-      "status": "not run on a board; experimental clocks"
+      "status": "superseded by slab_tprocv2_216rfb_2026-11-29_standard-intclk-r31 (late-dispatch flags); not run on a board; experimental clocks"
     },
     {
       "name": "slab_tprocv2_216rfb_2026-11-29_standard-r30",
@@ -127,6 +127,19 @@
       "uid": "0x22DB0931",
       "summary": "The lab image candidate: as 2026-11-28b_standard (PMOD0 triggers) with tProc revision 31: lost-push flags (FIFO_GUARD 8), held-push fix (pushes held while the core is stopped are cleared on a core reset), sticky late-dispatch flags (LATE_FLAG 1) and the double-dispatch fix.",
       "status": "not run on a board"
+    },
+    {
+      "name": "slab_tprocv2_216rfb_2026-11-29_standard-intclk-r31",
+      "board": "ZCU216 (QICK box RF board v2, or bare)",
+      "release": "unreleased (after 0.2.450.1); the library must enable rfb_gate_gpio before using the RF board",
+      "source": "branch lab/box-firmware, commit c9b24e08, make_bd.py --variant standard-intclk",
+      "vivado": "2024.1",
+      "timing": "WNS +0.011 ns, WHS +0.009 ns",
+      "bit_sha256": "40937d316ab2fe2191f2cc09de3640b81b6355e474644d8a8f6ae651728109d5",
+      "hwh_sha256": "a3040f6e800e14b3563ea195935975386f635d3740df97462ee5ada827cb4506",
+      "uid": "0x81B0CE30",
+      "summary": "As 2026-11-28_standard-intclk (integer clock plan, N = 39, B = 299.52 MHz, TIME_SYNC_PERIOD 3, PMOD0 triggers) with tProc revision 31: lost-push flags, held-push fix, late-dispatch flags and the double-dispatch fix.",
+      "status": "not run on a board; experimental clocks"
     }
   ]
 }
