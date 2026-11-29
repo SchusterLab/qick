@@ -74,7 +74,7 @@
       "hwh_sha256": "0f68934dfa778ec746d36673452c98b26cc42109c48e9a0837305ba09e7caeff",
       "uid": "0x275C051E",
       "summary": "As 2026-11-28_standard, plus tProc triggers 0-4 on PMOD0 pins 0-4 (G15, G16, H14, H15, G13), OR-ed with pmod_led_gpio bits 1, 3, 5, 7, 0; PMOD0 pins 5-7 stay GPIO. tProc revision 29.",
-      "status": "not run on a board"
+      "status": "superseded by slab_tprocv2_216rfb_2026-11-29_standard-r30 (held-push fix); not run on a board"
     },
     {
       "name": "slab_tprocv2_216rfb_2026-11-28b_compact",
@@ -101,6 +101,19 @@
       "uid": "0x04060244",
       "summary": "Integer clock plan (N = 39, B = 299.52 MHz): DAC tile 0 9584.64 MS/s, tiles 1-3 4792.32 MS/s, ADC 2396.16 MS/s; generators 599.04 / 299.52, readouts 299.52, tProc time 449.28, core 149.76 MHz from ADC tile 2 with MMCM relock; TIME_SYNC_PERIOD 3. As 2026-11-28b_standard otherwise (PMOD0 triggers), with the held-push fix (tProc revision 30), no late-dispatch flags.",
       "status": "not run on a board; experimental clocks"
+    },
+    {
+      "name": "slab_tprocv2_216rfb_2026-11-29_standard-r30",
+      "board": "ZCU216 (QICK box RF board v2, or bare)",
+      "release": "unreleased (after 0.2.450.1); the library must enable rfb_gate_gpio before using the RF board",
+      "source": "branch lab/box-firmware, commit 2a51eb7e, make_bd.py --variant standard",
+      "vivado": "2024.1",
+      "timing": "WNS 0.000 ns, WHS +0.010 ns (met with no margin)",
+      "bit_sha256": "e14c2665400264cc1873f9619d5fe71c1cbcc32dcf3752989a18c55c5fc6a51d",
+      "hwh_sha256": "fcdabb26e3c818ce143e2e87abc496242839c8d7813adf168a0d55cda8ea0950",
+      "uid": "0x3A82C78D",
+      "summary": "As 2026-11-28b_standard (PMOD0 triggers) with the held-push fix: dispatcher pushes held while the core is stopped are cleared on a core reset (tProc revision 30). No late-dispatch flags.",
+      "status": "not run on a board"
     }
   ]
 }
