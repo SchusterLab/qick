@@ -16,8 +16,11 @@ Nothing here has run on a board. Everything below was checked only against the b
     QickSoc(bitfile, rfbox=False)            # no detection: plain QickSoc even on the RF-board image
     QickSoc(bitfile, rfbox=True)             # raise NoBoxError if no box is found
     QickSoc(bitfile, rfbox={'cards': {'adc': {1: 'dc_in'}}})          # declare a card the probe cannot see
-    QickSoc(bitfile, rfbox={'names': {'gate': ['rfb_gate_gpio'], 'gate_bit': 0,
-                                      'presence': ['rfb_presence_gpio'], 'presence_channel': 1}})
+    QickSoc(bitfile, rfbox={'probe': True})  # lab image: probe through the gate's bypass even if the presence
+                                             # lines say no box (rfbox=True does this too); closes again if empty
+    QickSoc(bitfile, rfbox={'bare_outputs': True})   # lab image on a bare board: open the gate with the bypass,
+                                             # so the tProc triggers leave on the SPARE pins
+    QickSoc(bitfile, rfbox={'names': {'gate': ['my_gate_gpio'], 'presence': []}})   # other firmware block names
     soc['fw_identity']                       # {'fw_id', 'fw_id_hex', 'build', 'matched_by', 'release', ...}
 
 `RFQickSoc216V1` (`qick/rfboard.py`) is unchanged, so old scripts behave as before (including its unconditional
@@ -50,18 +53,32 @@ no card (the library links tile 0 to the wrong card and fails on tile 3).
 
 1. **No RF-board control IPs** in the firmware: inventory `reason: 'no rf-board control'`, nothing touched, nothing
    printed.
-2. **Passive presence input** in the firmware (default name `rfb_presence_gpio`, channel 1, bit 0, active high; all
+2. **Passive presence input** in the firmware (the lab image: `rfb_gate_gpio` channel 2, bit 0, active high; all
    configurable): read it with the gate closed and decide from it alone. Absent: no box, the gate stays closed and no
    SPI transaction is made. Present: open the gate and run the slot probe to list the cards (a box with every slot
-   empty is still a box).
+   empty is still a box). Two options change the absent case. `probe` (implied by `rfbox=True`) opens the gate with
+   its presence bypass and runs the slot probe anyway, closing the gate again if no slot answers: the fallback
+   while the presence pins are unverified, or for a box whose alarm lines are both low. `bare_outputs` leaves the
+   gate open with the bypass on a board with no box, because in this image the tProc triggers leave on the gated
+   SPARE pins (the old eval-based lab image had them on PMOD0).
 3. **Output gate but no presence input** (default `rfb_gate_gpio`, channel 1, bit 0 opens): set the idle levels
    first (card selection off, `filter_spi` and `bias_spi` chip selects high; AXI register writes, no clock), open
    the gate, probe; if no slot is confirmed, close the gate again: no box.
 4. **No gate** (the stock rfbv2 images boxes run today): probe directly.
 
-The gate, presence and `fw_id_gpio` names are placeholders for what the parallel firmware task builds; they are
+The defaults are the lab image's blocks (`firmware/projects/slab_tprocv2_216/hdl/rfb_gate.v`, `fw_uid.v`; builds
+`slab_tprocv2_216rfb_2026-11-28_*`):
+
+| Block | Channel 1 (offset 0x0) | Channel 2 (offset 0x8) |
+|---|---|---|
+| `rfb_gate_gpio` | write: bit 0 enable, bit 1 presence bypass (both 0 at reset) | read: bit 0 present, bit 1 FANFAILn, bit 2 OVERTEMPn, bit 3 outputs enabled |
+| `fw_uid_gpio` | read: 32-bit build UID (USR_ACCESS) | read: bit 0 DATAVALID |
+
+The outputs to the RF board drive only when enable AND (present OR bypass). Present means either alarm line reads
+high; on a box, a low alarm line is reported in the description as a fan failure or over-temperature warning. The
+library reads back "outputs enabled" after opening the gate (`soc['rfbox']['gate']['outputs_enabled']`). Names are
 looked up in `ip_dict` by last path component or full path, and can be set with `rfbox={'names': {...}}`
-(`rfbox_detect.DEFAULT_NAMES` lists the keys).
+(`rfbox_detect.DEFAULT_NAMES` lists the keys; a bit position of -1 means the firmware has no such bit).
 
 ## The slot probe and why it is safe
 
@@ -160,9 +177,10 @@ The description keeps `RFQickSoc216V1`'s slot lines ("ADC slot 2: RF In card has
 
 ## Firmware identity (`soc['fw_identity']`)
 
-At the end of every `QickSoc` construction: if the firmware has an AXI GPIO named `fw_id_gpio`, its channel 1 is
-read as a 32-bit build ID; the build is looked up in the lab manifest (`qick.lab_release`) by that ID (entries with a
-`fw_id` field; `lab_release.identify_fw_id`) or else by the sha256 of the `.hwh` / `.bit` (`identify`). Both are
+At the end of every `QickSoc` construction: if the firmware has an AXI GPIO named `fw_uid_gpio`, its channel 1 is
+read as a 32-bit build ID (and channel 2 bit 0 as `fw_id_valid`); the build is looked up in the lab manifest
+(`qick.lab_release`) by that ID (entries with a `uid` field; `lab_release.identify_fw_id`) or else by the sha256 of
+the `.hwh` / `.bit` (`identify`). Both are
 optional and a failure only logs a warning. A description line appears only when something was found.
 
 ## Unverified on hardware, and a checklist for someone with a board

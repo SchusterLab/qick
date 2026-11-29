@@ -3,6 +3,20 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-11-28: library matched to the lab RF-board image (branch `lab/box-detect`, with `lab/box-firmware` merged in)
+
+`lab/box-firmware` (builds `slab_tprocv2_216rfb_2026-11-28_standard` / `_compact`) is merged into `lab/box-detect`,
+and the detection defaults now name the blocks that image has, instead of placeholders: gate and presence are both
+`rfb_gate_gpio` (channel 1: enable, presence bypass; channel 2: present, FANFAILn, OVERTEMPn, outputs enabled) and
+the build UID is `fw_uid_gpio`; the manifest's `uid` field identifies a build.
+- New options: `probe` (also `rfbox=True`): slot probe through the bypass when the presence lines say no box;
+  `bare_outputs`: leave the gate open with the bypass on a bare board, for the tProc triggers on SPARE0-4.
+- The description warns when a box's fan or temperature alarm line is low, and says if the firmware reports the
+  outputs disabled after the library opened the gate.
+- The fake models the gate's logic (enable AND (present OR bypass)). 265 lab tests pass. Nothing run on a board:
+  the presence pins (AT10, AR10) were matched to the schematic by name only, so the first box test should compare
+  the default against `rfbox={'probe': True}`.
+
 ## 2026-11-28: QICK box detection, one class for both boxes and eval boards (branch `lab/box-detect`)
 
 Dave's decision: one ZCU216 firmware (the QICK-box, RF board v2 variant) on boxes and bare eval boards, and one

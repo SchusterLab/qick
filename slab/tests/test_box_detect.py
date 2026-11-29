@@ -193,6 +193,9 @@ def test_no_rf_board_control_touches_nothing():
 
 
 # ---- gate and presence input ------------------------------------------------------------------------------------
+GATE_ONLY = {'names': {'presence': [], 'gate_bypass_bit': -1}}      # a firmware with a plain one-bit gate
+
+
 def gate_writes(hw):
     return [e for e in hw.log if e['op'] == 'gpio_write' and e['ip'] == hw.gate_name]
 
@@ -216,14 +219,61 @@ def test_presence_input_present_then_probe():
     assert hw.power_writes() == []
 
 
-def test_presence_input_on_gate_channel_2_by_name():
-    hw = F.FakeRfBoardHW(LAYOUTS['example'], gate=True, presence=True, presence_on_gate_ch2=True)
-    inv = D.detect(hw.make_holder(), {'names': {'presence': 'rfb_gate_gpio', 'presence_channel': 2}})
-    assert inv['present'] and inv['presence_input']['ip'] == 'rfb_gate_gpio'
+def test_presence_input_on_a_separate_ip_by_name():
+    hw = F.FakeRfBoardHW(LAYOUTS['example'], gate=True, presence=True, presence_on_gate_ch2=False)
+    inv = D.detect(hw.make_holder(), {'names': {'presence': 'rfb_presence_gpio', 'presence_channel': 1}})
+    assert inv['present'] and inv['presence_input']['ip'] == 'rfb_presence_gpio'
+    assert 'outputs_enabled' not in inv['gate'] and 'fan_fail' not in inv['presence_input']
+
+
+# the lab image's gate (hdl/rfb_gate.v): enable & (present | bypass); status on channel 2
+def test_lab_gate_box_reports_outputs_enabled_without_bypass():
+    hw, soc, inv = run(LAYOUTS['example'], gate=True, presence=True)
+    assert inv['presence_input']['ip'] == 'rfb_gate_gpio' and inv['presence_input']['word'] == 0b0111
+    assert inv['gate'] == {'ip': 'rfb_gate_gpio', 'open': True, 'bypass': False, 'outputs_enabled': True}
+    assert hw.gate_gpio.channel1.value == 0b01
+    assert inv['presence_input']['fan_fail'] is False and inv['presence_input']['over_temp'] is False
+
+
+def test_lab_gate_alarm_line_is_reported_and_one_line_is_enough_for_presence():
+    hw, soc, inv = run(LAYOUTS['example'], gate=True, presence=True, alarms=('fan',))
+    assert inv['present'] and inv['presence_input']['fan_fail'] is True
+    assert any('fan failure' in x for x in D.describe(inv))
+
+
+def test_lab_gate_probe_option_finds_a_box_the_presence_lines_miss():
+    # presence=False: a box whose alarm lines read low (the pin assignment is not verified on hardware)
+    hw, soc, inv = run(LAYOUTS['example'], {'probe': True}, gate=True, presence=False)
+    assert inv['present'] and kinds(inv) == LAYOUTS['example']
+    assert inv['method'].startswith('bypass probe') and inv['gate']['bypass'] and inv['gate']['outputs_enabled']
+    assert hw.gate_gpio.channel1.value == 0b11
+    hw, soc, inv = run(LAYOUTS['example'], {'require': True}, gate=True, presence=False)
+    assert inv['present']
+
+
+def test_lab_gate_probe_option_on_a_bare_board_closes_again():
+    hw, soc, inv = run(None, {'probe': True}, gate=True, presence=True, floating='high')
+    assert inv['present'] is False and hw.gate_gpio.channel1.value == 0 and not hw.gate_open()
+    assert inv['gate'] == {'ip': 'rfb_gate_gpio', 'open': False, 'bypass': False}
+    assert hw.power_writes() == []
+
+
+def test_lab_gate_bare_outputs_opens_with_bypass_and_no_spi():
+    hw, soc, inv = run(None, {'bare_outputs': True}, gate=True, presence=True)
+    assert inv['present'] is False and hw.spi_log() == []
+    assert hw.gate_gpio.channel1.value == 0b11 and hw.gate_open()
+    assert inv['gate']['open'] and inv['gate']['bypass'] and inv['gate']['outputs_enabled']
+    assert any('presence bypassed' in x for x in D.describe(inv))
+
+
+def test_lab_gate_declared_card_uses_the_bypass():
+    hw, soc, inv = run(LAYOUTS['one_dc_in'], {'cards': {'adc': {0: 'dc_in'}}}, gate=True, presence=False,
+                       broken=[('adc', 0)])
+    assert inv['present'] and inv['gate']['bypass'] and hw.gate_open()
 
 
 def test_gate_without_presence_no_box_closes_again():
-    hw, soc, inv = run(None, gate=True, floating='high')
+    hw, soc, inv = run(None, GATE_ONLY, gate=True, floating='high')
     assert inv['present'] is False and inv['method'] == 'gated probe'
     w = [e['value'] & 1 for e in gate_writes(hw)]
     assert w == [1, 0] and not hw.gate_open()
@@ -235,7 +285,7 @@ def test_gate_without_presence_no_box_closes_again():
 
 
 def test_gate_without_presence_box_found():
-    hw, soc, inv = run(LAYOUTS['full'], gate=True)
+    hw, soc, inv = run(LAYOUTS['full'], GATE_ONLY, gate=True)
     assert inv['present'] and kinds(inv) == LAYOUTS['full'] and hw.gate_open()
 
 
@@ -244,7 +294,7 @@ def test_gate_name_from_options():
     inv = D.detect(hw.make_holder())                 # default name not found: the probe sees a closed gate
     assert inv['present'] is False and inv['gate'] is None
     hw = F.FakeRfBoardHW(LAYOUTS['example'], gate=True, gate_name='my_gate')
-    inv = D.detect(hw.make_holder(), {'names': {'gate': ['my_gate']}})
+    inv = D.detect(hw.make_holder(), {'names': {'gate': ['my_gate'], 'presence': []}})
     assert inv['present'] and inv['gate']['ip'] == 'my_gate'
     with pytest.raises(ValueError):
         D.merged_names({'names': {'gat': 'x'}})
@@ -282,16 +332,24 @@ def test_firmware_identity_by_fw_id_and_by_hash(tmp_path, monkeypatch):
     (tmp_path / 'img.bit').write_bytes(b'bits')
     import hashlib
     h = hashlib.sha256(open(hwh, 'rb').read()).hexdigest()
-    builds = [{'name': 'by-id', 'release': '9', 'fw_id': '0x5ab00001'}, {'name': 'by-hash', 'hwh_sha256': h}]
+    builds = [{'name': 'by-id', 'release': '9', 'uid': '0x5AB00001'}, {'name': 'by-hash', 'hwh_sha256': h}]
     monkeypatch.setattr(lab_release, 'firmware', lambda: builds)
     hw = F.FakeRfBoardHW(None, fw_id=0x5AB00001)
     ident = D.firmware_identity(hw.make_holder(), str(tmp_path / 'img.bit'))
     assert ident['fw_id'] == 0x5AB00001 and ident['build'] == 'by-id' and ident['matched_by'] == 'fw_id'
+    assert ident['fw_id_ip'] == 'fw_uid_gpio' and ident['fw_id_valid'] is True
     ident = D.firmware_identity(F.FakeRfBoardHW(None).make_holder(), str(tmp_path / 'img.bit'))
     assert ident['fw_id'] is None and ident['build'] == 'by-hash' and 'img.hwh' in ident['matched_by']
     ident = D.firmware_identity(F.FakeRfBoardHW(None).make_holder(), None)
     assert ident['build'] is None and D.describe_firmware(ident) == []
     assert lab_release.identify_fw_id(0x1234) is None
+
+
+def test_manifest_uids_identify_the_lab_rf_board_builds():
+    b = lab_release.identify_fw_id(0x7D86A1B2)
+    assert b is not None and b['name'].endswith('_standard')
+    uids = [x['uid'] for x in lab_release.firmware() if 'uid' in x]
+    assert len(uids) == len(set(uids)) >= 2
 
 
 # ---- description round trip through QickConfig -----------------------------------------------------------------

@@ -42,10 +42,10 @@ def _sha256(path):
 
 
 def identify_fw_id(fw_id):
-    """Return the manifest entry whose "fw_id" (the 32-bit build ID the firmware reports, as int or hex string)
-    equals fw_id, or None."""
+    """Return the manifest entry whose "uid" (or "fw_id": the 32-bit build ID the firmware reports at fw_uid_gpio,
+    as int or hex string) equals fw_id, or None."""
     for build in firmware():
-        v = build.get('fw_id')
+        v = build.get('uid', build.get('fw_id'))
         if v is None:
             continue
         try:

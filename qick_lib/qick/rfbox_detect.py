@@ -8,13 +8,16 @@ explains every decision and lists what is unverified on hardware.
     detect(soc, options=None) -> inventory     # plain JSON-able dict, stored as soc['rfbox']
     describe(inventory) -> [lines]             # what the board description prints
     hwh_has_rfb(hwh_path) -> bool              # does a hardware description carry the RF-board control IPs
-    firmware_identity(soc, bitfile, options)   # fw_id_gpio word (if the firmware has one) and the lab build name
+    firmware_identity(soc, bitfile, options)   # fw_uid_gpio word (if the firmware has one) and the lab build name
 
 Order of decisions (detect):
   1. firmware has no RF-board control IPs -> 'no rf-board control' (nothing is touched).
-  2. firmware has a passive presence input -> read it with the output gate closed and decide from it alone. Absent:
-     no box, the gate stays closed, no SPI transaction is made. Present: open the gate and probe the slots (only to
-     list the cards).
+  2. firmware has a passive presence input (the lab image: rfb_gate_gpio channel 2) -> read it with the output gate
+     closed and decide from it alone. Absent: no box, the gate stays closed, no SPI transaction is made. Present:
+     open the gate and probe the slots (only to list the cards). With options['probe'] (or 'require'), an absent
+     reading is checked by a probe through the gate's presence bypass, and the gate is closed again if no slot
+     answers; options['bare_outputs'] leaves the gate open (bypassed) on a board with no box, for the tProc
+     triggers on the SPARE pins.
   3. firmware has an output gate but no presence input -> open the gate, probe; no slot confirmed: close the gate
      again, no box.
   4. firmware without a gate (stock rfbv2 images) -> probe directly (the pins are driven from the bitstream load on).
@@ -31,8 +34,9 @@ import xml.etree.ElementTree as ET
 
 INVENTORY_VERSION = 1
 
-# names of the firmware blocks; the gate / presence / fw_id names are those the parallel firmware task is expected to
-# use and can be overridden with options['names'] (QickSoc(..., rfbox={'names': {...}}))
+# names and bit positions of the firmware blocks, as in the lab image (firmware/projects/slab_tprocv2_216:
+# hdl/rfb_gate.v, hdl/fw_uid.v); override with options['names'] (QickSoc(..., rfbox={'names': {...}})). A bit
+# position of -1 means the firmware has no such bit.
 DEFAULT_NAMES = {
     # every one of these must be in the hwh for an image to count as an RF-board image (RFQickSoc216V1Mixin's set)
     'control': ['brd_sel_gpio', 'filter_spi', 'attn_spi', 'bias_spi', 'bias_gpio'],
@@ -40,12 +44,19 @@ DEFAULT_NAMES = {
     'gate_channel': 1,
     'gate_bit': 0,
     'gate_open_level': 1,               # value of the bit that opens the gate
-    'presence': ['rfb_presence_gpio'],  # AXI GPIO input, readable with the gate closed (may be the gate IP itself)
-    'presence_channel': 1,
+    'gate_bypass_bit': 1,               # same channel: outputs follow the enable bit even with no box present
+    'presence': ['rfb_gate_gpio'],      # AXI GPIO input, readable with the gate closed (here the gate IP itself)
+    'presence_channel': 2,
     'presence_bit': 0,
     'presence_level': 1,                # value of the bit that means "box present"
-    'fw_id': ['fw_id_gpio'],            # AXI GPIO input: 32-bit build ID
+    # further status bits, read only when the presence input is the gate IP: the main board's alarm lines (low =
+    # alarm) and the gate's own "outputs enabled"
+    'presence_fan_bit': 1,
+    'presence_temp_bit': 2,
+    'gate_status_bit': 3,
+    'fw_id': ['fw_uid_gpio', 'fw_id_gpio'],   # AXI GPIO input: 32-bit build ID (USR_ACCESS)
     'fw_id_channel': 1,
+    'fw_id_valid_channel': 2,           # bit 0: DATAVALID
 }
 
 # the 4-bit card IDs (GPIO pins 4-7 of the card's MCP23S08): rfboard.py RFQickSoc216V1Mixin._rfb_config
@@ -305,10 +316,20 @@ class Gate(object):
         self.mask = 1 << int(names['gate_bit'])
         self.is_open = None
 
-    def set(self, opened):
+        b = int(names.get('gate_bypass_bit', -1))
+        self.bypass_mask = (1 << b) if b >= 0 else 0
+        self.bypassed = False
+
+    def set(self, opened, bypass=False):
+        """Enable or disable the outputs. bypass: also set the presence bypass (ignored when closing, and on
+        firmware without the bit)."""
         lvl = int(names_level(self.names, opened))
-        self.ch.write(lvl << int(self.names['gate_bit']), self.mask)
+        val = lvl << int(self.names['gate_bit'])
+        if opened and bypass:
+            val |= self.bypass_mask
+        self.ch.write(val, self.mask | self.bypass_mask)
         self.is_open = bool(opened)
+        self.bypassed = bool(opened and bypass and self.bypass_mask)
 
 
 def names_level(names, opened):
@@ -371,42 +392,63 @@ def detect(soc, options=None):
     except Exception:      # noqa: BLE001
         pass
     inv = empty_inventory(None)
-    inv['gate'] = None if gate is None else {'ip': gate_name, 'open': None}
+    inv['gate'] = None if gate is None else {'ip': gate_name, 'open': None, 'bypass': False}
+    status_bits = pres_gpio is not None and pres_name == gate_name     # the lab gate: alarms and "enabled" too
     if pres_gpio is not None:
         present, word = read_presence(pres_gpio, names)
         inv['presence_input'] = {'ip': pres_name, 'word': word, 'present': present}
+        if status_bits and present:
+            for key, bit in (('fan_fail', names['presence_fan_bit']), ('over_temp', names['presence_temp_bit'])):
+                if int(bit) >= 0:
+                    inv['presence_input'][key] = not (word >> int(bit)) & 1
 
     def close_gate():
         if gate is not None:
             gate.set(False)
-            inv['gate']['open'] = False
+            inv['gate'].update(open=False, bypass=False)
+            inv['gate'].pop('outputs_enabled', None)
 
-    def open_gate():
+    def idle_levels():
+        ips['brd_sel_gpio'].channel1.write(0, 0xf)
+        for n in ('filter_spi', 'bias_spi'):
+            try:
+                ips[n].SPI_SSR = 0xff
+            except Exception:      # noqa: BLE001
+                pass
+
+    def open_gate(bypass=False):
         if gate is not None:
-            # idle levels first, so the lines come out of high impedance deselected: card selection off, chip
-            # selects high (AXI register writes only; no SPI clock)
-            ips['brd_sel_gpio'].channel1.write(0, 0xf)
-            for n in ('filter_spi', 'bias_spi'):
-                try:
-                    ips[n].SPI_SSR = 0xff
-                except Exception:      # noqa: BLE001
-                    pass
-            gate.set(True)
-            inv['gate']['open'] = True
+            idle_levels()
+            gate.set(True, bypass=bypass)
+            inv['gate'].update(open=True, bypass=gate.bypassed)
+            if status_bits and int(names['gate_status_bit']) >= 0:
+                w = int(_channel(pres_gpio, names['presence_channel']).read())
+                inv['gate']['outputs_enabled'] = bool((w >> int(names['gate_status_bit'])) & 1)
 
+    def no_box(reason):
+        # a bare board: outputs stay high-impedance unless the caller wants the SPARE pins (tProc triggers)
+        close_gate()
+        if gate is not None and options.get('bare_outputs'):
+            open_gate(bypass=True)
+        inv['reason'] = reason
+        return inv
+
+    bypass = False
     if inv['presence_input'] is not None:
         inv['method'] = 'presence input'
-        if not inv['presence_input']['present'] and not forced:
-            close_gate()
-            inv['reason'] = 'presence input says no box (read with the gate closed; nothing driven)'
-            inv['slots'] = []
-            return inv
+        if not inv['presence_input']['present']:
+            can_probe = gate is None or bool(gate.bypass_mask)
+            if not forced and not ((options.get('probe') or options.get('require')) and can_probe):
+                return no_box('presence input says no box (read with the gate closed; nothing driven by the probe)')
+            bypass = True
+            if not forced:
+                inv['method'] = 'bypass probe (presence input says no box)'
     elif gate is not None:
         inv['method'] = 'gated probe'
     else:
         inv['method'] = 'probe (no gate in this firmware)'
 
-    open_gate()
+    open_gate(bypass=bypass)
     # the filter SPI's bit order is part of the AXI configuration (library: lsb="msb"); no transaction
     try:
         ips['filter_spi'].config(lsb='msb')
@@ -428,9 +470,7 @@ def detect(soc, options=None):
     inv['slots'] = slots
     inv['forced'] = dict(('%s %d' % k, v) for k, v in forced.items())
     if not present:
-        close_gate()
-        inv['reason'] = 'no slot answered as a GPIO expander: no box (or a box with no card that has one)'
-        return inv
+        return no_box('no slot answered as a GPIO expander: no box (or a box with no card that has one)')
     inv['reason'] = ('presence input' if inv['presence_input'] and inv['presence_input']['present']
                      else 'GPIO expander confirmed in %d slot(s)' % len(confirmed)) + (
                          '; cards declared by the caller' if forced else '')
@@ -470,7 +510,16 @@ def describe(inv):
                                            inv.get('reason'))]
     g = inv.get('gate')
     if g:
-        lines.append('\t\tRF-board output gate %s: %s' % (g['ip'], 'open' if g.get('open') else 'closed'))
+        state = 'closed (outputs high-impedance)'
+        if g.get('open'):
+            state = 'open' + (', presence bypassed' if g.get('bypass') else '')
+            if g.get('outputs_enabled') is False:
+                state += ', BUT the firmware reports the outputs disabled'
+        lines.append('\t\tRF-board output gate %s: %s' % (g['ip'], state))
+    pi = inv.get('presence_input') or {}
+    for key, text in (('fan_fail', 'fan failure'), ('over_temp', 'over-temperature')):
+        if pi.get(key):
+            lines.append('\t\tWARNING: the RF main board reports %s' % text)
     if not inv.get('present'):
         return lines
     # the slot lines keep RFQickSoc216V1's wording, which qick.rfbox.cfg_layout parses on the PC
@@ -495,8 +544,10 @@ def describe(inv):
 # ---- firmware identity -----------------------------------------------------------------------------------------
 def firmware_identity(soc, bitfile=None, options=None):
     """{'fw_id': int|None, 'fw_id_hex', 'fw_id_ip', 'build': manifest name|None, 'matched_by', 'release'}.
-    fw_id comes from an AXI GPIO named fw_id_gpio (options['names']['fw_id']) when the firmware has one; the build is
-    found in qick.lab_release's manifest by fw_id (entries with a "fw_id" field) or by the sha256 of the .hwh /.bit."""
+    fw_id comes from an AXI GPIO named fw_uid_gpio (options['names']['fw_id']) when the firmware has one (the lab
+    images: the USR_ACCESS word set when the bitstream was written; 'fw_id_valid' is its DATAVALID bit); the build
+    is found in qick.lab_release's manifest by that word (entries with a "uid" field) or by the sha256 of the
+    .hwh /.bit."""
     names = merged_names(options)
     out = {'fw_id': None, 'fw_id_hex': None, 'fw_id_ip': None, 'build': None, 'matched_by': None, 'release': None}
     ipname, gpio = _first_ip(soc, names['fw_id'])
@@ -504,6 +555,10 @@ def firmware_identity(soc, bitfile=None, options=None):
         try:
             v = int(_channel(gpio, names['fw_id_channel']).read()) & 0xffffffff
             out.update(fw_id=v, fw_id_hex='0x%08x' % v, fw_id_ip=ipname)
+            try:
+                out['fw_id_valid'] = bool(int(_channel(gpio, names['fw_id_valid_channel']).read()) & 1)
+            except Exception:      # noqa: BLE001
+                pass
         except Exception as e:      # noqa: BLE001
             out['fw_id_error'] = '%s: %s' % (type(e).__name__, e)
     try:
@@ -542,5 +597,6 @@ def describe_firmware(ident):
     if ident.get('build'):
         parts.append('lab build %s (%s)' % (ident['build'], ident.get('matched_by')))
     if ident.get('fw_id') is not None:
-        parts.append('build ID %s' % ident['fw_id_hex'])
+        parts.append('build ID %s%s' % (ident['fw_id_hex'],
+                                        ' (DATAVALID low)' if ident.get('fw_id_valid') is False else ''))
     return ['\n\tFirmware: ' + ', '.join(parts)]

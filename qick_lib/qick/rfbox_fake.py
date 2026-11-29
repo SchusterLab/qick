@@ -921,7 +921,11 @@ class FakeBusHolder(object):
 class FakeRfBoardHW(object):
     def __init__(self, layout=None, floating='low', box_floating='high', gate=False, presence=None, fw_id=None,
                  previous_init=False, broken=(), ids=None, seed=1, gate_name='rfb_gate_gpio',
-                 presence_name='rfb_presence_gpio', presence_on_gate_ch2=False):
+                 presence_name='rfb_presence_gpio', presence_on_gate_ch2=True, fw_name='fw_uid_gpio', alarms=()):
+        # gate with presence (presence_on_gate_ch2, the default) models the lab firmware's rfb_gate: channel 1 bit 0
+        # software enable, bit 1 presence bypass; channel 2 bit 0 present (either alarm line high), bit 1 FANFAILn,
+        # bit 2 OVERTEMPn, bit 3 outputs enabled = enable & (present | bypass). presence=False is a box whose
+        # alarm lines read low (wrong pins, or both alarms). alarms: any of 'fan', 'temp' (that line reads low).
         self.box = layout is not None
         self.layout = _norm_layout(layout) if self.box else None
         self.floating, self.box_floating = floating, box_floating
@@ -945,20 +949,40 @@ class FakeRfBoardHW(object):
         self.brd_sel_gpio = FakeBusGpio(self, 'brd_sel_gpio')
         self.bias_gpio = FakeBusGpio(self, 'bias_gpio')
 
+        self.alarms = set(alarms)
+        self.lab_gate = self.has_gate and presence is not None and presence_on_gate_ch2
+
         def pres():
             return 1 if (self.box and self.presence_wired) else 0
+
+        def status():
+            return (self._present() | (self._line('fan') << 1) | (self._line('temp') << 2)
+                    | (int(self.gate_open()) << 3))
         self.gate_gpio = None
         self.presence_gpio = None
         if self.has_gate:
-            self.gate_gpio = FakeBusGpio(self, gate_name, ch2_inputs=pres if presence_on_gate_ch2 else None)
+            self.gate_gpio = FakeBusGpio(self, gate_name, ch2_inputs=status if self.lab_gate else None)
         if presence is not None and not presence_on_gate_ch2:
             self.presence_gpio = FakeBusGpio(self, presence_name, ch1_inputs=pres)
-        self.gate_name, self.presence_name = gate_name, presence_name
-        self.fw_id_gpio = None if fw_id is None else FakeBusGpio(self, 'fw_id_gpio', ch1_inputs=lambda: fw_id)
+        self.gate_name, self.presence_name, self.fw_name = gate_name, presence_name, fw_name
+        # the lab firmware's fw_uid_gpio: channel 1 the UID, channel 2 bit 0 DATAVALID
+        self.fw_id_gpio = None if fw_id is None else FakeBusGpio(self, fw_name, ch1_inputs=lambda: fw_id,
+                                                                 ch2_inputs=lambda: 1)
 
     # -- state --
+    def _line(self, which):
+        return 1 if (self.box and self.presence_wired and which not in self.alarms) else 0
+
+    def _present(self):
+        return self._line('fan') | self._line('temp')
+
     def gate_open(self):
-        return (not self.has_gate) or bool(self.gate_gpio.channel1.value & 1)
+        if not self.has_gate:
+            return True
+        w = self.gate_gpio.channel1.value
+        if self.lab_gate:
+            return bool(w & 1) and bool(self._present() or (w & 2))
+        return bool(w & 1)
 
     def selected(self):
         w = self.brd_sel_gpio.channel1.value
@@ -1043,7 +1067,7 @@ class FakeRfBoardHW(object):
         if hierarchy:
             h.rfb_control = ctl
         for obj, name in ((self.gate_gpio, self.gate_name), (self.presence_gpio, self.presence_name),
-                          (self.fw_id_gpio, 'fw_id_gpio')):
+                          (self.fw_id_gpio, self.fw_name)):
             if obj is not None:
                 setattr(h, name, obj)
                 ip_dict[name] = {'type': 'fake'}

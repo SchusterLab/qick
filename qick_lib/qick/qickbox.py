@@ -12,6 +12,8 @@ prepare_round / cleanup_round are QickSoc's, and the rfb_* methods that would dr
     soc.rfbox                                    # the lab driver (qick.rfbox.RfBox) when a box is present, else None
     QickSoc(..., rfbox=False)                    # skip detection: a plain QickSoc even on an RF-board image
     QickSoc(..., rfbox={'cards': {'adc': {1: 'dc_in'}}})   # declare a card the probe cannot see (see the note)
+    QickSoc(..., rfbox={'probe': True})          # probe through the gate's bypass even if the presence lines say no
+    QickSoc(..., rfbox={'bare_outputs': True})   # bare board: enable the gated pins (tProc triggers on SPARE0-4)
     QickSoc(..., rfbox={'names': {'gate': ['my_gate_gpio'], 'gate_bit': 0}})   # firmware block names
 
 RFQickSoc216V1 (qick.rfboard) is unchanged for old scripts. slab/notes/box-detection.md has the details.
