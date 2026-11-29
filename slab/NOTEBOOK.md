@@ -3,7 +3,7 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
-## 2026-11-28: held dispatcher push survives a core reset; fixed, coreRevision 30 (branch `lab/box-firmware`)
+## 2026-11-28: held dispatcher push survives a core reset; fixed (coreRevision 30, merged as 31; branch `lab/box-firmware`)
 
 Found by the Lean model of the dispatcher queue (`lab/lean-pilot`,
 `slab/notes/lean-pilot.md`, result 4). In `qproc_dispatcher.sv` the push
@@ -57,11 +57,26 @@ N = 500 at 1 us, stopped at 30 us while paused, restarted:
 |---|---|---|---|
 | before (rev 29) | trigger push port 10, time 120844 | STALE push into port 10, time 120844, time_abs 48 | 0 readout-trigger edges, 29 pin edges |
 | after (rev 30) | the same | nothing pushed | 29 readout-trigger edges, 29 pin edges, 0 lost |
+| late flag, no held-push fix | the same | STALE push, as before | 0 readout-trigger edges; REG9 0x009, no late flag |
+| merged (rev 31) | the same | nothing pushed | 29 readout-trigger edges, 29 pin edges; REG9 0x009 |
 
 `slab/sim/fifo_overflow/run.sh` (the 11-25 cases n300, n300_nostall_restart,
 n500, w500, loop2000) gives identical RESULT lines before and after (600/600,
 538/600 with 244 lost when TPROC_CFG = 0x800, 2000/2000 in the loop).
 `slab/sim/time_sync` simulates `qproc_ctrl` only and is unaffected.
+
+Merged with `lab/tproc-late-flag` (late-dispatch flags, FIFO read-enable
+fix for the double dispatch), which had also taken coreRevision 30 for its
+own change. Two builds with this fix alone (rev 30) were already running, so
+the merged IP is coreRevision 31 and the assembler accepts 30 and 31 (61
+tests pass). The late flag does not catch the held push: the old entry keeps
+its old absolute time, the new program's time starts at 0, so the entry waits
+at the head and leaves on time by the new clock (the "late flag, no held-push
+fix" row; the flag was clear while the next program's triggers were held
+up). On the merged sources: that branch's vector replay (`lake exe latesearch
+vectors 400 11`, `sim/run_disp.sh`, `sim/compare.py`) 400 of 400 runs agree
+with the model (202 late, 198 on time); its kept cases 15 of 15 agree (12
+late, 3 on time); the stale-push bench as in the table.
 
 Candidate for an upstream pull request (upstream has the same code); not
 proposed.
