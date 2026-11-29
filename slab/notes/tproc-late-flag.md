@@ -86,6 +86,9 @@ All of it is in `firmware/ip/qick_processor/`:
   flags) and 3:0 (= 9) are unchanged.
 - **Size.** 69 changed lines in the dispatcher and 15 in qick_processor.sv,
   out of 218 changed lines in total including the library and tests.
+- **Library must accept.** Revision 30 in `ASM_REVISIONS`. The `LATE_FLAG`
+  parameter in the tProc description turns on `late_flags`. Register 9
+  bits 13:11 and 23:16 are new.
 
 Why an equality rather than reusing the `>` comparator or a narrow
 comparison:
@@ -103,8 +106,17 @@ comparison:
 
 Out-of-context place and route of `qproc_dispatcher` alone (stock ZCU216
 sizes: 20 trigger, 1 data and 16 wave ports, depth 512), 449 MHz t_clk,
-Vivado 2024.1, xczu49dr: see the table below. This is an estimate, not the
-design build.
+Vivado 2024.1, xczu49dr. This is an estimate, not the design build:
+
+| | WNS at 449 MHz | CLB LUTs | CLB registers |
+|---|---|---|---|
+| upstream dispatcher | +0.253 ns | 6610 | 8794 |
+| with `LATE_FLAG` = 1 | +0.237 ns | 8207 (+1597, about 43 per port) | 8897 (+103) |
+
+The worst path is the same in both: `time_en_r` fanning out to the wave FIFO
+RAM enables, three LUT levels. It is not a late-flag path, so the flag adds
+no new critical path. The LUT cost is about twice the 19 per port estimated
+from the equality alone; I have not broken it down.
 
 ## What is proved (Lean, no sorry, no native_decide)
 
@@ -174,3 +186,111 @@ names the queue types and the first late port. It is off unless the
 firmware has `LATE_FLAG` = 1 (`tprocs[0]['late_flags']`), so revision 29
 lab firmware and stock firmware are unchanged. The assembler accepts
 revision 30. Tests are in `slab/tests/test_queue_flags.py`.
+
+## Testing a program off-board for late dispatch
+
+### What emulation exists
+
+- **QickEmu (upstream).** A Verilator build of the firmware (tProc v2,
+  signal generators, readouts, PFB) with DAC/ADC models in digital loopback.
+  - **Where.** It is not in `main` or `upstream/main`: it lives on the
+    unmerged upstream branch `fusesoc-hog` (`emulator/`,
+    `emulator/software/qick_emu.py`, harness in `firmware/rtl_lib/emulator/`).
+  - **How a user runs a program.**
+    - `soc = QickEmu('emulator/config/qick_emu_config.json')`, then
+      `prog.acquire(soc)` or `prog.acquire_decimated(soc)`.
+    - `qick_asm` detects the emulator and takes a separate path
+      (`_run_emu_acquire`).
+    - `QickEmu` records the AXI-Lite writes, writes pmem/dmem/wmem/sgmem files
+      and runs `make verilate` plus the testbench (`run_verilator_tb`).
+    - The results come back from the DAC/IQ CSV files.
+  - **What it emulates.** The tProc is the same logic as the upstream
+    sources, but a port: `firmware/rtl_lib/utils/qproc_dispatcher.sv` is a
+    refactor with the same comparator and pop rules. Upstream's
+    double-dispatch read enable (`time_en_r & pop_r`) is ported unchanged. It
+    has no `FIFO_GUARD` and no lab flags.
+  - **What it cannot do.** The late flag cannot come out of it, not even
+    after a port of the RTL:
+    - `AxiRecorder.read` records no data and `QickEmu.reg_read` is a no-op;
+      the emulator does not model AXI read data at all.
+    - The emulator acquire path never calls `finish_round()`, so
+      `check_tproc_queues()` is not reached.
+    - QickEmu has no `check_tproc_queues()` method.
+  - **To make it observable:**
+    - put the lab dispatcher and register-9 changes into the fusesoc copy;
+    - have the harness read register 9 after the run and write it to a
+      file;
+    - give `QickEmu` a `check_tproc_queues()` that decodes that file with
+      `qick.helpers`, and call it from `_run_emu_acquire`.
+
+    That is a port onto an unmerged upstream branch; I did not do it.
+- **No Python-level tProc emulation exists.** `qick_lib` only assembles; I
+  found no instruction-level simulator of tProc v2 in the library, the
+  notebooks or the lab notes.
+- **The lab xsim bench of the whole qick_processor** (`slab/sim/fifo_overflow`)
+  runs the real lab RTL. Programs are compiled by the library
+  (`make_prog.py`, an `AveragerProgramV2`), and the bench reads register 9
+  through the AXI slave after the run. The flag therefore comes out exactly
+  as on the board, with no extra work. It is identical to the RTL by
+  construction, apart from XPM simulation models and an always-ready
+  tready.
+  - **Cost.** About 1 min compile, then about 16 s per program (86 us
+    simulated).
+  - **Late monitor.** With `XVLOG_DEFS="-d LATE_MON"` it also prints the
+    first late pops: port, entry time, `time_abs_r`.
+
+### Demonstration (real asm_v2 programs, xsim of the lab RTL)
+
+Each program is `ManyReadouts` (a readout config, a pulse, a readout and pin
+trigger, then `delay(spacing)`), run as a tProc loop of 300 or unrolled.
+Programs that the library would flag show the same message as on the board
+(`tproc_late_message`).
+
+| Program | REG9 | Library verdict |
+|---|---|---|
+| loop of 300, spacing 0.2 us | 0x00000009 | clean |
+| unrolled 100, spacing 1 us | 0x00000009 | clean |
+| loop of 300, spacing 0.1 us | 0x008a2809 | late: trigger, wave; first trigger port 10 |
+| loop of 300, spacing 0.01 us | 0x00802809 | late: trigger, wave; first trigger port 0 |
+| unrolled 200, spacing 0.003 us | 0x00c02809 | late: trigger, wave; first wave port 0 |
+
+The 0.1 us loop is the case Dave described: a loop body that takes longer
+than its period.
+- The body is 10 instructions and takes about 24.5 core cycles, which is
+  49 t_clk against a 43 t_clk period.
+- The 1 us initial delay is used up after about 69 iterations. The first
+  late pop is trigger port 10, entry time 3401, seen at `time_abs_r` 3406;
+  after that the lag grows.
+- Nothing was lost (no queue filled), so only the late flag catches it.
+
+### A fast check without RTL (not built)
+
+The dispatcher side is already modelled and checked against the RTL. What is
+missing is the cycle at which the core pushes each entry: an
+instruction-timing model of the core.
+- **The core is an in-order pipeline**, nominally one instruction per c_clk.
+  It is stalled by `qcore_ctrl_hazard` for:
+  - register hazards;
+  - jumps (a two-cycle flush);
+  - wmem, port, status and random-number reads;
+  - waits on time or on external flags, and the dispatcher pause.
+
+  All of these except the waits and the pause are a fixed function of the
+  instruction stream.
+- **Cost.** A per-instruction cycle table plus the hazard rules is about 330
+  lines of RTL to transcribe. Feeding its push times into the Lean dispatch
+  rules (`Late.lean`, already replayed against the RTL) is perhaps two to
+  four days of work.
+- **The data-dependent parts are explicit inputs.** Feedback reads and waits
+  for external flags would be supplied, as the environment is in the
+  dispatcher model.
+- **Validation is the same vector replay one level up.**
+  - Generate random asm_v2 programs: straight-line, loops, waits, wmem
+    reads.
+  - Log every `port_we` (c_clk cycle, port, time) in the whole-processor
+    bench.
+  - Compare it with the model's predicted push cycles, then compare the
+    final flags.
+- **Whether it is worth it.** With the real-RTL bench at about 16 s per
+  program, a model pays off only for many programs or long ones (sweeps, CI
+  over every user program), or as a static bound inside the compiler.

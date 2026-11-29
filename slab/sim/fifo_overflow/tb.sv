@@ -227,6 +227,28 @@ module tb;
     $finish;
   end
 
+`ifdef LATE_MON
+  // +define LATE_MON (XVLOG_DEFS="-d LATE_MON"): print the first late pops of
+  // the lab dispatcher (LATE_FLAG sources only): port, entry time, time_abs_r.
+  integer late_seen = 0;
+  generate
+    for (g = 0; g < NTRIG; g++) begin : TLM
+      always @(posedge tclk) if (DUT.DISPATCHER.LATE.trig_late[g] && late_seen < 12) begin
+        late_seen++;
+        $display("LATE trig port %0d entry_time=%0d time_abs_r=%0d at %0t", g,
+                 DUT.DISPATCHER.t_fifo_trig_time[g], DUT.DISPATCHER.time_abs_r, $time);
+      end
+    end
+    for (g = 0; g < NW; g++) begin : WLM
+      always @(posedge tclk) if (DUT.DISPATCHER.LATE.wave_late[g] && late_seen < 12) begin
+        late_seen++;
+        $display("LATE wave port %0d entry_time=%0d time_abs_r=%0d at %0t", g,
+                 DUT.DISPATCHER.t_fifo_wave_time[g], DUT.DISPATCHER.time_abs_r, $time);
+      end
+    end
+  endgenerate
+`endif
+
   task report(input integer r);
     $display("RESULT run=%0d cfg=%0h ro_trig_edges=%0d pin_edges=%0d gen_pulses=%0d rocfg_beats=%0d trig_pushes=%0d wave_pushes=%0d lost_trig_pushes=%0d lost_wave_pushes=%0d lost_data_pushes=%0d full_cycles=%0d stall_cycles=%0d wrong_gen_words=%0d wrong_rocfg_words=%0d ro_trig_max_width=%0d trig_level_ro=%0d",
              r, cfg, ro_edges[r], pin_edges[r], gen_beats[r], rocfg_beats[r], pushes_t[r], pushes_w[r],

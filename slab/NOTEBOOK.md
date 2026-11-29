@@ -31,6 +31,20 @@ tProc change, so it was not merged. The note is `slab/notes/tproc-late-flag.md`.
 - **First vector replay.** 400 random runs from the model against the RTL in
   xsim: 4718 pops, cycle-exact agreement in all 400, flags included. The
   whole-processor bench reads REG9 = 0x009 on an on-time program.
+- **OOC timing at 449 MHz.** The dispatcher alone, stock sizes:
+  WNS +0.237 ns against +0.253 ns upstream, with +1597 LUTs and +103
+  registers. The worst path is unchanged.
+- **Off-board testing of programs.**
+  - QickEmu exists only on upstream `fusesoc-hog`. It runs a port of the
+    upstream tProc with the double-dispatch bug and no lab flags, and it
+    models no AXI read data, so it cannot report the flag yet.
+  - The lab xsim bench of the whole processor runs the real RTL in about 16 s
+    per program and reads REG9 as the board would.
+  - Real asm_v2 loops at 0.2 us read 0x009 (clean). At 0.1 us the 10-instruction
+    body takes about 24.5 core cycles against a 21.5-cycle period, and the
+    flag sets after about 69 iterations, with nothing lost. At 0.01 us and
+    unrolled at 0.003 us the flag sets too.
+  - A fast check needs a core timing model; it is estimated, not built.
 - **Not done.** No Vivado build (another agent folds this in); the stale
   push_r fix.
 
