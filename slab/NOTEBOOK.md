@@ -3,6 +3,86 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-11-29: readout chain timing limits and trace capture (branch `lab/readout-limits`)
+
+Dave: many very fast readouts may hit buffer overflows or timing issues; and
+later, what an "oscilloscope mode" would take. Reading of the RTL and library
+for the stock and lab ZCU216 tProc v2 designs, plus an xsim bench of the
+buffers' capture FSMs (`slab/sim/readout_limits/`, ideal clocks 430.08 /
+307.2 MHz, trigger through the 2-flop synchroniser). Full write-up:
+`slab/notes/readout-limits.md`. Nothing run on a board.
+
+Simulated (`avg.sv`, `buffer.sv`):
+- A trigger while a window is open is ignored: the open window keeps exactly
+  L samples and its start; the second trigger leaves no entry and no flag.
+- Minimum spacing of rising edges L + 4 readout cycles (decimated L + 2). At
+  13.57 readout cycles for L = 10 (19 tProc cycles) every other trigger is
+  lost, because the readout-clock spacing alternates 13/14: the safe rule is
+  L + 5.
+- Memory full: both memories wrap and overwrite from address 0, silently
+  (20 windows into 16 entries; 100 samples into 64).
+- Latency: window sample 0 is 3 readout cycles after the readout edge following
+  the trigger's tProc edge, at all 28 phases of the common period.
+- A trigger held high 100 cycles gives one window.
+
+Read, not simulated: the streamer's overflow test precedes the DMA (an
+overwrite during the transfer is missed) and uses readout 0's size for every
+channel; `read_input` never checks the input port's "new" bit; readout
+configurations are not checked against open windows; the feedback FIFO path is
+independent of the host DMA; the DDR4 writer can drop samples under
+back-pressure (broadcasters without tready). Logged as B14-B18 in
+`UPSTREAM-LOG.md`.
+
+Traces today: decimated buffer 13.3 us (ro 0, 1), 26.7 or 107 us (PFB
+outputs); MR buffer 3.33 us at 2457.6 MS/s, ro 0 or 1 only; DDR4 buffer 4 GB,
+one readout at a time, one record per arming. `acquire_decimated` averages
+across rounds in software, one program run per round (estimated 1-3 ms on the
+board, 10-30 ms through Pyro). No multi-channel streaming-to-RAM firmware
+exists in this repository or on any upstream branch (searched all 19).
+
+Estimates to measure on a board first: streamer loop time (sets the
+sustained readout rate), `acquire_decimated` time per round, feedback latency,
+and whether any trigger phase is metastable on a given build (sweep the
+trigger time by single tProc cycles and look for a one-sample spread).
+
+## 2026-11-28: frequency-planning module `qick.freqplan`
+
+Dave asked for library functions that say where images land, which bands
+alias into the readout band, and which frequency ranges are bad, without
+making the library hard to use. Added `qick/freqplan.py` (stdlib only, works
+from a saved `QickConfig`): `gen_images`, `ro_aliases`, `check_freq`,
+`bad_ranges` + `describe`, `compare_plans`. Results are plain dicts; every
+issue says whether it rests on exact arithmetic or an estimate. Usage and
+limits in `slab/notes/freqplan.md`; 18 tests in `slab/tests/test_freqplan.py`.
+
+The physics and default margins (±50 MHz at Nyquist edges, ±10 MHz at narrow
+spurs) are those of the clock-plan study (branch `lab/clock-plan`). Checked
+against `clock_plan.py` on today's plan (testbench config, tProc core set to
+215.04 MHz): identical masks in 3-6 GHz and 0.05-1 GHz after allowing for two
+slips found in the study script (one clock harmonic beyond `--harm-max`
+counted; `aliases()` misses h - k fs for harmonics above the ADC rate). In
+5-8.5 GHz `freqplan` gives 63.0 % clean against the study's 56.5 %: it checks
+only the generator's own DAC tile and only images below 10 GHz.
+
+New finding from the model: in the study's family (DAC fs = 4 x ADC fs) the
+DAC image fs_dac - f lands exactly on the readout's digital frequency for
+every f. It is coherent with the tone (a fixed IQ offset, like a leak), so it
+is reported as `info` and not counted as bad, but the readout's analog filter
+should still reject fs_dac - f.
+
+Measured example used as a test: ADC at 2457.6 MS/s, 6950 MHz appears at
+422.8 MHz, and so do 5338.0 and 7795.6 MHz.
+
+Follow-up (quieter output): `describe()` now lists only exact-arithmetic
+ranges (warning, error) and counts the estimated spur locations in one line
+(`detail=True` lists them); `estimates=False` on `check_freq`/`bad_ranges`
+keeps only exact issues. Clock harmonics are counted to order 5 per clock by
+default (`harm_order`; 0 = the study's rule): no measurement says which are
+visible, and an ideal square wave's n-th harmonic is 1/n of the fundamental.
+5-8.5 GHz on the testbench config: 68.4 % clean (57.8 % with every harmonic to
+3 GHz), 92.6 % ignoring estimates. The two clock-plan slips are now fixed on
+`lab/clock-plan`.
+
 ## 2026-11-28: clock-plan study corrected
 
 Two slips in `slab/tools/clock_plan.py`, found while cross-checking it against
