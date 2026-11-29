@@ -456,6 +456,9 @@ def add_sg_b(s):
     net = re.findall(r"  connect_bd_net -net (\S+) [^\n]*\[get_bd_pins qick_processor_0/t_clk_i\]", s)[-1]
     s = extend_net(s, net, ["%s/t_clk" % new])
     assert "qick_processor_0/t_time_abs_o" not in s
+    # t_time_abs_o is a port of the tProc IP only with OUT_TIME = 1 (or DEBUG > 2); the RTL drives it
+    # either way. Without this the net has no source, Vivado grounds it and opt_design stops (Opt 31-67).
+    s = once(r"(    CONFIG\.OUT_TRIG_QTY \{\d+\} \\\n)", r"\1    CONFIG.OUT_TIME {1} \\\n", s)
     k = s.rindex(marker) + len(marker)
     s = s[:k] + "  connect_bd_net -net qick_processor_0_t_time_abs_o [get_bd_pins qick_processor_0/t_time_abs_o] [get_bd_pins %s/t_time_abs]\n" % new + s[k:]
     return s
