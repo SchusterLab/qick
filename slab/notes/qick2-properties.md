@@ -12,18 +12,18 @@ a model; **sim** = shown in simulation of firmware; **board** = shown on hardwar
 
 | # | Property | How it is checked | Status |
 |---|---|---|---|
-| P1 | Every output channel can play a new pulse at a spacing of 10 ns or less (target; ideally every clock cycle), on all channels at once. | Simulation and board: all channels at minimum spacing, no flag | draft |
-| P2 | That rate is sustained indefinitely: it does not depend on idle time between shots, and not on the length of the sequence up to the stated memory. | Long randomized-benchmarking sequence with active reset, back to back, no flag | draft |
+| P1 | Every output channel can play a new pulse at a spacing of 10 ns or less (target; ideally every clock cycle), on all channels at once. | Simulation and board: all channels at minimum spacing, no flag | model for one tone player: a start on every clock, proved (`qick2-player-model.md`) |
+| P2 | That rate is sustained indefinitely: it does not depend on idle time between shots, and not on the length of the sequence up to the stated memory. | Long randomized-benchmarking sequence with active reset, back to back, no flag | model: proved for a self-linked dense block, searched for dense chains with lookups; emulator: RB-like 10000 cycles (`qick2-player-model.md`) |
 | P3 | The limits (minimum spacing, schedule memory, pulses per segment) are stated per channel in the board description. | Read from the description; compiler refuses what exceeds them | draft |
 
 ## Timing and determinism
 
 | # | Property | How it is checked | Status |
 |---|---|---|---|
-| P4 | Every pulse, capture window and trigger happens at exactly its scheduled time, or a sticky flag is set that names the kind of fault and the first channel and time. No silent late, lost or duplicated event. | Model: proved. Firmware: replay of model-generated runs | model and sim for the tProc v2 dispatcher (`tproc-late-flag.md`); draft for QICK II |
+| P4 | Every pulse, capture window and trigger happens at exactly its scheduled time, or a sticky flag is set that names the kind of fault and the first channel and time. No silent late, lost or duplicated event. | Model: proved. Firmware: replay of model-generated runs | model and sim for the tProc v2 dispatcher (`tproc-late-flag.md`); model for the QICK II tone player (flags proved to summarize the faults; agreement with the intended schedule searched; `qick2-player-model.md`) |
 | P5 | The flags never fire when everything was on time. | Same | as P4 |
-| P6 | Behaviour is a function of the program and the measured results only: the same program with the same results gives the same samples on every run and every board of the same build. | Replay; two runs compared sample for sample | draft |
-| P7 | The carrier phase of a pulse depends only on its frequency, its programmed phase and its absolute scheduled time, not on what was played before. | Model; loopback measurement | draft |
+| P6 | Behaviour is a function of the program and the measured results only: the same program with the same results gives the same samples on every run and every board of the same build. | Replay; two runs compared sample for sample | model for one tone player: depends only on the loaded tables, inputs so far (proved) |
+| P7 | The carrier phase of a pulse depends only on its frequency, its programmed phase and its absolute scheduled time, not on what was played before. | Model; loopback measurement | model for one tone player: start phase and ramped phase per sample proved; independence from other pulses searched |
 | P8 | The delay from the end of a readout window to the earliest pulse that can depend on its result is a stated constant per feedback path. | Simulation; board | draft |
 | P9 | Clocks of all sequencing and signal blocks are in small integer ratios, with the common period stated. | By construction; board description | draft (`clock-plan.md`) |
 

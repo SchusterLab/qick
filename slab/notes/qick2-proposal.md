@@ -105,6 +105,23 @@ superconducting qubits alike. They are two different things and both belong in t
   - A swept time offset moves every later entry of the block; the late and overlap flags
     apply as usual.
 
+### 2b. From the spin-qubit study (added 2026-11-29; `qick2-spin-needs.md` on `lab/qick2-spin`)
+
+- **Mixing matrix (virtual gates).** Between players and DACs, an optional build-time
+  block: each DAC's sample is a weighted sum of several players' samples, aligned to the
+  sample, saturating, with a clipped flag. Coefficients are registers. A multi-tone
+  channel is the special case of one DAC and weights of one. Size (which players reach
+  which DACs) is a configurator choice, since a full matrix at the DAC rate is costly.
+- **Predistortion per DAC, after the mixing**, as an optional block on a channel (a short
+  filter for bias-tee and line response), so stored waveforms need not be pre-corrected.
+- **Sample resolution for start and length is a requirement**, not an option to be
+  costed: 10 ns exchange pulses are tuned in steps of one DAC sample.
+- **Baseband channel kind:** carrier at zero, holds its last value between pulses, ramps
+  with a stated accumulator width so that a long ramp ends exactly on its target.
+- **Slots stepped through a stored list** as well as linearly, for calibrated,
+  non-uniform sweeps.
+- **Bias DACs as players** on the same time base (see the bias study).
+
 ## 3. Readout players
 
 The same machine with capture windows instead of pulses.

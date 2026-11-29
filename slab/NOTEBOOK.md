@@ -3,6 +3,30 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-11-29: QICK II tone player, rules model and emulator (branch `lab/qick2-design`)
+
+Proposal section 8 step 1, including section 2a (ramps; slots stepped per loop level).
+Write-up: `slab/notes/qick2-player-model.md`. No hardware.
+- Lean 4.36 model of one tone player (`slab/verify/qick2-player/`): pulse table, schedule
+  with per-entry times, blocks with repeats, loop levels and next = stop / fixed / lookup
+  on up to 4 result bits / counted loop; frames; slots = base + per-level accumulated
+  steps; per-sample frequency and gain ramps; sticky late / overlap / stale / underrun
+  with the first fault latched. Rules the proposal leaves open are chosen and listed
+  (15 of them) in the note.
+- Proved (no sorry): flags exactly summarize the faults in the log; never early; at most
+  one start per cycle; a dense self-linked block starts a pulse on every cycle for ever
+  with no flag; the run depends only on loaded tables and inputs so far; start phase and
+  every sample of a ramp, with the per-clock additions equal to the closed form; slot
+  value = base + sum step x counter.
+- Searched against an independent "intended schedule" (SEARCH_SUMMARY).
+- Found by a diagnostic on the search: late block ends and late commands were flagged
+  only when they resolved, so a block waiting on an entry far past its end, or a command
+  behind an endless chain, was silent indefinitely. Now flagged when due.
+- Python emulator `qick.qick2.player_emu` replays 300 exported model runs record for
+  record; worked examples: 10000-cycle RB-like sequence with a pulse every clock, active
+  reset by lookup with no conductor, nested delay x frequency sweep with no commands, chirp
+  against the closed form.
+
 ## 2026-11-29: QICK II proposal, draft 2 (branch `lab/qick2-design`)
 
 `slab/notes/qick2-proposal.md`. Written after reading Sandia's Octet papers
