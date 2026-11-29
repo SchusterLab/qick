@@ -194,3 +194,20 @@ def test_config1_value(hw):
     assert (dacs[3].config1 >> 14) & 1 == 0     # LDACMODE = 0: update at the 32nd SCLK edge
     assert dacs[3].config1 & (1 << 11)          # DSDO = 1: SDO on (readback)
     assert hw.hw.BiasDAC11001.CONFIG1 == 0x000E00
+
+
+def test_send_waits_for_the_frame(hw):
+    spi, regs, dacs = make_bus(hw, ticks=6)
+    dac = hw.hw.BiasDAC11001(spi, ch_en=2)
+    assert dacs[2].truncated == 0
+    dac.set_volt(1.0)
+    assert dacs[2].data == dac._volt2reg(1.0) >> 4 and dacs[2].truncated == 0
+    assert dac.get_volt() == pytest.approx(1.0, abs=20e-6)
+
+
+def test_without_the_wait_frames_are_cut(hw):
+    """The finding (UPSTREAM-LOG B23): a caller faster than the wire cuts frames."""
+    spi, regs, dacs = make_bus(hw, ticks=6)
+    spi.wait_done = False                       # upstream behaviour
+    hw.hw.BiasDAC11001(spi, ch_en=2)
+    assert dacs[2].truncated >= 1 and dacs[2].config1 == CFG1_POR
