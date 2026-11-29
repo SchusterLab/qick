@@ -1,0 +1,9 @@
+name = "qickplayer"
+defaultTargets = ["QickPlayer", "player"]
+
+[[lean_lib]]
+name = "QickPlayer"
+
+[[lean_exe]]
+name = "player"
+root = "Main"

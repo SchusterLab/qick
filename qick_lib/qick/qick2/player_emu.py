@@ -1,0 +1,615 @@
+"""Emulator of one QICK II tone player (pure Python).
+
+Same rules as the Lean model in ``slab/verify/qick2-player`` (``QickPlayer/Model.lean``),
+cycle for cycle; ``slab/tests/test_qick2_player.py`` replays runs exported from the model
+and checks every record. The rules, and the choices made where the proposal left them
+open, are in ``slab/notes/qick2-player-model.md``.
+
+One player: a pulse table, a schedule, a block table, frame registers, parameter slots
+stepped per loop level, the player's view of the result bus, and sticky flags (late,
+overlap, stale result, underrun) with the first fault latched. The generator is
+abstracted: each pulse start is one :class:`Ev` record (cycle, sub-clock offset,
+frequency, phase, gain, ramp rates, duration); :meth:`Ev.phase_at` and friends give the
+values at each sample.
+
+Small example::
+
+    from qick.qick2.player_emu import Cfg, Tables, Player, Slot, Fixed, Inp, Cmd
+    tb = Tables(Cfg())
+    x90 = tb.pulse(freq=1000, gain=5000, dur=16)
+    b0 = tb.block([(x90, 0), (x90, 1)], length=2, reps=10)
+    res = Player(tb).run(40, {0: Inp(cmds=[Cmd.start(b0)])})
+    assert not res.flags.any() and [e.t for e in res.pulses] == list(range(20))
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field, replace
+from typing import Dict, List, Optional, Sequence, Tuple, Union
+
+__all__ = [
+    "Cfg", "Slot", "Pulse", "Entry", "Block", "Stop", "Fixed", "Lookup", "Loop",
+    "Tables", "Cmd", "Inp", "Ev", "Fault", "Flags", "Result", "Player", "tri", "to_signed",
+    "tables_from_json", "inputs_from_json", "cfg_from_json",
+]
+
+
+# ----------------------------------------------------------------------------- parameters
+
+@dataclass(frozen=True)
+class Cfg:
+    """Build parameters. Field widths that do not change behaviour are not here."""
+    spc: int = 16          # DAC samples per clock cycle
+    pw: int = 32           # frequency / phase / frame word width (bits)
+    nFrames: int = 2       # frame registers per tone; frame index taken mod this
+    nSlots: int = 4        # parameter slots per tone; slot index taken mod this
+    overlapOK: bool = False  # build option: overlapping pulses sum without a flag
+    rf: int = 16           # fractional bits of the ramp rates
+    gw: int = 16           # gain width (the gain rate is a signed (gw+rf)-bit word)
+    sw: int = 32           # slot word width
+    nLevels: int = 3       # loop levels that step slots; level index taken mod this
+
+    @property
+    def mask(self) -> int:
+        return 1 << self.pw
+
+    @property
+    def emask(self) -> int:
+        return 1 << (self.pw + self.rf)
+
+    @property
+    def smask(self) -> int:
+        return 1 << self.sw
+
+
+def tri(n: int) -> int:
+    """n(n-1)/2."""
+    return n * (n - 1) // 2
+
+
+def to_signed(w: int, v: int) -> int:
+    """Two's-complement reading of a w-bit word (as the model's ``toSigned``)."""
+    v %= 1 << w
+    return v if v < (1 << w) // 2 else v - (1 << w)
+
+
+# ----------------------------------------------------------------------------- tables
+
+@dataclass(frozen=True)
+class Slot:
+    """A pulse field taken from parameter slot ``i``."""
+    i: int
+
+
+Src = Union[int, Slot]
+
+
+def _get(snap: Sequence[int], nS: int, src: Src) -> int:
+    return snap[src.i % nS] if isinstance(src, Slot) else src
+
+
+@dataclass
+class Pulse:
+    """Pulse-table entry. Any of freq, phase, gain, dur, inc, frate, grate may be a Slot."""
+    freq: Src = 0
+    phase: Src = 0
+    gain: Src = 0
+    env: int = 0
+    dur: Src = 1            # DAC samples
+    frame: int = 0
+    inc: Src = 0
+    when: str = "none"      # 'none' | 'before' | 'after' (frame increment)
+    toff: Optional[int] = None  # slot holding a start-time offset in cycles
+    frate: Src = 0          # frequency rate per sample, rf fractional bits, mod 2^(pw+rf)
+    grate: Src = 0          # gain rate per sample, rf fractional bits, signed (gw+rf) bits
+    rampEnd: str = "coherent"  # 'coherent' | 'toFrame'
+
+
+@dataclass(frozen=True)
+class Entry:
+    pulse: int
+    dt: int        # cycles from the block iteration's start
+    sub: int = 0   # sub-clock offset in samples
+
+
+@dataclass(frozen=True)
+class Stop:
+    pass
+
+
+@dataclass(frozen=True)
+class Fixed:
+    b: int
+
+
+@dataclass(frozen=True)
+class Lookup:
+    """Next block from up to 4 result bits: index bit j = bit ``bits[j]``; ``tgt[index]``
+    is a block or None (stop)."""
+    bits: Tuple[int, ...]
+    tgt: Tuple[Optional[int], ...]
+
+
+@dataclass(frozen=True)
+class Loop:
+    """Counted loop on level ``lvl``: while counter+1 < count, step it and go to ``body``;
+    then reset it and go to ``exit`` (None = stop)."""
+    lvl: int
+    count: int
+    body: int
+    exit: Optional[int] = None
+
+
+Next = Union[Stop, Fixed, Lookup, Loop]
+
+
+@dataclass
+class Block:
+    start: int
+    n: int
+    len: int
+    reps: int = 1
+    lvl: Optional[int] = None
+    next: Next = field(default_factory=Stop)
+
+
+class Tables:
+    """Pulse table, schedule, block table and slot steps, with a small builder API.
+
+    ``nP``, ``nS``, ``nB`` are the loaded depths (default: everything added); reads past
+    them are underruns.
+    """
+
+    def __init__(self, cfg: Cfg = Cfg()):
+        self.cfg = cfg
+        self.pulses: List[Pulse] = []
+        self.sched: List[Entry] = []
+        self.blocks: List[Block] = []
+        self.steps: Dict[Tuple[int, int], int] = {}
+        self.nP: Optional[int] = None
+        self.nS: Optional[int] = None
+        self.nB: Optional[int] = None
+
+    # builder
+    def pulse(self, **kw) -> int:
+        """Add a pulse-table entry; returns its index."""
+        self.pulses.append(Pulse(**kw))
+        return len(self.pulses) - 1
+
+    def block(self, entries: Sequence[Tuple], length: int, reps: int = 1,
+              lvl: Optional[int] = None, next: Next = Stop()) -> int:
+        """Add a block of schedule entries ``(pulse, dt[, sub])``; returns its index.
+
+        Checks what the model would flag in any run: times strictly increasing, the last
+        start inside the block, length at least 1."""
+        es = [Entry(*e) for e in entries]
+        for a, b in zip(es, es[1:]):
+            if b.dt <= a.dt:
+                raise ValueError("schedule times must strictly increase within a block")
+        if length < 1 or (es and es[-1].dt >= length):
+            raise ValueError("block length must be >= 1 and exceed the last entry's dt")
+        start = len(self.sched)
+        self.sched.extend(es)
+        self.blocks.append(Block(start, len(es), length, reps, lvl, next))
+        return len(self.blocks) - 1
+
+    def step(self, slot: int, level: int, value: int) -> None:
+        """Slot ``slot`` adds ``value`` (mod 2^sw) each time level ``level`` steps."""
+        self.steps[(slot, level)] = value % self.cfg.smask
+
+    # reads (loaded part only)
+    def _depth(self, d, lst):
+        return len(lst) if d is None else d
+
+    def get_pulse(self, i):
+        return self.pulses[i] if i < self._depth(self.nP, self.pulses) else None
+
+    def get_entry(self, i):
+        return self.sched[i] if i < self._depth(self.nS, self.sched) else None
+
+    def get_block(self, i):
+        return self.blocks[i] if i < self._depth(self.nB, self.blocks) else None
+
+    def get_step(self, i, j):
+        return self.steps.get((i, j), 0)
+
+
+# ----------------------------------------------------------------------------- inputs
+
+@dataclass(frozen=True)
+class Cmd:
+    kind: str   # 'start' | 'slot' | 'frame'
+    a: int
+    b: int = 0
+
+    @staticmethod
+    def start(block: int) -> "Cmd":
+        return Cmd("start", block)
+
+    @staticmethod
+    def slot(s: int, v: int) -> "Cmd":
+        """Write slot s's base."""
+        return Cmd("slot", s, v)
+
+    @staticmethod
+    def frame(f: int, v: int) -> "Cmd":
+        return Cmd("frame", f, v)
+
+
+@dataclass
+class Inp:
+    cmds: List[Cmd] = field(default_factory=list)
+    bus: List[Tuple[int, bool]] = field(default_factory=list)  # (bit, value), valid from this cycle
+
+
+# ----------------------------------------------------------------------------- output
+
+@dataclass(frozen=True)
+class Ev:
+    """A pulse start as handed to the generator, with its timing check."""
+    t: int
+    sched: int
+    sub: int
+    blk: int
+    addr: int
+    pulse: int
+    freq: int
+    phase: int
+    gain: int
+    env: int
+    dur: int
+    frate: int
+    grate: int
+    q: int
+    frame: int
+    ph0: int
+    tAbs: int
+    prevEnd: int
+
+    def phase_at(self, cfg: Cfg, n: int) -> int:
+        """Phase word at sample n of the pulse (n = 0 at its start)."""
+        R = 1 << cfg.rf
+        return ((self.phase * R + self.freq * R * n + self.frate * tri(n)) % cfg.emask) // R
+
+    def freq_at(self, cfg: Cfg, n: int) -> int:
+        R = 1 << cfg.rf
+        return ((self.freq * R + self.frate * n) % cfg.emask) // R
+
+    def gain_at(self, cfg: Cfg, n: int) -> int:
+        R = 1 << cfg.rf
+        return (self.gain * R + self.grate * n) // R
+
+    def samples(self, cfg: Cfg):
+        """numpy arrays (phase, freq, gain) over the pulse's dur samples."""
+        import numpy as np
+        n = range(self.dur)
+        return (np.array([self.phase_at(cfg, k) for k in n], dtype=object),
+                np.array([self.freq_at(cfg, k) for k in n], dtype=object),
+                np.array([self.gain_at(cfg, k) for k in n], dtype=object))
+
+
+@dataclass(frozen=True)
+class Fault:
+    kind: str   # 'late' | 'overlap' | 'stale' | 'underrun'
+    t: int
+    blk: int
+    addr: Optional[int]
+
+
+@dataclass
+class Flags:
+    late: bool = False
+    overlap: bool = False
+    stale: bool = False
+    underrun: bool = False
+
+    def any(self) -> bool:
+        return self.late or self.overlap or self.stale or self.underrun
+
+
+def rec_faults(cfg: Cfg, r: tuple) -> List[Fault]:
+    """The model's ``Rec.faults``: which records are faults."""
+    k = r[0]
+    if k == "pulse":
+        e: Ev = r[1]
+        out = []
+        if e.t != e.sched:
+            out.append(Fault("late", e.t, e.blk, e.addr))
+        if e.tAbs < e.prevEnd and not cfg.overlapOK:
+            out.append(Fault("overlap", e.t, e.blk, e.addr))
+        return out
+    if k in ("bound", "cmd"):
+        _, b, s, t = r
+        return [Fault("late", t, b, None)] if t != s else []
+    if k in ("overrun", "queued"):
+        _, b, s, t = r
+        return [Fault("late", t, b, None)]
+    if k == "decide":
+        _, b, t, ok = r
+        return [] if ok else [Fault("stale", t, b, None)]
+    if k == "miss":
+        _, w, i, t, b = r
+        return [Fault("underrun", t, b, i if w == "entry" else None)]
+    raise ValueError(k)
+
+
+@dataclass
+class Result:
+    log: List[tuple]
+    flags: Flags
+    first: Optional[Fault]
+    cfg: Cfg
+
+    @property
+    def pulses(self) -> List[Ev]:
+        return [r[1] for r in self.log if r[0] == "pulse"]
+
+    def faults(self) -> List[Fault]:
+        return [f for r in self.log for f in rec_faults(self.cfg, r)]
+
+
+# ----------------------------------------------------------------------------- the player
+
+@dataclass
+class _Run:
+    b: int
+    blk: Block
+    base: int
+    k: int
+    it: int
+    ov: bool = False   # this iteration's overrun has been recorded
+
+
+class Player:
+    """One tone player. ``run(ncycles, inputs)`` from reset; ``inputs`` maps cycle -> Inp
+    (or is a list with one Inp per cycle)."""
+
+    def __init__(self, tables: Tables):
+        self.tb = tables
+        self.cfg = tables.cfg
+        self.reset()
+
+    def reset(self):
+        c = self.cfg
+        self.t = 0
+        self.mode: Optional[_Run] = None   # None = idle
+        self.pend: List[Tuple[int, int]] = []
+        self.base = [0] * c.nSlots
+        self.cnt: Dict[int, int] = {}
+        self.acc: Dict[Tuple[int, int], int] = {}
+        self.snap = [0] * c.nSlots
+        self.frames: Dict[int, int] = {}
+        self.bus: Dict[int, Tuple[bool, int]] = {}
+        self.busy = 0
+        self.flags = Flags()
+        self.first: Optional[Fault] = None
+        self.log: List[tuple] = []
+
+    # slots and loop counters
+    def _slots(self) -> List[int]:
+        c = self.cfg
+        return [(self.base[i] + sum(self.acc.get((i, j), 0) for j in range(c.nLevels))) % c.smask
+                for i in range(c.nSlots)]
+
+    def _bump(self, l: int):
+        c = self.cfg
+        self.cnt[l] = self.cnt.get(l, 0) + 1
+        for i in range(c.nSlots):
+            self.acc[(i, l)] = (self.acc.get((i, l), 0) + self.tb.get_step(i, l)) % c.smask
+
+    def _clear(self, l: int):
+        self.cnt[l] = 0
+        for i in range(self.cfg.nSlots):
+            self.acc[(i, l)] = 0
+
+    # phase 0
+    def _apply(self, inp: Optional[Inp]):
+        if inp is None:
+            return
+        c = self.cfg
+        for bit, val in inp.bus:
+            self.bus[bit] = (bool(val), self.t)
+        for cm in inp.cmds:
+            if cm.kind == "start":
+                self.pend.append((self.t, cm.a))
+            elif cm.kind == "slot":
+                self.base[cm.a % c.nSlots] = cm.b % c.smask
+            elif cm.kind == "frame":
+                self.frames[cm.a % c.nFrames] = cm.b % c.mask
+            else:
+                raise ValueError(cm.kind)
+
+    # entering blocks
+    def _enter(self, b: int, base: int) -> List[tuple]:
+        blk = self.tb.get_block(b)
+        if blk is None:
+            self.mode = None
+            return [("miss", "block", b, self.t, b)]
+        self.mode = _Run(b, blk, base, 0, 0)
+        self.snap = self._slots()
+        return []
+
+    def _target(self, b: int, D: int, tg) -> List[tuple]:
+        # tg: ('some', block-or-None) or None (missing target)
+        if tg is None:
+            self.mode = None
+            return [("miss", "target", b, self.t, b)]
+        if tg[1] is None:
+            self.mode = None
+            return []
+        return self._enter(tg[1], D)
+
+    def _read_bits(self, base: int, bits: Sequence[int]) -> Tuple[int, bool]:
+        v, ok = 0, True
+        for j in reversed(list(bits)):
+            w = self.bus.get(j)
+            if w is not None and base <= w[1]:
+                v = (1 if w[0] else 0) + 2 * v
+            else:
+                v, ok = 2 * v, False
+        return v, ok
+
+    def _after_last(self, r: _Run, D: int) -> List[tuple]:
+        c = self.cfg
+        nx = r.blk.next
+        if isinstance(nx, Stop):
+            self.mode = None
+            return []
+        if isinstance(nx, Fixed):
+            return self._enter(nx.b, D)
+        if isinstance(nx, Lookup):
+            x, ok = self._read_bits(r.base, list(nx.bits)[:4])
+            tg = ("some", nx.tgt[x]) if x < len(nx.tgt) else None
+            t = self.t
+            return [("decide", r.b, t, ok)] + self._target(r.b, D, tg)
+        if isinstance(nx, Loop):
+            l = nx.lvl % c.nLevels
+            if self.cnt.get(l, 0) + 1 < nx.count:
+                self._bump(l)
+                return self._enter(nx.body, D)
+            self._clear(l)
+            return self._target(r.b, D, ("some", nx.exit))
+        raise TypeError(nx)
+
+    def _phase_a(self) -> List[tuple]:
+        r = self.mode
+        if r is None:
+            return []
+        if not (r.blk.n <= r.k and r.base + r.blk.len <= self.t):
+            if r.k < r.blk.n and r.base + r.blk.len <= self.t and not r.ov:
+                r.ov = True
+                return [("overrun", r.b, r.base + r.blk.len, self.t)]
+            return []
+        c = self.cfg
+        D = r.base + r.blk.len
+        rb = ("bound", r.b, D, self.t)
+        if r.it + 1 < r.blk.reps:
+            if r.blk.lvl is not None:
+                self._bump(r.blk.lvl % c.nLevels)
+            self.mode = _Run(r.b, r.blk, D, 0, r.it + 1)
+            self.snap = self._slots()
+            return [rb]
+        if r.blk.lvl is not None:
+            self._clear(r.blk.lvl % c.nLevels)
+        return [rb] + self._after_last(r, D)
+
+    def _phase_b(self) -> List[tuple]:
+        rs = []
+        if self.mode is None and self.pend:
+            T, b = self.pend.pop(0)
+            self.cnt = {}
+            self.acc = {}
+            rs = [("cmd", b, T, self.t)] + self._enter(b, T)
+        # a command of this cycle that is still queued is late now
+        return rs + [("queued", b, T, self.t) for T, b in self.pend if T == self.t]
+
+    def _phase_c(self) -> List[tuple]:
+        r = self.mode
+        if r is None or not r.k < r.blk.n:
+            return []
+        c = self.cfg
+        a = r.blk.start + r.k
+        e = self.tb.get_entry(a)
+        if e is None:
+            r.k += 1
+            return [("miss", "entry", a, self.t, r.b)]
+        p = self.tb.get_pulse(e.pulse)
+        if p is None:
+            r.k += 1
+            return [("miss", "pulse", e.pulse, self.t, r.b)]
+        snap, nS = self.snap, c.nSlots
+        toff = 0 if p.toff is None else snap[p.toff % nS]
+        S = r.base + e.dt + toff
+        if S > self.t:
+            return []
+        # start the pulse
+        fi = p.frame % c.nFrames
+        inc = _get(snap, nS, p.inc)
+        f0 = self.frames.get(fi, 0)
+        fb = (f0 + inc) % c.mask if p.when == "before" else f0
+        fa = (fb + inc) % c.mask if p.when == "after" else fb
+        dur = _get(snap, nS, p.dur)
+        frate = _get(snap, nS, p.frate) % c.emask
+        q = (frate * tri(dur) % c.emask) >> c.rf if p.rampEnd == "toFrame" else 0
+        sub = e.sub % c.spc
+        tAbs = self.t * c.spc + sub
+        fr = _get(snap, nS, p.freq) % c.mask
+        ph0 = _get(snap, nS, p.phase)
+        ev = Ev(self.t, S, sub, r.b, a, e.pulse, fr, (fr * tAbs + fb + ph0) % c.mask,
+                _get(snap, nS, p.gain), p.env, dur, frate,
+                to_signed(c.gw + c.rf, _get(snap, nS, p.grate)), q, fb, ph0, tAbs, self.busy)
+        r.k += 1
+        self.frames[fi] = (fa + q) % c.mask
+        self.busy = max(self.busy, tAbs + dur)
+        return [("pulse", ev)]
+
+    def step(self, inp: Optional[Inp] = None) -> List[tuple]:
+        """One clock cycle; returns its records."""
+        self._apply(inp)
+        rs = self._phase_a()
+        rs += self._phase_b()
+        rs += self._phase_c()
+        for r in rs:
+            for f in rec_faults(self.cfg, r):
+                setattr(self.flags, f.kind, True)
+                if self.first is None:
+                    self.first = f
+        self.log.extend(rs)
+        self.t += 1
+        return rs
+
+    def run(self, ncycles: int, inputs: Union[Dict[int, Inp], Sequence[Inp], None] = None) -> Result:
+        """Reset and run ``ncycles`` cycles."""
+        self.reset()
+        get = (inputs.get if isinstance(inputs, dict)
+               else (lambda t: inputs[t] if inputs is not None and t < len(inputs) else None))
+        for t in range(ncycles):
+            self.step(get(t))
+        return Result(self.log, self.flags, self.first, self.cfg)
+
+
+# ----------------------------------------------------------------------------- JSON (model export)
+
+def cfg_from_json(d: dict) -> Cfg:
+    return Cfg(**{k: d[k] for k in ("spc", "pw", "nFrames", "nSlots", "overlapOK", "rf", "gw",
+                                     "sw", "nLevels")})
+
+
+def _src(d) -> Src:
+    return Slot(d["slot"]) if "slot" in d else d["imm"]
+
+
+def _next(d) -> Next:
+    if "stop" in d:
+        return Stop()
+    if "fixed" in d:
+        return Fixed(d["fixed"])
+    if "loop" in d:
+        l, n, body, ex = d["loop"]
+        return Loop(l, n, body, ex)
+    return Lookup(tuple(d["bits"]), tuple(d["tgt"]))
+
+
+def tables_from_json(case: dict) -> Tables:
+    cfg = cfg_from_json(case["cfg"])
+    tb = Tables(cfg)
+    for p in case["pulses"]:
+        tb.pulses.append(Pulse(freq=_src(p["freq"]), phase=_src(p["phase"]), gain=_src(p["gain"]),
+                               env=p["env"], dur=_src(p["dur"]), frame=p["frame"], inc=_src(p["inc"]),
+                               when=p["when"], toff=p["toff"], frate=_src(p["frate"]),
+                               grate=_src(p["grate"]), rampEnd=p["rampEnd"]))
+    tb.sched = [Entry(e["pulse"], e["dt"], e["sub"]) for e in case["sched"]]
+    tb.blocks = [Block(b["start"], b["n"], b["len"], b["reps"], b["lvl"], _next(b["next"]))
+                 for b in case["blocks"]]
+    for i, row in enumerate(case.get("steps", [])):
+        for j, v in enumerate(row):
+            tb.steps[(i, j)] = v
+    tb.nP, tb.nS, tb.nB = case["nP"], case["nS"], case["nB"]
+    return tb
+
+
+def inputs_from_json(case: dict) -> Dict[int, Inp]:
+    out = {}
+    for t, cmds, bus in case["inputs"]:
+        out[t] = Inp([Cmd(c[0], *c[1:]) for c in cmds], [(b, v) for b, v in bus])
+    return out

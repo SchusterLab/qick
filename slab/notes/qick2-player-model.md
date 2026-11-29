@@ -1,0 +1,241 @@
+# QICK II tone player: rules model and emulator (proposal section 8, step 1)
+
+Status: 2026-11-29. Model, proofs, random search and emulator. No hardware, no Vivado.
+Implements `qick2-proposal.md` draft 2 sections 2 and 2a for ONE tone player, the
+player's view of the result bus, and its flags.
+
+| What | Where |
+|---|---|
+| Lean 4 model (cycle by cycle) | `slab/verify/qick2-player/QickPlayer/Model.lean` |
+| Intended schedule, written without the cycle machine (for the search) | `QickPlayer/Spec.lean` |
+| Proofs | `QickPlayer/Proofs.lean` |
+| Kernel-checked small examples, one per fault kind | `QickPlayer/Break.lean` |
+| Random search and trace export | `QickPlayer/Gen.lean`, `Main.lean` (`lake exe player search N`, `lake exe player export N SEED FILE`) |
+| Python emulator with a table builder | `qick_lib/qick/qick2/player_emu.py` |
+| Replay of model traces and worked examples | `slab/tests/test_qick2_player.py`, `slab/tests/data/qick2_player_traces.json` |
+
+Lean 4.36.0 (the pilot's toolchain), no dependencies: `cd slab/verify/qick2-player && lake build`
+checks every proof and example (about 10 s on this machine once built). Random search
+uses the toolchain's own generator, not Plausible.
+
+## The machine
+
+Time is counted in clock cycles t from reset; a clock has SPC DAC samples; a start's
+absolute sample index is t_abs = t * SPC + sub. One cycle, in this order:
+
+0. **Inputs** of the cycle: result-bus writes (valid from t), slot-base writes, frame
+   writes, start commands (queued with time t).
+1. **Boundary.** If the current block iteration has read all its entries and
+   t >= base + len: the next iteration (base + len), or the block's next (stop, fixed,
+   lookup, counted loop), scheduled at base + len.
+2. **Command.** If idle and a start is queued: start its block at the command's time.
+3. **Read.** If entries remain: look at the next schedule entry; start it when t >= its
+   scheduled time S = base + dt + time offset. One entry per cycle at most.
+
+At most one block is entered per cycle (in 1 or in 2), and entering a block and starting
+its first entry happen in the same cycle, so blocks chain with no gap.
+
+The generator is abstracted to one record per start (`Ev`): cycle, scheduled cycle,
+sub-clock offset, block, schedule address, pulse index, resolved frequency, start phase,
+gain, envelope address, duration, frequency rate, gain rate, ramp-end frame phase, frame
+value used, pulse phase, t_abs, and where the previous pulses end. Sample n of a pulse
+(n = 0 at its start), with R = 2^rf and tri(n) = n(n-1)/2:
+
+    phase(n) = floor(((phase0 R + f R n + frate tri(n)) mod 2^(pw+rf)) / R)
+    freq(n)  = floor(((f R + frate n) mod 2^(pw+rf)) / R)
+    gain(n)  = floor((g R + grate n) / R)
+    phase0   = (f * t_abs + frame + pulse phase) mod 2^pw
+
+## Rules chosen (where the proposal leaves them open; each can be overruled)
+
+1. **Scheduled times, not actual ones, carry forward.** The next iteration or block starts
+   at base + len even if the block ran late; a command's block starts at the command's
+   time. Lateness never becomes drift: it shows up as late flags on what follows.
+2. **Late means started after its time.** An entry never starts early (proved). Entries
+   in one block must have strictly increasing times (one read per clock); the second of
+   two entries due in the same cycle is late.
+3. **A block's end** is taken when all its entries have been read and t >= base + len.
+   If the last start is at or after base + len, or len = 0, the end is late. The fault is
+   flagged when it is *due*, not when it resolves: at the first cycle t >= base + len at
+   which entries remain (an *overrun* record, once per iteration), and again when the end
+   is finally taken. A block with no entries is a wait.
+4. **Start commands** queue (unbounded in the model) and start when the player is idle.
+   A command that cannot start in its own cycle (player busy, or another command first)
+   is flagged late in that cycle (a *queued* record), and again when it starts. A start
+   resets every loop counter. Commands are the only way to start from idle.
+5. **Lookup timing and validity.** The decision is taken at the block's scheduled end D =
+   base + len (of its last iteration). A bit is valid if its latest write is valid from a
+   cycle in [base, D] of that iteration, i.e. the result was produced during the block
+   that waits for it. This needs no clearing of shared bus bits, so several players can
+   branch on one result. Invalid bits read as 0 and set **stale**. Up to 4 bits; bit j of
+   the index is the j-th listed bit. A target table shorter than 2^k is an underrun.
+6. **Overlap** is a build option (`overlapOK`). With it off, a start whose first sample is
+   before the end of earlier pulses of the tone sets **overlap**; the pulse still plays.
+7. **Underrun** is any read past the loaded depth: a block, a schedule entry, a pulse, a
+   lookup target. A missing entry or pulse is skipped (the read takes the cycle); a missing
+   block or target stops the player. Schedules are stored, not streamed (proposal 9:
+   streaming is later; the flag is the same).
+8. **Slots** hold base + sum over levels of acc(slot, level), mod 2^sw (unsigned; a rate
+   or step that should be negative is written in two's complement). Bases are written by
+   commands; steps are part of the tables. A block names at most one loop level; each
+   repeat steps its counter (every slot adds its step for that level), and after the last
+   repeat the counter is reset. A block's next may be a counted **loop** on a level (step
+   and go to a body block, or reset and go to an exit). Level and slot indices are taken
+   mod L and mod S. Slot values are taken (snapshot) when a block iteration starts; a
+   write during an iteration takes effect at the next one.
+9. **Slot uses.** Frequency, phase, gain, frame increment, duration, frequency and gain
+   rate, and a start-time offset in whole cycles (no sub-clock part from a slot).
+10. **Frames**: F registers, values mod 2^pw, index mod F. A frame write at cycle T applies
+    before any pulse of cycle T. All of a pulse's frame updates (increment before or after,
+    ramp end) are made when it starts, so a pulse starting on a later cycle sees them
+    (this matters only for overlapping pulses).
+11. **Ramps** are per sample (linear in frequency and gain), with rf fractional bits; the
+    per-clock form is additions of constants (proved equal). The frequency rate is mod
+    2^(pw+rf) (a down-chirp is two's complement); the gain rate is a signed (gw+rf)-bit
+    word; gain is an unbounded integer in the model: saturation and the *clipped* flag
+    belong to the generator and are not modelled.
+12. **Ramp end.** `coherent`: nothing; the next pulse is on f x t_abs as always.
+    `toFrame`: q = floor((frate tri(dur) mod 2^(pw+rf)) / R) is added to the pulse's
+    frame, so a later pulse at the chirp's *starting* frequency on that frame continues the
+    chirp's phase (exactly when rf = 0, tested). Continuity with the *final* frequency
+    would need a different q; say if that is what is wanted.
+13. **Flags** are sticky from reset (no clear command in the model). The first fault is
+    the first in cycle order; within a cycle boundary, command, read; within one pulse,
+    late before overlap. It latches kind, cycle, block and schedule address (for entry
+    faults).
+14. **Within a cycle** several writes to one slot, frame or bus bit: the last wins.
+15. **Duration** is one number of samples (envelope length x stretch + hold, abstracted).
+    The sub-clock offset of an entry is taken mod SPC.
+
+## Table formats as modelled (widths are parameters)
+
+| Table | Fields | Width parameter |
+|---|---|---|
+| Pulse | freq, phase, gain, frame increment, duration, frequency rate, gain rate: each an immediate or a slot index; envelope address; frame index; increment when (none / before / after); time-offset slot (optional); ramp end (coherent / toFrame) | freq, phase, frame: pw; rates: pw+rf (freq), gw+rf (gain, signed); slot index: log2 S; frame index: log2 F |
+| Schedule entry | pulse index, dt (cycles from the iteration start), sub (samples) | pulse index: log2 depth; dt: time field; sub: log2 SPC |
+| Block | first schedule address, entry count, length (cycles), repeats, loop level (optional), next: stop / fixed block / lookup (up to 4 bit indices, 2^k targets each a block or stop) / loop (level, count, body, exit) | address and count: schedule depth; block index: block depth |
+| Slot steps | step(slot, level) | sw |
+
+Search ranges: SPC 1-4, pw 3-8, rf 0-3, gw 4-10, sw 3-10, F 1-3, S 1-4, L 1-3 (small
+widths so that every wrap is reached). Emulator defaults: SPC 16, pw 32, rf 16, gw 16, sw
+32, F 2, S 4, L 3.
+
+## A finding from the search: flag when due, not when resolved
+
+The first version flagged a late block end, or a late start command, only when the end
+was taken or the command started. The agreement search passed (no failures in 40000
+draws) because a run whose fault never resolves within the horizon counts as "not
+finished". A diagnostic that printed runs where the model's first fault differed from
+the intended one showed a run with an intended fault and *no flag at all*: an entry with
+a swept time offset far past its block's end, so the player waited for it for the whole
+run, with every later block silently postponed. The same hole existed for a command
+queued behind an endless chain: it would never start and never be flagged. Both now
+raise late when due (rules 3 and 4), two kernel-checked examples pin it, the search
+reports how soon the first flag follows the intended fault (at most a few cycles), and
+the emulator test checks both. The general lesson for the RTL: every deadline needs a
+comparator that fires at the deadline, not only a check when the event happens.
+
+## What is proved, searched, tested
+
+**Proved** (Lean, no `sorry`, no `native_decide`; axioms propext, Quot.sound,
+Classical.choice):
+
+- (a) **Determinism.** `run_view`, `view_eq`: the run depends on the tables only through
+  their loaded part and the slot steps; contents past the loaded depth cannot matter.
+  `log_prefix`: the record of the first n cycles depends only on the first n inputs (the
+  model is a function of tables, commands and result-bus history by construction; these
+  say what it does not depend on).
+- (b) **Flags summarize the faults exactly.** `flags_iff`: each sticky flag is set iff the
+  log holds a fault of its kind, and the latch holds the first. `late_fault_iff`,
+  `stale_fault_iff`, `underrun_fault_iff`, `overlap_fault_iff` state the faults on the
+  records: late iff some start, block end or command was taken at a cycle other than its
+  scheduled one, or some iteration overran its end, or some command could not start in
+  its own cycle; stale iff some lookup had an invalid bit; underrun iff some read was past
+  loaded data; overlap iff (option off and) some start was before the end of earlier
+  pulses. `pulse_rules`: no start is ever early, start cycles strictly increase (at most
+  one per cycle), t_abs = t SPC + sub, and phase0 = (f t_abs + frame + phase) mod 2^pw.
+- (c) **A pulse on every cycle, indefinitely.** `every_cycle`: for any block whose L
+  entries are at dt = 0..L-1, length L, next = itself (any repeat count, any loop level),
+  pulses without a time-offset slot and short enough not to reach the next clock, a start
+  at cycle 0 and any inputs after it without a start command (slot, frame and bus
+  writes): after n+1 cycles a pulse has started on every cycle 0..n and no flag is set.
+- (d) **Phase.** `pulse_rules` (start phase) and `lane_phaseAt`, `lane_freqAt`: lane j of
+  clock k computed by the per-clock additions (phase += F SPC + frate tri(SPC),
+  F += frate SPC) equals the closed form at sample k SPC + j. So a ramped pulse's phase at
+  every sample is a function of its own start record only (freq, rate, t_abs, frame value,
+  pulse phase), and the hardware form is exact.
+- **Slots** (`slot_value`): at any cycle of any run, each slot is base + sum over levels of
+  (step x counter mod 2^sw), mod 2^sw.
+- **Examples** (`Break.lean`, `decide`): on time; late by two entries in one cycle, by an
+  entry past the block end, by a command while busy (and on time after the chain ends);
+  overlap; stale (never written; written before the iteration) and valid (written during
+  it); underrun (schedule, block); overrun flagged at the block's end while the entry still
+  waits; a command behind an endless chain flagged in its own cycle.
+
+**Searched** (`lake exe player search 20000`, seed 20261129; numbers below):
+
+| Property | Draws | Outcome |
+|---|---|---|
+| (b) clean-biased tables | 20000 | 13870 fault-free schedules: no flag and starts identical in every field; 5492 faulty: flag set and starts identical up to the fault, first flag at most 10 cycles after the intended fault's time (first-fault kind the same in 5382; it differs when the model sees a later-scheduled fault first, e.g. an overrun before an entry's underrun); 638 skipped (chain did not finish within 200 blocks or the horizon); 0 failures |
+| (b) fault-injecting tables | 20000 | 3015 fault-free, 16625 faulty (first flag at most 9 cycles after; kind the same in 15530), 360 skipped; 0 failures |
+| never early, one start per cycle, starts in order | 20000 runs | 0 failures |
+| (c) dense chains (blocks packed dt = 0..L-1, linked by fixed links and lookups whose bits are written every cycle, slot and frame writes) | 2000 runs x 1000 cycles | a start on every cycle and no flag in all |
+| (d) change everything about one pulse except what reaches a frame: no other pulse's start, frame value or phase at any sample changes; change one pulse's frame increment: no pulse on another frame changes | 20000 runs, 270030 pulses | 0 failures |
+
+Run time 3 min 45 s, niced.
+
+- (b) compares the cycle model with `Spec.ideal`, the intended schedule unfolded in
+  scheduled time without the machine: with no intended fault there must be no flag and
+  the starts must be identical in every field; with one there must be a flag and identical
+  starts up to it.
+- The search was checked by mutation (on the first version of the model): six one-line bugs in the model (boundary off by one,
+  lookup validity window, late boundary not flagged, starting a cycle early, busy end not
+  a maximum, "before" increment dropped) were each found.
+
+**Tested** (Python, `slab/tests/test_qick2_player.py`):
+
+- Replay of 300 model runs (half clean-biased, half fault-injecting, one in ten dense):
+  every record, flag and first fault identical. Two deliberate bugs in the emulator (lookup
+  validity window, tri(n)) each break the replay.
+- Overrun and queued command flagged when due (as above).
+- RB-like: 2000 random gates with virtual Z as frame increments, one gate per clock, 5
+  shots back to back: 10000 starts on 10000 consecutive cycles, no flag, every phase
+  equal to f t_abs + accumulated Z + gate phase.
+- Active reset with no conductor: measure block, lookup on the result bit, pi pulse and
+  measure again, or go on; the result comes from the test's simulated readout. Correct
+  for both initial states, branch times fixed; a result arriving after the decision sets
+  stale at the decision time.
+- Nested sweep, no commands between steps: Ramsey delay (time-offset slot, level 0, the
+  block's repeats) inside a frequency sweep (frequency slot, level 1, a loop on the same
+  block); 70 shots with the right delays and frequencies, counters back at 0. A swept
+  offset that runs past the block end is flagged late.
+- Chirp: with rf = 0 every sample's phase is exactly phi0 + f0 n + r n(n-1)/2 and the
+  running sum of the per-sample frequencies; a `toFrame` end makes a following f0 pulse
+  (on a sub-clock offset) continue the phase exactly. With rf = 16 the phase is the floor
+  of the continuous form and the gain ramp is linear.
+
+## What the RTL player must match
+
+- The cycle order (inputs, boundary, command, read), one schedule read per clock, and
+  entering a block and starting its first entry in one cycle.
+- Scheduled bases (rule 1); the late comparisons as equalities on full-width times (the
+  tProc late-flag pilot's lesson: a narrow comparison misses lateness by multiples of 2^k).
+- The lookup validity window (rule 5), and invalid bits read as 0.
+- Slot snapshot at iteration start; accumulator update on repeat and loop; reset rules.
+- The start-phase formula and the per-clock ramp additions of `rampClock` (bit-exact).
+- The flags and first-fault latch from the same records, including overrun (a comparator
+  at each iteration's scheduled end) and queued (a command not started in its cycle).
+- Replay: export runs with `lake exe player export` and compare record by record, as the
+  emulator test does. Step 2 (simulation with `axis_sg_b_v1`) adds the generator's output.
+
+## Not modelled / open
+
+- The command queue's depth and what a full queue does (it must be a flagged fault).
+- Streaming refill of schedules.
+- Gain saturation and the *clipped* flag (generator); the sum of tones in a multi-tone
+  channel.
+- Readout players and the producer side of the result bus (proposal step 4); here the bus
+  is an input.
+- Flag clearing other than by reset.
+- Liveness for arbitrary programs (that a queued command eventually starts) is not proved;
+  (c) covers the dense program.

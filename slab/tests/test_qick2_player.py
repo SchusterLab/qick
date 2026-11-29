@@ -1,0 +1,286 @@
+"""QICK II tone-player emulator (qick.qick2.player_emu): replay against the Lean model,
+and worked examples.
+
+* Replay: ``data/qick2_player_traces.json.gz`` holds runs exported from the Lean model
+  (``slab/verify/qick2-player``: ``lake exe player export 300 20261129 FILE``, then gzip) with the
+  model's full record (every pulse start with all its fields, every block boundary,
+  command start, lookup and underrun), its flags and its first fault. The emulator
+  must reproduce each record exactly.
+* Examples: a long randomized-benchmarking-like sequence with a pulse on every clock;
+  active reset by result lookup with no conductor; a nested delay-by-frequency sweep
+  stepped by loop counters with no commands between steps; a chirp checked against the
+  closed form.
+
+Run:  .venv/bin/python -m pytest slab/tests/test_qick2_player.py
+"""
+import gzip
+import json
+import os
+import random
+import sys
+from fractions import Fraction
+
+import pytest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+# this checkout's library first (the shared venv may point at another worktree)
+sys.path.insert(0, os.path.join(HERE, '..', '..', 'qick_lib'))
+
+from qick.qick2.player_emu import (  # noqa: E402
+    Cfg, Tables, Player, Slot, Stop, Fixed, Lookup, Loop, Inp, Cmd, Ev, Entry, Block, tri,
+    tables_from_json, inputs_from_json, cfg_from_json)
+
+TRACES = os.path.join(HERE, 'data', 'qick2_player_traces.json.gz')
+
+
+# --- replay against the Lean model ------------------------------------------------------
+
+def _rec_from_json(r):
+    if r[0] == 'pulse':
+        return ('pulse', Ev(**r[1]))
+    return tuple(r)
+
+
+def _load_traces():
+    with gzip.open(TRACES, 'rt') as f:
+        return json.load(f)
+
+
+def test_replay_lean_traces():
+    cases = _load_traces()
+    assert len(cases) >= 300
+    npulses = nfault = 0
+    for case in cases:
+        tb = tables_from_json(case)
+        res = Player(tb).run(case['ncycles'], inputs_from_json(case))
+        exp = case['expect']
+        want = [_rec_from_json(r) for r in exp['log']]
+        assert res.log == want, case['name']
+        assert vars(res.flags) == exp['flags'], case['name']
+        first = None if res.first is None else vars(res.first)
+        assert first == exp['first'], case['name']
+        npulses += len(res.pulses)
+        nfault += res.flags.any()
+    # the export mixes clean and faulty runs, and plays many pulses
+    assert 50 < nfault < len(cases) - 50 and npulses > 3000
+
+
+# --- a long RB-like sequence, a pulse every clock ---------------------------------------
+
+def test_rb_pulse_every_clock():
+    cfg = Cfg()
+    rng = random.Random(7)
+    tb = Tables(cfg)
+    f = 0x12345678
+    q = cfg.mask // 4                      # 90 degrees
+    # gates of 16 samples (one clock): X90, Y90, X180, Y180, and virtual Z(k*90)
+    # applied to the next gate's frame ('before'): frames carry the Z history
+    gates = {}
+    for name, ph in (('X90', 0), ('Y90', q), ('X180', 0), ('Y180', q)):
+        for z in range(4):
+            gates[(name, z)] = tb.pulse(freq=f, phase=ph, gain=8000, dur=16, frame=0,
+                                        inc=z * q, when='before')
+    seq_len = 2000
+    seq, zsum = [], 0
+    for _ in range(seq_len - 1):
+        g = (rng.choice(['X90', 'Y90', 'X180', 'Y180']), rng.randrange(4))
+        seq.append(g)
+        zsum += g[1]
+    # last gate undoes the accumulated virtual Z, so every shot starts at frame 0
+    seq.append(('X90', (-zsum) % 4))
+    shots = 5
+    b = tb.block([(gates[g], k) for k, g in enumerate(seq)], length=seq_len, reps=shots)
+    ncyc = seq_len * shots
+    res = Player(tb).run(ncyc + 3, {0: Inp(cmds=[Cmd.start(b)])})
+    assert not res.flags.any() and res.first is None
+    evs = res.pulses
+    assert [e.t for e in evs] == list(range(ncyc))          # one start on every clock
+    frame = 0
+    for i, e in enumerate(evs):
+        g = seq[i % seq_len]
+        frame = (frame + g[1] * q) % cfg.mask
+        assert e.frame == frame
+        assert e.tAbs == e.t * cfg.spc
+        assert e.phase == (f * e.tAbs + frame + (q if g[0][0] == 'Y' else 0)) % cfg.mask
+        if i % seq_len == 0:
+            assert frame == g[1] * q % cfg.mask       # frame back at 0 before each shot
+
+
+# --- active reset by result lookup, no conductor ----------------------------------------
+
+def _active_reset(late_result=False, start_state=1, max_rounds=5):
+    """Drive tone: MEAS waits for the result; bit 0 = 1 -> PI then MEAS again,
+    0 -> EXPT. The readout is the test's environment: it writes the qubit state on bit 0
+    at a fixed latency into each MEAS iteration."""
+    cfg = Cfg()
+    tb = Tables(cfg)
+    pi = tb.pulse(freq=777, gain=30000, dur=64)
+    x90 = tb.pulse(freq=777, gain=15000, dur=32)
+    MEAS, PI, EXPT = 0, 1, 2
+    tb.block([], length=40, next=Lookup((0,), (EXPT, PI)))
+    tb.block([(pi, 0)], length=6, next=Fixed(MEAS))
+    tb.block([(x90, 0)], length=4, next=Stop())
+    p = Player(tb)
+    p.reset()
+    state = start_state
+    lat = 45 if late_result else 30          # readout latency into the MEAS window
+    meas_starts, seen = [], 0
+    for t in range(400):
+        inp = Inp(cmds=[Cmd.start(MEAS)] if t == 0 else [])
+        # the environment: qubit flips on each pi pulse; readout reports it
+        if p.mode is not None and p.mode.b == MEAS and p.mode.base not in meas_starts:
+            meas_starts.append(p.mode.base)
+        for s0 in meas_starts:
+            if t == s0 + lat:
+                inp.bus.append((0, state == 1))
+        p.step(inp)
+        for e in [r[1] for r in p.log[seen:] if r[0] == 'pulse']:
+            if e.pulse == pi:
+                state ^= 1
+        seen = len(p.log)
+    return p, state
+
+
+def test_active_reset_lookup():
+    for s0 in (0, 1):
+        p, state = _active_reset(start_state=s0)
+        assert not p.flags.any(), s0
+        evs = [r[1] for r in p.log if r[0] == 'pulse']
+        assert [e.pulse for e in evs] == [0] * s0 + [1]     # pi only if excited, then x90
+        assert state == 0
+        # the pulses sit at fixed offsets from the scheduled branch times
+        if s0 == 1:
+            assert evs[0].t == 40 and evs[1].t == 40 + 6 + 40
+        else:
+            assert evs[0].t == 40
+        decides = [r for r in p.log if r[0] == 'decide']
+        assert all(r[3] for r in decides)
+
+
+def test_active_reset_result_too_late_is_flagged():
+    p, _ = _active_reset(late_result=True)
+    assert p.flags.stale and p.first.kind == 'stale' and p.first.t == 40
+
+
+# --- nested delay-by-frequency sweep, stepped in the player -----------------------------
+
+def test_nested_sweep_no_commands():
+    """Ramsey-like: pi/2, wait (swept by slot 0 on level 0), pi/2; frequency swept by
+    slot 1 on level 1. One block: its repeats step the delay; its Loop steps the
+    frequency. One start command, nothing after."""
+    cfg = Cfg()
+    tb = Tables(cfg)
+    nd, nf = 7, 5
+    d0, dd = 2, 3                            # delay in cycles: d0 + k*dd
+    f0, df = 10_000_000, 250_000
+    x2a = tb.pulse(freq=Slot(1), gain=9000, dur=16)
+    x2b = tb.pulse(freq=Slot(1), gain=9000, dur=16, toff=0)
+    length = 1 + d0 + (nd - 1) * dd + 1 + 4  # longest delay + both pulses + gap
+    b = tb.block([(x2a, 0), (x2b, 1)], length=length, reps=nd, lvl=0)
+    tb.blocks[b].next = Loop(lvl=1, count=nf, body=b, exit=None)
+    tb.step(0, 0, dd)      # slot 0 (time offset) steps by dd per repeat
+    tb.step(1, 1, df)      # slot 1 (frequency) steps by df per outer loop
+    inputs = {0: Inp(cmds=[Cmd.slot(0, d0), Cmd.slot(1, f0), Cmd.start(b)])}
+    p = Player(tb)
+    res = p.run(nd * nf * length + 5, inputs)
+    assert not res.flags.any()
+    evs = res.pulses
+    assert len(evs) == 2 * nd * nf
+    for i in range(nf):
+        for k in range(nd):
+            a, bb = evs[2 * (i * nd + k)], evs[2 * (i * nd + k) + 1]
+            base = (i * nd + k) * length
+            assert a.t == base and bb.t == base + 1 + d0 + k * dd
+            assert a.freq == bb.freq == f0 + i * df
+    # after the sweep the loop counters are back at zero
+    assert all(v == 0 for v in p.cnt.values()) and p.mode is None
+
+
+def test_sweep_offset_past_block_is_late():
+    """A swept time offset that pushes an entry past the block's end is flagged."""
+    cfg = Cfg()
+    tb = Tables(cfg)
+    x = tb.pulse(freq=1, dur=16, toff=0)
+    b = tb.block([(x, 0)], length=4, reps=4, lvl=0)
+    tb.step(0, 0, 2)                         # offsets 0, 2, 4 (= length: late), 6
+    res = Player(tb).run(40, {0: Inp(cmds=[Cmd.start(b)])})
+    assert res.flags.late and res.first.kind == 'late'
+
+
+# --- chirp against the closed form ------------------------------------------------------
+
+def test_chirp_closed_form_exact():
+    """rf = 0: every sample's phase is phi0 + f0 n + r n(n-1)/2 mod 2^pw exactly, which is
+    the running sum of the per-sample frequencies (phase(n+1) - phase(n) = freq(n))."""
+    cfg = Cfg(rf=0, spc=16, pw=32)
+    tb = Tables(cfg)
+    f0, r, dur = 0x01000000, 0x00001234, 1000
+    ch = tb.pulse(freq=f0, frate=r, dur=dur, phase=0, rampEnd='toFrame')
+    flat = tb.pulse(freq=f0, dur=16)
+    nclk, sub = divmod(dur, cfg.spc)          # the flat pulse starts on a sub-clock offset
+    b = tb.block([(ch, 0), (flat, nclk, sub)], length=nclk + 1)
+    res = Player(tb).run(nclk + 4, {3: Inp(cmds=[Cmd.start(b)])})
+    assert not res.flags.any()
+    e, e2 = res.pulses
+    M = cfg.mask
+    ph = e.phase
+    for n in range(dur):
+        assert e.phase_at(cfg, n) == ph
+        assert e.phase_at(cfg, n) == (e.phase + f0 * n + r * n * (n - 1) // 2) % M
+        assert e.freq_at(cfg, n) == (f0 + r * n) % M
+        ph = (ph + e.freq_at(cfg, n)) % M
+    # start phase on the absolute-time rule, ramp defined from the pulse's start
+    assert e.phase == f0 * e.tAbs % M
+    # continuous end: the frame took the ramp's extra phase, so a pulse at f0 that starts
+    # where the chirp ends continues its phase (here it starts exactly at sample dur)
+    assert e.q == r * tri(dur) % M and e2.frame == e.q
+    assert e2.tAbs == e.tAbs + dur
+    assert e2.phase == e.phase_at(cfg, dur)
+
+
+def test_chirp_fractional_rate_and_gain_ramp():
+    """rf = 16: the phase follows the continuous form phi0 + f0 n + (r/2) n(n-1) to within
+    one phase LSB (it is that form rounded down), and gain ramps linearly from g0."""
+    cfg = Cfg()          # rf = 16
+    tb = Tables(cfg)
+    R = 1 << cfg.rf
+    f0, r, dur = 123456789, 98765, 4096          # r in 2^-16 frequency LSB per sample
+    g0, gr = 1000, -(3 * R) // 7                  # gain falls by 3/7 LSB per sample
+    ch = tb.pulse(freq=f0, frate=r, grate=gr % (1 << (cfg.gw + cfg.rf)), gain=g0, dur=dur)
+    b = tb.block([(ch, 0)], length=dur // cfg.spc + 1)
+    res = Player(tb).run(dur // cfg.spc + 3, {0: Inp(cmds=[Cmd.start(b)])})
+    (e,) = res.pulses
+    M = cfg.mask
+    for n in range(0, dur, 37):
+        exact = Fraction(e.phase) + f0 * n + Fraction(r, R) * n * (n - 1) / 2
+        got = e.phase_at(cfg, n)
+        assert (got - int(exact)) % M == 0          # floor of the exact value
+        assert e.gain_at(cfg, n) == (g0 * R + gr * n) // R
+    assert e.grate == gr
+
+
+def test_builder_rejects_bad_blocks():
+    tb = Tables(Cfg())
+    x = tb.pulse()
+    with pytest.raises(ValueError):
+        tb.block([(x, 1), (x, 1)], length=3)
+    with pytest.raises(ValueError):
+        tb.block([(x, 3)], length=3)
+
+
+def test_late_is_flagged_when_due_not_when_resolved():
+    """An entry far past its block's end is flagged at the block's scheduled end, and a
+    start command behind an endless chain in its own cycle: neither waits to be
+    resolved before it is seen."""
+    tb = Tables(Cfg())
+    x = tb.pulse(dur=16)
+    tb.sched = [Entry(x, 500)]                       # raw tables: the builder would refuse
+    tb.blocks = [Block(0, 1, 2)]                      # entry at dt 500 in a 2-cycle block
+    res = Player(tb).run(10, {0: Inp(cmds=[Cmd.start(0)])})
+    assert res.flags.late and res.first.t == 2 and not res.pulses
+    tb2 = Tables(Cfg())
+    y = tb2.pulse(dur=16)
+    b = tb2.block([(y, 0)], length=1, next=Fixed(0))  # plays forever
+    res = Player(tb2).run(10, {0: Inp(cmds=[Cmd.start(b)]), 4: Inp(cmds=[Cmd.start(b)])})
+    assert res.first.kind == 'late' and res.first.t == 4
+    assert [e.t for e in res.pulses] == list(range(10))

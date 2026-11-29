@@ -1,0 +1,249 @@
+/-
+Random tables and inputs for the search, and JSON export of runs for the
+Python emulator's replay test.
+-/
+import QickPlayer.Spec
+
+namespace QickPlayer.Gen
+open QickPlayer
+
+def rnd (lo hi : Nat) : IO Nat := IO.rand lo hi
+def chance (pct : Nat) : IO Bool := do return (← rnd 0 99) < pct
+
+/-- A run to search or replay: build parameters, table lists, inputs. -/
+structure Case where
+  c   : Cfg
+  ps  : List Pulse
+  es  : List Entry
+  bs  : List Block
+  /-- Loaded depths (may be below the list lengths: reads past them are
+  underruns). -/
+  nP  : Nat
+  nS  : Nat
+  nB  : Nat
+  inps : List Inp
+  /-- steps[slot][level] -/
+  steps : List (List Nat) := []
+
+def Case.tables (k : Case) : Tables :=
+  ⟨fun i => k.ps.getD i default, k.nP, fun i => k.es.getD i default, k.nS,
+   fun i => k.bs.getD i default, k.nB, fun i j => (k.steps.getD i []).getD j 0⟩
+
+def Case.run (k : Case) : St := QickPlayer.run k.c k.tables k.inps
+
+def randSrc (fault : Bool) (hi : Nat) : IO Src := do
+  if fault && (← chance 25) then return .slot (← rnd 0 5) else return .imm (← rnd 0 hi)
+
+def randPulse (c : Cfg) (fault : Bool) : IO Pulse := do
+  let w ← rnd 0 2
+  let longDur ← chance 20
+  let d1 ← rnd 1 (3 * c.spc)
+  let d2 ← rnd 1 c.spc
+  let hasT ← chance 15
+  let ts ← rnd 0 4
+  let ramp ← chance 30
+  let fr ← randSrc true (c.emask - 1)
+  let gr ← randSrc true (2 ^ (c.gw + c.rf) - 1)
+  let toF ← chance 50
+  let dslot ← chance 10
+  let dsl ← rnd 0 4
+  return {
+    freq := ← randSrc true (c.mask - 1)
+    phase := ← randSrc true (c.mask - 1)
+    gain := ← randSrc true 1000
+    env := ← rnd 0 7
+    dur := if dslot then .slot dsl else .imm (if fault && longDur then d1 else d2)
+    frate := if ramp then fr else .imm 0
+    grate := if ramp then gr else .imm 0
+    rampEnd := if toF then .toFrame else .coherent
+    frame := ← rnd 0 2
+    inc := ← randSrc true (c.mask - 1)
+    when := if w = 0 then .none else if w = 1 then .before else .after
+    toff := if hasT then some ts else none }
+
+/-- Tables. `fault`: allow table faults (non-increasing times, entries past
+the block length, unloaded indices, short lookups, backward links). -/
+def randTables (c : Cfg) (fault : Bool) : IO (List Pulse × List Entry × List Block × Nat × Nat × Nat) := do
+  let nP ← rnd 1 4
+  let mut ps := #[]
+  for _ in [0:nP] do ps := ps.push (← randPulse c fault)
+  let nB ← rnd 1 4
+  let mut es : Array Entry := #[]
+  let mut bs : Array Block := #[]
+  for i in [0:nB] do
+    let n ← rnd 0 4
+    let start := es.size
+    let mut dt := ← rnd 0 2
+    for _ in [0:n] do
+      let pi ← if fault && (← chance 5) then pure nP else rnd 0 (nP - 1)
+      es := es.push ⟨pi, dt, ← rnd 0 (c.spc - 1)⟩
+      let gap ← if fault && (← chance 10) then pure 0 else rnd 1 3
+      dt := dt + gap
+    -- dt is now (last dt + gap): an iteration needs len > last dt
+    let len ← if fault && (← chance 10) then rnd 0 (dt + 1) else do pure (dt + (← rnd 0 3))
+    let len := if len = 0 && !fault then 1 else len
+    let reps ← rnd 0 3
+    let fwd (lo : Nat) : IO (Option Nat) := do
+      if lo ≥ nB then return none
+      if fault && (← chance 10) then return some (← rnd 0 (nB))  -- back links, unloaded
+      if (← chance 30) then return none
+      return some (← rnd lo (nB - 1))
+    let r ← rnd 0 2
+    let lvl ← if (← chance 40) then pure (some (← rnd 0 3)) else pure none
+    let r ← if (← chance 20) then pure 3 else pure r
+    let next ← if r = 3 then do
+        let body ← if fault then rnd 0 (nB - 1) else rnd 0 i
+        pure (Next.loop (← rnd 0 3) (← rnd 0 3) body (← fwd (i + 1)))
+      else if r = 0 then pure Next.stop
+      else if r = 1 then do
+        match ← fwd (i + 1) with
+        | some b => pure (Next.fixed b)
+        | none => pure Next.stop
+      else do
+        let k ← rnd 1 2
+        let mut bits := []
+        for _ in [0:k] do bits := (← rnd 0 3) :: bits
+        let m := if fault && (← chance 10) then 2 ^ k - 1 else 2 ^ k
+        let mut tgt := []
+        for _ in [0:m] do tgt := (← fwd (i + 1)) :: tgt
+        pure (Next.lookup bits tgt)
+    bs := bs.push ⟨start, n, len, reps, lvl, next⟩
+  let nS := if fault && es.size > 0 && (← chance 10) then es.size - 1 else es.size
+  let nBl := if fault && (← chance 5) then nB - 1 else nB
+  return (ps.toList, es.toList, bs.toList, nP, nS, nBl)
+
+/-- Inputs for `ncyc` cycles with activity in the first `act` cycles. -/
+def randInputs (nB : Nat) (fault : Bool) (act ncyc : Nat) : IO (List Inp) := do
+  let mut out := #[]
+  let t0 ← rnd 0 4
+  let t1 ← rnd 15 act
+  let second ← chance 40
+  for t in [0:ncyc] do
+    let mut cmds : List Cmd := []
+    let mut bus : List (Nat × Bool) := []
+    if t < act then
+      if (← chance 6) then cmds := cmds ++ [.slot (← rnd 0 4) (← rnd 0 12)]
+      if (← chance 4) then cmds := cmds ++ [.frame (← rnd 0 2) (← rnd 0 255)]
+      if t = t0 then cmds := cmds ++ [.start 0]
+      if second && t = t1 then cmds := cmds ++ [.start (← rnd 0 (nB - 1))]
+      if fault && (← chance 2) then cmds := cmds ++ [.start (← rnd 0 nB)]
+      for j in [0:4] do
+        if (← chance (if fault then 15 else 35)) then bus := bus ++ [(j, ← chance 50)]
+    out := out.push ({ cmds, bus } : Inp)
+  return out.toList
+
+def randCfg : IO Cfg := do
+  return { spc := ← rnd 1 4, pw := ← rnd 3 8, nFrames := ← rnd 1 3, nSlots := ← rnd 1 4,
+           overlapOK := ← chance 25, rf := ← rnd 0 3, gw := ← rnd 4 10, sw := ← rnd 3 10,
+           nLevels := ← rnd 1 3 }
+
+def randSteps (c : Cfg) : IO (List (List Nat)) := do
+  let mut out := []
+  for _ in [0:c.nSlots] do
+    let mut row := []
+    for _ in [0:c.nLevels] do
+      let (big, x, y) := (← chance 50, ← rnd 0 (c.smask - 1), ← rnd 0 3)
+      row := (if big then x else y) :: row
+    out := row :: out
+  return out
+
+def randCase (fault : Bool) (act := 60) (ncyc := 400) : IO Case := do
+  let c ← randCfg
+  let (ps, es, bs, nP, nS, nB) ← randTables c fault
+  let inps ← randInputs bs.length fault act ncyc
+  return ⟨c, ps, es, bs, nP, nS, nB, inps, ← randSteps c⟩
+
+end QickPlayer.Gen
+
+/-! JSON (hand-written; flat and small). -/
+namespace QickPlayer
+open QickPlayer.Gen
+
+def jb (b : Bool) : String := if b then "true" else "false"
+def jl (l : List String) : String := "[" ++ ", ".intercalate l ++ "]"
+def jo (l : List (String × String)) : String :=
+  "{" ++ ", ".intercalate (l.map fun (k, v) => "\"" ++ k ++ "\": " ++ v) ++ "}"
+def jn (n : Nat) : String := toString n
+def jopt (o : Option Nat) : String := match o with | some n => jn n | none => "null"
+
+def Src.json : Src → String
+  | .imm v => jo [("imm", jn v)]
+  | .slot s => jo [("slot", jn s)]
+
+def IncWhen.json : IncWhen → String
+  | .none => "\"none\"" | .before => "\"before\"" | .after => "\"after\""
+
+def Pulse.json (p : Pulse) : String :=
+  jo [("freq", p.freq.json), ("phase", p.phase.json), ("gain", p.gain.json), ("env", jn p.env),
+      ("dur", p.dur.json), ("frame", jn p.frame), ("inc", p.inc.json), ("when", p.when.json),
+      ("toff", jopt p.toff), ("frate", p.frate.json), ("grate", p.grate.json),
+      ("rampEnd", if p.rampEnd = .toFrame then "\"toFrame\"" else "\"coherent\"")]
+
+def Entry.json (e : Entry) : String := jo [("pulse", jn e.pulse), ("dt", jn e.dt), ("sub", jn e.sub)]
+
+def Next.json : Next → String
+  | .stop => jo [("stop", "true")]
+  | .fixed b => jo [("fixed", jn b)]
+  | .lookup bits tgt => jo [("bits", jl (bits.map jn)), ("tgt", jl (tgt.map jopt))]
+  | .loop l n body exit => jo [("loop", jl [jn l, jn n, jn body, jopt exit])]
+
+def Block.json (b : Block) : String :=
+  jo [("start", jn b.start), ("n", jn b.n), ("len", jn b.len), ("reps", jn b.reps), ("lvl", jopt b.lvl), ("next", b.next.json)]
+
+def Cmd.json : Cmd → String
+  | .start b => jl ["\"start\"", jn b]
+  | .slot s v => jl ["\"slot\"", jn s, jn v]
+  | .frame f v => jl ["\"frame\"", jn f, jn v]
+
+def Ev.json (e : Ev) : String :=
+  jo [("t", jn e.t), ("sched", jn e.sched), ("sub", jn e.sub), ("blk", jn e.blk), ("addr", jn e.addr),
+      ("pulse", jn e.pulse), ("freq", jn e.freq), ("phase", jn e.phase), ("gain", jn e.gain),
+      ("env", jn e.env), ("dur", jn e.dur), ("frate", jn e.frate), ("grate", toString e.grate),
+      ("q", jn e.q), ("frame", jn e.frame), ("ph0", jn e.ph0),
+      ("tAbs", jn e.tAbs), ("prevEnd", jn e.prevEnd)]
+
+def Miss.json : Miss → String
+  | .block => "\"block\"" | .entry => "\"entry\"" | .pulse => "\"pulse\"" | .target => "\"target\""
+
+def Rec.json : Rec → String
+  | .pulse e => jl ["\"pulse\"", e.json]
+  | .bound b s t => jl ["\"bound\"", jn b, jn s, jn t]
+  | .cmd b s t => jl ["\"cmd\"", jn b, jn s, jn t]
+  | .overrun b s t => jl ["\"overrun\"", jn b, jn s, jn t]
+  | .queued b s t => jl ["\"queued\"", jn b, jn s, jn t]
+  | .decide b t ok => jl ["\"decide\"", jn b, jn t, jb ok]
+  | .miss w i t b => jl ["\"miss\"", w.json, jn i, jn t, jn b]
+
+def Kind.json : Kind → String
+  | .late => "\"late\"" | .overlap => "\"overlap\"" | .stale => "\"stale\"" | .underrun => "\"underrun\""
+
+def Fault.json (f : Fault) : String :=
+  jo [("kind", f.kind.json), ("t", jn f.t), ("blk", jn f.blk), ("addr", jopt f.addr)]
+
+def Cfg.json (c : Cfg) : String :=
+  jo [("spc", jn c.spc), ("pw", jn c.pw), ("nFrames", jn c.nFrames), ("nSlots", jn c.nSlots),
+      ("overlapOK", jb c.overlapOK), ("rf", jn c.rf), ("gw", jn c.gw), ("sw", jn c.sw),
+      ("nLevels", jn c.nLevels)]
+
+end QickPlayer
+
+namespace QickPlayer.Gen
+open QickPlayer
+
+/-- A case and the model's result. Inputs are sparse: [cycle, cmds, bus]. -/
+def Case.json (k : Case) (name : String) : String :=
+  let s := k.run
+  let inps := (List.range k.inps.length).filterMap fun t =>
+    let i := k.inps.getD t default
+    if i.cmds.isEmpty && i.bus.isEmpty then none
+    else some (jl [jn t, jl (i.cmds.map Cmd.json), jl (i.bus.map fun (b, v) => jl [jn b, jb v])])
+  jo [("name", "\"" ++ name ++ "\""), ("cfg", k.c.json),
+      ("pulses", jl (k.ps.map Pulse.json)), ("sched", jl (k.es.map Entry.json)),
+      ("blocks", jl (k.bs.map Block.json)), ("steps", jl (k.steps.map fun r => jl (r.map jn))), ("nP", jn k.nP), ("nS", jn k.nS), ("nB", jn k.nB),
+      ("ncycles", jn k.inps.length), ("inputs", jl inps),
+      ("expect", jo [("log", jl (s.log.map Rec.json)),
+        ("flags", jo [("late", jb s.flags.late), ("overlap", jb s.flags.overlap),
+                      ("stale", jb s.flags.stale), ("underrun", jb s.flags.underrun)]),
+        ("first", match s.first with | some f => f.json | none => "null")])]
+
+end QickPlayer.Gen

@@ -18,7 +18,7 @@ Write-up: `slab/notes/qick2-player-model.md`. No hardware.
   with no flag; the run depends only on loaded tables and inputs so far; start phase and
   every sample of a ramp, with the per-clock additions equal to the closed form; slot
   value = base + sum step x counter.
-- Searched against an independent "intended schedule" (SEARCH_SUMMARY).
+- Searched against an independent "intended schedule" (20000 draws each of clean-biased and fault-injecting tables: 16885 fault-free schedules with no flag and identical starts, 22117 faulty with a flag at most 10 cycles after the intended fault, 0 failures; 2000 dense 1000-cycle runs with a start every cycle; 270030 pulses in the phase test).
 - Found by a diagnostic on the search: late block ends and late commands were flagged
   only when they resolved, so a block waiting on an entry far past its end, or a command
   behind an endless chain, was silent indefinitely. Now flagged when due.
