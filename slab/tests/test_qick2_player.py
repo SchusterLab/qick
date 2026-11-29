@@ -108,7 +108,7 @@ def test_rb_pulse_every_clock():
 
 # --- active reset by result lookup, no conductor ----------------------------------------
 
-def _active_reset(late_result=False, start_state=1, max_rounds=5):
+def _active_reset(late_result=False, start_state=1, max_rounds=5, lat=None):
     """Drive tone: MEAS waits for the result; bit 0 = 1 -> PI then MEAS again,
     0 -> EXPT. The readout is the test's environment: it writes the qubit state on bit 0
     at a fixed latency into each MEAS iteration."""
@@ -123,7 +123,8 @@ def _active_reset(late_result=False, start_state=1, max_rounds=5):
     p = Player(tb)
     p.reset()
     state = start_state
-    lat = 45 if late_result else 30          # readout latency into the MEAS window
+    if lat is None:
+        lat = 45 if late_result else 30      # readout latency into the MEAS window
     meas_starts, seen = [], 0
     for t in range(400):
         inp = Inp(cmds=[Cmd.start(MEAS)] if t == 0 else [])
@@ -153,13 +154,22 @@ def test_active_reset_lookup():
             assert evs[0].t == 40 and evs[1].t == 40 + 6 + 40
         else:
             assert evs[0].t == 40
+        # each lookup is decided dlead (3) cycles before the branch time, from valid bits
         decides = [r for r in p.log if r[0] == 'decide']
-        assert all(r[3] for r in decides)
+        assert decides and all(r[4] and r[3] + 3 == r[2] for r in decides)
 
 
 def test_active_reset_result_too_late_is_flagged():
+    # the result arrives 45 cycles into a 40-cycle window: stale at the decision (37)
     p, _ = _active_reset(late_result=True)
-    assert p.flags.stale and p.first.kind == 'stale' and p.first.t == 40
+    assert p.flags.stale and p.first.kind == 'stale' and p.first.t == 37
+
+
+def test_active_reset_decision_lead_edge():
+    # a result written in the decision cycle (37) counts; one cycle later it does not
+    for lat, stale in ((37, False), (38, True)):
+        p, _ = _active_reset(start_state=1, lat=lat)
+        assert p.flags.stale == stale and p.flags.late is False, lat
 
 
 # --- nested delay-by-frequency sweep, stepped in the player -----------------------------

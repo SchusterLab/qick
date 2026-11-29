@@ -43,14 +43,33 @@ example : (run c0 (Tables.ofLists [{}] [⟨0, 0, 0⟩] [⟨0, 1, 1, 1, none, .fi
 example : (go [⟨0, 2, 2, 1, none, .stop⟩] [⟨0, 0, 0⟩, ⟨0, 1, 0⟩] (start :: idle 4)
             [{ dur := .imm 3 }]).overlap = true := by decide
 
-/-- Stale: a lookup whose bit was never written in the block's iteration. -/
-example : (go [⟨0, 0, 2, 1, none, .lookup [0] [none, none]⟩] [] (start :: idle 4)).stale = true := by decide
--- written during the iteration: valid
-example : go [⟨0, 0, 2, 1, none, .lookup [0] [none, none]⟩] []
-            (start :: { bus := [(0, true)] } :: idle 4) = {} := by decide
+/-- Stale: a lookup whose bit was never written in the block's iteration.
+The block has length 5 and the decision lead is 3, so the lookup is decided at
+cycle 2. -/
+example : (go [⟨0, 0, 5, 1, none, .lookup [0] [none, none]⟩] [] (start :: idle 7)).stale = true := by decide
+-- written during the iteration, by the decision: valid
+example : go [⟨0, 0, 5, 1, none, .lookup [0] [none, none]⟩] []
+            (start :: idle 1 ++ { bus := [(0, true)] } :: idle 6) = {} := by decide
+-- written after the decision (cycle 3), though before the block's end: stale
+example : (go [⟨0, 0, 5, 1, none, .lookup [0] [none, none]⟩] []
+            (start :: idle 2 ++ { bus := [(0, true)] } :: idle 6)).stale = true := by decide
 -- written before the iteration started: stale
-example : (go [⟨0, 0, 2, 1, none, .lookup [0] [none, none]⟩] []
-            ({ bus := [(0, true)] } :: start :: idle 4)).stale = true := by decide
+example : (go [⟨0, 0, 5, 1, none, .lookup [0] [none, none]⟩] []
+            ({ bus := [(0, true)] } :: start :: idle 7)).stale = true := by decide
+
+/-- Late: a lookup block shorter than the decision lead cannot be decided in
+time (decided at once, flagged late at the decision). -/
+example : (run c0 (Tables.ofLists [{}] [] [⟨0, 0, 2, 1, none, .lookup [0] [none, none]⟩])
+            (start :: { bus := [(0, true)] } :: idle 6)).first = some ⟨.late, 0, 0, none⟩ := by decide
+
+/-- The looked-up target starts on time, gapless: a pulse at dt 0 of the target
+starts at the lookup block's end (cycle 5). -/
+example : (run c0 (Tables.ofLists [{}] [⟨0, 0, 0⟩]
+            [⟨0, 0, 5, 1, none, .lookup [0] [none, some 1]⟩, ⟨0, 1, 1, 1, none, .stop⟩])
+            (start :: { bus := [(0, true)] } :: idle 7)).flags = {} := by decide
+example : (pulses (run c0 (Tables.ofLists [{}] [⟨0, 0, 0⟩]
+            [⟨0, 0, 5, 1, none, .lookup [0] [none, some 1]⟩, ⟨0, 1, 1, 1, none, .stop⟩])
+            (start :: { bus := [(0, true)] } :: idle 7)).log).map (·.t) = [5] := by decide
 
 /-- Underrun: a block reads past the loaded schedule. -/
 example : (go [⟨0, 2, 3, 1, none, .stop⟩] [⟨0, 0, 0⟩] (start :: idle 4)).underrun = true := by decide

@@ -1,7 +1,7 @@
 /-
     lake exe player search [N]          -- random search of properties (b), (c), (d)
     lake exe player export N SEED FILE  -- N random runs with the model's results (JSON)
-    lake exe player export N SEED FILE SPC PW F S OVERLAP_OK RF GW SW L
+    lake exe player export N SEED FILE SPC PW F S OVERLAP_OK RF GW SW L DLEAD
                                         -- the same with fixed build parameters and at most
                                         -- one start command per cycle (RTL replay)
 -/
@@ -60,7 +60,7 @@ def searchMisc (n : Nat) : IO Unit := do
 
 /-- (c): dense programs: every block packed (n = len, dt = 0..len-1), linked in a
 cycle by fixed links and lookups whose bits are written every cycle. -/
-def denseCase (ncyc : Nat) (cfg? : Option Cfg := none) : IO Case := do
+def denseCase (ncyc : Nat) (cfg? : Option Cfg := none) (t0 : Nat := 0) : IO Case := do
   let c ← match cfg? with | some c => pure c | none => do pure { (← randCfg) with overlapOK := false }
   let nB ← rnd 1 3
   let nP ← rnd 1 3
@@ -71,10 +71,12 @@ def denseCase (ncyc : Nat) (cfg? : Option Cfg := none) : IO Case := do
   let mut es : Array Entry := #[]
   let mut bs : Array Block := #[]
   for i in [0:nB] do
-    let L ← rnd 1 5
+    let fx ← chance 50
+    -- a lookup block is at least dlead cycles long (decided on time)
+    let L ← if fx then rnd 1 5 else rnd (max 1 c.dlead) (max 1 c.dlead + 4)
     let start := es.size
     for j in [0:L] do es := es.push ⟨← rnd 0 (nP - 1), j, 0⟩
-    let next ← if (← chance 50) then pure (Next.fixed ((i + 1) % nB)) else do
+    let next ← if fx then pure (Next.fixed ((i + 1) % nB)) else do
       let kb ← rnd 1 2
       let mut bits := []
       for _ in [0:kb] do bits := (← rnd 0 3) :: bits
@@ -87,7 +89,7 @@ def denseCase (ncyc : Nat) (cfg? : Option Cfg := none) : IO Case := do
     let mut bus := []
     for j in [0:4] do bus := (j, ← chance 50) :: bus
     let (c1, f1, v1, c2, s2, v2) := (← chance 3, ← rnd 0 2, ← rnd 0 255, ← chance 3, ← rnd 0 4, ← rnd 0 255)
-    let cmds : List Cmd := (if t = 0 then [.start 0] else []) ++
+    let cmds : List Cmd := (if t = t0 then [.start 0] else []) ++
       (if c1 then [.frame f1 v1] else []) ++ (if c2 then [.slot s2 v2] else [])
     inps := inps.push ({ cmds, bus } : Inp)
   return ⟨c, ps.toList, es.toList, bs.toList, nP, es.size, nB, inps.toList, ← randSteps c⟩
@@ -170,7 +172,8 @@ def exportRuns (n seed : Nat) (file : String) (cfg? : Option Cfg := none) : IO U
   -- with a fixed configuration (export for the RTL): at most one start command per cycle
   let one := cfg?.isSome
   for i in [0:n] do
-    let k ← if i % 10 = 9 then denseCase 150 cfg? else randCase (i % 2 = 1) 60 140 cfg? one
+    let k ← if i % 10 = 9 then denseCase 150 cfg? (if one then 2 else 0)
+            else randCase (i % 2 = 1) 60 140 cfg? one
     out := out.push (k.json s!"rand{i}")
   IO.FS.writeFile file (jl out.toList ++ "\n")
   IO.println s!"wrote {n} runs to {file}"
@@ -181,11 +184,11 @@ def main (args : List String) : IO Unit := do
   | ["search", n] => search n.toNat!
   | ["kinds", n] => kinds n.toNat!
   | ["export", n, seed, file] => exportRuns n.toNat! seed.toNat! file
-  | ["export", n, seed, file, spc, pw, nF, nS, ovl, rf, gw, sw, nL] =>
+  | ["export", n, seed, file, spc, pw, nF, nS, ovl, rf, gw, sw, nL, dl] =>
     -- fixed build parameters, one start command per cycle: runs for the RTL replay
     exportRuns n.toNat! seed.toNat! file (some
       { spc := spc.toNat!, pw := pw.toNat!, nFrames := nF.toNat!, nSlots := nS.toNat!,
         overlapOK := ovl = "1", rf := rf.toNat!, gw := gw.toNat!, sw := sw.toNat!,
-        nLevels := nL.toNat! })
+        nLevels := nL.toNat!, dlead := dl.toNat! })
   | _ => IO.println "usage: player search [N] | player export N SEED FILE \
-      [SPC PW F S OVERLAP_OK RF GW SW L]"
+      [SPC PW F S OVERLAP_OK RF GW SW L DLEAD]"

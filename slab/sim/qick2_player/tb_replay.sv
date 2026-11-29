@@ -8,6 +8,7 @@
 module tb_replay;
 parameter int SPC = 16, PW = 32, RF = 16, GW = 16, SW = 32, NF = 2, NS = 4, NL = 3;
 parameter bit OVERLAP_OK = 1'b0;
+parameter int D_LEAD = 3;
 localparam int TW = 48, PAW = 8, SAW = 12, BAW = 8, TAW = 8, BIW = 4;
 localparam int SUBW = (SPC > 1) ? $clog2(SPC) : 1, NBUS = 1 << BIW;
 localparam int MAXC = 16384;
@@ -38,14 +39,14 @@ wire [15:0] ps_env; wire signed [GW+RF-1:0] ps_grate;
 wire [BAW-1:0] ps_blk; wire [SAW+1:0] ps_addr; wire [PAW-1:0] ps_pulse;
 wire fl_late, fl_overlap, fl_stale, fl_underrun, fl_cmd_lost, ff_valid, ff_addr_valid;
 wire [1:0] ff_kind; wire [TW-1:0] ff_t; wire [BAW-1:0] ff_blk; wire [SAW+1:0] ff_addr;
-wire tr_valid; wire [TW-1:0] tr_t, tr_a_sched, tr_b_sched, tr_q_sched;
+wire tr_valid; wire [TW-1:0] tr_t, tr_a_sched, tr_b_sched, tr_q_sched, tr_d_sched;
 wire [1:0] tr_a_kind, tr_c_kind; wire [BAW-1:0] tr_a_blk, tr_d_blk, tr_am_idx, tr_b_blk, tr_bm_idx, tr_q_blk, tr_c_blk;
 wire tr_d_valid, tr_d_ok, tr_am_valid, tr_am_target, tr_b_valid, tr_bm_valid;
 wire [3:0] tr_q_n; wire [SAW+1:0] tr_c_idx;
 
 qick2_player #(.SPC(SPC), .PW(PW), .RF(RF), .GW(GW), .SW(SW), .NF(NF), .NS(NS), .NL(NL),
                .OVERLAP_OK(OVERLAP_OK), .TW(TW), .PAW(PAW), .SAW(SAW), .BAW(BAW), .TAW(TAW),
-               .BIW(BIW)) dut (
+               .BIW(BIW), .D_LEAD(D_LEAD)) dut (
    .clk(clk), .rst(rst), .t_now(t_now),
    .pt_we(pt_we), .pt_addr(pt_addr), .pt_data(wdata),
    .st_we(st_we), .st_addr(st_addr), .st_data(wdata),
@@ -65,7 +66,7 @@ qick2_player #(.SPC(SPC), .PW(PW), .RF(RF), .GW(GW), .SW(SW), .NF(NF), .NS(NS), 
    .ff_addr_valid(ff_addr_valid), .ff_addr(ff_addr),
    .st_run(), .st_blk(), .st_iter(), .st_k(), .st_base(), .st_pending(),
    .tr_valid(tr_valid), .tr_t(tr_t), .tr_a_kind(tr_a_kind), .tr_a_blk(tr_a_blk), .tr_a_sched(tr_a_sched),
-   .tr_d_valid(tr_d_valid), .tr_d_blk(tr_d_blk), .tr_d_ok(tr_d_ok),
+   .tr_d_valid(tr_d_valid), .tr_d_blk(tr_d_blk), .tr_d_sched(tr_d_sched), .tr_d_ok(tr_d_ok),
    .tr_am_valid(tr_am_valid), .tr_am_target(tr_am_target), .tr_am_idx(tr_am_idx),
    .tr_b_valid(tr_b_valid), .tr_b_blk(tr_b_blk), .tr_b_sched(tr_b_sched),
    .tr_bm_valid(tr_bm_valid), .tr_bm_idx(tr_bm_idx),
@@ -129,13 +130,13 @@ endfunction
 task automatic print_cycle();
    if (tr_a_kind == 2'd1) $fdisplay(fo, "[\"bound\", %0d, %0d, %0d]", tr_a_blk, tr_a_sched, tr_t);
    if (tr_a_kind == 2'd2) $fdisplay(fo, "[\"overrun\", %0d, %0d, %0d]", tr_a_blk, tr_a_sched, tr_t);
-   if (tr_d_valid) $fdisplay(fo, "[\"decide\", %0d, %0d, %s]", tr_d_blk, tr_t, b2s(tr_d_ok));
    if (tr_am_valid && tr_am_target) $fdisplay(fo, "[\"miss\", \"target\", %0d, %0d, %0d]", tr_am_idx, tr_t, tr_am_idx);
    if (tr_am_valid && !tr_am_target) $fdisplay(fo, "[\"miss\", \"block\", %0d, %0d, %0d]", tr_am_idx, tr_t, tr_am_idx);
    if (tr_b_valid) $fdisplay(fo, "[\"cmd\", %0d, %0d, %0d]", tr_b_blk, tr_b_sched, tr_t);
    if (tr_bm_valid) $fdisplay(fo, "[\"miss\", \"block\", %0d, %0d, %0d]", tr_bm_idx, tr_t, tr_bm_idx);
    if (tr_q_n != 0) $fdisplay(fo, "[\"queued\", %0d, %0d, %0d]", tr_q_blk, tr_q_sched, tr_t);
    if (tr_q_n > 1) $fdisplay(fo, "[\"MORE_QUEUED\", %0d]", tr_q_n);
+   if (tr_d_valid) $fdisplay(fo, "[\"decide\", %0d, %0d, %0d, %s]", tr_d_blk, tr_d_sched, tr_t, b2s(tr_d_ok));
    if (tr_c_kind == 2'd1) begin
       if (!ps_valid || ps_t != tr_t) $fdisplay(fo, "[\"PULSE_MISALIGNED\", %0d]", tr_t);
       $fdisplay(fo, "[\"pulse\", {\"t\": %0d, \"sched\": %0d, \"sub\": %0d, \"blk\": %0d, \"addr\": %0d, \"pulse\": %0d, \"freq\": %0d, \"phase\": %0d, \"gain\": %0d, \"env\": %0d, \"dur\": %0d, \"frate\": %0d, \"grate\": %0d, \"q\": %0d, \"frame\": %0d, \"ph0\": %0d, \"tAbs\": %0d, \"prevEnd\": %0d}]",

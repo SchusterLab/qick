@@ -31,11 +31,11 @@ RTL = os.environ.get("QICK2_PLAYER_RTL",            # another copy, e.g. a mutan
 
 def cfg_key(c):
     return (c["spc"], c["pw"], c["rf"], c["gw"], c["sw"], c["nFrames"], c["nSlots"],
-            c["nLevels"], int(c["overlapOK"]))
+            c["nLevels"], int(c["overlapOK"]), c.get("dlead", 3))
 
 
 def generics(k):
-    names = ("SPC", "PW", "RF", "GW", "SW", "NF", "NS", "NL", "OVERLAP_OK")
+    names = ("SPC", "PW", "RF", "GW", "SW", "NF", "NS", "NL", "OVERLAP_OK", "D_LEAD")
     return " ".join(f"-generic_top {n}={v}" for n, v in zip(names, k))
 
 
@@ -99,7 +99,7 @@ def compare(case, got):
 
 def main():
     args = sys.argv[1:]
-    early = 0
+    early = 2                    # the RTL's command lead: commands at least 2 cycles ahead
     if args[0].startswith("--early="):
         early = int(args.pop(0).split("=")[1])
     work = os.path.abspath(args[0])
@@ -132,7 +132,7 @@ def main():
             npulse += sum(1 for r in c["expect"]["log"] if r[0] == "pulse")
             nrec += len(c["expect"]["log"])
             nflag += any(c["expect"]["flags"].values())
-        print(f"config SPC,PW,RF,GW,SW,F,S,L,overlapOK = {k}: {len(groups[k])} cases, {gf} failures")
+        print(f"config SPC,PW,RF,GW,SW,F,S,L,overlapOK,D_LEAD = {k}: {len(groups[k])} cases, {gf} failures")
     print(f"total: {len(cases)} cases, {nrec} records ({npulse} pulse starts), "
           f"{nflag} with a flag set; failures {nfail}")
     return 1 if nfail else 0

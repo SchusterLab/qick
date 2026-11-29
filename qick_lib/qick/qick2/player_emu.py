@@ -48,6 +48,8 @@ class Cfg:
     gw: int = 16           # gain width (the gain rate is a signed (gw+rf)-bit word)
     sw: int = 32           # slot word width
     nLevels: int = 3       # loop levels that step slots; level index taken mod this
+    dlead: int = 3         # decision lead: a lookup is decided dlead cycles before the
+                           # block's scheduled end, from result bits valid by then
 
     @property
     def mask(self) -> int:
@@ -325,8 +327,9 @@ def rec_faults(cfg: Cfg, r: tuple) -> List[Fault]:
         _, b, s, t = r
         return [Fault("late", t, b, None)]
     if k == "decide":
-        _, b, t, ok = r
-        return [] if ok else [Fault("stale", t, b, None)]
+        _, b, s, t, ok = r
+        out = [] if t + cfg.dlead == s else [Fault("late", t, b, None)]
+        return out + ([] if ok else [Fault("stale", t, b, None)])
     if k == "miss":
         _, w, i, t, b = r
         return [Fault("underrun", t, b, i if w == "entry" else None)]
@@ -381,6 +384,7 @@ class Player:
         self.frames: Dict[int, int] = {}
         self.bus: Dict[int, Tuple[bool, int]] = {}
         self.busy = 0
+        self.dec: Optional[Tuple[int, int]] = None   # current block's lookup: (index, cycle)
         self.flags = Flags()
         self.first: Optional[Fault] = None
         self.log: List[tuple] = []
@@ -427,6 +431,7 @@ class Player:
             return [("miss", "block", b, self.t, b)]
         self.mode = _Run(b, blk, base, 0, 0)
         self.snap = self._slots()
+        self.dec = None
         return []
 
     def _target(self, b: int, D: int, tg) -> List[tuple]:
@@ -458,10 +463,10 @@ class Player:
         if isinstance(nx, Fixed):
             return self._enter(nx.b, D)
         if isinstance(nx, Lookup):
-            x, ok = self._read_bits(r.base, list(nx.bits)[:4])
+            # decided earlier (phase D), dlead cycles ahead
+            x = self.dec[0] if self.dec is not None else 0
             tg = ("some", nx.tgt[x]) if x < len(nx.tgt) else None
-            t = self.t
-            return [("decide", r.b, t, ok)] + self._target(r.b, D, tg)
+            return self._target(r.b, D, tg)
         if isinstance(nx, Loop):
             l = nx.lvl % c.nLevels
             if self.cnt.get(l, 0) + 1 < nx.count:
@@ -471,11 +476,17 @@ class Player:
             return self._target(r.b, D, ("some", nx.exit))
         raise TypeError(nx)
 
+    def _ready(self, r: _Run) -> bool:
+        # a last iteration that ends in a lookup ends only dlead cycles after its decision
+        if r.it + 1 < r.blk.reps or not isinstance(r.blk.next, Lookup):
+            return True
+        return self.dec is not None and self.dec[1] + self.cfg.dlead <= self.t
+
     def _phase_a(self) -> List[tuple]:
         r = self.mode
         if r is None:
             return []
-        if not (r.blk.n <= r.k and r.base + r.blk.len <= self.t):
+        if not (r.blk.n <= r.k and r.base + r.blk.len <= self.t and self._ready(r)):
             if r.k < r.blk.n and r.base + r.blk.len <= self.t and not r.ov:
                 r.ov = True
                 return [("overrun", r.b, r.base + r.blk.len, self.t)]
@@ -488,6 +499,7 @@ class Player:
                 self._bump(r.blk.lvl % c.nLevels)
             self.mode = _Run(r.b, r.blk, D, 0, r.it + 1)
             self.snap = self._slots()
+            self.dec = None
             return [rb]
         if r.blk.lvl is not None:
             self._clear(r.blk.lvl % c.nLevels)
@@ -502,6 +514,21 @@ class Player:
             rs = [("cmd", b, T, self.t)] + self._enter(b, T)
         # a command of this cycle that is still queued is late now
         return rs + [("queued", b, T, self.t) for T, b in self.pend if T == self.t]
+
+    def _phase_d(self) -> List[tuple]:
+        # the lookup decision, dlead cycles before the last iteration's scheduled end
+        # (or at once, and late, if that time has passed)
+        r = self.mode
+        if r is None or not isinstance(r.blk.next, Lookup) or self.dec is not None:
+            return []
+        if r.it + 1 < r.blk.reps:
+            return []
+        D = r.base + r.blk.len
+        if D > self.t + self.cfg.dlead:
+            return []
+        x, ok = self._read_bits(r.base, list(r.blk.next.bits)[:4])
+        self.dec = (x, self.t)
+        return [("decide", r.b, D, self.t, ok)]
 
     def _phase_c(self) -> List[tuple]:
         r = self.mode
@@ -548,6 +575,7 @@ class Player:
         self._apply(inp)
         rs = self._phase_a()
         rs += self._phase_b()
+        rs += self._phase_d()
         rs += self._phase_c()
         for r in rs:
             for f in rec_faults(self.cfg, r):
@@ -572,7 +600,7 @@ class Player:
 
 def cfg_from_json(d: dict) -> Cfg:
     return Cfg(**{k: d[k] for k in ("spc", "pw", "nFrames", "nSlots", "overlapOK", "rf", "gw",
-                                     "sw", "nLevels")})
+                                     "sw", "nLevels", "dlead") if k in d})
 
 
 def _src(d) -> Src:

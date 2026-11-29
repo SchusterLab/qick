@@ -115,7 +115,10 @@ def randTables (c : Cfg) (fault : Bool) : IO (List Pulse × List Entry × List B
 /-- Inputs for `ncyc` cycles with activity in the first `act` cycles. -/
 def randInputs (nB : Nat) (fault : Bool) (act ncyc : Nat) (oneStart : Bool := false) : IO (List Inp) := do
   let mut out := #[]
-  let t0 ← rnd 0 4
+  -- oneStart (export for the RTL): no start command before cycle 2, the RTL's command
+  -- lead (a command reaches the player at least 2 cycles before its time)
+  let cmdFrom := if oneStart then 2 else 0
+  let t0 ← rnd cmdFrom (cmdFrom + 4)
   let t1 ← rnd 15 act
   let second ← chance 40
   for t in [0:ncyc] do
@@ -126,7 +129,7 @@ def randInputs (nB : Nat) (fault : Bool) (act ncyc : Nat) (oneStart : Bool := fa
       if (← chance 4) then cmds := cmds ++ [.frame (← rnd 0 2) (← rnd 0 255)]
       if t = t0 then cmds := cmds ++ [.start 0]
       if second && t = t1 then cmds := cmds ++ [.start (← rnd 0 (nB - 1))]
-      if fault && (← chance 2) then
+      if fault && t ≥ cmdFrom && (← chance 2) then
         let b ← rnd 0 nB
         -- oneStart (export for the RTL, which takes one start command per cycle):
         -- a second start in the same cycle is dropped
@@ -140,7 +143,7 @@ def randInputs (nB : Nat) (fault : Bool) (act ncyc : Nat) (oneStart : Bool := fa
 def randCfg : IO Cfg := do
   return { spc := ← rnd 1 4, pw := ← rnd 3 8, nFrames := ← rnd 1 3, nSlots := ← rnd 1 4,
            overlapOK := ← chance 25, rf := ← rnd 0 3, gw := ← rnd 4 10, sw := ← rnd 3 10,
-           nLevels := ← rnd 1 3 }
+           nLevels := ← rnd 1 3, dlead := ← rnd 1 4 }
 
 def randSteps (c : Cfg) : IO (List (List Nat)) := do
   let mut out := []
@@ -217,7 +220,7 @@ def Rec.json : Rec → String
   | .cmd b s t => jl ["\"cmd\"", jn b, jn s, jn t]
   | .overrun b s t => jl ["\"overrun\"", jn b, jn s, jn t]
   | .queued b s t => jl ["\"queued\"", jn b, jn s, jn t]
-  | .decide b t ok => jl ["\"decide\"", jn b, jn t, jb ok]
+  | .decide b s t ok => jl ["\"decide\"", jn b, jn s, jn t, jb ok]
   | .miss w i t b => jl ["\"miss\"", w.json, jn i, jn t, jn b]
 
 def Kind.json : Kind → String
@@ -229,7 +232,7 @@ def Fault.json (f : Fault) : String :=
 def Cfg.json (c : Cfg) : String :=
   jo [("spc", jn c.spc), ("pw", jn c.pw), ("nFrames", jn c.nFrames), ("nSlots", jn c.nSlots),
       ("overlapOK", jb c.overlapOK), ("rf", jn c.rf), ("gw", jn c.gw), ("sw", jn c.sw),
-      ("nLevels", jn c.nLevels)]
+      ("nLevels", jn c.nLevels), ("dlead", jn c.dlead)]
 
 end QickPlayer
 

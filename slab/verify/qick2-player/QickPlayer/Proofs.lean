@@ -87,7 +87,8 @@ theorem late_fault_iff (c : Cfg) (l : List Rec) :
     (∃ f ∈ allFaults c l, f.kind = .late) ↔
       ∃ r ∈ l, (∃ e, r = .pulse e ∧ e.t ≠ e.sched) ∨ (∃ b s t, r = .bound b s t ∧ t ≠ s) ∨
                (∃ b s t, r = .cmd b s t ∧ t ≠ s) ∨ (∃ b s t, r = .overrun b s t) ∨
-               (∃ b s t, r = .queued b s t) := by
+               (∃ b s t, r = .queued b s t) ∨
+               (∃ b s t ok, r = .decide b s t ok ∧ t + c.dlead ≠ s) := by
   simp only [allFaults, List.mem_flatMap]
   constructor
   · rintro ⟨f, ⟨r, hr, hf⟩, hk⟩
@@ -95,24 +96,25 @@ theorem late_fault_iff (c : Cfg) (l : List Rec) :
     cases r <;> simp [Rec.faults] at hf <;> grind
   · rintro ⟨r, hr, h⟩
     rcases h with ⟨e, rfl, he⟩ | ⟨b, s, t, rfl, he⟩ | ⟨b, s, t, rfl, he⟩ | ⟨b, s, t, rfl⟩ |
-      ⟨b, s, t, rfl⟩
+      ⟨b, s, t, rfl⟩ | ⟨b, s, t, ok, rfl, he⟩
     · exact ⟨⟨.late, e.t, e.blk, some e.addr⟩, ⟨_, hr, by simp [Rec.faults, he]⟩, rfl⟩
     · exact ⟨⟨.late, t, b, none⟩, ⟨_, hr, by simp [Rec.faults, he]⟩, rfl⟩
     · exact ⟨⟨.late, t, b, none⟩, ⟨_, hr, by simp [Rec.faults, he]⟩, rfl⟩
     · exact ⟨⟨.late, t, b, none⟩, ⟨_, hr, by simp [Rec.faults]⟩, rfl⟩
     · exact ⟨⟨.late, t, b, none⟩, ⟨_, hr, by simp [Rec.faults]⟩, rfl⟩
+    · exact ⟨⟨.late, t, b, none⟩, ⟨_, hr, by simp [Rec.faults, he]⟩, rfl⟩
 
 theorem stale_fault_iff (c : Cfg) (l : List Rec) :
-    (∃ f ∈ allFaults c l, f.kind = .stale) ↔ ∃ b t, Rec.decide b t false ∈ l := by
+    (∃ f ∈ allFaults c l, f.kind = .stale) ↔ ∃ b s t, Rec.decide b s t false ∈ l := by
   simp only [allFaults, List.mem_flatMap]
   constructor
   · rintro ⟨f, ⟨r, hr, hf⟩, hk⟩
     cases r with
-    | decide b t ok => cases ok
-                       · exact ⟨b, t, hr⟩
-                       · simp [Rec.faults] at hf
+    | decide b s t ok => cases ok
+                         · exact ⟨b, s, t, hr⟩
+                         · simp [Rec.faults] at hf; grind
     | _ => simp [Rec.faults] at hf <;> grind
-  · rintro ⟨b, t, hr⟩
+  · rintro ⟨b, s, t, hr⟩
     exact ⟨⟨.stale, t, b, none⟩, ⟨_, hr, by simp [Rec.faults]⟩, rfl⟩
 
 theorem underrun_fault_iff (c : Cfg) (l : List Rec) :
@@ -236,6 +238,24 @@ theorem startCmd_t (c : Cfg) (v : View) (s : Core) : (startCmd c v s).1.t = s.t 
 theorem phaseB_t (c : Cfg) (v : View) (s : Core) : (phaseB c v s).1.t = s.t := by
   simp only [phaseB]; exact startCmd_t ..
 
+theorem phaseD_t (c : Cfg) (s : Core) : (phaseD c s).1.t = s.t := by
+  unfold phaseD; split
+  · rfl
+  · split
+    · split
+      · rfl
+      · split <;> rfl
+    · rfl
+
+theorem phaseD_recs (c : Cfg) (s : Core) : pulses (phaseD c s).2 = [] := by
+  unfold phaseD; split
+  · rfl
+  · split
+    · split
+      · rfl
+      · split <;> rfl
+    · rfl
+
 theorem phaseC_t (c : Cfg) (v : View) (s : Core) : (phaseC c v s).1.t = s.t := by
   unfold phaseC
   split
@@ -265,7 +285,7 @@ theorem afterLast_recs (c : Cfg) (v : View) (s : Core) (r : Run) (D : Nat) :
   unfold afterLast; split
   · rfl
   · exact enter_recs ..
-  · rw [pulses_cons_nil _ _ rfl]; exact target_recs ..
+  · exact target_recs ..
   · split
     · exact enter_recs ..
     · exact target_recs ..
@@ -316,17 +336,18 @@ theorem phaseC_recs (c : Cfg) (v : View) (s : Core) :
 
 theorem cstep_t (c : Cfg) (v : View) (s : Core) (i : Inp) : (cstep c v s i).1.t = s.t + 1 := by
   simp only [cstep]
-  rw [phaseC_t, phaseB_t, phaseA_t, applyInp_t]
+  rw [phaseC_t, phaseD_t, phaseB_t, phaseA_t, applyInp_t]
 
 theorem cstep_recs (c : Cfg) (v : View) (s : Core) (i : Inp) :
     pulses (cstep c v s i).2 = [] ∨ ∃ e, pulses (cstep c v s i).2 = [e] ∧ GoodPulse c s.t e := by
   simp only [cstep, pulses, List.filterMap_append]
   have ha := phaseA_recs c v (applyInp c s i)
   have hb := phaseB_recs c v (phaseA c v (applyInp c s i)).1
-  have hc := phaseC_recs c v (phaseB c v (phaseA c v (applyInp c s i)).1).1
-  rw [phaseB_t, phaseA_t, applyInp_t] at hc
-  simp only [pulses] at ha hb hc
-  rw [ha, hb]
+  have hd := phaseD_recs c (phaseB c v (phaseA c v (applyInp c s i)).1).1
+  have hc := phaseC_recs c v (phaseD c (phaseB c v (phaseA c v (applyInp c s i)).1).1).1
+  rw [phaseD_t, phaseB_t, phaseA_t, applyInp_t] at hc
+  simp only [pulses] at ha hb hc hd
+  rw [ha, hb, hd]
   simpa using hc
 
 /-- Timing invariant over the log. -/
@@ -443,7 +464,11 @@ theorem dense_A (c : Cfg) (v : View) (b : Nat) (blk : Block) (hd : Dense c v b b
   have hl := hd.hlen
   by_cases hkl : r_k = r_blk.len
   · subst hkl
-    have hc : r_blk.n ≤ r_blk.len ∧ r_base + r_blk.len ≤ s.t := ⟨by rw [hd.hn]; exact Nat.le_refl _, by omega⟩
+    have hr : ready c s ⟨r_b, r_blk, r_base, r_blk.len, r_it, r_ov⟩ = true := by
+      unfold ready; split <;> simp [Next.isLookup, hd.hnext]
+    have hc : r_blk.n ≤ r_blk.len ∧ r_base + r_blk.len ≤ s.t ∧
+        ready c s ⟨r_b, r_blk, r_base, r_blk.len, r_it, r_ov⟩ = true :=
+      ⟨by rw [hd.hn]; exact Nat.le_refl _, by omega, hr⟩
     unfold phaseA
     rw [hm]
     simp only [hc, and_self, ite_true]
@@ -452,11 +477,12 @@ theorem dense_A (c : Cfg) (v : View) (b : Nat) (blk : Block) (hd : Dense c v b b
     · have hA : afterLast c v (lvlReset c s r_blk.lvl) ⟨r_b, r_blk, r_base, r_blk.len, r_it, r_ov⟩
             (r_base + r_blk.len) = ({ lvlReset c s r_blk.lvl with
               mode := .run ⟨r_b, r_blk, r_base + r_blk.len, 0, 0, false⟩,
-              snap := slotsOf c (lvlReset c s r_blk.lvl) }, []) := by
+              snap := slotsOf c (lvlReset c s r_blk.lvl), dec := none }, []) := by
         simp [afterLast, hd.hnext, enter, hd.hb]
       rw [hA]
       refine ⟨_, rfl, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> first | crush | simp [lvlReset_pend]
-  · have hc : ¬ (r_blk.n ≤ r_k ∧ r_base + r_blk.len ≤ s.t) := by rw [hd.hn]; omega
+  · have hc : ¬ (r_blk.n ≤ r_k ∧ r_base + r_blk.len ≤ s.t ∧
+        ready c s ⟨r_b, r_blk, r_base, r_k, r_it, r_ov⟩ = true) := by rw [hd.hn]; omega
     have hc2 : ¬ (r_k < r_blk.n ∧ r_base + r_blk.len ≤ s.t ∧ r_ov = false) := by omega
     unfold phaseA
     rw [hm]
@@ -490,6 +516,13 @@ theorem phaseB_run (c : Cfg) (v : View) (s : Core) (r : Run) (hm : s.mode = .run
   simp only [phaseB, startCmd, hm, hp]
   simp
 
+theorem phaseD_nolookup (c : Cfg) (s : Core) (r : Run) (hm : s.mode = .run r)
+    (hn : r.blk.next.isLookup = false) : phaseD c s = (s, []) := by
+  unfold phaseD; rw [hm]; dsimp only
+  split
+  · rename_i h _; rw [h] at hn; simp [Next.isLookup] at hn
+  · rfl
+
 theorem dense_step (c : Cfg) (v : View) (b : Nat) (blk : Block) (hd : Dense c v b blk)
     (s : Core) (r : Run) (hm : s.mode = .run r) (hrb : r.b = b) (hrk : r.blk = blk)
     (ht : r.base + r.k = s.t) (hk : r.k ≤ blk.len) (hbusy : s.busy ≤ s.t * c.spc)
@@ -501,20 +534,26 @@ theorem dense_step (c : Cfg) (v : View) (b : Nat) (blk : Block) (hd : Dense c v 
   obtain ⟨m0, b0, t0, p0⟩ := applyInp_mode_busy c s i hn
   obtain ⟨r1, hm1, hb1, hk1, ht1, hl1, hbu1, htt1, hp1, hf1⟩ :=
     dense_A c v b blk hd (applyInp c s i) r (m0.trans hm) hrb hrk (by omega) hk
-  have hB : phaseB c v (phaseA c v (applyInp c s i)).1 = ((phaseA c v (applyInp c s i)).1, []) :=
+  have hB0 : phaseB c v (phaseA c v (applyInp c s i)).1 = ((phaseA c v (applyInp c s i)).1, []) :=
     phaseB_run c v _ r1 hm1 (by rw [hp1, p0, hpe])
+  have hD : phaseD c (phaseA c v (applyInp c s i)).1 = ((phaseA c v (applyInp c s i)).1, []) :=
+    phaseD_nolookup c _ r1 hm1 (by rw [hk1, hd.hnext]; rfl)
+  have hB : (phaseD c (phaseB c v (phaseA c v (applyInp c s i)).1).1) =
+      ((phaseA c v (applyInp c s i)).1, []) ∧
+      (phaseB c v (phaseA c v (applyInp c s i)).1).2 = [] := by
+    rw [hB0]; exact ⟨hD, rfl⟩
   obtain ⟨cm, cb, ct, cpe, cf, cp⟩ := dense_C c v b blk hd (phaseA c v (applyInp c s i)).1 r1 hm1 hb1 hk1
     (by omega) hl1 (by rw [hbu1, b0, htt1, t0]; exact hbusy)
   refine ⟨{ r1 with k := r1.k + 1 }, ?_, hb1, hk1, ?_, by simp; omega, ?_, ?_, ?_, ?_, ?_⟩
-  · simp only [cstep, hB]; exact cm
+  · simp only [cstep, hB.1]; exact cm
   · simp; omega
-  · simp only [cstep, hB]; rw [htt1, t0] at cb; exact cb
-  · simp only [cstep, hB]; rw [ct, htt1, t0]
-  · simp only [cstep, hB]; rw [cpe, hp1, p0, hpe]
-  · simp only [cstep, hB, allFaults, List.flatMap_append, List.append_nil] at hf1 cf ⊢
+  · simp only [cstep, hB.1]; rw [htt1, t0] at cb; exact cb
+  · simp only [cstep, hB.1]; rw [ct, htt1, t0]
+  · simp only [cstep, hB.1]; rw [cpe, hp1, p0, hpe]
+  · simp only [cstep, hB.1, hB.2, allFaults, List.flatMap_append, List.append_nil] at hf1 cf ⊢
     rw [hf1, cf]; rfl
   · have ha := phaseA_recs c v (applyInp c s i)
-    simp only [cstep, hB, pulses, List.filterMap_append, List.append_nil] at cp ha ⊢
+    simp only [cstep, hB.1, hB.2, pulses, List.filterMap_append, List.append_nil] at cp ha ⊢
     rw [ha, List.nil_append, cp, htt1, t0]
 
 /-- (c), proved: with the dense program loaded, a start command for its block
@@ -565,7 +604,8 @@ theorem every_cycle (c : Cfg) (v : View) (b : Nat) (blk : Block) (hd : Dense c v
       (by simp [s1, s0, Core.init]) hd.hlen (by simp [s1, s0, Core.init])
     have hc : cstep c v Core.init { cmds := [.start b] } =
         ({ (phaseC c v s1).1 with t := (phaseC c v s1).1.t + 1 }, [Rec.cmd b 0 0] ++ (phaseC c v s1).2) := by
-      simp only [cstep, hI, hA, hB, List.nil_append]
+      have hD : phaseD c s1 = (s1, []) := phaseD_nolookup c s1 _ rfl (by simp [hd.hnext, Next.isLookup])
+      simp only [cstep, hI, hA, hB, hD, List.nil_append, List.append_nil]
     have ht1 : s1.t = 0 := rfl
     refine ⟨⟨b, blk, 0, 1, 0, false⟩, ?_, rfl, rfl, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;>
       simp only [step, note, St.init, hc]
@@ -668,6 +708,18 @@ theorem accInv_phaseB (c : Cfg) (v : View) (s : Core) (h : AccInv c v s) :
   · apply accInv_enter; intro i j; simp
   · exact h
 
+theorem accInv_phaseD (c : Cfg) (v : View) (s : Core) (h : AccInv c v s) :
+    AccInv c v (phaseD c s).1 := by
+  unfold phaseD; split
+  · exact h
+  · split
+    · split
+      · exact h
+      · split
+        · exact h
+        · exact h
+    · exact h
+
 theorem accInv_phaseC (c : Cfg) (v : View) (s : Core) (h : AccInv c v s) :
     AccInv c v (phaseC c v s).1 := by
   unfold phaseC
@@ -706,7 +758,7 @@ theorem accInv_run (c : Cfg) (tb : Tables) (is : List Inp) : AccInv c tb.view (r
   | cons i is ih =>
     intro s h; rw [List.foldl_cons]; apply ih
     simp only [step, note, cstep]
-    exact accInv_phaseC c _ _ (accInv_phaseB c _ _ (accInv_phaseA c _ _ (accInv_applyInp c _ _ i h)))
+    exact accInv_phaseC c _ _ (accInv_phaseD c _ _ (accInv_phaseB c _ _ (accInv_phaseA c _ _ (accInv_applyInp c _ _ i h))))
 
 /-- Section 2a, proved: the value of every slot, at any cycle of any run, is
 base + sum over loop levels j of (step_j x counter_j mod 2^sw), mod 2^sw. -/

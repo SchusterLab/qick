@@ -3,6 +3,40 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-11-29: tone player, fixed decision lead and registered tables (branch `lab/qick2-player`)
+
+The coordinator chose this (the lab head can overrule it). A lookup is now decided
+`dlead` cycles before the block's scheduled end. It uses result bits written in
+[iteration start, decision]. If any bit is missing, stale is set at the decision; if the
+decision itself is late, late is set. Fixed links are unchanged.
+
+- **Model.** The decision is a new phase D, with `ready` for the boundary. `tri` gets a
+  compiled closed form through a proved `@[csimp]` lemma, so exports with 32-bit slots
+  now run. Changed files: Model, Spec, Proofs, Break (new examples) and Gen/Main (random
+  dlead from 1 to 4; RTL exports have no start command before cycle 2).
+- **Search.** 20000 draws with 0 failures (numbers in the model note).
+- **Emulator and tests.** Both follow the model; the trace file was re-exported. The
+  active-reset test now expects the decision at 37, and a test was added for the edge
+  case (written at 37 counts, at 38 is stale).
+- **RTL.** D_LEAD = 3, the smallest value that reads each table in its own stage:
+  result bits to target address, then the target table, then the block table. No table
+  is read and used in one cycle:
+  - entry words carry a copy of the pulse's time offset;
+  - block words carry copies of their first two entries;
+  - the schedule has two read ports;
+  - successors are read when a block is entered;
+  - the queued command words are read ahead.
+  A command must arrive 2 cycles before its time.
+- **Replay.** 334 cases (four configurations, including D_LEAD = 5 and SW = 32), with
+  commands 2 and 7 cycles ahead: all identical. The generator check is unchanged
+  (768/768 bit-exact). 13 of 13 mutants were caught.
+- **Cost.** 3 cycles (5.0 ns at 599 MHz) from result valid to the conditional pulse.
+- **Logic depth (estimates, not measured).** The table stages are about 3 levels each
+  and the successor reads about 6-7. The critical path is now the control stage's 48-bit
+  time arithmetic, about 12-16 levels.
+- **Resources.** The block table now needs 7 read ports, about 5.9k LUT in distributed
+  RAM.
+
 ## 2026-11-29: QICK II tone player in SystemVerilog, simulation (branch `lab/qick2-player`)
 
 Proposal section 8 step 2. Note: `slab/notes/qick2-player-rtl.md`. xsim only; no synthesis.

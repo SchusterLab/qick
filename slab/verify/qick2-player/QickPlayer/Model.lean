@@ -25,10 +25,14 @@ One cycle t, in this order:
   0. inputs of cycle t: result-bus writes (valid from t), slot writes, frame
      writes, start-block commands (queued with time t);
   A. boundary: if the current block iteration has read all its entries and
-     t >= base + len: next iteration, or the block's next (stop / fixed /
-     lookup on result bits), scheduled at base + len;
+     t >= base + len (and, for a lookup, dlead cycles have passed since its
+     decision): next iteration, or the block's next (stop / fixed / the
+     looked-up target), scheduled at base + len;
   B. command: if idle and a command is queued, start its block at the
      command's time;
+  D. decision: in the last iteration of a block whose next is a lookup, at
+     t = base + len - dlead (or at once, and late, if that is past): read the
+     result bits valid by t (written in [base, t]); stale if any is not;
   C. read: if running and entries remain, look at the next schedule entry;
      start it when t >= its scheduled time (one entry per cycle at most).
 At most one block is entered per cycle (in A or in B).
@@ -60,6 +64,9 @@ structure Cfg where
   sw        : Nat := 32
   /-- Loop levels (L): counters that step slots. Level index is taken mod L. -/
   nLevels   : Nat := 3
+  /-- Decision lead (at least 1): a block's lookup is decided `dlead` cycles before
+  its scheduled end (the next block's start), from result bits valid by then. -/
+  dlead     : Nat := 3
 deriving Repr, DecidableEq
 
 def Cfg.mask (c : Cfg) : Nat := 2 ^ c.pw
@@ -76,6 +83,22 @@ def toSigned (w v : Nat) : Int :=
 def tri : Nat → Nat
   | 0 => 0
   | n + 1 => tri n + n
+
+/-- The closed form, used by compiled code (`tri_eq_triFast`): the unary
+recursion overflows the stack for durations taken from wide slots. -/
+def triFast (n : Nat) : Nat := n * (n - 1) / 2
+
+theorem two_tri (n : Nat) : 2 * tri n = n * (n - 1) := by
+  induction n with
+  | zero => rfl
+  | succ n ih =>
+    simp only [tri, Nat.mul_add, ih, Nat.add_sub_cancel]
+    cases n with
+    | zero => rfl
+    | succ m => simp only [Nat.add_sub_cancel]; grind
+
+@[csimp] theorem tri_eq_triFast : @tri = @triFast := by
+  funext n; unfold triFast; rw [← two_tri n, Nat.mul_div_cancel_left _ (by decide)]
 
 /-- A pulse field: an immediate value or a parameter slot. -/
 inductive Src where
@@ -244,8 +267,9 @@ inductive Rec where
   /-- A start command of block b and time `sched` could not start in its own
   cycle (the player was busy, or another command went first). -/
   | queued (b sched t : Nat)
-  /-- A lookup of block b at t; `ok` = every bit was valid. -/
-  | decide (b t : Nat) (ok : Bool)
+  /-- The lookup of block b, whose end is scheduled at `sched`, decided at t (due at
+  sched - dlead); `ok` = every bit was valid. -/
+  | decide (b sched t : Nat) (ok : Bool)
   /-- A read past loaded data: what, index, cycle, current block. -/
   | miss   (what : Miss) (idx t blk : Nat)
 deriving Repr, DecidableEq, Inhabited
@@ -271,7 +295,8 @@ def Rec.faults (c : Cfg) : Rec → List Fault
   | .cmd b s t    => if t ≠ s then [⟨.late, t, b, none⟩] else []
   | .overrun b _ t => [⟨.late, t, b, none⟩]
   | .queued b _ t  => [⟨.late, t, b, none⟩]
-  | .decide b t ok => if ok then [] else [⟨.stale, t, b, none⟩]
+  | .decide b s t ok => (if t + c.dlead ≠ s then [⟨.late, t, b, none⟩] else []) ++
+                        (if ok then [] else [⟨.stale, t, b, none⟩])
   | .miss w i t b => [⟨.underrun, t, b, if w = .entry then some i else none⟩]
 
 structure Flags where
@@ -327,9 +352,11 @@ structure Core where
   bus    : Nat → Option (Bool × Nat)
   /-- Sample at which the pulses started so far end. -/
   busy   : Nat
+  /-- The current block's lookup, once decided: index and the cycle of the decision. -/
+  dec    : Option (Nat × Nat) := none
 
 def Core.init : Core :=
-  ⟨0, .idle, [], fun _ => 0, fun _ => 0, fun _ _ => 0, fun _ => 0, fun _ => 0, fun _ => none, 0⟩
+  ⟨0, .idle, [], fun _ => 0, fun _ => 0, fun _ _ => 0, fun _ => 0, fun _ => 0, fun _ => none, 0, none⟩
 
 /-- Player state: the core, the sticky flags with the first-fault latch, and
 the log (output and timing record, oldest first). -/
@@ -375,9 +402,9 @@ def clear (s : Core) (l : Nat) : Core :=
 def enter (c : Cfg) (v : View) (s : Core) (b base : Nat) : Core × List Rec :=
   match v.block b with
   | none     => ({ s with mode := .idle }, [.miss .block b s.t b])
-  | some blk => ({ s with mode := .run ⟨b, blk, base, 0, 0, false⟩, snap := slotsOf c s }, [])
+  | some blk => ({ s with mode := .run ⟨b, blk, base, 0, 0, false⟩, snap := slotsOf c s, dec := none }, [])
 
-/-- Read up to 4 result bits for a decision at the current cycle by an
+/-- Read up to 4 result bits for a decision at the current cycle t by an
 iteration that started at `base`. A bit is valid if its latest write is
 valid from a cycle in [base, t]. Invalid bits read as 0. -/
 def readBits (s : Core) (base : Nat) : List Nat → Nat × Bool
@@ -409,24 +436,37 @@ def afterLast (c : Cfg) (v : View) (s : Core) (r : Run) (D : Nat) : Core × List
   match r.blk.next with
   | .stop => ({ s with mode := .idle }, [])
   | .fixed b' => enter c v s b' D
-  | .lookup bits tgt =>
-    let x := readBits s r.base (bits.take 4)
-    let y := target c v s r.b D (tgt[x.1]?)
-    (y.1, Rec.decide r.b s.t x.2 :: y.2)
+  | .lookup _ tgt =>
+    -- decided earlier (phase D), dlead cycles ahead
+    target c v s r.b D (tgt[(s.dec.map Prod.fst).getD 0]?)
   | .loop l n body exit =>
     if s.cnt (l % c.nLevels) + 1 < n then enter c v (bump c v s (l % c.nLevels)) body D
     else target c v (clear s (l % c.nLevels)) r.b D (some exit)
+
+def Next.isLookup : Next → Bool
+  | .lookup _ _ => true
+  | _ => false
+
+/-- A last iteration that ends in a lookup may end only `dlead` cycles after its
+decision (the target is fetched in that time). -/
+def ready (c : Cfg) (s : Core) (r : Run) : Bool :=
+  if r.it + 1 < r.blk.reps then true
+  else if r.blk.next.isLookup then
+    match s.dec with
+    | some (_, td) => decide (td + c.dlead ≤ s.t)
+    | none => false
+  else true
 
 def phaseA (c : Cfg) (v : View) (s : Core) : Core × List Rec :=
   match s.mode with
   | .idle => (s, [])
   | .run r =>
-    if r.blk.n ≤ r.k ∧ r.base + r.blk.len ≤ s.t then
+    if r.blk.n ≤ r.k ∧ r.base + r.blk.len ≤ s.t ∧ ready c s r = true then
       let rb := Rec.bound r.b (r.base + r.blk.len) s.t
       if r.it + 1 < r.blk.reps then
         let s' := lvlStep c v s r.blk.lvl
         ({ s' with mode := .run { r with base := r.base + r.blk.len, k := 0, it := r.it + 1, ov := false },
-                   snap := slotsOf c s' }, [rb])
+                   snap := slotsOf c s', dec := none }, [rb])
       else
         let y := afterLast c v (lvlReset c s r.blk.lvl) r (r.base + r.blk.len)
         (y.1, rb :: y.2)
@@ -447,6 +487,22 @@ queued is recorded as late now. -/
 def phaseB (c : Cfg) (v : View) (s : Core) : Core × List Rec :=
   let x := startCmd c v s
   (x.1, x.2 ++ (x.1.pend.filter (fun q => q.1 = s.t)).map (fun q => Rec.queued q.2 q.1 s.t))
+
+/-! Phase D: the lookup decision, `dlead` cycles before the last iteration's
+scheduled end (or at once, and late, if that time has passed). -/
+
+def phaseD (c : Cfg) (s : Core) : Core × List Rec :=
+  match s.mode with
+  | .idle => (s, [])
+  | .run r =>
+    match r.blk.next, s.dec with
+    | .lookup bits _, none =>
+      if r.it + 1 < r.blk.reps then (s, [])
+      else if r.base + r.blk.len ≤ s.t + c.dlead then
+        let x := readBits s r.base (bits.take 4)
+        ({ s with dec := some (x.1, s.t) }, [.decide r.b (r.base + r.blk.len) s.t x.2])
+      else (s, [])
+    | _, _ => (s, [])
 
 /-! Phase C: one schedule read. -/
 
@@ -505,8 +561,9 @@ def cstep (c : Cfg) (v : View) (s : Core) (i : Inp) : Core × List Rec :=
   let s0 := applyInp c s i
   let a := phaseA c v s0
   let b := phaseB c v a.1
-  let d := phaseC c v b.1
-  ({ d.1 with t := d.1.t + 1 }, a.2 ++ b.2 ++ d.2)
+  let e := phaseD c b.1
+  let d := phaseC c v e.1
+  ({ d.1 with t := d.1.t + 1 }, a.2 ++ b.2 ++ e.2 ++ d.2)
 
 /-- Record a cycle's records: log, flags, first fault. -/
 def note (c : Cfg) (s : St) (core : Core) (rs : List Rec) : St :=

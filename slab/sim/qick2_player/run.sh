@@ -11,20 +11,19 @@ W="$(mkdir -p "$1" && cd "$1" && pwd)"
 PY="${PYTHON:-$REPO/.venv/bin/python}"
 export PATH="$HOME/.elan/bin:$PATH"
 
-# 1. 320 model runs in four build configurations (SPC PW F S OVERLAP_OK RF GW SW L),
-#    one start command per cycle (the RTL's command port). The wide configuration uses
-#    SW = 12: the model computes tri(dur) by unary recursion, and a duration taken from a
-#    32-bit slot overflows its stack. The worked examples cover SW = 32.
+# 1. 320 model runs in four build configurations (SPC PW F S OVERLAP_OK RF GW SW L
+#    DLEAD), one start command per cycle (the RTL's command port) and none before cycle
+#    2 (the RTL's command lead). The third configuration uses a decision lead of 5.
 ( cd "$REPO/slab/verify/qick2-player" && lake build player > /dev/null &&
-  nice lake exe player export 80 101 "$W/r1.json" 4 8 2 4 0 3 10 8 3 &&
-  nice lake exe player export 80 102 "$W/r2.json" 3 6 3 3 1 0 10 5 2 &&
-  nice lake exe player export 80 103 "$W/r3.json" 1 5 1 1 0 2 10 10 1 &&
-  nice lake exe player export 80 104 "$W/r4.json" 16 32 2 4 0 16 16 12 3 )
+  nice lake exe player export 80 101 "$W/r1.json" 4 8 2 4 0 3 10 8 3 3 &&
+  nice lake exe player export 80 102 "$W/r2.json" 3 6 3 3 1 0 10 5 2 3 &&
+  nice lake exe player export 80 103 "$W/r3.json" 1 5 1 1 0 2 10 10 1 5 &&
+  nice lake exe player export 80 104 "$W/r4.json" 16 32 2 4 0 16 16 32 3 3 )
 # 2. the worked examples (RB with a pulse every clock, active reset, nested sweep, chirps)
 "$PY" "$HERE/examples.py" "$W/ex.json"
-# 3. replay, commands on time and commands sent 7 cycles ahead
+# 3. replay, commands sent 2 cycles ahead (the least the RTL takes) and 7 cycles ahead
 "$PY" "$HERE/replay.py" "$W/replay" "$W"/r[1-4].json "$W/ex.json"
 "$PY" "$HERE/replay.py" --early=7 "$W/replay_early" "$W"/r[1-4].json "$W/ex.json"
 # 4. the player's records into candidate B: DAC samples against emulator + bit model
 "$PY" "$HERE/gen_check.py" "$W/gen"
-# 5. (optional, ~10 min) mutants: python mutants.py "$W/mut" "$W/r1.json" "$W/r2.json" "$W/ex.json"
+# 5. (optional, ~30 min) mutants: python mutants.py "$W/mut" "$W"/r[1-4].json "$W/ex.json"

@@ -26,9 +26,12 @@ absolute sample index is t_abs = t * SPC + sub. One cycle, in this order:
 0. **Inputs** of the cycle: result-bus writes (valid from t), slot-base writes, frame
    writes, start commands (queued with time t).
 1. **Boundary.** If the current block iteration has read all its entries and
-   t >= base + len: the next iteration (base + len), or the block's next (stop, fixed,
-   lookup, counted loop), scheduled at base + len.
+   t >= base + len (for a lookup also t >= decision + dlead): the next iteration
+   (base + len), or the block's next (stop, fixed, the looked-up target, counted loop),
+   scheduled at base + len.
 2. **Command.** If idle and a start is queued: start its block at the command's time.
+2a. **Decision.** In the last iteration of a block whose next is a lookup, at
+   t = base + len - dlead (or at once if that is past): read the result bits (rule 5).
 3. **Read.** If entries remain: look at the next schedule entry; start it when t >= its
    scheduled time S = base + dt + time offset. One entry per cycle at most.
 
@@ -63,12 +66,17 @@ value used, pulse phase, t_abs, and where the previous pulses end. Sample n of a
    A command that cannot start in its own cycle (player busy, or another command first)
    is flagged late in that cycle (a *queued* record), and again when it starts. A start
    resets every loop counter. Commands are the only way to start from idle.
-5. **Lookup timing and validity.** The decision is taken when the block's end is taken:
-   at its scheduled end D = base + len (of its last iteration), or later if the end is
-   late. A bit is valid if its latest write is valid from a cycle in [base, t] of that
-   iteration, t the cycle of the decision (t = D when on time), i.e. the result was
-   produced during the block that waits for it. (Corrected 2026-11-29, from the RTL
-   replay: this said [base, D]; the model reads the bus at t.) This needs no clearing of shared bus bits, so several players can
+5. **Lookup timing and validity (decision lead).** A lookup is decided `dlead` cycles
+   (a build parameter, `Cfg.dlead`; 3 in the RTL) before the scheduled end D = base + len
+   of the block's last iteration, at t = D - dlead, or at once (and late) if the last
+   iteration starts after that. A bit is valid if its latest write is valid from a cycle
+   in [base, t] of that iteration, i.e. the result was produced during the block that
+   waits for it and by the decision time; otherwise the bit reads as 0 and stale is set at
+   the decision time (a *decide* record: block, D, t, valid). The target is entered at D,
+   and not before t + dlead (the time the RTL needs to fetch it), so an on-time lookup
+   costs no gap and fixed links are unchanged. (Changed 2026-11-29 from "decided when
+   the end is taken", which needed the whole target fetch in one cycle; see
+   `qick2-player-rtl.md`.) This needs no clearing of shared bus bits, so several players can
    branch on one result. Invalid bits read as 0 and set **stale**. Up to 4 bits; bit j of
    the index is the j-th listed bit. A target table shorter than 2^k is an underrun.
 6. **Overlap** is a build option (`overlapOK`). With it off, a start whose first sample is
@@ -166,25 +174,31 @@ Classical.choice):
   F += frate SPC) equals the closed form at sample k SPC + j. So a ramped pulse's phase at
   every sample is a function of its own start record only (freq, rate, t_abs, frame value,
   pulse phase), and the hardware form is exact.
+- **`tri`**: defined by unary recursion for the proofs; compiled code uses the closed
+  form n(n-1)/2 through a `@[csimp]` lemma (`tri_eq_triFast`, proved), so exports with
+  durations from 32-bit slots run.
 - **Slots** (`slot_value`): at any cycle of any run, each slot is base + sum over levels of
   (step x counter mod 2^sw), mod 2^sw.
 - **Examples** (`Break.lean`, `decide`): on time; late by two entries in one cycle, by an
   entry past the block end, by a command while busy (and on time after the chain ends);
-  overlap; stale (never written; written before the iteration) and valid (written during
-  it); underrun (schedule, block); overrun flagged at the block's end while the entry still
+  overlap; stale (never written; written before the iteration; written after the
+  decision but before the block's end) and valid (written during it, by the decision); a
+  lookup block shorter than the lead (late at its start); the looked-up target's first
+  pulse at the block's end, no gap; underrun (schedule, block); overrun flagged at the block's end while the entry still
   waits; a command behind an endless chain flagged in its own cycle.
 
 **Searched** (`lake exe player search 20000`, seed 20261129; numbers below):
 
 | Property | Draws | Outcome |
 |---|---|---|
-| (b) clean-biased tables | 20000 | 13870 fault-free schedules: no flag and starts identical in every field; 5492 faulty: flag set and starts identical up to the fault, first flag at most 10 cycles after the intended fault's time (first-fault kind the same in 5382; it differs when the model sees a later-scheduled fault first, e.g. an overrun before an entry's underrun); 638 skipped (chain did not finish within 200 blocks or the horizon); 0 failures |
-| (b) fault-injecting tables | 20000 | 3015 fault-free, 16625 faulty (first flag at most 9 cycles after; kind the same in 15530), 360 skipped; 0 failures |
+| (b) clean-biased tables | 20000 | 12867 fault-free schedules: no flag and starts identical in every field; 6484 faulty: flag set and starts identical up to the fault, first flag at most 10 cycles after the intended fault's time (first-fault kind the same in 6348; it differs when the model sees a later-scheduled fault first, e.g. an overrun before an entry's underrun); 649 skipped (chain did not finish within 200 blocks or the horizon); 0 failures |
+| (b) fault-injecting tables | 20000 | 2841 fault-free, 16790 faulty (first flag at most 12 cycles after; kind the same in 15426), 369 skipped; 0 failures |
 | never early, one start per cycle, starts in order | 20000 runs | 0 failures |
-| (c) dense chains (blocks packed dt = 0..L-1, linked by fixed links and lookups whose bits are written every cycle, slot and frame writes) | 2000 runs x 1000 cycles | a start on every cycle and no flag in all |
-| (d) change everything about one pulse except what reaches a frame: no other pulse's start, frame value or phase at any sample changes; change one pulse's frame increment: no pulse on another frame changes | 20000 runs, 270030 pulses | 0 failures |
+| (c) dense chains (blocks packed dt = 0..L-1, linked by fixed links and lookups whose bits are written every cycle, lookup blocks at least dlead long, slot and frame writes) | 2000 runs x 1000 cycles | a start on every cycle and no flag in all |
+| (d) change everything about one pulse except what reaches a frame: no other pulse's start, frame value or phase at any sample changes; change one pulse's frame increment: no pulse on another frame changes | 20000 runs, 271210 pulses | 0 failures |
 
-Run time 3 min 45 s, niced.
+Random configurations draw dlead from 1 to 4. Run time 5 min, niced (2026-11-29, with the
+decision lead).
 
 - (b) compares the cycle model with `Spec.ideal`, the intended schedule unfolded in
   scheduled time without the machine: with no intended fault there must be no flag and

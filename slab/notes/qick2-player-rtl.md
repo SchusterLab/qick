@@ -1,7 +1,7 @@
 # QICK II tone player in SystemVerilog (proposal section 8, step 2)
 
-Status: 2026-11-29. Simulation only (xsim 2024.1). No synthesis or implementation was
-run. Branch `lab/qick2-player`, from `lab/qick2-design`, with `lab/qick2-generator`
+Status: 2026-11-29 (second version: fixed decision lead, no table read and used in the
+same cycle). Simulation only (xsim 2024.1). No synthesis or implementation was run. Branch `lab/qick2-player`, from `lab/qick2-design`, with `lab/qick2-generator`
 merged in.
 
 | What | Where |
@@ -12,7 +12,7 @@ merged in.
 | Player into candidate B, DAC samples compared | `slab/sim/qick2_player/gen_check.py` (bench: `tb_replay.sv` with `-d GEN`) |
 | Mutants (does the replay catch bugs?) | `slab/sim/qick2_player/mutants.py` |
 | Everything in order | `slab/sim/qick2_player/run.sh WORK_DIR` |
-| Model export with fixed build parameters | `lake exe player export N SEED FILE SPC PW F S OVERLAP_OK RF GW SW L` |
+| Model export with fixed build parameters | `lake exe player export N SEED FILE SPC PW F S OVERLAP_OK RF GW SW L DLEAD` |
 
 The rules are those of `qick2-player-model.md` (the Lean model `QickPlayer/Model.lean`).
 The RTL follows the model cycle for cycle: same phases in the same order, same records,
@@ -22,21 +22,27 @@ same flags, same first-fault latch.
 
 | Check | Runs | Outcome |
 |---|---|---|
-| Replay of Lean-model runs, record for record and flag for flag | 320 random runs in 4 build configurations (13,751 records, 7,875 pulse starts, 160 runs with a flag; every record kind occurs) | all identical |
-| Worked examples (expected log from the emulator) | 11 cases: RB-like sequence with a pulse on every clock for 10,000 cycles; active reset by lookup (ground, excited, result too late); nested delay x frequency sweep and a swept offset past the block end; chirp with rf = 0 and with rf = 16 plus a gain ramp; overrun and queued command flagged when due; an entry late by exactly 256 cycles | all identical (10,093 starts) |
-| The 330 cases (before the 256 case was added), every start command sent up to 7 cycles ahead with its time | 330 | all identical |
-| Mutants (one-line bugs in the RTL) | 8 | 7 caught by the random runs; the 8th (8-bit late compare) only by a directed case, added |
+| Replay of Lean-model runs, record for record and flag for flag | 320 random runs in 4 build configurations (11,546 records, 7,293 pulse starts, 577 lookup decisions of which 42 late and 125 stale; every record kind occurs) | all identical |
+| Worked examples (expected log from the emulator) | 14 cases: RB-like sequence with a pulse on every clock for 10,000 cycles; active reset by lookup (ground, excited, result too late, result exactly at the decision cycle and one cycle after it); a lookup block shorter than the lead; nested delay x frequency sweep and a swept offset past the block end; chirp with rf = 0 and with rf = 16 plus a gain ramp; overrun and queued command flagged when due; an entry late by exactly 256 cycles | all identical (10,097 starts) |
+| All 334 cases with commands sent 2 cycles ahead (the least the RTL takes) and 7 cycles ahead | 334 + 334 | all identical (21,740 records, 17,390 starts) |
+| Mutants (one-line bugs in the RTL) | 13 | all 13 caught (1 to 221 failing cases each; the 8-bit late compare only by `ex_late_256`) |
 | Player records into candidate B's datapath | 2 short sequences | back-to-back sequence: all 768 samples of 48 clocks bit-exact; sub-clock pulse: 48 samples differ, as expected (see "Generator") |
 
-The four configurations (SPC, PW, RF, GW, SW, F, S, L, overlap allowed):
-(4, 8, 3, 10, 8, 2, 4, 3, no), (3, 6, 0, 10, 5, 3, 3, 2, yes), (1, 5, 2, 10, 10, 1, 1, 1, no),
-(16, 32, 16, 16, 12, 2, 4, 3, no). Small widths reach every wrap; SPC = 3 and F = S = 3
-exercise the "taken mod N" rules with non-powers of two; the last is the emulator's
-default configuration except SW (see "Model and RTL differences", 3). The worked
-examples run in the default configuration (SW = 32) and in rf = 0.
+The four configurations (SPC, PW, RF, GW, SW, F, S, L, overlap allowed, D_LEAD):
+(4, 8, 3, 10, 8, 2, 4, 3, no, 3), (3, 6, 0, 10, 5, 3, 3, 2, yes, 3),
+(1, 5, 2, 10, 10, 1, 1, 1, no, 5), (16, 32, 16, 16, 32, 2, 4, 3, no, 3). Small widths
+reach every wrap; SPC = 3 and F = S = 3 exercise the "taken mod N" rules with
+non-powers of two; the last is the emulator's default configuration (SW = 32 now
+exports: `tri` has a compiled closed form). The worked examples run in the default
+configuration and in rf = 0.
 
-Run time: about 2.5 minutes for the 330-case replay, niced, on the loaded machine (most
-of it elaboration of six configurations).
+**Feedback cost** (result valid to the first conditional pulse start): **D_LEAD = 3
+cycles = 5.0 ns at 599 MHz** in player time (the result must be valid by D - 3 for a
+branch at D; the target's first pulse starts at D). At the pins: a bus write in cycle
+D - 3 to the start record at D + 6 is 9 cycles (15.0 ns); the first version needed 6
+(10.0 ns), with the whole lookup in one cycle.
+
+Run time: about 3 minutes per 334-case replay, niced, on the loaded machine.
 
 ## Design
 
@@ -82,12 +88,12 @@ t+6          outputs: start record, records, flags, first fault of model cycle t
   31 cycles from the control stage to the DAC word (measured in `gen_check.py`). All
   players of a build share the lead, so it is a constant offset between player time and
   DAC time; the conductor subtracts it.
-- **Schedule read one entry ahead.** The schedule memory (synchronous, registered output,
-  latency 1) is addressed in cycle t with the entry needed in cycle t+1 (start + k after
-  cycle t). Entry 0 of a block comes from a copy in the block-table entry, so a block can
-  be entered and its first entry started in the same cycle (rule: "entering a block and
-  starting its first entry happen in the same cycle"). The lead between reading an entry
-  and the earliest cycle it can start is therefore 1 cycle for entries 1.., 0 for entry 0.
+- **Schedule read ahead.** Two read ports, addressed from registers with entries k and
+  k+1 of the current iteration; the next cycle uses one or the other as k advanced or
+  not. Entries 0 and 1 of a block come from copies in its block word, which covers the
+  two cycles after an entry, so a block can be entered and its first entry started in
+  the same cycle (rule: "entering a block and starting its first entry happen in the
+  same cycle"). Each entry word carries a copy of its pulse's time-offset field.
 - **One schedule entry per clock, sustained**: the RB example starts 10,000 pulses on
   10,000 consecutive cycles with no flag, through 5 block iterations; the dense model runs
   (one in ten, chained by fixed links and lookups on bits written every cycle) start a
@@ -95,23 +101,37 @@ t+6          outputs: start record, records, flags, first fault of model cycle t
 - **Flags lag by 6 cycles** (they are latched in the frame stage, where overlap is known);
   the readable state (`st_*`) is the control stage's, current.
 
-### Why some tables are asynchronous (distributed RAM)
+### No table is read and used in one cycle
 
-The model decides a lookup at the cycle the block's end is taken, from bus bits written up
-to and including that cycle, and enters the target and starts its first entry in the same
-cycle (proved property (c) relies on this: a dense chain through lookups starts a pulse
-on every cycle). The chain bus bits -> target -> block descriptor -> first entry -> its
-time-offset slot -> start time -> start is therefore combinational within one cycle,
-whatever the memories. The RTL keeps that chain in small asynchronous-read tables:
+The first version kept the lookup chain (bus bits -> target table -> block table -> first
+entry -> its time-offset slot -> start time -> start) combinational in one cycle through
+asynchronous tables, about 20-30 logic levels. This version follows the model's
+decision lead (rule 5, `dlead`) and reads every table in one cycle into a register, the
+address taken from registers:
 
-- block table (one entry per block, with a copy of the block's first schedule entry,
-  written by the loader),
-- lookup-target table,
-- a copy of each pulse's time-offset field (written together with the pulse entry).
+| Stage | What | Logic levels (estimate, LUT6 + carry) |
+|---|---|---|
+| decision, cycle D - 3 (control stage) | bus bits: validity (write cycle >= iteration start, 48-bit compare) and 16:1 select; target address tbase + x (8-bit add) and the short-table check, into a register | ~6 (in parallel with the rest of the control stage) |
+| D - 2 | target table (256 x 9, distributed RAM) into a register | ~3 |
+| D - 1 | block table at the target's index into a register (the target's word, with copies of its first two entries) | ~3 |
+| D (control stage) | boundary taken, word entered from the register; first entry from the copy | see below |
+| successors | in the cycle a block is entered: block table at its fixed / loop-body and loop-exit index (two ports from phase A's word, two from the command head's), registered, the pair kept by the entry | ~6-7 (2-level word select from registers, field select, RAM, port select) |
+| commands | block words of the first two queued commands, read while they wait | ~3 |
+| schedule | ports at start + k and start + k + 1 (12-bit adds) | ~2 + RAM |
+| pulse table | addressed by the stage-1 token | RAM only |
 
-The large tables, the schedule and the pulse values, are synchronous memories with
-registered outputs. The cost of the asynchronous tables is small in LUTs (below); the
-cost in clock rate is not, see "Open points: clock rate".
+D_LEAD = 3 is the smallest lead with this: result bits to target address, target table,
+block table, each one stage. `D_LEAD` is a parameter (>= 3; the replay also runs 5).
+Deeper memories (e.g. block RAM with its output register at 599 MHz) add one cycle each.
+
+**Remaining critical path: the control stage's own arithmetic**, not a table: the
+boundary test (base + len <= t, 48-bit), the word select, the slot snapshot
+(base + three level sums, 32-bit), the time-offset select, start time base + dt + offset
+(48-bit, three operands) and its compare with t: ~12-16 levels in one cycle (estimate).
+It is the model's rule that a slot written in cycle t moves a start in cycle t. Ways
+down, none built: precomputed "end due" and "all read" flags and an elapsed-time counter
+in place of the 48-bit adds; incremental level sums; or a lead for slot writes as for
+results.
 
 ### Rules where the RTL had to choose (beyond the model)
 
@@ -120,8 +140,11 @@ cost in clock rate is not, see "Open points: clock rate".
    after its time is due at arrival. A due command that is not started in the cycle it
    becomes due is late in that cycle (the model's *queued* record); one that starts later
    than T is late when it starts (*cmd* record). With commands arriving at their own
-   cycle this is the model exactly; the replay was also run with every command sent 7
-   cycles early (below). Commands must be sent in time order; one per cycle.
+   cycle this is the model exactly. **A command must reach the player at least 2
+   cycles before its time** (its block word is read while it waits); a later one starts
+   late (flagged). The model's commands have time = arrival cycle, so the bench sends
+   each 2 (or 7) cycles ahead and the RTL exports have no start before cycle 2.
+   Commands must be sent in time order; one per cycle.
 2. **A full queue drops the newest command** and sets `fl_cmd_lost` (the model's queue is
    unbounded; the model note asked for a flagged fault).
 3. **Several commands due in one cycle and not started** (possible only when several were
@@ -136,25 +159,21 @@ cost in clock rate is not, see "Open points: clock rate".
 
 ## Commands sent ahead
 
-`replay.py --early=7` presents every start command up to 7 cycles before its time
-(in order, one per cycle) with its time stamp, as a conductor would. Result: all 330
-cases identical to the model (for example, in the first configuration 127 of 148
-commands reached the player ahead of their time; the rest are commands in the first
-cycles or behind another one).
+`replay.py` presents every start command 2 cycles before its time by default (the RTL's
+command lead), `--early=7` up to 7 cycles before it (in order, one per cycle), with its
+time stamp, as a conductor would. Both give all 334 cases identical to the model.
 
 ## Mutants
 
-`mutants.py` replays 170 cases (two random sets and the examples) against eight one-line
-bugs: lookup validity window shifted by one; no overrun comparator; no queued
-comparator; slot snapshot without this cycle's slot writes; n^2/2 for n(n-1)/2 in the
-ramp end; frame write applied after the cycle's pulse; late compared on 8 bits of time;
-loop count off by one. Seven were caught (7 to 35 failing cases each). The late compare on
-8 bits of time was not: in short random runs no pulse is late by a multiple of 256 without
-an earlier fault (the queued and overrun comparators flag most causes first). A directed
-case was added, `ex_late_256`: the previous entry's time-offset slot pushes an entry back
-exactly 256 cycles inside its block, the only fault of the run. It catches that mutant;
-the RTL passes it. Lesson as in the tProc pilot: compare full-width times, and test
-lateness by powers of two explicitly.
+`mutants.py` replays the 334 cases against thirteen one-line bugs: lookup validity
+window shifted by one; no overrun comparator; no queued comparator; slot snapshot without
+this cycle's slot writes; n^2/2 for n(n-1)/2 in the ramp end; frame write applied after
+the cycle's pulse; late compared on 8 bits of time (caught only by the directed case
+`ex_late_256`, added in the first version: random runs have no lone lateness by a
+multiple of 256); loop count off by one; and, new with the read-ahead: lookup decided
+one cycle late; boundary taken before the target word is fetched; schedule port k+1 not
+used after an advance; time-offset copy ignored; loop test read ahead without the
+block's own level clear. All thirteen were caught, with 1 to 221 failing cases each. Two were caught by the bench's assertion rather than by a record: the loop-count mutant (329) and the read-ahead loop-test mutant (113). That assertion stops the run when a word read ahead is not the successor actually taken, and it stops the whole configuration's simulation.
 
 ## Model and RTL differences found
 
@@ -170,10 +189,10 @@ replay. What was found on the way:
    two start commands in one cycle (fault-injecting runs); the RTL takes one per cycle.
    `export` with build parameters drops a second start in the same cycle; the default
    export is unchanged (checked: the 300 default runs are identical to the committed traces).
-3. **The model cannot export runs with durations from 32-bit slots.** `tri` is defined by
-   unary recursion (for the proofs); a slot-valued duration near 2^32 overflows the Lean
-   stack. The wide configuration uses SW = 12; the worked examples cover SW = 32 with
-   immediate durations. A closed form `n*(n-1)/2` with a lemma would remove the limit.
+3. **The model could not export runs with durations from 32-bit slots** (`tri` by unary
+   recursion overflowed the stack). Fixed: a `@[csimp]` lemma (`tri_eq_triFast`, proved)
+   makes compiled code use n(n-1)/2; the proofs keep the recursive definition. The wide
+   configuration now runs SW = 32.
 4. Bench bugs (not RTL or model): string padding in `$fdisplay` of a conditional string
    (6 false failures, all "miss block" records); xsim crashed once on exit after
    `$finish` (not reproducible; the driver runs a crashed simulation once more and
@@ -218,34 +237,31 @@ entries, 256 blocks, 256 targets, 16 bus bits, 8 queued commands.
 | Part | Estimate |
 |---|---|
 | Pulse table, 240-bit words | 256 deep: 4 RAMB36 (4096 deep: 4 URAM) |
-| Schedule, 28-bit entries | 4096: 1 URAM or 4 RAMB36 (32k entries: 8 URAM) |
-| Block table, 173 bits (about 130 with the next-fields as a union) | 256 deep in distributed RAM: ~700 LUT (~520) |
-| Target table 9 bits, toff copy 4 bits | ~40 + ~20 LUT (4096 pulses: ~260 LUT) |
+| Schedule, 32-bit entries (with the time-offset copy), two read ports | 4096: 1 URAM or 4 RAMB36 (32k entries: 8 URAM) |
+| Block table, 209 bits (two 32-bit entry copies; about 165 with the next-fields as a union), seven read ports | 256 deep in distributed RAM: ~840 LUT per port, ~5.9k LUT; or block RAM, 3 RAMB36 per two ports (~12 RAMB36) |
+| Target table 9 bits | ~40 LUT (registered read) |
+| Read-ahead registers: current, two successors, two command heads, target (6 block words), schedule ports | ~1.5k FF |
 | Control: bus validity (16 x 48-bit compares), queue (8 x 48-bit compares), end and start comparators, slot snapshot and steps (24 32-bit adders), muxes | ~3k LUT, ~2.7k FF (bus 0.8k, queue 0.45k, slots and steps 1k, descriptor and run state 0.3k) |
 | Datapath: snapshot and record pipeline, frame stage | ~1.5k FF, ~0.5k LUT |
 | Products: freq x t_abs (32 low bits), dur x (dur-1) and frate x tri (48 low bits) | ~12-14 DSP48E2 (the ramp-end product is needed only for `toFrame`; it could be shared or made sequential) |
-| Total per tone | ~4.5k LUT, ~4.5k FF, ~13 DSP, 5 BRAM/URAM |
+| Total per tone | ~9.5k LUT (block table in LUTs) or ~3.6k LUT + ~12 RAMB36 more, ~6k FF, ~13 DSP, 5 BRAM/URAM + block table |
+
+The block table's ports are the price of keeping fixed links gapless with registered
+reads: a block of one cycle needs its successor's word the next cycle, so the successors
+of every block are fetched when it is entered, from the word just entered. Ways to
+reduce them (not built): a narrower copy of the fields used in the first cycle, or a
+minimum block length of 2 for blocks followed by a fixed link or loop.
 
 For comparison, candidate B is 51 DSP, 7.2k LUT, 10 RAMB36, 8 URAM per channel.
 
 ## Open points
 
-- **Clock rate.** The one-cycle chain above is long: bus-bit validity, target lookup,
-  block table, first entry, time-offset slot, a 48-bit add and compare, the next state and
-  the schedule address. Rough count 20-30 logic levels: far from 600 MHz (not measured;
-  no synthesis was allowed). Options, each a model change to be decided:
-  (a) a decision lead: a lookup is decided at D - Λ from bits valid by then, and the
-  target's descriptor and first entries are fetched in Λ cycles (the result must then
-  arrive Λ cycles before the branch: Λ of a few cycles is ~10 ns at 600 MHz);
-  (b) keep the model's timing and hold every candidate successor (repeat, fixed, loop
-  body and exit, all lookup targets) prefetched in registers, which limits how short a
-  lookup block may be (2^k targets fetched during the block) and would need a flag when
-  it is too short; (c) a lower player clock with several entries per cycle. Fixed links,
-  loops and commands can be prefetched one cycle ahead without a model change.
+- **Clock rate.** The table chain is gone (above); the control stage's arithmetic
+  (~12-16 levels, estimate) is now the critical path. Not measured: no synthesis was
+  allowed.
 - Out-of-context synthesis of the player when the build queue is free (resources and the
   critical path above).
 - Command queue depth, and flag clearing other than by reset.
-- `tri` in the model by closed form (difference 3).
 - Sample-resolution start and duration in the generator (table above): the player already
   delivers sub-clock offset and duration in samples.
 
@@ -254,4 +270,4 @@ For comparison, candidate B is 51 DSP, 7.2k LUT, 10 RAMB36, 8 URAM per channel.
 Mixing matrix; predistortion; readout player and the producer side of the result bus;
 conductor (tProc v2 first, proposal step 3); AXI register interface for tables, depths,
 flags and state; list-stepped slots (proposal 2b). Also: the generator front end for
-sample resolution and ramps; the timing decision above.
+sample resolution and ramps; the control-stage arithmetic above.

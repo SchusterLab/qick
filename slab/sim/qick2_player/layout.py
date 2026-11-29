@@ -74,15 +74,23 @@ def pulse_word(p, W):
     return pack(f)[0]
 
 
-def entry_fields(e, W):
-    return [(e["sub"], W.SUBW), (e["dt"], W.DTW), (e["pulse"], W.PAW)]
+def entry_fields(e, W, pulses):
+    """An entry word carries a copy of its pulse's time-offset field (none if the pulse
+    is not loaded: the player then reports an underrun before using it)."""
+    p = pulses[e["pulse"]] if e["pulse"] < len(pulses) else {"toff": None}
+    toff = p["toff"]
+    if toff is not None and toff >= (1 << W.SIW):
+        raise ValueError("slot index too wide")
+    return [(e["sub"], W.SUBW), (e["dt"], W.DTW),
+            (0 if toff is None else toff, W.SIW), (0 if toff is None else 1, 1), (e["pulse"], W.PAW)]
 
 
-def entry_word(e, W):
-    return pack(entry_fields(e, W))[0]
+def entry_word(e, W, pulses):
+    return pack(entry_fields(e, W, pulses))[0]
 
 
-def block_word(b, head, tbase, W):
+def block_word(b, heads, tbase, W, pulses):
+    """heads: copies of the block's first two schedule entries."""
     nx = b["next"]
     kind, fixed, loop, look = 0, 0, (0, 0, 0, 1, 0), (0, 0, 0, 0)
     if "fixed" in nx:
@@ -103,7 +111,7 @@ def block_word(b, head, tbase, W):
          (kind, 2), (fixed, W.BAW),
          (loop[0], W.LIW), (loop[1], W.CNTW), (loop[2], W.BAW), (loop[3], 1), (loop[4], W.BAW),
          (look[0], 3), (look[1], 4 * W.BIW), (look[2], W.TAW), (look[3], 5)]
-    f += entry_fields(head, W)
+    f += entry_fields(heads[0], W, pulses) + entry_fields(heads[1], W, pulses)
     return pack(f)[0]
 
 
@@ -111,7 +119,7 @@ def target_word(t, W):
     return pack([(0 if t is None else t, W.BAW), (1 if t is None else 0, 1)])[0]
 
 
-def case_vectors(case, W, nslots, nlevels, nframes, early=0):
+def case_vectors(case, W, nslots, nlevels, nframes, early=2):
     """Lines of the bench's vector file for one case. ``early``: present each start
     command up to this many cycles before its time (with its time; in time order, one
     per cycle), as a conductor would; the run must not change."""
@@ -119,7 +127,7 @@ def case_vectors(case, W, nslots, nlevels, nframes, early=0):
     for i, p in enumerate(case["pulses"]):
         out.append(f"p {i} {pulse_word(p, W):x}")
     for i, e in enumerate(case["sched"]):
-        out.append(f"s {i} {entry_word(e, W):x}")
+        out.append(f"s {i} {entry_word(e, W, case['pulses']):x}")
     tg, tbase = [], []
     for b in case["blocks"]:
         tbase.append(len(tg))
@@ -127,8 +135,8 @@ def case_vectors(case, W, nslots, nlevels, nframes, early=0):
             tg.extend(b["next"]["tgt"])
     zero = {"pulse": 0, "dt": 0, "sub": 0}
     for i, b in enumerate(case["blocks"]):
-        head = case["sched"][b["start"]] if b["start"] < len(case["sched"]) else zero
-        out.append(f"b {i} {block_word(b, head, tbase[i], W):x}")
+        heads = [case["sched"][a] if a < len(case["sched"]) else zero for a in (b["start"], b["start"] + 1)]
+        out.append(f"b {i} {block_word(b, heads, tbase[i], W, case['pulses']):x}")
     for i, t in enumerate(tg):
         out.append(f"g {i} {target_word(t, W):x}")
     steps = case.get("steps", [])

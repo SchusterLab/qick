@@ -13,7 +13,7 @@ SRC = os.path.join(REPO, "firmware", "ip", "qick2_player_v1", "src", "qick2_play
 
 MUTANTS = [
     ("lookup validity window starts after the iteration's start",
-     "(bt_n[bit_] >= base_r)", "(bt_n[bit_] > base_r)"),
+     "(bt_n[bit_] >= base_n)", "(bt_n[bit_] > base_n)"),
     ("no overrun comparator (late block end flagged only when taken)",
      "end else if (k_r < cd_r.n && D <= t && !ov_r) begin", "end else if (1'b0) begin"),
     ("no queued comparator (late command flagged only when it starts)",
@@ -28,8 +28,19 @@ MUTANTS = [
     ("late compare on 8 bits of time",
      "cr.c_late = (S != t);", "cr.c_late = (S[7:0] != t[7:0]);"),
     ("loop counter test off by one",
-     "if ({1'b0, cnt_n[li]} + 1'b1 < {1'b0, cd_r.l_count}) begin",
-     "if ({1'b0, cnt_n[li]} < {1'b0, cd_r.l_count}) begin"),
+     "lcond = {1'b0, cnt_n[li]} + 1'b1 < {1'b0, cd_r.l_count};",
+     "lcond = {1'b0, cnt_n[li]} < {1'b0, cd_r.l_count};"),
+    ("lookup decided one cycle late",
+     "base_n + TW'(cd_n.len) <= t + TW'(D_LEAD)) begin", "base_n + TW'(cd_n.len) < t + TW'(D_LEAD)) begin"),
+    ("boundary does not wait for the target word",
+     "(dec_r && dlc_r == 0);", "dec_r;"),
+    ("schedule port: entry k+1 not taken after an advance",
+     "else                    e = adv_r ? sy : sx;", "else                    e = sx;"),
+    ("time-offset copy in the entry ignored",
+     "toffv = e.toff_en ? snap_n[e.toff % NS] : '0;", "toffv = '0;"),
+    ("loop test read ahead without the block's own level clear",
+     "condC_n = ((cd_n.lvl_en && (cd_n.lvl % NL) == li) ? (CNTW+1)'(1)",
+     "condC_n = ((1'b0) ? (CNTW+1)'(1)"),
 ]
 
 

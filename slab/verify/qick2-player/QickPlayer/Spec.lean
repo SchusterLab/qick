@@ -17,7 +17,8 @@ Intended rules (same as Model.lean, stated on scheduled times only):
   values as written at or before B); starts strictly increase over the whole
   run; the last start of an iteration is before B + len and len >= 1;
 * the iteration ends at B + len; then the next iteration, or the next block
-  at B + len; a lookup reads each bit's latest write at or before B + len,
+  at B + len; a lookup is decided at B + len - dlead (late if that is before
+  B, i.e. len < dlead): it reads each bit's latest write at or before then,
   which must be valid from a cycle >= B;
 * frames: a frame write at cycle T applies to pulses at S >= T; increments
   apply in start order;
@@ -162,8 +163,10 @@ def chain (c : Cfg) (v : View) (h : Hist) : Nat → IS → Nat → Nat → Nat �
         | .stop => .ok (s, D)
         | .fixed b' => chain c v h fuel s b' D 0
         | .lookup bits tgt =>
-          let (x, ok) := bitsAt h B D (bits.take 4)
-          if !ok then .error (some (.stale, D)) else
+          if blk.len < c.dlead then .error (some (.late, B)) else
+          let Td := D - c.dlead
+          let (x, ok) := bitsAt h B Td (bits.take 4)
+          if !ok then .error (some (.stale, Td)) else
           match tgt[x]? with
           | none => .error (some (.underrun, D))
           | some none => .ok (s, D)

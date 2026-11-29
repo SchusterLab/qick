@@ -37,9 +37,14 @@ def _rec(r):
     return ["pulse", dict(vars(r[1]))] if r[0] == "pulse" else list(r)
 
 
+CMD_LEAD = 2   # the RTL takes a start command at least 2 cycles before its time
+
+
 def to_case(name, tb, inputs, ncyc):
-    """inputs: dict cycle -> Inp."""
+    """inputs: dict cycle -> Inp. No start command before cycle CMD_LEAD (the bench
+    presents each command at least that far ahead)."""
     c = tb.cfg
+    assert all(t >= CMD_LEAD for t, i in inputs.items() if any(m.kind == "start" for m in i.cmds))
     res = Player(tb).run(ncyc, inputs)
     steps = [[tb.get_step(i, j) for j in range(c.nLevels)] for i in range(c.nSlots)]
     ins = []
@@ -51,7 +56,7 @@ def to_case(name, tb, inputs, ncyc):
     return {
         "name": name, "cfg": vars(c) if hasattr(c, "__dict__") else dict(
             spc=c.spc, pw=c.pw, nFrames=c.nFrames, nSlots=c.nSlots, overlapOK=c.overlapOK,
-            rf=c.rf, gw=c.gw, sw=c.sw, nLevels=c.nLevels),
+            rf=c.rf, gw=c.gw, sw=c.sw, nLevels=c.nLevels, dlead=c.dlead),
         "pulses": [{"freq": _src(p.freq), "phase": _src(p.phase), "gain": _src(p.gain), "env": p.env,
                     "dur": _src(p.dur), "frame": p.frame, "inc": _src(p.inc), "when": p.when,
                     "toff": p.toff, "frate": _src(p.frate), "grate": _src(p.grate),
@@ -70,7 +75,7 @@ def to_case(name, tb, inputs, ncyc):
 
 def cfg_dict(c):
     return dict(spc=c.spc, pw=c.pw, nFrames=c.nFrames, nSlots=c.nSlots, overlapOK=c.overlapOK,
-                rf=c.rf, gw=c.gw, sw=c.sw, nLevels=c.nLevels)
+                rf=c.rf, gw=c.gw, sw=c.sw, nLevels=c.nLevels, dlead=c.dlead)
 
 
 def rb():
@@ -92,10 +97,10 @@ def rb():
         zsum += g[1]
     seq.append(("X90", (-zsum) % 4))
     b = tb.block([(gates[g], k) for k, g in enumerate(seq)], length=2000, reps=5)
-    return to_case("ex_rb_10000", tb, {0: Inp(cmds=[Cmd.start(b)])}, 10003)
+    return to_case("ex_rb_10000", tb, {2: Inp(cmds=[Cmd.start(b)])}, 10005)
 
 
-def active_reset(start_state, late_result=False):
+def active_reset(start_state, late_result=False, lat=None, name=None):
     cfg = Cfg()
     tb = Tables(cfg)
     pi = tb.pulse(freq=777, gain=30000, dur=64)
@@ -106,10 +111,12 @@ def active_reset(start_state, late_result=False):
     tb.block([(x90, 0)], length=4, next=Stop())
     p = Player(tb)
     p.reset()
-    state, lat = start_state, (45 if late_result else 30)
+    state = start_state
+    if lat is None:
+        lat = 45 if late_result else 30
     meas_starts, seen, rec = [], 0, {}
     for t in range(400):
-        inp = Inp(cmds=[Cmd.start(MEAS)] if t == 0 else [])
+        inp = Inp(cmds=[Cmd.start(MEAS)] if t == 2 else [])
         if p.mode is not None and p.mode.b == MEAS and p.mode.base not in meas_starts:
             meas_starts.append(p.mode.base)
         for s0 in meas_starts:
@@ -122,7 +129,7 @@ def active_reset(start_state, late_result=False):
             if e.pulse == pi:
                 state ^= 1
         seen = len(p.log)
-    name = f"ex_reset_{start_state}" + ("_late" if late_result else "")
+    name = name or f"ex_reset_{start_state}" + ("_late" if late_result else "")
     case = to_case(name, tb, rec, 400)
     assert case["expect"]["log"] == [_rec(r) for r in p.log]       # fixed inputs: same run
     return case
@@ -140,8 +147,8 @@ def sweep():
     tb.blocks[b].next = Loop(lvl=1, count=nf, body=b, exit=None)
     tb.step(0, 0, dd)
     tb.step(1, 1, df)
-    inputs = {0: Inp(cmds=[Cmd.slot(0, d0), Cmd.slot(1, f0), Cmd.start(b)])}
-    return to_case("ex_sweep", tb, inputs, nd * nf * length + 5)
+    inputs = {2: Inp(cmds=[Cmd.slot(0, d0), Cmd.slot(1, f0), Cmd.start(b)])}
+    return to_case("ex_sweep", tb, inputs, nd * nf * length + 7)
 
 
 def sweep_late():
@@ -149,7 +156,7 @@ def sweep_late():
     x = tb.pulse(freq=1, dur=16, toff=0)
     b = tb.block([(x, 0)], length=4, reps=4, lvl=0)
     tb.step(0, 0, 2)
-    return to_case("ex_sweep_late", tb, {0: Inp(cmds=[Cmd.start(b)])}, 40)
+    return to_case("ex_sweep_late", tb, {2: Inp(cmds=[Cmd.start(b)])}, 42)
 
 
 def chirp_exact():
@@ -171,7 +178,7 @@ def chirp_frac():
     ch = tb.pulse(freq=f0, frate=r, grate=gr % (1 << (cfg.gw + cfg.rf)), gain=g0, dur=dur)
     b = tb.block([(ch, 0)], length=dur // cfg.spc + 1)
     assert R
-    return to_case("ex_chirp_rf16", tb, {0: Inp(cmds=[Cmd.start(b)])}, dur // cfg.spc + 3)
+    return to_case("ex_chirp_rf16", tb, {2: Inp(cmds=[Cmd.start(b)])}, dur // cfg.spc + 5)
 
 
 def late_when_due():
@@ -179,11 +186,11 @@ def late_when_due():
     x = tb.pulse(dur=16)
     tb.sched = [Entry(x, 500)]
     tb.blocks = [Block(0, 1, 2)]
-    a = to_case("ex_overrun_due", tb, {0: Inp(cmds=[Cmd.start(0)])}, 10)
+    a = to_case("ex_overrun_due", tb, {2: Inp(cmds=[Cmd.start(0)])}, 12)
     tb2 = Tables(Cfg())
     y = tb2.pulse(dur=16)
     b = tb2.block([(y, 0)], length=1, next=Fixed(0))
-    c = to_case("ex_queued_due", tb2, {0: Inp(cmds=[Cmd.start(b)]), 4: Inp(cmds=[Cmd.start(b)])}, 10)
+    c = to_case("ex_queued_due", tb2, {2: Inp(cmds=[Cmd.start(b)]), 6: Inp(cmds=[Cmd.start(b)])}, 12)
     return [a, c]
 
 
@@ -196,11 +203,24 @@ def late_by_256():
     b = tb.pulse(freq=7, dur=16)
     tb.sched = [Entry(a, 0), Entry(b, 45)]
     tb.blocks = [Block(0, 2, 400)]
-    return to_case("ex_late_256", tb, {0: Inp(cmds=[Cmd.slot(0, 300), Cmd.start(0)])}, 420)
+    return to_case("ex_late_256", tb, {2: Inp(cmds=[Cmd.slot(0, 300), Cmd.start(0)])}, 422)
+
+
+def short_lookup():
+    """A lookup block shorter than the decision lead: decided at its start, late; the
+    target still starts at the block's end."""
+    tb = Tables(Cfg())
+    x = tb.pulse(freq=3, dur=16)
+    tb.block([], length=2, next=Lookup((1,), (1, 1)))
+    tb.block([(x, 0)], length=1)
+    return to_case("ex_short_lookup", tb, {2: Inp(cmds=[Cmd.start(0)], bus=[(1, True)])}, 10)
 
 
 def all_cases():
-    out = [rb(), active_reset(0), active_reset(1), active_reset(1, late_result=True), sweep(),
+    # the result at the decision cycle (MEAS block start + 37) counts; one cycle later it
+    # is stale
+    edge = [active_reset(1, lat=37, name="ex_reset_edge37"), active_reset(1, lat=38, name="ex_reset_edge38")]
+    out = edge + [short_lookup(), rb(), active_reset(0), active_reset(1), active_reset(1, late_result=True), sweep(),
            sweep_late(), chirp_exact(), chirp_frac(), late_by_256()] + late_when_due()
     for c in out:
         c["cfg"] = cfg_dict(Cfg(**c["cfg"]))

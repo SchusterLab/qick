@@ -15,15 +15,22 @@
 // The generator adds its own latency; the DAC sample of player time t*SPC + sub
 // therefore leaves at a fixed lead after t (6 + the generator's latency).
 //
-// MEMORIES. The schedule (largest table: UltraRAM/BRAM in a real build) and the
-// pulse-value table are synchronous memories with registered outputs. The schedule is
-// read one entry ahead (next-address logic: the address of the entry needed in cycle
-// t+1 is formed in cycle t). The control loop needs, in the cycle a block is entered,
-// that block's descriptor, its first entry and that entry's time-offset slot; the
-// first is a lookup on result bits valid in that same cycle (rule 5). These come from
-// small asynchronous-read tables (distributed RAM): the block table (which carries a
-// copy of the block's first schedule entry, written by the loader), the lookup-target
-// table and a copy of each pulse's time-offset field. See the note for the cost.
+// MEMORIES. Every table is a synchronous memory read in one cycle into a register,
+// with its address taken from registers (through at most a small mux or a 12-bit add):
+// no table is read and used in the same cycle. The control loop needs, in the cycle a
+// block is entered, that block's descriptor and its first entry with that entry's
+// time-offset slot; these were read ahead:
+//  * each schedule entry carries a copy of its pulse's time-offset field, and each block
+//    word a copy of its first two schedule entries (both written by the loader);
+//  * the successors of the current block (fixed or loop body, and loop exit) are read
+//    in the cycle the block is entered, from the word just entered (two read ports for
+//    phase A's successor, two for the head of the command queue);
+//  * the words of the first two queued commands are read while they wait (a command
+//    must reach the player at least 2 cycles before its time, else it starts late);
+//  * a lookup is decided D_LEAD cycles before the block's scheduled end (rule 5 of the
+//    model with the decision lead): result bits -> target address (cycle 1), target table
+//    (cycle 2), block table (cycle 3); the target is entered at the block's end.
+// The schedule is read through two ports at the current entry and the next.
 //
 // WRITE PORTS are simple synchronous writes of packed words (layouts: the typedefs
 // below; slab/sim/qick2_player/layout.py packs the same words). Tables must not be
@@ -57,6 +64,7 @@ module qick2_player #(
    parameter int FIW  = 2,      // frame index field (taken mod NF)
    parameter int LIW  = 2,      // loop level field (taken mod NL)
    parameter int CMDQ = 8,      // start-command queue depth
+   parameter int D_LEAD = 3,    // decision lead (cycles, >= 3): the model's Cfg.dlead
    localparam int SUBW = (SPC > 1) ? $clog2(SPC) : 1,
    localparam int NBUS = 1 << BIW,
    localparam int EPW  = PW + RF,
@@ -68,8 +76,8 @@ module qick2_player #(
    localparam int BUW  = ((XW > DVW) ? XW : DVW) + 1,     // end of pulses (samples)
    localparam int QNW  = $clog2(CMDQ + 1),
    localparam int PWW  = 1+GRW + 1+EPW + 1+SIW + 2 + 1+PW + FIW + 1+DIMW + EW + 1+GIMW + 1+PW + 1+PW + 1,
-   localparam int SEW  = PAW + DTW + SUBW,
-   localparam int BWW  = PAW+DTW+SUBW + 5+TAW+4*BIW+3 + BAW+1+BAW+CNTW+LIW + BAW + 2 + 1+LIW + CNTW + LENW + SAW+1 + SAW,
+   localparam int SEW  = PAW + 1+SIW + DTW + SUBW,
+   localparam int BWW  = 2*SEW + 5+TAW+4*BIW+3 + BAW+1+BAW+CNTW+LIW + BAW + 2 + 1+LIW + CNTW + LENW + SAW+1 + SAW,
    localparam int TGW  = 1 + BAW,
    localparam int P_OUT = 6
 )(
@@ -151,6 +159,7 @@ module qick2_player #(
    output logic [TW-1:0]        tr_a_sched,
    output logic                 tr_d_valid,   // lookup decision
    output logic [BAW-1:0]       tr_d_blk,
+   output logic [TW-1:0]        tr_d_sched,   // ... the block's scheduled end
    output logic                 tr_d_ok,
    output logic                 tr_am_valid,  // miss in phase A
    output logic                 tr_am_target, // 1 target, 0 block
@@ -188,12 +197,15 @@ typedef struct packed {
 
 typedef struct packed {
    logic [PAW-1:0]   pulse;
+   logic             toff_en;             // copy of the pulse's time-offset field
+   logic [SIW-1:0]   toff;                //   (written by the loader)
    logic [DTW-1:0]   dt;
    logic [SUBW-1:0]  sub;
 } entry_t;
 
 typedef struct packed {
-   entry_t           head;                // copy of sched[start] (written by the loader)
+   entry_t           head1;               // copy of sched[start + 1] (written by the loader)
+   entry_t           head0;               // copy of sched[start]
    logic [4:0]       tlen;                // lookup: number of targets loaded
    logic [TAW-1:0]   tbase;               //         first target
    logic [4*BIW-1:0] bits;                //         bus bits, bits[0] = index bit 0
@@ -219,6 +231,7 @@ typedef struct packed {
 } target_t;
 
 initial begin
+   if (D_LEAD < 3) $fatal(1, "qick2_player: D_LEAD must be at least 3 (lookup pipeline)");
    if ($bits(pulse_t) != PWW || $bits(entry_t) != SEW || $bits(block_t) != BWW || $bits(target_t) != TGW)
       $fatal(1, "qick2_player: word layout and port widths disagree");
 end
@@ -227,18 +240,16 @@ localparam logic [1:0] NX_STOP = 2'd0, NX_FIXED = 2'd1, NX_LOOKUP = 2'd2, NX_LOO
 localparam logic [1:0] W_BEFORE = 2'd1, W_AFTER = 2'd2;
 
 // ===================================================================== memories
-pulse_t  pmem [1<<PAW];                   // pulse values: synchronous, registered output
-logic [SIW:0] ptoff [1<<PAW];             // copy of {toff_en, toff}: asynchronous read
-entry_t  smem [1<<SAW];                   // schedule: synchronous, registered output
-block_t  bmem [1<<BAW];                   // block table: asynchronous read
-target_t tmem [1<<TAW];                   // lookup targets: asynchronous read
+// All synchronous: written by the loader, read in one cycle into a register.
+pulse_t  pmem [1<<PAW];                   // pulse values (read by the datapath)
+entry_t  smem [1<<SAW];                   // schedule (two read ports)
+block_t  bmem [1<<BAW];                   // block table (seven read ports, see above)
+target_t tmem [1<<TAW];                   // lookup targets
 logic [SW-1:0] step_r [NS][NL];
 logic [PAW:0] np_r;  logic [SAW:0] ns_r;  logic [BAW:0] nb_r;
 
-pulse_t pt_w;
-assign pt_w = pulse_t'(pt_data);
 always_ff @(posedge clk) begin
-   if (pt_we) begin pmem[pt_addr] <= pt_w;  ptoff[pt_addr] <= {pt_w.toff_en, pt_w.toff}; end
+   if (pt_we) pmem[pt_addr] <= pulse_t'(pt_data);
    if (st_we) smem[st_addr] <= entry_t'(st_data);
    if (bt_we) bmem[bt_addr] <= block_t'(bt_data);
    if (tt_we) tmem[tt_addr] <= target_t'(tt_data);
@@ -247,6 +258,7 @@ always_ff @(posedge clk) begin
 end
 
 // ===================================================================== control state
+localparam int IDW = $clog2(CMDQ) + 2;    // command ids (match a prefetched word to its command)
 logic             run_r;
 logic [BAW-1:0]   cb_r;
 block_t           cd_r;
@@ -262,10 +274,26 @@ logic             bv_r [NBUS], bw_r [NBUS];
 logic [TW-1:0]    bt_r [NBUS];
 logic [TW-1:0]    qT_r [CMDQ];
 logic [BAW-1:0]   qb_r [CMDQ];
+logic [IDW-1:0]   qi_r [CMDQ];
+logic [IDW-1:0]   nid_r;
 logic [QNW-1:0]   qn_r;
 logic             lost_r;
-entry_t           sq;                     // schedule read data (entry addressed last cycle)
-logic [SAW-1:0]   saddr;                  // schedule address for the next cycle
+// read ahead
+entry_t           sx, sy;                 // schedule: entries k and k+1 of last cycle's state
+logic             fresh_r;                // a block or iteration was entered last cycle
+logic             adv_r;                  // k advanced last cycle
+block_t           SA_r, SB_r;             // successors of the current block: fixed / loop body,
+logic [BAW-1:0]   SAi_r, SBi_r;           //   loop exit (read when it was entered)
+logic             condC_r;                // the current block's loop test at its end
+block_t           QW0, QW1;               // words of the first two queued commands
+logic [IDW-1:0]   QW0id, QW1id;
+logic             QW0v, QW1v;
+// lookup pipeline (decision at td; target word in TW from td + 3)
+logic             dec_r;                  // this iteration's lookup is decided
+logic [7:0]       dlc_r;
+logic [TAW-1:0]   taddr_r;  logic tmiss1_r;
+target_t          tq_r;     logic tmiss2_r;
+block_t           TW_r;     logic [BAW-1:0] TWi_r;  logic TWstop_r, TWmiss_r;
 
 // next state
 logic             run_n;
@@ -283,15 +311,25 @@ logic             bv_n [NBUS], bw_n [NBUS];
 logic [TW-1:0]    bt_n [NBUS];
 logic [TW-1:0]    qT_n [CMDQ];
 logic [BAW-1:0]   qb_n [CMDQ];
+logic [IDW-1:0]   qi_n [CMDQ];
+logic [IDW-1:0]   nid_n;
 logic [QNW-1:0]   qn_n;
 logic             lost_n;
+logic             fresh_n, adv_n, entA, entB, condC_n, dec_n;
+logic [7:0]       dlc_n;
+logic [TAW-1:0]   taddr_n;  logic tmiss_n;
+logic             pred_bad;               // check: a prefetched word was not the one needed
+// read addresses (from registers)
+block_t           Asrc, headW;
+logic [BAW-1:0]   pa1, pa2, pb1, pb2;
+logic             hrdy;
 
 // records of this cycle (control stage)
 typedef struct packed {
    logic             v;
    logic [TW-1:0]    t;
    logic [1:0]       a_kind;  logic [BAW-1:0] a_blk;  logic [TW-1:0] a_sched;
-   logic             d_valid; logic [BAW-1:0] d_blk;  logic d_ok;
+   logic             d_valid; logic [BAW-1:0] d_blk;  logic [TW-1:0] d_sched; logic d_ok;
    logic             am_valid; logic am_target; logic [BAW-1:0] am_idx; logic [BAW-1:0] am_blk;
    logic             b_valid; logic [BAW-1:0] b_blk;  logic [TW-1:0] b_sched;
    logic             bm_valid; logic [BAW-1:0] bm_idx;
@@ -307,28 +345,43 @@ logic [SUBW-1:0]  tk_sub;
 logic [PAW-1:0]   tk_pulse;
 logic [SW-1:0]    tk_snap [NS];
 
+// words read ahead, chosen from registers only
+always_comb begin
+   case (cd_r.next)
+      NX_LOOP:   Asrc = condC_r ? SA_r : SB_r;
+      NX_LOOKUP: Asrc = TW_r;
+      default:   Asrc = SA_r;
+   endcase
+   hrdy  = (qn_r != 0) && ((QW0v && QW0id == qi_r[0]) || (QW1v && QW1id == qi_r[0]));
+   headW = (QW0v && QW0id == qi_r[0]) ? QW0 : QW1;
+   pa1 = (Asrc.next == NX_FIXED) ? Asrc.fixed_b : Asrc.l_body;   pa2 = Asrc.l_exit;
+   pb1 = (headW.next == NX_FIXED) ? headW.fixed_b : headW.l_body; pb2 = headW.l_exit;
+end
+
 always_comb begin : control
-   // ---- working copies of the state
    logic [TW-1:0]   t, D, S;
    logic [SAW+1:0]  a;
    entry_t          e;
-   target_t         tg;
-   logic [SIW:0]    to;
    logic [SW-1:0]   toffv;
    logic [3:0]      x;
-   logic            ok, vb, head_due, popped, have_head, ent;
+   logic            ok, vb, head_due, popped, ent, lcond;
    logic [BAW-1:0]  eb, hb;
+   block_t          ew;
    logic [TW-1:0]   ebase, hT;
-   logic [LIW-1:0]  l;
    int              li, nv, qi;
    logic [TW-1:0]   vT [CMDQ+1];
    logic [BAW-1:0]  vb_ [CMDQ+1];
+   logic [IDW-1:0]  vi [CMDQ+1];
    logic            vnew [CMDQ+1];
    logic [BIW-1:0]  bit_;
+   logic            ready;
    t = t_now;
 
    run_n = run_r; cb_n = cb_r; cd_n = cd_r; base_n = base_r; k_n = k_r; it_n = it_r; ov_n = ov_r;
-   snap_n = snap_r; cnt_n = cnt_r; acc_n = acc_r; lost_n = lost_r;
+   snap_n = snap_r; cnt_n = cnt_r; acc_n = acc_r; lost_n = lost_r; nid_n = nid_r;
+   fresh_n = 1'b0; adv_n = 1'b0; entA = 1'b0; entB = 1'b0; condC_n = condC_r; dec_n = dec_r;
+   dlc_n = (dec_r && dlc_r != 0) ? dlc_r - 1'b1 : dlc_r;
+   taddr_n = taddr_r; tmiss_n = tmiss1_r; pred_bad = 1'b0;
    cr = '0; cr.v = 1'b1; cr.t = t;
    tk_v = 1'b0; tk_S = '0; tk_sub = '0; tk_pulse = '0; tk_snap = snap_r;
 
@@ -341,10 +394,13 @@ always_comb begin : control
       if (slot_we[i]) sbase_n[i] = slot_wdata[i*SW +: SW];
 
    // ---- phase A: boundary
-   ent = 1'b0; eb = '0; ebase = '0;            // block to enter in phase A
+   ent = 1'b0; eb = '0; ew = Asrc; ebase = '0;  // block to enter in phase A (its word: Asrc)
    if (run_r) begin
       D = base_r + TW'(cd_r.len);
-      if (k_r >= cd_r.n && D <= t) begin
+      // a last iteration that ends in a lookup ends D_LEAD cycles after its decision
+      ready = ({1'b0, it_r} + 1'b1 < {1'b0, cd_r.reps}) || (cd_r.next != NX_LOOKUP) ||
+              (dec_r && dlc_r == 0);
+      if (k_r >= cd_r.n && D <= t && ready) begin
          cr.a_kind = 2'd1; cr.a_blk = cb_r; cr.a_sched = D;
          if ({1'b0, it_r} + 1'b1 < {1'b0, cd_r.reps}) begin
             if (cd_r.lvl_en) begin                       // lvlStep
@@ -352,7 +408,7 @@ always_comb begin : control
                cnt_n[li] = cnt_n[li] + 1'b1;
                for (int i = 0; i < NS; i++) acc_n[i][li] = acc_n[i][li] + step_r[i][li];
             end
-            base_n = D; k_n = '0; it_n = it_r + 1'b1; ov_n = 1'b0;
+            base_n = D; k_n = '0; it_n = it_r + 1'b1; ov_n = 1'b0; fresh_n = 1'b1; dec_n = 1'b0;
             for (int i = 0; i < NS; i++) begin
                snap_n[i] = sbase_n[i];
                for (int j = 0; j < NL; j++) snap_n[i] = snap_n[i] + acc_n[i][j];
@@ -365,37 +421,34 @@ always_comb begin : control
             end
             case (cd_r.next)
                NX_STOP:  run_n = 1'b0;
-               NX_FIXED: begin ent = 1'b1; eb = cd_r.fixed_b; ebase = D; end
+               NX_FIXED: begin
+                  ent = 1'b1; eb = SAi_r; ebase = D;
+                  pred_bad = (SAi_r != cd_r.fixed_b);
+               end
                NX_LOOKUP: begin
-                  x = '0; ok = 1'b1;
-                  for (int j = 0; j < 4; j++)
-                     if (j < cd_r.nbits) begin
-                        bit_ = cd_r.bits[j*BIW +: BIW];
-                        vb = bw_n[bit_] && (bt_n[bit_] >= base_r);   // written in [base, t]
-                        ok = ok & vb;
-                        x[j] = vb & bv_n[bit_];
-                     end
-                  cr.d_valid = 1'b1; cr.d_blk = cb_r; cr.d_ok = ok;
-                  if ({1'b0, x} < cd_r.tlen) begin
-                     tg = tmem[TAW'(cd_r.tbase + x)];
-                     if (tg.stop) run_n = 1'b0;
-                     else begin ent = 1'b1; eb = tg.blk; ebase = D; end
-                  end else begin
+                  if (TWmiss_r) begin
                      run_n = 1'b0;
                      cr.am_valid = 1'b1; cr.am_target = 1'b1; cr.am_idx = cb_r; cr.am_blk = cb_r;
-                  end
+                  end else if (TWstop_r) run_n = 1'b0;
+                  else begin ent = 1'b1; eb = TWi_r; ebase = D; end
                end
                NX_LOOP: begin
                   li = cd_r.l_lvl % NL;
-                  if ({1'b0, cnt_n[li]} + 1'b1 < {1'b0, cd_r.l_count}) begin
+                  lcond = {1'b0, cnt_n[li]} + 1'b1 < {1'b0, cd_r.l_count};
+                  pred_bad = (lcond != condC_r);
+                  if (lcond) begin
                      cnt_n[li] = cnt_n[li] + 1'b1;
                      for (int i = 0; i < NS; i++) acc_n[i][li] = acc_n[i][li] + step_r[i][li];
-                     ent = 1'b1; eb = cd_r.l_body; ebase = D;
+                     ent = 1'b1; eb = SAi_r; ebase = D;
+                     pred_bad = pred_bad | (SAi_r != cd_r.l_body);
                   end else begin
                      cnt_n[li] = '0;
                      for (int i = 0; i < NS; i++) acc_n[i][li] = '0;
                      if (cd_r.l_exit_stop) run_n = 1'b0;
-                     else begin ent = 1'b1; eb = cd_r.l_exit; ebase = D; end
+                     else begin
+                        ent = 1'b1; eb = SBi_r; ebase = D;
+                        pred_bad = pred_bad | (SBi_r != cd_r.l_exit);
+                     end
                   end
                end
             endcase
@@ -410,7 +463,8 @@ always_comb begin : control
          run_n = 1'b0;
          cr.am_valid = 1'b1; cr.am_target = 1'b0; cr.am_idx = eb; cr.am_blk = eb;
       end else begin
-         run_n = 1'b1; cb_n = eb; cd_n = bmem[eb]; base_n = ebase; k_n = '0; it_n = '0; ov_n = 1'b0;
+         run_n = 1'b1; cb_n = eb; cd_n = ew; base_n = ebase; k_n = '0; it_n = '0; ov_n = 1'b0;
+         fresh_n = 1'b1; entA = 1'b1; dec_n = 1'b0;
          for (int i = 0; i < NS; i++) begin
             snap_n[i] = sbase_n[i];
             for (int j = 0; j < NL; j++) snap_n[i] = snap_n[i] + acc_n[i][j];
@@ -420,15 +474,18 @@ always_comb begin : control
 
    // ---- phase B: start command (queue of due commands = entries with time <= t)
    nv = qn_r;
-   for (int i = 0; i < CMDQ; i++) begin vT[i] = qT_r[i]; vb_[i] = qb_r[i]; vnew[i] = 1'b0; end
-   vT[CMDQ] = '0; vb_[CMDQ] = '0; vnew[CMDQ] = 1'b0;
-   if (cmd_valid) begin vT[nv] = cmd_time; vb_[nv] = cmd_blk; vnew[nv] = 1'b1; nv = nv + 1; end
-   have_head = (nv > 0);
+   for (int i = 0; i < CMDQ; i++) begin vT[i] = qT_r[i]; vb_[i] = qb_r[i]; vi[i] = qi_r[i]; vnew[i] = 1'b0; end
+   vT[CMDQ] = '0; vb_[CMDQ] = '0; vi[CMDQ] = '0; vnew[CMDQ] = 1'b0;
+   if (cmd_valid) begin
+      vT[nv] = cmd_time; vb_[nv] = cmd_blk; vi[nv] = nid_r; vnew[nv] = 1'b1; nv = nv + 1;
+      nid_n = nid_r + 1'b1;
+   end
    hT = vT[0]; hb = vb_[0];
-   head_due = have_head && (hT <= t);
-   popped = !run_n && head_due;
+   head_due = (nv > 0) && (hT <= t);
+   // the head starts only once its word has been read (it was queued 2 cycles ago)
+   popped = !run_n && head_due && hrdy;
    if (popped) begin
-      for (int i = 0; i < CMDQ; i++) begin vT[i] = vT[i+1]; vb_[i] = vb_[i+1]; vnew[i] = vnew[i+1]; end
+      for (int i = 0; i < CMDQ; i++) begin vT[i] = vT[i+1]; vb_[i] = vb_[i+1]; vi[i] = vi[i+1]; vnew[i] = vnew[i+1]; end
       nv = nv - 1;
       for (int j = 0; j < NL; j++) cnt_n[j] = '0;          // a start resets every counter
       for (int i = 0; i < NS; i++) for (int j = 0; j < NL; j++) acc_n[i][j] = '0;
@@ -437,7 +494,8 @@ always_comb begin : control
          run_n = 1'b0;
          cr.bm_valid = 1'b1; cr.bm_idx = hb;
       end else begin
-         run_n = 1'b1; cb_n = hb; cd_n = bmem[hb]; base_n = hT; k_n = '0; it_n = '0; ov_n = 1'b0;
+         run_n = 1'b1; cb_n = hb; cd_n = headW; base_n = hT; k_n = '0; it_n = '0; ov_n = 1'b0;
+         fresh_n = 1'b1; entB = 1'b1; dec_n = 1'b0;
          for (int i = 0; i < NS; i++) snap_n[i] = sbase_n[i];
       end
    end
@@ -451,58 +509,100 @@ always_comb begin : control
       end
    cr.q_n = QNW'(qi);
    if (nv > CMDQ) begin lost_n = 1'b1; nv = CMDQ; end     // queue full: the newest is dropped
-   for (int i = 0; i < CMDQ; i++) begin qT_n[i] = vT[i]; qb_n[i] = vb_[i]; end
+   for (int i = 0; i < CMDQ; i++) begin qT_n[i] = vT[i]; qb_n[i] = vb_[i]; qi_n[i] = vi[i]; end
    qn_n = QNW'(nv);
+
+   // a block entered now: its loop test at its end (counters change only at its own
+   // boundaries: its repeats step, then clear, its own level)
+   if (entA || entB) begin
+      li = cd_n.l_lvl % NL;
+      condC_n = ((cd_n.lvl_en && (cd_n.lvl % NL) == li) ? (CNTW+1)'(1)
+                 : {1'b0, cnt_n[li]} + 1'b1) < {1'b0, cd_n.l_count};
+   end
+
+   // ---- phase D: the lookup decision, D_LEAD cycles before the last iteration's end
+   if (run_n && cd_n.next == NX_LOOKUP && !dec_n && !({1'b0, it_n} + 1'b1 < {1'b0, cd_n.reps}) &&
+       base_n + TW'(cd_n.len) <= t + TW'(D_LEAD)) begin
+      x = '0; ok = 1'b1;
+      for (int j = 0; j < 4; j++)
+         if (j < cd_n.nbits) begin
+            bit_ = cd_n.bits[j*BIW +: BIW];
+            vb = bw_n[bit_] && (bt_n[bit_] >= base_n);   // written in [base, t]
+            ok = ok & vb;
+            x[j] = vb & bv_n[bit_];
+         end
+      cr.d_valid = 1'b1; cr.d_blk = cb_n; cr.d_sched = base_n + TW'(cd_n.len); cr.d_ok = ok;
+      dec_n = 1'b1; dlc_n = 8'(D_LEAD - 1);
+      taddr_n = TAW'(cd_n.tbase + x); tmiss_n = !({1'b0, x} < cd_n.tlen);
+   end
 
    // ---- phase C: one schedule read
    if (run_n && k_n < cd_n.n) begin
       a = (SAW+2)'(cd_n.start) + (SAW+2)'(k_n);
       cr.c_blk = cb_n;
       if (a >= (SAW+2)'(ns_r)) begin
-         cr.c_kind = 2'd2; cr.c_idx = a; k_n = k_n + 1'b1;
+         cr.c_kind = 2'd2; cr.c_idx = a; k_n = k_n + 1'b1; adv_n = 1'b1;
       end else begin
-         e = (k_n == 0) ? cd_n.head : sq;                // entry 0 from the block table
+         // entry k: from the block word (k < 2 after an entry) or the schedule ports
+         if (fresh_n || fresh_r) e = (k_n == 0) ? cd_n.head0 : cd_n.head1;
+         else                    e = adv_r ? sy : sx;
          if ({1'b0, e.pulse} >= np_r) begin
-            cr.c_kind = 2'd3; cr.c_idx = (SAW+2)'(e.pulse); k_n = k_n + 1'b1;
+            cr.c_kind = 2'd3; cr.c_idx = (SAW+2)'(e.pulse); k_n = k_n + 1'b1; adv_n = 1'b1;
          end else begin
-            to = ptoff[e.pulse];
-            toffv = to[SIW] ? snap_n[to[SIW-1:0] % NS] : '0;
+            toffv = e.toff_en ? snap_n[e.toff % NS] : '0;
             S = base_n + TW'(e.dt) + TW'(toffv);
             if (S <= t) begin
                cr.c_kind = 2'd1; cr.c_idx = a; cr.c_late = (S != t);
                tk_v = 1'b1; tk_S = S; tk_sub = SUBW'(e.sub % SPC); tk_pulse = e.pulse; tk_snap = snap_n;
-               k_n = k_n + 1'b1;
+               k_n = k_n + 1'b1; adv_n = 1'b1;
             end
          end
       end
    end
-   saddr = SAW'(cd_n.start + k_n);                       // entry needed next cycle
 end
 
 always_ff @(posedge clk) begin
-   sq <= smem[saddr];
+   // reads, addresses from registers
+   sx <= smem[SAW'(cd_r.start + k_r)];
+   sy <= smem[SAW'(cd_r.start + k_r + 1'b1)];
+   QW0 <= bmem[qb_r[0]];  QW0id <= qi_r[0];
+   QW1 <= bmem[qb_r[1]];  QW1id <= qi_r[1];
+   tq_r <= tmem[taddr_r];  tmiss2_r <= tmiss1_r;
+   TW_r <= bmem[tq_r.blk];  TWi_r <= tq_r.blk;  TWstop_r <= tq_r.stop;  TWmiss_r <= tmiss2_r;
+   if (entA)      begin SA_r <= bmem[pa1]; SAi_r <= pa1; SB_r <= bmem[pa2]; SBi_r <= pa2; end
+   else if (entB) begin SA_r <= bmem[pb1]; SAi_r <= pb1; SB_r <= bmem[pb2]; SBi_r <= pb2; end
    if (rst) begin
       run_r <= 1'b0; cb_r <= '0; cd_r <= '0; base_r <= '0; k_r <= '0; it_r <= '0; ov_r <= 1'b0;
       for (int i = 0; i < NS; i++) begin snap_r[i] <= '0; sbase_r[i] <= '0; end
       for (int j = 0; j < NL; j++) cnt_r[j] <= '0;
       for (int i = 0; i < NS; i++) for (int j = 0; j < NL; j++) acc_r[i][j] <= '0;
       for (int j = 0; j < NBUS; j++) begin bv_r[j] <= 1'b0; bw_r[j] <= 1'b0; bt_r[j] <= '0; end
-      for (int i = 0; i < CMDQ; i++) begin qT_r[i] <= '0; qb_r[i] <= '0; end
-      qn_r <= '0; lost_r <= 1'b0;
+      for (int i = 0; i < CMDQ; i++) begin qT_r[i] <= '0; qb_r[i] <= '0; qi_r[i] <= '0; end
+      qn_r <= '0; lost_r <= 1'b0; nid_r <= '0; QW0v <= 1'b0; QW1v <= 1'b0;
+      fresh_r <= 1'b0; adv_r <= 1'b0; condC_r <= 1'b0; dec_r <= 1'b0; dlc_r <= '0;
+      taddr_r <= '0; tmiss1_r <= 1'b0;
    end else begin
       run_r <= run_n; cb_r <= cb_n; cd_r <= cd_n; base_r <= base_n; k_r <= k_n; it_r <= it_n; ov_r <= ov_n;
       snap_r <= snap_n; sbase_r <= sbase_n; cnt_r <= cnt_n; acc_r <= acc_n;
       bv_r <= bv_n; bw_r <= bw_n; bt_r <= bt_n;
-      qT_r <= qT_n; qb_r <= qb_n; qn_r <= qn_n; lost_r <= lost_n;
+      qT_r <= qT_n; qb_r <= qb_n; qi_r <= qi_n; qn_r <= qn_n; lost_r <= lost_n; nid_r <= nid_n;
+      QW0v <= (qn_r > 0); QW1v <= (qn_r > 1);
+      fresh_r <= fresh_n; adv_r <= adv_n; condC_r <= condC_n; dec_r <= dec_n; dlc_r <= dlc_n;
+      taddr_r <= taddr_n; tmiss1_r <= tmiss_n;
    end
 end
+
+// pragma translate_off
+always @(posedge clk)
+   if (!rst && pred_bad) $fatal(1, "qick2_player: read-ahead word is not the successor (t=%0d)", t_now);
+// pragma translate_on
 
 assign st_run = run_r;  assign st_blk = cb_r;  assign st_iter = it_r;  assign st_k = k_r;
 assign st_base = base_r;  assign st_pending = qn_r;
 
 // ===================================================================== datapath
-// stage 1-2: pulse table read (registered output, 2 cycles); token alongside
-pulse_t pq1, pq2;
+// stage 1-2: pulse table read (address from the stage-1 token); token alongside
+pulse_t pq2;
 typedef struct packed {
    logic v; logic [TW-1:0] t; logic [TW-1:0] S; logic [SUBW-1:0] sub; logic [BAW-1:0] blk;
    logic [SAW+1:0] a; logic [PAW-1:0] pulse;
@@ -510,7 +610,7 @@ typedef struct packed {
 tok_t tk1, tk2;
 logic [SW-1:0] sn1 [NS], sn2 [NS];
 always_ff @(posedge clk) begin
-   pq1 <= pmem[tk_pulse];  pq2 <= pq1;
+   pq2 <= pmem[tk1.pulse];
    tk1 <= tok_t'{v: tk_v && !rst, t: t_now, S: tk_S, sub: tk_sub, blk: cr.c_blk, a: cr.c_idx, pulse: tk_pulse};
    tk2 <= tk1;  if (rst) tk2.v <= 1'b0;
    sn1 <= tk_snap;  sn2 <= sn1;
@@ -592,12 +692,14 @@ always_ff @(posedge clk) begin
    fv = 1'b0; fk = '0; fbk = '0; fav = 1'b0; fad = '0;
    if      ((c.a_kind == 2'd1 && c.a_sched != c.t) || c.a_kind == 2'd2)
                                        begin fv = 1; fk = 2'd0; fbk = c.a_blk; end
-   else if (c.d_valid && !c.d_ok)      begin fv = 1; fk = 2'd2; fbk = c.d_blk; end
    else if (c.am_valid)                begin fv = 1; fk = 2'd3; fbk = c.am_blk; end
    else if (c.b_valid && c.b_sched != c.t)
                                        begin fv = 1; fk = 2'd0; fbk = c.b_blk; end
    else if (c.bm_valid)                begin fv = 1; fk = 2'd3; fbk = c.bm_idx; end
    else if (c.q_n != 0)                begin fv = 1; fk = 2'd0; fbk = c.q_blk; end
+   else if (c.d_valid && c.t + TW'(D_LEAD) != c.d_sched)
+                                       begin fv = 1; fk = 2'd0; fbk = c.d_blk; end
+   else if (c.d_valid && !c.d_ok)      begin fv = 1; fk = 2'd2; fbk = c.d_blk; end
    else if (c.c_kind == 2'd1 && c.c_late)
                                        begin fv = 1; fk = 2'd0; fbk = c.c_blk; fav = 1; fad = c.c_idx; end
    else if (c.c_kind == 2'd1 && ovl)   begin fv = 1; fk = 2'd1; fbk = c.c_blk; fav = 1; fad = c.c_idx; end
@@ -616,7 +718,8 @@ always_ff @(posedge clk) begin
          if (endp > busy_r) busy_r <= endp;
       end
       fl_late     <= fl_late | (c.a_kind == 2'd1 && c.a_sched != c.t) | (c.a_kind == 2'd2)
-                     | (c.b_valid && c.b_sched != c.t) | (c.q_n != 0) | (c.c_kind == 2'd1 && c.c_late);
+                     | (c.b_valid && c.b_sched != c.t) | (c.q_n != 0) | (c.c_kind == 2'd1 && c.c_late)
+                     | (c.d_valid && c.t + TW'(D_LEAD) != c.d_sched);
       fl_overlap  <= fl_overlap | (c.c_kind == 2'd1 && ovl);
       fl_stale    <= fl_stale | (c.d_valid && !c.d_ok);
       fl_underrun <= fl_underrun | c.am_valid | c.bm_valid | (c.c_kind >= 2'd2);
@@ -634,7 +737,7 @@ always_ff @(posedge clk) begin
    ps_addr <= r5.a;  ps_pulse <= r5.pulse;  ps_prev_end <= busy_r;
    tr_t <= c.t;
    tr_a_kind <= c.a_kind;  tr_a_blk <= c.a_blk;  tr_a_sched <= c.a_sched;
-   tr_d_valid <= c.d_valid;  tr_d_blk <= c.d_blk;  tr_d_ok <= c.d_ok;
+   tr_d_valid <= c.d_valid;  tr_d_blk <= c.d_blk;  tr_d_sched <= c.d_sched;  tr_d_ok <= c.d_ok;
    tr_am_valid <= c.am_valid;  tr_am_target <= c.am_target;  tr_am_idx <= c.am_idx;
    tr_b_valid <= c.b_valid;  tr_b_blk <= c.b_blk;  tr_b_sched <= c.b_sched;
    tr_bm_valid <= c.bm_valid;  tr_bm_idx <= c.bm_idx;
