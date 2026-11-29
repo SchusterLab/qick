@@ -63,6 +63,7 @@ Status: **idea** (voiced, nothing done) · **studied** (written up) · **in prog
 |---|---|---|---|---|
 | S1 | The properties list is the most important output; build our best implementation as an existence proof; they can adopt ours, use theirs, negotiate the properties, or decline | in progress | `notes/qick2-properties.md` | a property changes status; before showing them anything |
 | S2 | Credit everyone involved (Maryland, Fermilab, LBNL) "if it makes everyone happy and keeps folks working together"; otherwise make sure the hardware has what we need and use our fork | studied | `notes/qick2-prior-art.md` (credit map) | drafting anything public |
+| S4 | (11-29) "focus on the firmware we can build, test, and use right away, and keep tracking implications for next gen": build QICK II blocks on the ZCU216 first; note next-generation consequences as they appear | done (direction) | all `lab/qick2-*` branches; private notes for next-generation hardware | a block works on the ZCU216 (then: try it on the next-generation evaluation board, see Resources) |
 | S3 | Keep a log for the maintainers: bugs and fixes in existing firmware, new designs and reasoning | done, ongoing | `UPSTREAM-LOG.md` | every new finding |
 
 ## Clocks and frequency planning
@@ -102,3 +103,4 @@ Status: **idea** (voiced, nothing done) · **studied** (written up) · **in prog
 ## Resources
 
 - Long proofs, searches or simulations may run on Sherlock (11-28).
+- Dave knows people with the next-generation evaluation board; builds can be tested there "once we are ready" (11-29). Asking them is Dave's call.
