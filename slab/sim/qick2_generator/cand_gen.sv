@@ -1,91 +1,90 @@
-// QICK II generator, candidate B datapath: one full-speed channel, feasibility sketch only.
+// QICK II generator, candidate B: one full-speed channel for the feasibility check
+// (resources, timing at 599.04 MHz, and bit-exactness against gen_model.py).
 //
-// Not a design: no host interface, no flags, no slots, no interpolation, no flat-top hold.
-// It exists to measure resources and timing at 599.04 MHz and to check the arithmetic
-// against numerics.py (cand_rtl_*), bit for bit.
+// Per cycle one command (cmd_valid, cmd_idx, cmd_sub) may start pulse-table entry cmd_idx
+// at sample cmd_sub of the clock (SR) and ends whatever is playing from that sample on.
+// Lane j of the word of clock n has absolute sample time 16 n + j (tcnt).
+// Datapath and build options: firmware/ip/axis_sg_b_v1/src/cand_gen_core.sv.
 //
-// Per cycle the player may issue one command (cmd_valid, cmd_idx). The pulse-table entry
-// becomes the active pulse for len cycles, replacing whatever was playing: a pulse can
-// start on every clock. Lane j of the word decided at cycle n has absolute sample time
-// 16*n + j; its phase is pinc*(16*n + j) + phase (mod 2^32), computed afresh each cycle,
-// so there is no phase accumulator and no history.
-//
-// Datapath: cand_gen_core.sv (product path only here). Envelope in UltraRAM.
-// Latency: a command presented in cycle 0 gives its first output word in cycle 28 (46.7 ns).
+// Pulse-table word (256 bits):
+//   [31:0] pinc  [63:32] phase  [79:64] gain  [95:80] envelope word  [116:96] dur (samples)
+//   [143:128] dc  [145:144] outsel  [146] hold  [147] toFrame  [195:148] frate  [227:196] grate
+// Envelope: 2^NE words of 16 samples {Q16, I16}; SR = 0: one UltraRAM word per address;
+// SR = 1: 16 banks (one per sample position), each read at two addresses per clock.
 `timescale 1ns/1ps
 module cand_gen #(
-   parameter L   = 16,   // lanes (samples per clock)
-   parameter NE  = 12,   // envelope words: 2^NE, each L complex samples
-   parameter NT  = 9     // pulse-table entries: 2^NT
+   parameter L   = 16,
+   parameter NE  = 12,
+   parameter NT  = 9,
+   parameter SR  = 0,
+   parameter RAMPS = 0,
+   parameter BB  = 0,
+   parameter COMPAT_HALF = 0
 )(
    input  wire               clk,
    input  wire               rst,
-   // player command: start pulse cmd_idx now
    input  wire               cmd_valid,
    input  wire [NT-1:0]      cmd_idx,
-   // table load port (host, same clock here)
+   input  wire [3:0]         cmd_sub,
    input  wire               tab_we,
    input  wire [NT-1:0]      tab_addr,
-   input  wire [127:0]       tab_din,     // {dc16, len16, addr16, gain16, phase32, pinc32}
+   input  wire [255:0]       tab_din,
    input  wire               env_we,
    input  wire [NE-1:0]      env_waddr,
-   input  wire [L*32-1:0]    env_din,     // lane j: {Q16, I16} at [32j +: 32]
-   // output
-   output wire [L*16-1:0]    dout
+   input  wire [L*32-1:0]    env_din,
+   output wire [L*16-1:0]    dout,
+   output wire               q_valid,
+   output wire [31:0]        q
 );
 
-// ------------------------------------------------------------------ command input
-reg            cv_r;  reg [NT-1:0] ci_r;
-always @(posedge clk) begin cv_r <= cmd_valid & ~rst; ci_r <= cmd_idx; end
-
-// pulse table (BRAM, 2-cycle read)
-(* ram_style = "block" *) reg [127:0] tab [0:(1<<NT)-1];
-reg [127:0] tab_q1, tab_q2;
-reg cv_1, cv_2;
+// ------------------------------------------------------------------ command and pulse table
+reg cv_r, cv_1, cv_2; reg [NT-1:0] ci_r; reg [3:0] cs_r, cs_1, cs_2;
+(* ram_style = "block" *) reg [255:0] tab [0:(1<<NT)-1];
+reg [255:0] tab_q1, tab_q2;
+reg [31:0] tcnt;
 always @(posedge clk) begin
+   cv_r <= cmd_valid & ~rst;  ci_r <= cmd_idx;  cs_r <= cmd_sub;
    if (tab_we) tab[tab_addr] <= tab_din;
-   tab_q1 <= tab[ci_r];   tab_q2 <= tab_q1;
-   cv_1 <= cv_r;          cv_2 <= cv_1;
+   tab_q1 <= tab[ci_r];  tab_q2 <= tab_q1;
+   cv_1 <= cv_r;  cv_2 <= cv_1;  cs_1 <= cs_r;  cs_2 <= cs_1;
+   tcnt <= rst ? 32'd0 : tcnt + L;
 end
 
-// ------------------------------------------------------------------ pulse state (1 cycle)
-reg [31:0] tcnt;                    // absolute sample time of lane 0 at this stage
-reg        act;
-reg [15:0] left;
-reg [NE-1:0] eaddr;
-reg [31:0] pinc_a, phase_a;
-reg [15:0] gain_a, dc_a;
-always @(posedge clk) begin
-   if (rst) begin
-      tcnt <= 0; act <= 0; left <= 0;
-   end else begin
-      tcnt <= tcnt + L;
-      if (cv_2) begin
-         act <= (tab_q2[111:96] != 0);
-         left <= tab_q2[111:96] - 1;
-         eaddr <= tab_q2[80 +: NE];
-         pinc_a <= tab_q2[31:0];  phase_a <= tab_q2[63:32];
-         gain_a <= tab_q2[79:64]; dc_a <= tab_q2[127:112];
-      end else if (act) begin
-         act <= (left != 0);
-         left <= left - 1;
-         eaddr <= eaddr + 1;
-      end
+// ------------------------------------------------------------------ envelope
+wire [L*NE-1:0] ra_c, ra_n;
+wire [L*32-1:0] rd_c, rd_n;
+generate if (SR == 0) begin : G_env1
+   (* ram_style = "ultra" *) reg [L*32-1:0] env [0:(1<<NE)-1];
+   reg [L*32-1:0] q1, q2, q3;
+   always @(posedge clk) begin
+      if (env_we) env[env_waddr] <= env_din;
+      q1 <= env[ra_c[NE-1:0]];  q2 <= q1;  q3 <= q2;
    end
-end
+   assign rd_c = q3;  assign rd_n = q3;
+end else begin : G_env16
+   genvar b;
+   for (b = 0; b < L; b = b + 1) begin : G_bank
+      (* ram_style = "ultra" *) reg [31:0] bk [0:(1<<NE)-1];
+      wire [NE-1:0] aa = env_we ? env_waddr : ra_c[b*NE +: NE];
+      reg [31:0] qa1, qa2, qa3, qb1, qb2, qb3;
+      always @(posedge clk) begin                    // port A: write, or read for the current pulse
+         if (env_we) bk[aa] <= env_din[32*b +: 32];
+         qa1 <= bk[aa];  qa2 <= qa1;  qa3 <= qa2;
+      end
+      always @(posedge clk) begin                    // port B: read for the new pulse
+         qb1 <= bk[ra_n[b*NE +: NE]];  qb2 <= qb1;  qb3 <= qb2;
+      end
+      assign rd_c[32*b +: 32] = qa3;  assign rd_n[32*b +: 32] = qb3;
+   end
+end endgenerate
 
-// ------------------------------------------------------------------ envelope (URAM, 3 cycles)
-wire [NE-1:0] env_raddr;
-(* ram_style = "ultra" *) reg [L*32-1:0] env [0:(1<<NE)-1];
-reg [L*32-1:0] env_q1, env_q2, env_q3;
-always @(posedge clk) begin
-   if (env_we) env[env_waddr] <= env_din;
-   env_q1 <= env[env_raddr];  env_q2 <= env_q1;  env_q3 <= env_q2;
-end
-
-cand_gen_core #(.L(L), .NE(NE), .ENV_LAT(3), .COMPAT_HALF(0)) core (
-   .clk(clk), .act(act), .tcnt(tcnt), .eaddr(eaddr), .pinc(pinc_a), .phase(phase_a),
-   .gain(gain_a), .dc(dc_a), .outsel(2'd0), .stdy_last(1'b0),
-   .env_raddr(env_raddr), .env_rdata(env_q3), .dout(dout), .dvalid());
+cand_gen_core #(.L(L), .NE(NE), .ENV_LAT(3), .COMPAT_HALF(COMPAT_HALF), .SR(SR), .RAMPS(RAMPS), .BB(BB)) core (
+   .clk(clk), .t(tcnt), .ev_valid(cv_2), .ev_sub(cs_2), .ev_dur(tab_q2[116:96]),
+   .ev_pinc(tab_q2[31:0]), .ev_phase(tab_q2[63:32]), .ev_gain(tab_q2[79:64]),
+   .ev_grate(tab_q2[227:196]), .ev_frate(tab_q2[195:148]), .ev_dc(tab_q2[143:128]),
+   .ev_addr(tab_q2[80 +: NE]), .ev_outsel(tab_q2[145:144]), .ev_hold(tab_q2[146]),
+   .ev_toframe(tab_q2[147]),
+   .env_raddr_c(ra_c), .env_rdata_c(rd_c), .env_raddr_n(ra_n), .env_rdata_n(rd_n),
+   .dout(dout), .dvalid(), .q_valid(q_valid), .q(q));
 
 endmodule

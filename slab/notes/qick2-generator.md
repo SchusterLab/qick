@@ -685,9 +685,10 @@ every word, as today.
   could be either of two values from one power-up to the next. Check this on the board
   (a phase step of 16 × pinc between runs). If it happens, add a delay tap.
 
-**Latency.** EXTRA_LAT = 4 output registers make wave-push-to-DAC-word latency equal to
-v6's. Measured in xsim: first output word in the same cycle. The core alone is 4 cycles
-faster.
+**Latency.** With the event-driven core of §9 the block's wave-push-to-DAC-word latency
+equals v6's with no extra registers (EXTRA_LAT = 0; it was 4 with the earlier core).
+Measured in xsim: first output word in the same cycle, and the same 169 pulse words
+within 2 LSB16 as before.
 
 **v6 against B, same commands (xsim, `slab/sim/qick2_generator/v6_vs_b/run_compare.py`).**
 - What was played:
@@ -714,7 +715,7 @@ faster.
      LSB16; B rounds. This is the +0.93 mean.
   3. **Carrier table.** B's quarter-wave table plus Taylor correction, against the DDS
      core: ≤ 1 LSB16 (§1.7).
-  4. **Latency.** Equal with EXTRA_LAT = 4.
+  4. **Latency.** Equal (EXTRA_LAT = 0).
   5. **Phase reference.** Identical with phrst. With TIME_ZERO, pulses without phrst take
      their phase from program start, not from the last phrst.
   6. **Idle last value.** v6 holds lane 15 of the second-to-last word of the pulse
@@ -754,6 +755,151 @@ yet implemented inside the build.
   - module-reference interface inference (AXI-Lite segment name `reg0`);
   - URAM is not used, so placement is like v6's;
   - in-system slack of the core at 599.04 MHz.
+
+## 9. Sample resolution, ramps and baseband (build options of candidate B)
+
+The lab head made sample-resolution start and length a requirement and asked for chirps
+(proposal §2a, §2b). The player already delivers what the generator needs: a start record
+with the sub-clock offset, the duration in samples, and the frequency and gain rates
+(`qick2-player-rtl.md`, "Generator"). All three options below are build parameters of
+`cand_gen_core.sv` and can be switched off, so the cost of each one shows.
+
+**What was built (simulation and model).**
+- `slab/sim/qick2_generator/gen_model.py` was written first. It is the sample-exact model
+  of all options.
+- `cand_gen_core.sv` was rewritten around it. It is now driven by events: at most one
+  pulse start per clock, with the lane-0 sample time of that clock.
+- Six build configurations are bit-exact in xsim (`check_rtl.py`).
+- Model-level tests are in `test_gen_model.py`.
+- The `axis_sg_b_v1` drop-in uses the new core with every option off. It still matches v6
+  as in §8 (measured again).
+
+### 9.1 The rules (gen_model.py)
+
+- **Sample resolution (SR).**
+  - A pulse starts at sample `sub` of its clock and lasts `dur` samples.
+  - A start ends whatever is playing from that sample on. One start per clock is allowed,
+    so one pulse can end and the next begin inside the same clock: back to back, no gap,
+    no overlap.
+  - With SR = 0, pulses start on lane 0 and play ceil(dur / 16) whole clocks, as before.
+- **Ramps (RAMPS).** These follow the player model's convention exactly (R = 2^16, so
+  rf = 16; phase 32 bits, frequency rate 48 bits mod 2^48, gain rate 32 bits signed):
+
+      phase(n) = floor(((phase0 R + f R n + frate tri(n)) mod 2^48) / R),  phase0 = f t_abs + phase
+      gain(n)  = sat16(floor((g R + grate n) / R)),                         tri(n) = n (n - 1) / 2
+
+  - The convention fits the hardware with no change. The per-clock form uses additions of
+    constants only, and is exact mod 2^48.
+  - The one choice the generator adds is the saturation of the gain to 16 bits, which the
+    player model leaves to the generator. The accumulator is 54 bits, enough for
+    |g R + grate n| with n < 2^21, so nothing wraps before saturation.
+  - "Return to f × t_abs" (coherent) needs nothing: the next pulse's phase is computed
+    from absolute time, as always.
+  - "Report accumulated phase" (toFrame): the generator outputs
+    q = floor((frate tri(dur) mod 2^48) / R) at a fixed latency after the start, for the
+    player to add to the pulse's frame. This is the model's q, with dur < 2^21.
+- **Baseband (BB).** This is a channel kind with no carrier hardware.
+  - x = I for outsel product and input; x = 1.0 for outsel dds, so the output is the gain,
+    exactly; x = 0 for zero.
+  - Idle samples hold the last sample. With SR this is the true last sample, in whichever
+    lane it fell, not lane 15 of the last word (§8 lists v6's bug).
+  - **Exact landing** is a rule for the compiler: with grate = ceil((g1 − g0) R / N), the
+    gain at sample N is g1 exactly, up- or down-ramp, for any N ≤ 2^16. The proof is one
+    line: g0 R + grate N lies in [g1 R, g1 R + N). Hardware rounding is not needed.
+
+### 9.2 How the hardware does it
+
+- **Phase with ramps.** For each pulse state, three 48-bit words in R units are kept at
+  lane 0 of the clock: Φ, F (frequency) and K (the per-clock step). Each clock:
+  Φ += K, K += 256·frate, F += 16·frate.
+
+  Lane j adds j·F + tri(j)·frate. These are constants, done as shift-adds in two adder
+  levels (at most four terms, arranged so that no pair needs a double negation).
+- **Start values.** In the start clock, lane 0 is sample n = −sub:
+  - Φ = R(f t + phase) + tri(sub+1)·frate;
+  - F = R f − sub·frate;
+  - G = g R − sub·grate.
+
+  These are prepared in a 7-cycle pipeline. The only multiply is f × t, the 3 DSPs it
+  always used.
+- **Two pulse states.** The second state is "the pulse that starts in this clock". Each
+  lane picks its state by ownership: lanes ≥ sub belong to the new pulse, the others to the
+  current one. The pick is a 2:1 select feeding the lane's first adder. After the clock,
+  the new state becomes the current one.
+- **Envelope aligned to the start sample, cheaper than two words and a rotate.**
+  - The envelope memory is split into 16 banks (bank b holds sample b of every word).
+  - For a pulse starting at sub, bank b is needed by lane (b + sub) mod 16, at word
+    w − [b ≥ 16 − sub]. Each bank therefore needs one read per pulse state at its own
+    address, not two words.
+  - The data then goes through a 16-lane rotate by sub (two 4:1 stages) per state, and a
+    select by owner.
+  - The two pulse states can need the same bank in one clock (the tail of one pulse and the
+    head of the next), so each bank is read on both ports of its UltraRAM: port A for the
+    current pulse (and the host write), port B for the new one. That is 16 URAM per channel
+    instead of 8.
+  - In the drop-in's BRAM layout (one memory per lane) the per-bank addresses cost
+    nothing, but the second read port would need a second copy of the envelope BRAM.
+- **Hold of the last sample.** A 16-lane prefix scan (two stages) fills every idle lane
+  with the last active sample before it in the clock, or with the value carried from
+  earlier clocks.
+
+### 9.3 Tests (measured)
+
+`check_rtl.py` runs one schedule of 960 clocks, in sections, through each configuration
+and compares every output word and every ramp-end report with the model:
+
+| Section | What |
+|---|---|
+| offsets | a pulse starting at each of the 16 lane offsets |
+| step10ns | 10 ns pulses (96 samples), start stepped by one sample (16 pulses), then duration stepped by one sample, 88 to 104 |
+| shared | six back-to-back chains of five pulses (each next pulse starts at the previous one's end sample, mostly inside a clock); six starts cutting a pulse short; six cases of a pulse ending at lane a and the next starting at lane b > a of the same clock |
+| dense | a command on every cycle for 100 cycles, random offsets, durations 1 to 40 |
+| chirp | eight pulses of 150-400 samples with random 48-bit frequency rates and gain ramps, all with ramp-end reports |
+| landing | ten ramps on outsel 1 from g0 to exactly g1, then hold |
+
+| Configuration | SR | RAMPS | BB | Words compared | Result | Latency, command to first word |
+|---|---|---|---|---|---|---|
+| base | 0 | 0 | 0 | 1050 | bit-exact | 30 cycles |
+| half (v6 scale) | 0 | 0 | 0 | 1050 | bit-exact | 30 |
+| sr | 1 | 0 | 0 | 1047 | bit-exact | 33 |
+| ramps | 0 | 1 | 0 | 1048 | bit-exact, 53/53 reports | 32 |
+| full | 1 | 1 | 0 | 1045 | bit-exact, 53/53 reports | 35 |
+| bb | 1 | 1 | 1 | 1045 | bit-exact; 10/10 ramps land on target and hold it | 35 |
+
+- Configurations without an option apply the model's rules for that build: whole clocks
+  without SR, and ramps ignored without RAMPS. That is why the same schedule runs through
+  all six.
+- **Added latency:**
+  - +2 cycles for the event-driven base, against 28 for the earlier stateless core;
+  - +3 for SR (rotate and select are hidden in the envelope path; the hold scan costs 3);
+  - +2 for RAMPS (one more prepare stage and one more lane stage);
+  - +5 for both, i.e. 35 cycles = 58 ns from command to DAC word.
+- Model tests (`test_gen_model.py`, measured):
+  - chirp phase against the closed form φ0 + f0 τ + (rate/2) τ² with f0 = f − rate/2:
+    within the floor (≤ 1 LSB of 2^-32 turn), equal to the running sum of per-sample
+    frequencies, and exact in integers when the rate has no fractional part;
+  - 3000 random ramps land exactly;
+  - placement at every offset and duration;
+  - back-to-back pulses in one clock.
+- Two RTL bugs were found by the check and fixed:
+  - the ramp term arrived one clock late at pulse boundaries;
+  - an unsigned concatenation made the half-scale shift logical.
+
+### 9.4 Resources and timing
+
+OOC_RESULTS_PLACEHOLDER
+
+### 9.5 For the next generation (generic)
+
+- Sample-resolution starts cost memory ports, not arithmetic. The envelope has to be
+  readable at two addresses per bank per clock. On parts with fewer UltraRAMs per
+  generator, an interpolated envelope (fewer samples per clock) makes this cheap again.
+- The ramp lanes are wide adders, 48-bit phase and 54-bit gain, on every lane. At 24-32
+  lanes per clock they grow linearly. Gain ramps could be narrowed by bounding the
+  duration of a ramp (for example 2^16 samples gives a 49-bit accumulator).
+- The ramp-end report duplicates a product the player already computes
+  (`qick2-player-rtl.md`: frate × tri(dur)). One of the two should go. The player is the
+  natural owner, because it adds q to the frame.
 
 ## Open questions
 

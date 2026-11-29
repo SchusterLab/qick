@@ -20,7 +20,7 @@ module sg_b_top #(
    parameter COMPAT_HALF = 1,    // 1: product path at half scale, like axis_signal_gen_v6
    parameter TIME_ZERO   = 0,
    parameter TZ_LOAD     = 0,    // sample count loaded at tProc time zero
-   parameter EXTRA_LAT   = 4     // output delay: 4 matches axis_signal_gen_v6 (wave push to DAC word)
+   parameter EXTRA_LAT   = 0     // output delay: 0 matches axis_signal_gen_v6 (wave push to DAC word)
 )(
    input  wire               aresetn,
    input  wire               aclk,
@@ -104,46 +104,56 @@ wire        w_phrst  = fifo_dout[148];
 
 reg         act = 1'b0, lastc = 1'b0;
 reg  [15:0] left;
-reg  [N-1:0] eaddr, addr0;
+reg  [N-1:0] addr0;
 reg  [15:0] nsamp0;
 reg  [31:0] tcnt = 32'd0, pinc_a, phase_a;
 reg  [15:0] gain_a;
 reg  [1:0]  outsel_a;
 reg         mode_a = 1'b0, stdy_a = 1'b0;
+reg         ev_v = 1'b0;           // a word (or a periodic replay) starts in this clock
 
 wire done = !act || lastc;
 assign fifo_rd_en = done & ~fifo_empty;
 
 always @(posedge aclk) begin
    if (!aresetn) begin
-      act <= 1'b0; lastc <= 1'b0; tcnt <= 32'd0; mode_a <= 1'b0; stdy_a <= 1'b0;
+      act <= 1'b0; lastc <= 1'b0; tcnt <= 32'd0; mode_a <= 1'b0; stdy_a <= 1'b0; ev_v <= 1'b0;
    end else begin
       tcnt <= tcnt + L;
+      ev_v <= 1'b0;
       if (fifo_rd_en) begin
+         ev_v <= 1'b1;
          act <= 1'b1;  left <= w_nsamp - 1;  lastc <= (w_nsamp == 16'd1);
-         eaddr <= w_addr[N-1:0];  addr0 <= w_addr[N-1:0];  nsamp0 <= w_nsamp;
+         addr0 <= w_addr[N-1:0];  nsamp0 <= w_nsamp;
          pinc_a <= w_pinc;  phase_a <= w_phase;  gain_a <= w_gain;
          outsel_a <= w_outsel;  mode_a <= w_mode;  stdy_a <= w_stdy;
          if (w_phrst) tcnt <= 32'd0;
       end else if (done && act && mode_a) begin            // periodic: replay the word
-         left <= nsamp0 - 1;  lastc <= (nsamp0 == 16'd1);  eaddr <= addr0;
+         ev_v <= 1'b1;
+         left <= nsamp0 - 1;  lastc <= (nsamp0 == 16'd1);
       end else if (done) begin
          act <= 1'b0;
       end else begin
-         left <= left - 1;  lastc <= (left == 16'd1);  eaddr <= eaddr + 1;
+         left <= left - 1;  lastc <= (left == 16'd1);
       end
       if (tzero) tcnt <= TZ_LOAD;
    end
 end
 
 // ------------------------------------------------------------------ datapath
+// One start event per word: whole clocks, nsamp x 16 samples (nsamp = 0: 65536 clocks).
+// Features of the core that the v6 word cannot express are off (SR, RAMPS, BB = 0).
 // envelope read: register + 2-cycle BRAM = 3 cycles
 wire [255:0] core_dout; wire core_dvalid;
-cand_gen_core #(.L(L), .NE(N), .ENV_LAT(3), .COMPAT_HALF(COMPAT_HALF)) core (
-   .clk(aclk), .act(act), .tcnt(tcnt), .eaddr(eaddr), .pinc(pinc_a), .phase(phase_a),
-   .gain(gain_a), .dc(16'd0), .outsel(outsel_a), .stdy_last(~stdy_a),
-   .env_raddr(env_raddr), .env_rdata(env_rdata),
-   .dout(core_dout), .dvalid(core_dvalid));
+wire [L*N-1:0] env_raddr_c;
+cand_gen_core #(.L(L), .NE(N), .ENV_LAT(3), .COMPAT_HALF(COMPAT_HALF), .SR(0), .RAMPS(0), .BB(0)) core (
+   .clk(aclk), .t(tcnt), .ev_valid(ev_v), .ev_sub(4'd0),
+   .ev_dur({(nsamp0 == 16'd0), nsamp0, 4'd0}), .ev_pinc(pinc_a), .ev_phase(phase_a),
+   .ev_gain(gain_a), .ev_grate(32'd0), .ev_frate(48'd0), .ev_dc(16'd0), .ev_addr(addr0),
+   .ev_outsel(outsel_a), .ev_hold(~stdy_a), .ev_toframe(1'b0),
+   .env_raddr_c(env_raddr_c), .env_rdata_c(env_rdata), .env_raddr_n(), .env_rdata_n({L*32{1'b0}}),
+   .dout(core_dout), .dvalid(core_dvalid), .q_valid(), .q());
+assign env_raddr = env_raddr_c[N-1:0];
 
 generate if (EXTRA_LAT == 0) begin : G_nolat
    assign m_axis_tdata_o = core_dout;  assign m_axis_tvalid_o = core_dvalid;
