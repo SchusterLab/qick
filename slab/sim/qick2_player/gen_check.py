@@ -54,11 +54,11 @@ def build():
     p5 = tb.pulse(freq=fd, phase=0x40000000, gain=12000, env=5, dur=48)
     tb.block([(p0, 0), (p1, 1), (p2, 2), (p3, 4), (p4, 5), (p5, 8)], length=12, reps=2)
     from qick.qick2.player_emu import Inp, Cmd
-    seq = to_case("gen_seq", tb, {2: Inp(cmds=[Cmd.start(0)])}, 40)
+    seq = to_case("gen_seq", tb, {5: Inp(cmds=[Cmd.start(0)])}, 43)
     tb2 = Tables(cfg)
     p6 = tb2.pulse(freq=fb, gain=20000, env=8, dur=40)
     tb2.block([(p6, 0, 5)], length=4)
-    sub = to_case("gen_sub", tb2, {2: Inp(cmds=[Cmd.start(0)])}, 20)
+    sub = to_case("gen_sub", tb2, {5: Inp(cmds=[Cmd.start(0)])}, 23)
     for c in (seq, sub):
         c["cfg"] = cfg_dict(cfg)
     return cfg, [seq, sub]
@@ -130,7 +130,7 @@ def main():
         nclk = c["ncycles"] + 8
         exp = expected_samples(cfg, c, env, nclk)
         best = None
-        for lat in range(20, 45):
+        for lat in range(20, 60):
             g = np.array([dac.get(k + lat, [0] * L) for k in range(nclk)], dtype=np.int64)
             g = np.where(g >= 32768, g - 65536, g)
             ok = int((g == exp).all(axis=1).sum())

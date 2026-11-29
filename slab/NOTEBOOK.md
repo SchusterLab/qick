@@ -3,6 +3,38 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-11-29: tone player, one-port tables and fixed notice; three synthesis-only runs (branch `lab/qick2-player`)
+
+The coordinator's direction after the 2.3 ns miss (his rule choice; the lab head can
+overrule it): one registered read port per table, a minimum block length so successors
+are fetched during the block, lookup reads after the decision with whatever lead that
+needs, shallow registered decisions; synthesis-only iterations (up to three) gated on
+<= 7 logic levels before one full run.
+
+- **Model**: rule 17 (`Cfg.lmin` = 4: a fixed or loop link is taken no earlier than lmin
+  cycles after the last iteration was entered; shorter is late), dlead default 7.
+  Proofs: the dense-chain theorem now needs fixed blocks at least lmin long and carries
+  "went = base". `player search 20000`: 0 failures. Emulator: the same rule; the table
+  builder refuses short fixed/loop blocks. Tests 13 pass (new: minimum block length).
+- **RTL**: four one-port BRAM tables; block-table port shared by fixed slots and
+  command-word reads into a store by id; registered cnt+1; parallel sums; the
+  entry-time decision taken a cycle later (hence D_LEAD 7, not 6). Leads: command
+  notice 5 (8.3 ns), D_LEAD 7 (11.7 ns), L_MIN 4 (6.7 ns), slot wait 4 (6.7 ns).
+- **Checks**: replay 336 cases identical at command lead 5 and 9; mutants 21 of 22 caught; not caught: "command started before
+  its word is read" (no case has a word still unread at the command's time; a bound on
+  block-table port steals against the 5-cycle notice is open);
+  candidate B bit-exact (gen_seq).
+- **Synthesis only** (measured, post-synthesis): s1 7.9k LUT, WNS -1.73 ns, 14 levels
+  (successor loop test through the counters); s2 8.2k LUT, -1.06 ns, 11 (ramp product
+  out of the DSP registers fixed); s3 8.5k LUT, 7.1k FF, 14 DSP, 12 BRAM tiles, 0 URAM,
+  **-0.86 ns, 12 levels** (35-bit slack and elapsed-time sums behind the "entered"
+  select; 48-bit command compares against t). Over the 7-level gate after three
+  iterations, so no place and route. Reports stay in the scratch directory (they carry
+  the hostname).
+- **Dead end**: 6-level paths already miss by ~0.6 ns at this stage, so reaching 7 levels
+  would not close 599 MHz by itself. View recorded in the RTL note: run the control
+  stage at half the generator clock with two entries per cycle.
+
 ## 2026-11-29: tone player, control counters, lookup width, first out-of-context run (branch `lab/qick2-player`)
 
 The coordinator asked for two things: control arithmetic no deeper than about 6 levels,

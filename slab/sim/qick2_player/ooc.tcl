@@ -1,5 +1,5 @@
 # Out-of-context implementation of qick2_player alone at 599.04 MHz.
-#   vivado -mode batch -source ooc.tcl -tclargs WORKDIR
+#   vivado -mode batch -source ooc.tcl -tclargs WORKDIR [synth]   (synth: stop after synthesis)
 #   (on the lab machine: through /opt/xilinx/vivado-shell, niced, WORKDIR holding qick2_player.sv)
 set W [lindex $argv 0]
 cd $W
@@ -12,6 +12,9 @@ set_input_delay -clock clk 0.2 [get_ports -filter {DIRECTION == IN && NAME != cl
 report_timing_summary -file synth_timing.txt
 report_utilization -file synth_util.txt
 report_design_analysis -logic_level_distribution -file synth_levels.txt
+report_timing -max_paths 300 -nworst 1 -unique_pins -file synth_paths.txt
+write_checkpoint -force synth.dcp
+if {[llength $argv] > 1 && [lindex $argv 1] eq "synth"} { exit }
 opt_design
 place_design
 phys_opt_design

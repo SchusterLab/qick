@@ -116,9 +116,9 @@ def randTables (c : Cfg) (fault : Bool) : IO (List Pulse × List Entry × List B
 /-- Inputs for `ncyc` cycles with activity in the first `act` cycles. -/
 def randInputs (nB : Nat) (fault : Bool) (act ncyc : Nat) (oneStart : Bool := false) : IO (List Inp) := do
   let mut out := #[]
-  -- oneStart (export for the RTL): no start command before cycle 2, the RTL's command
-  -- lead (a command reaches the player at least 2 cycles before its time)
-  let cmdFrom := if oneStart then 2 else 0
+  -- oneStart (export for the RTL): no start command before cycle 5, the RTL's command
+  -- notice (a command reaches the player at least 5 cycles before its time)
+  let cmdFrom := if oneStart then 5 else 0
   let t0 ← rnd cmdFrom (cmdFrom + 4)
   let t1 ← rnd 15 act
   let second ← chance 40
@@ -144,8 +144,8 @@ def randInputs (nB : Nat) (fault : Bool) (act ncyc : Nat) (oneStart : Bool := fa
 def randCfg : IO Cfg := do
   return { spc := ← rnd 1 4, pw := ← rnd 3 8, nFrames := ← rnd 1 3, nSlots := ← rnd 1 4,
            overlapOK := ← chance 25, rf := ← rnd 0 3, gw := ← rnd 4 10, sw := ← rnd 3 10,
-           nLevels := ← rnd 1 3, dlead := ← rnd 1 4, tlead := ← rnd 0 5,
-           lw := ← rnd 0 4 }
+           nLevels := ← rnd 1 3, dlead := ← rnd 1 7, tlead := ← rnd 0 5,
+           lw := ← rnd 0 4, lmin := ← rnd 0 5 }
 
 def randSteps (c : Cfg) : IO (List (List Nat)) := do
   let mut out := []
@@ -234,7 +234,7 @@ def Fault.json (f : Fault) : String :=
 def Cfg.json (c : Cfg) : String :=
   jo [("spc", jn c.spc), ("pw", jn c.pw), ("nFrames", jn c.nFrames), ("nSlots", jn c.nSlots),
       ("overlapOK", jb c.overlapOK), ("rf", jn c.rf), ("gw", jn c.gw), ("sw", jn c.sw),
-      ("nLevels", jn c.nLevels), ("dlead", jn c.dlead), ("tlead", jn c.tlead), ("lw", jn c.lw)]
+      ("nLevels", jn c.nLevels), ("dlead", jn c.dlead), ("tlead", jn c.tlead), ("lw", jn c.lw), ("lmin", jn c.lmin)]
 
 end QickPlayer
 

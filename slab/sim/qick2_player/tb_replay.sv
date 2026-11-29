@@ -8,7 +8,7 @@
 module tb_replay;
 parameter int SPC = 16, PW = 32, RF = 16, GW = 16, SW = 32, NF = 2, NS = 4, NL = 3;
 parameter bit OVERLAP_OK = 1'b0;
-parameter int D_LEAD = 3;
+parameter int D_LEAD = 7;
 parameter int LW = 4;
 localparam int TW = 48, PAW = 8, SAW = 12, BAW = 8, TAW = 8, BIW = 4;
 localparam int SUBW = (SPC > 1) ? $clog2(SPC) : 1, NBUS = 1 << BIW;

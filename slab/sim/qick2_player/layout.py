@@ -136,7 +136,7 @@ def target_word(t, W):
     return pack([(0 if t is None else t, W.BAW), (1 if t is None else 0, 1)])[0]
 
 
-def case_vectors(case, W, nslots, nlevels, nframes, early=2):
+def case_vectors(case, W, nslots, nlevels, nframes, early=5):
     """Lines of the bench's vector file for one case. ``early``: present each start
     command up to this many cycles before its time (with its time; in time order, one
     per cycle), as a conductor would; the run must not change."""

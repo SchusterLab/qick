@@ -99,7 +99,7 @@ def compare(case, got):
 
 def main():
     args = sys.argv[1:]
-    early = 2                    # the RTL's command lead: commands at least 2 cycles ahead
+    early = 5                    # the RTL's command notice: commands at least 5 cycles ahead
     if args[0].startswith("--early="):
         early = int(args.pop(0).split("=")[1])
     work = os.path.abspath(args[0])
@@ -113,8 +113,8 @@ def main():
     keys = sorted(groups)
     for i, k in enumerate(keys):
         cfg = groups[k][0]["cfg"]
-        if cfg.get("tlead", 4) != 4:
-            raise SystemExit("the RTL's time-offset lead is 4 cycles (Cfg.tlead)")
+        if cfg.get("tlead", 4) != 4 or cfg.get("lmin", 4) != 4:
+            raise SystemExit("the RTL's time-offset lead and minimum block length are 4 cycles")
         W = Widths(spc=cfg["spc"], pw=cfg["pw"], rf=cfg["rf"], gw=cfg["gw"], sw=cfg["sw"], LW=cfg.get("lw", 4))
         with open(os.path.join(work, f"vec{i}.txt"), "w") as f:
             for c in groups[k]:

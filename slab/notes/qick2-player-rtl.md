@@ -1,9 +1,11 @@
 # QICK II tone player in SystemVerilog (proposal section 8, step 2)
 
-Status: 2026-11-29, third version: control arithmetic as relative counters, lookup
-width a parameter, time-offset lead. Simulated in xsim 2024.1. **One out-of-context
-synthesis was run; it misses timing.** It was stopped before placement (see "Out-of-context
-run"). Branch `lab/qick2-player`, from `lab/qick2-design`, with `lab/qick2-generator` merged in.
+Status: 2026-11-29, fourth version: every table one registered read port, minimum
+block length L_MIN = 4, decision lead 7, command word store (section "Fourth version").
+Simulated in xsim 2024.1. **Three synthesis-only runs at 599.04 MHz; the best misses by
+0.86 ns with 12 logic levels on the worst path, so no placement was run** (the
+coordinator's gate: stop after synthesis while the worst path is over 7 levels). The
+third version's run is kept below ("Out-of-context run"). Branch `lab/qick2-player`, from `lab/qick2-design`, with `lab/qick2-generator` merged in.
 
 | What | Where |
 |---|---|
@@ -13,7 +15,7 @@ run"). Branch `lab/qick2-player`, from `lab/qick2-design`, with `lab/qick2-gener
 | Player into candidate B, DAC samples compared | `slab/sim/qick2_player/gen_check.py` (bench: `tb_replay.sv` with `-d GEN`) |
 | Mutants (does the replay catch bugs?) | `slab/sim/qick2_player/mutants.py` |
 | Everything in order | `slab/sim/qick2_player/run.sh WORK_DIR` |
-| Model export with fixed build parameters | `lake exe player export N SEED FILE SPC PW F S OVERLAP_OK RF GW SW L DLEAD TLEAD LW` |
+| Model export with fixed build parameters | `lake exe player export N SEED FILE SPC PW F S OVERLAP_OK RF GW SW L DLEAD TLEAD LW LMIN` |
 | Out-of-context script | `slab/sim/qick2_player/ooc.tcl` |
 
 The rules are those of `qick2-player-model.md` (the Lean model `QickPlayer/Model.lean`).
@@ -343,6 +345,104 @@ What I would change next, in order:
    bus-bit selects, the queue's 48-bit due compares from `t_now + 1`, and the frame
    stage's 32-bit adds.
 
+## Fourth version: one-port tables and fixed notice (2026-11-29)
+
+The coordinator's direction after the third version's miss (a rule choice of the
+coordinator, recorded as such; the lab head can overrule it): change the rules so no
+cycle has to do much, rather than only recoding.
+
+**Rules and leads** (model rule 17; `Cfg.lmin`, `Cfg.dlead`):
+
+| Lead | Cycles | ns at 599.04 MHz | Why |
+|---|---|---|---|
+| Command notice | 5 | 8.3 | the command's block word is read through the block table's one port into a word store before the command is due |
+| Decision lead D_LEAD | 7 | 11.7 | after the decision: target address register, target table (2-cycle read), block table (2-cycle read), into the successor register: 6; plus 1 because a decision due in the cycle an iteration is entered is taken one cycle later from the bits of that cycle |
+| Minimum block length L_MIN (fixed or loop next) | 4 | 6.7 | the successor's word is read the cycle after the block is entered and is in its register 3 cycles later. Shorter: late in the model, refused by the table builder |
+| Time-offset lead (slot wait) | 4 | 6.7 | unchanged (snapshot of the slots, 3 cycles) |
+
+**Feedback cost** (result bit to the first sample of the chosen pulse): a bit must be
+written by D - 7 (11.7 ns before the branch time), and the chosen pulse's first DAC word
+leaves 41 cycles after its start cycle (pipeline, unchanged in meaning). From bit to
+DAC: 7 + 41 = 48 cycles, 80 ns, of which 7 cycles (11.7 ns) are the decision lead the
+rules expose; the third version needed 3 (5.0 ns). The command notice went from 2 to 5.
+
+**RTL changes:**
+- all four tables (pulse, schedule, block, target) are block RAM with one read port and
+  a registered output; the block table's port is shared by fixed slots (the successor,
+  the cycle after a block is entered; a lookup target when it arrives) and, in the
+  free cycles, the oldest unread queued command, whose word goes into a store indexed by
+  command id mod CMDQ (checked by id on return); a simulation assertion fires if the
+  port is wanted twice;
+- the queue head's word and its "read" flag are registered;
+- the loop counters carry registered cnt+1 values, so the successor's loop test has no
+  adder;
+- accumulator sums are formed in parallel and selected after;
+- the slack of the next entry is computed for every source and selected after;
+- the frame stage's time compares are registered one stage early; `dur - 1` and the ramp
+  product have no logic between the multiplier and its registers;
+- the entry-time lookup decision is taken one cycle later (above), its record put back
+  into the entry cycle's record.
+
+**Checks** (fourth version, final RTL): Lean `lake build` with the new rule and proofs
+(dense chains need L_MIN-long fixed blocks), `player search 20000` 0 failures; 13 Python
+tests; replay 336 cases (320 model runs in 4 configurations with D_LEAD 7, 7, 9, 7 and
+LW 4, 2, 0, 4; 16 examples, new `ex_short_fixed`) identical with commands 5 and 9 cycles
+ahead; mutants 21 of 22 caught (new: minimum block length, the
+word store, the snapshot slack refresh, the two entry-time decision ones). **Not caught:
+"command started before its word is read"**: in no case is a command's word still
+unread when the command is due, so removing the wait changes nothing. The block-table
+port is taken from the command reads at most once per block entry (successor) and once
+per lookup (target); with notice 5 a command tolerates one such cycle. If a word is late
+the RTL waits and the start is flagged late, which the model would not do. A bound on
+port steals against the notice (or a case that breaks it) is open; candidate B 51 of 51 clocks bit-exact (`gen_seq`; `gen_sub` differs
+as before, sub-clock start).
+
+**Synthesis only, xczu49dr-2, 1.669 ns, one thread, niced (measured, post-synthesis
+estimates of wire delay):**
+
+| Run | Change | LUT | FF | DSP | BRAM tiles | URAM | WNS | worst path levels |
+|---|---|---|---|---|---|---|---|---|
+| third version | (multi-port tables) | 137,132 | 76,588 | 14 | 14 | 0 | -2.323 | 13 |
+| s1 | one-port tables, L_MIN, word store | 7,870 | 6,658 | 14 | 12 | 0 | -1.726 | 14 |
+| s2 | ramp product into DSP registers; registered cnt+1 | 8,207 | 6,875 | 14 | 12 | 0 | -1.061 | 11 |
+| s3 | deferred entry decision; parallel sums and slacks; early compares | 8,477 | 7,088 | 14 | 12 | 0 | **-0.859** | **12** |
+
+s3: 2029 failing endpoints of 17,183; of the 1000 worst endpoints 771 have 5-7 levels
+and 229 have 8-12. The groups still over 7 levels (counting CARRY8 as a level):
+- next-entry slack `sl_r` from the slot snapshot (12: 8 LUT + 4 CARRY8): a 35-bit
+  three-operand subtract behind the source select;
+- `el_r` and `D_r` (11): the iteration entered (`more_r`/`condC_r` -> phase A outcome
+  -> `ent`) selects which 35-48-bit sum is loaded; Vivado puts the select before the
+  adder;
+- the command queue's records from `t_now` (11): 48-bit due compares of the newly
+  queued command and the "still queued and due" scan;
+- pulse token (`tk1_base`, 9 LUT): the same `ent` / `goC` selection;
+- `dpend_r` from the queue head's length (9).
+The estimate of the estimate: even 6-level paths miss by about 0.6 ns at this stage
+(fanout-based wire delays), so reaching 7 levels would not by itself close 599 MHz.
+
+**No place and route was run**: the worst path is still over 7 levels after the three
+allowed synthesis iterations.
+
+**View: the player at half the generator clock, two schedule entries per cycle.** At
+299.52 MHz (3.34 ns) the s3 netlist's deepest paths (12 levels, ~2.5 ns before placement)
+would fit with room, and nothing in the rules changes: model time stays in generator
+cycles and the player handles cycles 2n and 2n+1 in one slow cycle. What it needs:
+- at most one boundary (phase A or a start) per slow cycle: implied by L_MIN >= 2 for
+  links, and a rule that a start lands on an even cycle or that a start and a boundary
+  are not in one slow cycle (a new rule, or a one-cycle wait flagged late);
+- two schedule reads per slow cycle (entries k, k+1 from heads or the stream; the
+  schedule BRAM's second port), two pulse-table reads (its second port), two tokens into
+  two datapath lanes or one lane at 599 MHz fed from a 2-entry FIFO (the datapath is
+  already pipelined to run at 599 MHz: only the control stage moves);
+- leads counted in slow cycles: command notice and decision lead stay about the same in
+  ns (5 and 7 fast cycles become 3 and 4 slow cycles; the decision gets a full 3.3 ns
+  cycle for its compare), L_MIN stays 4 fast cycles.
+Estimated cost: the control stage's comparisons double (two entries' due tests, about
++1-2k LUT), clock crossing is synchronous (2:1 from the same MMCM). I expect this to
+close where the single-rate control stage will not without a further restructuring
+(predicting the boundary one cycle ahead), and recommend it as the next step.
+
 ## Lookup width: block word and LUT estimate (estimate, not measured)
 
 A block word is 113 bits of fields + 4 x 32 bits of entry copies + the lookup fields.
@@ -383,6 +483,10 @@ minimum block length of 2 for blocks followed by a fixed link or loop.
 For comparison, candidate B is 51 DSP, 7.2k LUT, 10 RAMB36, 8 URAM per channel.
 
 ## Open points
+
+- (fourth version) The command notice of 5 assumes the block-table port is free for a
+  queued command's read in time; successor and lookup-target reads take it first. No
+  bound is proved and the matching mutant is not caught (section "Fourth version").
 
 - **Clock rate.** Measured once: -2.32 ns after synthesis, from the serial A -> B -> C
   decision chain, with the block table mapped to flip-flops. See "Out-of-context run"

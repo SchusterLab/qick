@@ -66,13 +66,17 @@ structure Cfg where
   nLevels   : Nat := 3
   /-- Decision lead (at least 1): a block's lookup is decided `dlead` cycles before
   its scheduled end (the next block's start), from result bits valid by then. -/
-  dlead     : Nat := 3
+  dlead     : Nat := 7
   /-- Time-offset lead: an entry whose time offset is a slot starts no earlier than
   `tlead` cycles after its iteration was entered (the slot snapshot is summed in
   that time). -/
   tlead     : Nat := 4
   /-- Lookup width: result bits a lookup reads (at most 4; 0 = no lookups). -/
   lw        : Nat := 4
+  /-- Minimum block length: the last iteration of a block whose next is fixed or a loop
+  ends no earlier than `lmin` cycles after it was entered (its successor's word is
+  fetched in that time). -/
+  lmin      : Nat := 4
 deriving Repr, DecidableEq
 
 def Cfg.mask (c : Cfg) : Nat := 2 ^ c.pw
@@ -459,14 +463,22 @@ def Next.isLookup : Next → Bool
   | .lookup _ _ => true
   | _ => false
 
+/-- Fixed and loop links: the successor's word is fetched when the block is entered. -/
+def Next.fetches : Next → Bool
+  | .fixed _ => true
+  | .loop _ _ _ _ => true
+  | _ => false
+
 /-- A last iteration that ends in a lookup may end only `dlead` cycles after its
-decision (the target is fetched in that time). -/
+decision (the target is fetched in that time); one that ends in a fixed or loop link
+only `lmin` cycles after it was entered (the successor is fetched in that time). -/
 def ready (c : Cfg) (s : Core) (r : Run) : Bool :=
   if r.it + 1 < r.blk.reps then true
   else if r.blk.next.isLookup && c.lw ≠ 0 then
     match s.dec with
     | some (_, td) => decide (td + c.dlead ≤ s.t)
     | none => false
+  else if r.blk.next.fetches then decide (s.went + c.lmin ≤ s.t)
   else true
 
 def phaseA (c : Cfg) (v : View) (s : Core) : Core × List Rec :=

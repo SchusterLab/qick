@@ -19,7 +19,8 @@ Intended rules (same as Model.lean, stated on scheduled times only):
 * the iteration ends at B + len; then the next iteration, or the next block
   at B + len; a lookup is decided at B + len - dlead (late if that is before
   B, i.e. len < dlead): it reads each bit's latest write at or before then,
-  which must be valid from a cycle >= B;
+  which must be valid from a cycle >= B; a fixed or loop link out of a block
+  with len < lmin is late (its successor is fetched during the block);
 * frames: a frame write at cycle T applies to pulses at S >= T; increments
   apply in start order;
 * overlap: a start sample before the end of earlier pulses, unless allowed.
@@ -162,7 +163,10 @@ def chain (c : Cfg) (v : View) (h : Hist) : Nat → IS → Nat → Nat → Nat �
         let s := match blk.lvl with | some l => s.clear (l % c.nLevels) | none => s
         match blk.next with
         | .stop => .ok (s, D)
-        | .fixed b' => chain c v h fuel s b' D 0
+        | .fixed b' =>
+          -- the successor is fetched in the block's last iteration: at least lmin cycles
+          if blk.len < c.lmin then .error (some (.late, D)) else
+          chain c v h fuel s b' D 0
         | .lookup bits tgt =>
           if blk.len < c.dlead then .error (some (.late, B)) else
           let Td := D - c.dlead
@@ -173,6 +177,7 @@ def chain (c : Cfg) (v : View) (h : Hist) : Nat → IS → Nat → Nat → Nat �
           | some none => .ok (s, D)
           | some (some b') => chain c v h fuel s b' D 0
         | .loop l n body exit =>
+          if blk.len < c.lmin then .error (some (.late, D)) else
           let l := l % c.nLevels
           if s.cnt l + 1 < n then chain c v h fuel (s.bump c v l) body D 0 else
           match exit with

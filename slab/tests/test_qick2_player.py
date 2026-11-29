@@ -154,20 +154,20 @@ def test_active_reset_lookup():
             assert evs[0].t == 40 and evs[1].t == 40 + 6 + 40
         else:
             assert evs[0].t == 40
-        # each lookup is decided dlead (3) cycles before the branch time, from valid bits
+        # each lookup is decided dlead (7) cycles before the branch time, from valid bits
         decides = [r for r in p.log if r[0] == 'decide']
-        assert decides and all(r[4] and r[3] + 3 == r[2] for r in decides)
+        assert decides and all(r[4] and r[3] + 7 == r[2] for r in decides)
 
 
 def test_active_reset_result_too_late_is_flagged():
-    # the result arrives 45 cycles into a 40-cycle window: stale at the decision (37)
+    # the result arrives 45 cycles into a 40-cycle window: stale at the decision (33)
     p, _ = _active_reset(late_result=True)
-    assert p.flags.stale and p.first.kind == 'stale' and p.first.t == 37
+    assert p.flags.stale and p.first.kind == 'stale' and p.first.t == 33
 
 
 def test_active_reset_decision_lead_edge():
-    # a result written in the decision cycle (37) counts; one cycle later it does not
-    for lat, stale in ((37, False), (38, True)):
+    # a result written in the decision cycle (33) counts; one cycle later it does not
+    for lat, stale in ((33, False), (34, True)):
         p, _ = _active_reset(start_state=1, lat=lat)
         assert p.flags.stale == stale and p.flags.late is False, lat
 
@@ -291,10 +291,24 @@ def test_late_is_flagged_when_due_not_when_resolved():
     assert res.flags.late and res.first.t == 2 and not res.pulses
     tb2 = Tables(Cfg())
     y = tb2.pulse(dur=16)
-    b = tb2.block([(y, 0)], length=1, next=Fixed(0))  # plays forever
+    b = tb2.block([(y, 0), (y, 1), (y, 2), (y, 3)], length=4, next=Fixed(0))  # plays forever
     res = Player(tb2).run(10, {0: Inp(cmds=[Cmd.start(b)]), 4: Inp(cmds=[Cmd.start(b)])})
     assert res.first.kind == 'late' and res.first.t == 4
     assert [e.t for e in res.pulses] == list(range(10))
+
+
+def test_minimum_block_length():
+    """The builder refuses a fixed or loop link out of a block shorter than lmin (4); in
+    raw tables such a link is taken lmin cycles after the block was entered, late."""
+    tb = Tables(Cfg())
+    x = tb.pulse(dur=16)
+    with pytest.raises(ValueError):
+        tb.block([(x, 0)], length=2, next=Fixed(0))
+    tb.block([(x, 0)], length=2, next=Stop())                  # a stop needs no successor
+    tb.sched = [Entry(x, 0)]
+    tb.blocks = [Block(0, 1, 2, next=Fixed(1)), Block(0, 1, 4)]
+    res = Player(tb).run(12, {0: Inp(cmds=[Cmd.start(0)])})
+    assert res.first.kind == 'late' and res.first.t == 4 and [e.t for e in res.pulses] == [0, 4]
 
 
 def test_time_offset_lead():

@@ -8,7 +8,8 @@ import QickPlayer.Model
 namespace QickPlayer.Break
 open QickPlayer
 
-def c0 : Cfg := { spc := 2, pw := 4, nFrames := 1, nSlots := 1, nLevels := 1 }
+-- decision lead 3 and no minimum block length: the examples' blocks are short
+def c0 : Cfg := { spc := 2, pw := 4, nFrames := 1, nSlots := 1, nLevels := 1, dlead := 3, lmin := 0 }
 def go (bs : List Block) (es : List Entry) (inps : List Inp) (ps : List Pulse := [{}]) : Flags :=
   (run c0 (Tables.ofLists ps es bs) inps).flags
 def idle (n : Nat) : List Inp := List.replicate n {}
@@ -76,6 +77,16 @@ cycles after its iteration is entered; at dt 4 it is on time. -/
 example : (run c0 (Tables.ofLists [{ toff := some 0 }] [⟨0, 0, 0⟩] [⟨0, 1, 6, 1, none, .stop⟩])
             (start :: idle 8)).first = some ⟨.late, 4, 0, some 0⟩ := by decide
 example : go [⟨0, 1, 6, 1, none, .stop⟩] [⟨0, 4, 0⟩] (start :: idle 8) [{ toff := some 0 }] = {} := by decide
+
+/-- Late: with a minimum block length of 4, a fixed link out of a 2-cycle block is
+taken 4 cycles after the block was entered (late at 4, the successor's word is not
+there before); a 4-cycle block chains on time. -/
+example : (run { c0 with lmin := 4 } (Tables.ofLists [{}] [⟨0, 0, 0⟩]
+            [⟨0, 1, 2, 1, none, .fixed 1⟩, ⟨0, 1, 2, 1, none, .stop⟩]) (start :: idle 8)).first
+            = some ⟨.late, 4, 0, none⟩ := by decide
+example : (run { c0 with lmin := 4 } (Tables.ofLists [{}] [⟨0, 0, 0⟩]
+            [⟨0, 1, 4, 1, none, .fixed 1⟩, ⟨0, 1, 4, 1, none, .stop⟩]) (start :: idle 10)).flags
+            = {} := by decide
 
 /-- Underrun: a block reads past the loaded schedule. -/
 example : (go [⟨0, 2, 3, 1, none, .stop⟩] [⟨0, 0, 0⟩] (start :: idle 4)).underrun = true := by decide

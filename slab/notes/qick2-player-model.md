@@ -26,7 +26,8 @@ absolute sample index is t_abs = t * SPC + sub. One cycle, in this order:
 0. **Inputs** of the cycle: result-bus writes (valid from t), slot-base writes, frame
    writes, start commands (queued with time t).
 1. **Boundary.** If the current block iteration has read all its entries and
-   t >= base + len (for a lookup also t >= decision + dlead): the next iteration
+   t >= base + len (for a lookup also t >= decision + dlead; for a fixed or loop
+   next also t >= entered + lmin, rule 17): the next iteration
    (base + len), or the block's next (stop, fixed, the looked-up target, counted loop),
    scheduled at base + len.
 2. **Command.** If idle and a start is queued: start its block at the command's time.
@@ -69,7 +70,7 @@ value used, pulse phase, t_abs, and where the previous pulses end. Sample n of a
    is flagged late in that cycle (a *queued* record), and again when it starts. A start
    resets every loop counter. Commands are the only way to start from idle.
 5. **Lookup timing and validity (decision lead).** A lookup is decided `dlead` cycles
-   (a build parameter, `Cfg.dlead`; 3 in the RTL) before the scheduled end D = base + len
+   (a build parameter, `Cfg.dlead`; 7 in the RTL, see rule 17) before the scheduled end D = base + len
    of the block's last iteration, at t = D - dlead, or at once (and late) if the last
    iteration starts after that. A bit is valid if its latest write is valid from a cycle
    in [went, t], went the cycle the iteration was entered (its scheduled start base when
@@ -132,6 +133,17 @@ value used, pulse phase, t_abs, and where the previous pulses end. Sample n of a
     tlead from the iteration's start (4 cycles, 6.7 ns at 599 MHz): in a Ramsey or echo
     sweep the delayed pulse follows a first pulse, so this holds unless the first pulse
     is shorter than that. (Added 2026-11-29.)
+17. **Minimum block length and one-port tables** (a rule choice of the coordinator,
+    2026-11-29, which the lab head can overrule). Every table has one registered read
+    port, so the player fetches what it needs ahead: a fixed or loop successor is read
+    as soon as the block is entered, and the link out of the last iteration is taken
+    no earlier than `lmin` cycles (`Cfg.lmin`, 4 in the RTL) after that iteration was
+    entered; a shorter block with such a link is late (flagged) in the model, and the
+    table builder refuses it (the compiler merges short blocks). A lookup's target and
+    block word are read only after the decision, sequentially, so the decision lead is
+    7 cycles (11.7 ns at 599 MHz; 6 for the reads, 1 because a decision due in the
+    cycle an iteration is entered is taken in the RTL one cycle later, from the bits of
+    that cycle). Stop links and repeats are not affected.
 
 ## Table formats as modelled (widths are parameters)
 
@@ -207,15 +219,16 @@ Classical.choice):
 
 | Property | Draws | Outcome |
 |---|---|---|
-| (b) clean-biased tables | 20000 | 12328 fault-free schedules: no flag and starts identical in every field; 7056 faulty: flag set and starts identical up to the fault, first flag at most 10 cycles after the intended fault's time (first-fault kind the same in 6909; it differs when the model sees a later-scheduled fault first, e.g. an overrun before an entry's underrun); 616 skipped (chain did not finish within 200 blocks or the horizon); 0 failures |
-| (b) fault-injecting tables | 20000 | 2931 fault-free, 16727 faulty (first flag at most 9 cycles after; kind the same in 15602), 342 skipped; 0 failures |
+| (b) clean-biased tables | 20000 | 11109 fault-free schedules: no flag and starts identical in every field; 8395 faulty: flag set and starts identical up to the fault, first flag at most 9 cycles after the intended fault's time (first-fault kind the same in 8250; it differs when the model sees a later-scheduled fault first, e.g. an overrun before an entry's underrun); 496 skipped (chain did not finish within 200 blocks or the horizon); 0 failures |
+| (b) fault-injecting tables | 20000 | 2661 fault-free, 17057 faulty (first flag at most 12 cycles after; kind the same in 15988), 282 skipped; 0 failures |
 | never early, one start per cycle, starts in order | 20000 runs | 0 failures |
-| (c) dense chains (blocks packed dt = 0..L-1, linked by fixed links and lookups whose bits are written every cycle, lookup blocks at least dlead long, slot and frame writes) | 2000 runs x 1000 cycles | a start on every cycle and no flag in all |
-| (d) change everything about one pulse except what reaches a frame: no other pulse's start, frame value or phase at any sample changes; change one pulse's frame increment: no pulse on another frame changes | 20000 runs, 277578 pulses | 0 failures |
+| (c) dense chains (blocks packed dt = 0..L-1, linked by fixed links and lookups whose bits are written every cycle, lookup blocks at least dlead long, fixed blocks at least lmin long, slot and frame writes) | 2000 runs x 1000 cycles | a start on every cycle and no flag in all |
+| (d) change everything about one pulse except what reaches a frame: no other pulse's start, frame value or phase at any sample changes; change one pulse's frame increment: no pulse on another frame changes | 20000 runs, 267015 pulses | 0 failures |
 
-Random configurations draw dlead from 1 to 4, tlead from 0 to 5 and lw from 0 to 4. Run
+Random configurations draw dlead from 1 to 7, tlead from 0 to 5, lw from 0 to 4 and
+lmin from 0 to 5; fixed blocks in the dense chains are at least lmin long. Run
 time 5 min, niced (2026-11-29, with the time-offset lead, the lookup width and validity
-since entry).
+since entry; rerun with the minimum block length).
 
 - (b) compares the cycle model with `Spec.ideal`, the intended schedule unfolded in
   scheduled time without the machine: with no intended fault there must be no flag and

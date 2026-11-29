@@ -48,11 +48,13 @@ class Cfg:
     gw: int = 16           # gain width (the gain rate is a signed (gw+rf)-bit word)
     sw: int = 32           # slot word width
     nLevels: int = 3       # loop levels that step slots; level index taken mod this
-    dlead: int = 3         # decision lead: a lookup is decided dlead cycles before the
+    dlead: int = 7         # decision lead: a lookup is decided dlead cycles before the
                            # block's scheduled end, from result bits valid by then
     tlead: int = 4         # an entry with a time-offset slot starts no earlier than tlead
                            # cycles after its iteration was entered
     lw: int = 4            # lookup width: result bits a lookup reads (0..4)
+    lmin: int = 4          # minimum block length: a fixed or loop link is taken no earlier
+                           # than lmin cycles after the last iteration was entered
 
     @property
     def mask(self) -> int:
@@ -186,13 +188,17 @@ class Tables:
         """Add a block of schedule entries ``(pulse, dt[, sub])``; returns its index.
 
         Checks what the model would flag in any run: times strictly increasing, the last
-        start inside the block, length at least 1."""
+        start inside the block, length at least 1, and at least lmin when the next is a
+        fixed or loop link (the player fetches the successor during the block)."""
         es = [Entry(*e) for e in entries]
         for a, b in zip(es, es[1:]):
             if b.dt <= a.dt:
                 raise ValueError("schedule times must strictly increase within a block")
         if length < 1 or (es and es[-1].dt >= length):
             raise ValueError("block length must be >= 1 and exceed the last entry's dt")
+        if isinstance(next, (Fixed, Loop)) and length < self.cfg.lmin:
+            raise ValueError(f"a block with a fixed or loop next must be at least lmin = "
+                             f"{self.cfg.lmin} cycles long (merge short blocks)")
         start = len(self.sched)
         self.sched.extend(es)
         self.blocks.append(Block(start, len(es), length, reps, lvl, next))
@@ -487,7 +493,11 @@ class Player:
 
     def _ready(self, r: _Run) -> bool:
         # a last iteration that ends in a lookup ends only dlead cycles after its decision
-        if r.it + 1 < r.blk.reps or not isinstance(r.blk.next, Lookup) or self.cfg.lw == 0:
+        if r.it + 1 < r.blk.reps:
+            return True
+        if isinstance(r.blk.next, (Fixed, Loop)):
+            return self.went + self.cfg.lmin <= self.t
+        if not isinstance(r.blk.next, Lookup) or self.cfg.lw == 0:
             return True
         return self.dec is not None and self.dec[1] + self.cfg.dlead <= self.t
 
@@ -610,7 +620,7 @@ class Player:
 
 def cfg_from_json(d: dict) -> Cfg:
     return Cfg(**{k: d[k] for k in ("spc", "pw", "nFrames", "nSlots", "overlapOK", "rf", "gw",
-                                     "sw", "nLevels", "dlead", "tlead", "lw") if k in d})
+                                     "sw", "nLevels", "dlead", "tlead", "lw", "lmin") if k in d})
 
 
 def _src(d) -> Src:
