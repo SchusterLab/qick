@@ -3,6 +3,25 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-11-29: hardware review of the current QICK box, and what to ask of the next one (branch `lab/qick2-hardware`)
+
+Desk study for a hardware review meeting: [notes/qick2-hardware-review.md](notes/qick2-hardware-review.md).
+Part A goes through today's box card by card (signal chains with part numbers, data-sheet level plans,
+filters, images and aliases, converters and clocking from DS926/PG269/UG1390/UG1437, digital I/O and
+housekeeping, ZCU216 resources) and sorts the lab's known problems into hardware and firmware ones. Part B
+collects what is public about the next QICK hardware: one sentence in the XCOM paper (port to AMD Versal RF)
+and a trade-press report; nothing else. Part C turns the QICK II properties, the sequencer draft and the
+clock and readout studies into hardware requirements, including expansion ports (C13: Sinara-EEM-compatible
+LVDS ports for timed I/O and time tagging; a slow Qwiic/Pmod I2C/SPI port). Part D: 18 prioritised
+requests, 13 questions for the designers, and 12 one-day measurements on today's box.
+
+Findings worth remembering: the DC In card has a 1.0 uF series capacitor (not DC coupled); the RF In
+budget from data sheets is about +93 dB at 6 GHz, so B13's gap is not in the parts; the ADMV8818's 35 dB
+skirt takes 0.65-3.1 GHz, consistent with the lab's 8.6 dB at 630 MHz; the DAC11001A powers up at zero
+scale (the -10 V end); AMD publishes no RF-converter latency table; Versal RF parts have no I/O above 1.2 V
+except one 22-pin HDIO bank, so every 3.3 V or LVDS_25 port needs buffers. Nothing was measured for this
+note.
+
 ## 2026-11-29: QICK II sequencer, design draft 1 (branch `lab/qick2-design`)
 
 Dave's direction: design the best core we can, without backwards compatibility as a constraint, to last. Draft:
