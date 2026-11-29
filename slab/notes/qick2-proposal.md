@@ -78,6 +78,33 @@ Zurich Instruments and FIREQ, but addressed by time and not padded:
   for long shaped pulses and chirps; kept as a later option on a channel kind, with wrap
   and saturation specified, not in the first version.
 
+### 2a. Ramps and generated sweeps (added 2026-11-29 at the lab head's request)
+
+Chirps and parametrically generated sweeps are wanted for spin qubits, atoms and
+superconducting qubits alike. They are two different things and both belong in the player.
+
+- **Ramps inside a pulse.** A pulse entry may give a rate for frequency and for gain
+  (later: a curvature, which makes chained entries a spline, as in Octet). The player
+  advances the value by additions once per clock; no multiplier per parameter.
+  - A frequency ramp's phase is defined from the pulse's start: phi0 + f0 tau +
+    (rate/2) tau^2. It depends on the pulse's start time and nothing earlier, so the
+    phase rule keeps its form.
+  - At the end of a ramped pulse the entry says which of two things happens: the tone
+    returns to frequency x absolute time (phase-coherent), or the accumulated phase is
+    added to a frame (phase-continuous).
+  - Cost in the generator (the within-clock part of the quadratic term on 16 lanes) is
+    to be measured; ramps may be a property of a channel kind.
+  - With the carrier at zero the same mechanism gives voltage ramps on a baseband
+    channel.
+- **Sweeps generated in the player.** A parameter slot may have a step per loop level:
+  value = base + sum over levels of step x that level's counter, updated by addition when
+  a block repeats. A slot can stand for a frequency, phase, gain, ramp rate, duration or
+  a time offset. Nested sweeps (delay against frequency, say) then run with no processor
+  and no reloading, and the tables stay a few entries long. This is the tProc v2 library's
+  sweep model (a parameter affine in loop counters) moved into the player.
+  - A swept time offset moves every later entry of the block; the late and overlap flags
+    apply as usual.
+
 ## 3. Readout players
 
 The same machine with capture windows instead of pulses.
