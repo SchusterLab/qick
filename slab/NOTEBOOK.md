@@ -3,6 +3,49 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-11-29: tone player, expander and dispatcher: timing met at 599.04 MHz (branch `lab/qick2-player`)
+
+The coordinator's direction (his rule choices; the lab head can overrule them): split
+the player into an expander with no absolute time in its decisions and a dispatcher
+that starts resolved records on time; every notice "K cycles ahead"; then a fourth
+synthesis pass and one full run with a relaxed gate; then the chirp ramp-end change.
+
+- Built: model rule 19 (Lean Model, Spec, Proofs, Break, Gen, Main; emulator; tests)
+  and the RTL rewritten on one clock. Leads (cycles / ns): kE 16 / 26.7, K = dlead =
+  cnotice 24 / 40.1, word read 8 / 13.3, pipeline 12 / 20.0, lmin 6 / 10.0, lookup
+  block >= 8 / 13.3. Minimum gap after a branch 0; fixed chains gapless. Feedback, bit
+  to DAC word: 64 cycles / 106.8 ns (fifth version 53 / 88.5).
+- Checks: `player search 3000` 0 failures, incl. new "no flag-free run differs from the
+  intended schedule" (1666 + 374 flag-free runs, 0 differing); (c) searched, no longer
+  proved (`every_cycle` was about the old machine). Replay 346 cases identical (also with
+  commands 9 early); gen_seq bit-exact; 16 emulator tests pass.
+- Synthesis only (xczu49dr-2, measured): s1 -1.445, s2 -0.237, s3 -0.556 (two self-made
+  regressions: dur - 1 in front of a multiplier, the fifth version's lesson again; a
+  block-RAM output written straight into LUT RAM), s4 +0.074 ns (decisions of phases A
+  and B registered a cycle ahead, legal by rule 18; short-notice flag merged a stage
+  later in the same cycle's order).
+- Place and route of s4, once, niced, alone (phys_opt with replication): -0.132 after
+  placement, -0.050 after phys_opt, **-0.014 ns after routing** (5 endpoints, one path:
+  arriving command's time minus kE + 1 into the queue slot, 49-bit subtract, not a
+  recurrence). 9,418 LUT, 11,208 FF, 13 DSP, 12.5 BRAM tiles. 594 MHz as placed.
+- Chirp `toFrame` now continuous at the FINAL frequency (q = floor(frate tri(dur)/R) -
+  dF (t_abs + dur)); model, emulator (new rf = 16 down-chirp test), RTL (two more
+  products); traces re-exported; replay identical.
+- That path fixed (x formed at the input register), then the final RTL (with the chirp)
+  placed and routed once more: **WNS +0.030 ns, WHS +0.030 ns, 0 failing endpoints at
+  599.04 MHz**; 9,185 LUT, 11,205 FF, 21 DSP (+8 for the chirp products), 12.5 BRAM
+  tiles. Post-synthesis +0.071 ns.
+- New searched property (Main `searchMisc`): every late start is preceded by a late
+  fault of another record at an earlier cycle (9186 late starts, 0 not preceded); it
+  settles the 8-bit late-compare mutant as observationally equivalent (argument in the
+  RTL note). The compare is kept: it is the spec's definition and the only check of a
+  dispatcher that starts late without a gap.
+- Mutants (final RTL, about 90 min niced): 32 of 33 caught after retargeting five that hit dead or
+  check-only logic (or did not compile) and adding `ex_cmd_clears_counters` for the loop-counter
+  clear; the 33rd (8-bit late compare) is observationally equivalent by the searched property.
+- Dead end: the first mutant run (on the s3 commit) was stopped after 10 of 32 to run
+  the place and route alone; the run on the final RTL replaces it.
+
 ## 2026-11-29: tone player, half-rate control; three synthesis-only runs (branch `lab/qick2-player`)
 
 The coordinator's direction (his rule choices; the lab head can overrule them): the

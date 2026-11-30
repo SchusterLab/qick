@@ -671,9 +671,13 @@ class Player:
         fa = (fb + inc) % c.mask if p.when == "after" else fb
         dur = _get(snap, nS, p.dur)
         frate = _get(snap, nS, p.frate) % c.emask
-        q = (frate * tri(dur) % c.emask) >> c.rf if p.rampEnd == "toFrame" else 0
         sub = e.sub % c.spc
         tAbs = self.t * c.spc + sub
+        # toFrame: a later pulse at the chirp's final frequency freq(dur) = f0 + dF continues
+        # its phase: the frame moves by floor(frate tri(dur) / R) - dF (tAbs + dur)
+        dF = (frate * dur % c.emask) >> c.rf
+        q = (((frate * tri(dur) % c.emask) >> c.rf) - dF * (tAbs + dur)) % c.mask \
+            if p.rampEnd == "toFrame" else 0
         fr = _get(snap, nS, p.freq) % c.mask
         ph0 = _get(snap, nS, p.phase)
         ev = Ev(self.t, tk.S, sub, tk.blk, tk.addr, e.pulse, fr, (fr * tAbs + fb + ph0) % c.mask,

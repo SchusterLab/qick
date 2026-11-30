@@ -161,7 +161,7 @@ def chirp_exact():
     tb = Tables(cfg)
     f0, r, dur = 0x01000000, 0x00001234, 1000
     ch = tb.pulse(freq=f0, frate=r, dur=dur, phase=0, rampEnd="toFrame")
-    flat = tb.pulse(freq=f0, dur=16)
+    flat = tb.pulse(freq=(f0 + r * dur) % cfg.mask, dur=16)     # at the final frequency
     nclk, sub = divmod(dur, cfg.spc)
     b = tb.block([(ch, 0), (flat, nclk, sub)], length=nclk + 1)
     return to_case("ex_chirp_rf0", tb, {0: Inp(cmds=[Cmd.start(b)])}, C + nclk + 4)
@@ -272,13 +272,26 @@ def notice():
     return out
 
 
+def cmd_clears_counters():
+    """A chain that stops inside a counted loop leaves its counter at 1; a later start
+    command clears it, so the second run takes the loop body again (count 2)."""
+    tb = Tables(Cfg())
+    x = tb.pulse(freq=3, dur=16)
+    y = tb.pulse(freq=9, dur=16)
+    b = tb.block([(x, 0)], length=8)
+    c = tb.block([(y, 0)], length=8, next=Stop())
+    tb.blocks[b].next = Loop(lvl=0, count=2, body=c, exit=None)
+    return to_case("ex_cmd_clears_counters", tb,
+                   {0: Inp(cmds=[Cmd.start(b)]), 60: Inp(cmds=[Cmd.start(b)])}, C + 100)
+
+
 def all_cases():
     # the result at the decision cycle (MEAS block start + 36) counts; one cycle later it
     # is stale; one written 15 cycles before the start (after the entry) counts
     edge = [active_reset(1, lat=36, name="ex_reset_edge36"), active_reset(1, lat=37, name="ex_reset_edge37"),
             active_reset(1, lat=-15, name="ex_reset_early15")]
     out = edge + [short_lookup(), rb(), active_reset(0), active_reset(1), active_reset(1, late_result=True), sweep(),
-           sweep_late(), chirp_exact(), chirp_frac(), late_by_256(), stream_wait(), short_fixed()] + \
+           sweep_late(), cmd_clears_counters(), chirp_exact(), chirp_frac(), late_by_256(), stream_wait(), short_fixed()] + \
         late_when_due() + pair_rule() + notice()
     for c in out:
         c["cfg"] = cfg_dict(Cfg(**c["cfg"]))

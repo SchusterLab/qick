@@ -231,7 +231,8 @@ def test_chirp_closed_form_exact():
     tb = Tables(cfg)
     f0, r, dur = 0x01000000, 0x00001234, 1000
     ch = tb.pulse(freq=f0, frate=r, dur=dur, phase=0, rampEnd='toFrame')
-    flat = tb.pulse(freq=f0, dur=16)
+    f1 = (f0 + r * dur) % cfg.mask            # the chirp's final frequency, freq(dur)
+    flat = tb.pulse(freq=f1, dur=16)
     nclk, sub = divmod(dur, cfg.spc)          # the flat pulse starts on a sub-clock offset
     b = tb.block([(ch, 0), (flat, nclk, sub)], length=nclk + 1)
     res = Player(tb).run(C + nclk + 8, {3: Inp(cmds=[Cmd.start(b)])})
@@ -246,11 +247,33 @@ def test_chirp_closed_form_exact():
         ph = (ph + e.freq_at(cfg, n)) % M
     # start phase on the absolute-time rule, ramp defined from the pulse's start
     assert e.phase == f0 * e.tAbs % M
-    # continuous end: the frame took the ramp's extra phase, so a pulse at f0 that starts
-    # where the chirp ends continues its phase (here it starts exactly at sample dur)
-    assert e.q == r * tri(dur) % M and e2.frame == e.q
+    # continuous end: the frame moved so that a pulse at the FINAL frequency f1 that
+    # starts where the chirp ends continues its phase (here exactly at sample dur)
+    assert e.freq_at(cfg, dur) == f1
+    assert e.q == (r * tri(dur) - (f1 - f0) * (e.tAbs + dur)) % M and e2.frame == e.q
     assert e2.tAbs == e.tAbs + dur
     assert e2.phase == e.phase_at(cfg, dur)
+
+
+def test_chirp_to_frame_final_frequency_rf16():
+    """rf = 16, a down-chirp, a sub-clock start: the pulse after a toFrame chirp, at the
+    chirp's final frequency freq(dur), starts with the phase the chirp would have at
+    sample dur, wherever the chirp started."""
+    cfg = Cfg()          # rf = 16
+    f0, r, dur = 987654321, (-123457) % cfg.emask, 333
+    for start_sub in (0, 5):
+        tb = Tables(cfg)
+        ch = tb.pulse(freq=f0, frate=r, dur=dur, phase=77, rampEnd='toFrame')
+        f1 = ((f0 << cfg.rf) + r * dur) % cfg.emask >> cfg.rf
+        flat = tb.pulse(freq=f1, dur=16, phase=77)
+        nclk, sub = divmod(start_sub + dur, cfg.spc)
+        b = tb.block([(ch, 0, start_sub), (flat, nclk, sub)], length=nclk + 1)
+        res = Player(tb).run(C + nclk + 8, {3: Inp(cmds=[Cmd.start(b)])})
+        assert not res.flags.any()
+        e, e2 = res.pulses
+        assert e.freq_at(cfg, dur) == f1
+        assert e2.tAbs == e.tAbs + dur
+        assert e2.phase == e.phase_at(cfg, dur)
 
 
 def test_chirp_fractional_rate_and_gain_ramp():

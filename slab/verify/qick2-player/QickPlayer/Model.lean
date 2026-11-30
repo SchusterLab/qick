@@ -664,8 +664,14 @@ def Src.get (snap : Nat → Nat) (nS : Nat) : Src → Nat
   | .imm v  => v
   | .slot i => snap (i % nS)
 
-/-- Phase added to the frame by a continuous ramp end. -/
-def rampQ (c : Cfg) (frate dur : Nat) : Nat := (frate * tri dur % c.emask) / 2 ^ c.rf
+/-- Phase added to the frame by a continuous ramp end (`toFrame`): a later pulse on the
+frame at the chirp's FINAL frequency f1 = freq(dur) = f0 + dF continues the chirp's phase
+(its sample at absolute sample tAbs + dur has the chirp's phase(dur)). With
+phase(dur) = phase0 + f0 dur + floor(frate tri(dur) / R) and phase0 = f0 tAbs + frame + ph,
+the frame must move by floor(frate tri(dur) / R) - dF (tAbs + dur), mod 2^pw. -/
+def rampQ (c : Cfg) (frate dur tAbs : Nat) : Nat :=
+  let dF := (frate * dur % c.emask) / 2 ^ c.rf
+  ((frate * tri dur % c.emask) / 2 ^ c.rf + c.mask - dF * (tAbs + dur) % c.mask) % c.mask
 
 /-- Start record tk (entry e, pulse p) at the current cycle. All of a pulse's frame
 updates (increment, ramp end) are made at its start: pulses starting on later cycles
@@ -679,9 +685,9 @@ def startPulse (c : Cfg) (s : Core) (tk : Tok) (e : Entry) (p : Pulse) : Core ×
   let fa := if p.when = .after then (fb + inc) % c.mask else fb
   let dur := get p.dur
   let frate := get p.frate % c.emask
-  let q := if p.rampEnd = .toFrame then rampQ c frate dur else 0
   let sub := e.sub % c.spc
   let tAbs := s.t * c.spc + sub
+  let q := if p.rampEnd = .toFrame then rampQ c frate dur tAbs else 0
   let fr := get p.freq % c.mask
   let ph0 := get p.phase
   let ev : Ev := ⟨s.t, tk.S, sub, tk.blk, tk.addr, e.pulse, fr, (fr * tAbs + fb + ph0) % c.mask, get p.gain,

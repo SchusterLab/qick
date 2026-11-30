@@ -2,9 +2,10 @@
 
 Status: 2026-11-29, sixth version: an expander that runs K cycles ahead of time and
 a dispatcher that starts its records on time, all on the one generator clock (model rule
-19). Simulated in xsim 2024.1: all replays identical. **Three synthesis-only runs; the
-best misses 1.669 ns by 0.237 ns (8 LUT levels), so no out-of-context implementation was
-run** (the coordinator's gate: +0.2 ns to spare and at most 6 levels). Section "Sixth
+19). Simulated in xsim 2024.1: all replays identical. **Timing met at 599.04 MHz,
+placed and routed out of context: WNS +0.030 ns, WHS +0.030 ns** (final RTL with the
+chirp ramp-end change; 9,185 LUT, 11,205 FF, 21 DSP48E2, 12.5 BRAM tiles, 0 URAM). Two
+place-and-route runs: the first (s4 RTL) missed by 14 ps on one non-recurrent path. Section "Sixth
 version"; earlier versions below. Branch `lab/qick2-player`, from `lab/qick2-design`,
 with `lab/qick2-generator` merged in.
 
@@ -413,10 +414,29 @@ model cycle to DAC word).
 | Check | Outcome |
 |---|---|
 | Lean: `lake build`; `player search 3000` incl. the new "no flag-free run differs from the intended schedule" | 0 failures (model note) |
-| Replay: 320 model runs (4 configurations, K = 20..30, FIFO 8..32, LW 0/2/4) and 26 examples | 346 cases, 22,381 records, 16,742 starts: identical; again with every untimed command 9 cycles early: identical |
+| Replay: 320 model runs (4 configurations, K = 20..30, FIFO 8..32, LW 0/2/4) and 27 examples | 347 cases, 22,391 records, 16,746 starts: identical (final RTL); again with every untimed command 9 cycles early: identical |
 | Candidate B driven by the player | gen_seq bit-exact (offset 40); gen_sub 48 samples differ (sub-clock start, as before) |
 | Emulator tests | 15 pass |
-| Mutants | 32 (all new for this structure); result in the NOTEBOOK entry |
+| Mutants | 33 (all new for this structure, one for the new ramp-end rule): 32 of 33 caught on the final RTL. Five were first aimed at logic the registered decisions had made dead or check-only (boundary readiness `lrdy`, `dueA_r`, `rd_n`) or did not compile (`efin` used before its declaration); retargeted to `gAn`, `aFn`, `rdHn` (and the declaration moved) and rerun: all caught ("iteration entered one cycle early" also trips the self-check of the registered decision). "Start command does not clear the loop counters" was not caught by the 346 cases; a new example `ex_cmd_clears_counters` (a chain that stops inside a counted loop, then a second start) catches it. "Missing pulse not detected" is caught by the replay failing to parse the RTL's output (X values), not by a record difference. Not caught: "late compare on 8 bits of time", observationally equivalent (below) |
+
+**The uncaught mutant "late compare on 8 bits of time"** (`pr.late` compares S and t on
+their low 8 bits, so a start 256k cycles late would not set the late bit). Settled as
+observationally equivalent, by a searched property, not a proof: in every run of `player
+search 3000`, every late start (9186) is preceded, at a strictly earlier cycle, by a late
+fault of another record (`late starts preceded by an earlier late fault of another
+record: 0 not preceded`). So when a late start happens the sticky late bit is already
+set and the first-fault latch already holds an earlier fault; the start record itself
+(cycle, scheduled cycle, every field) does not depend on `pr.late`, and there is no late
+count. Why it holds (argument): a record due at S that starts at t > S was not at the FIFO head
+at cycle S. Either an earlier record held the head, and that one was late too (take the
+first late record), or the FIFO was empty at S with the record not yet arrived; then the
+expander's horizon, which the dispatcher sees PIPE cycles late, was at most S (the
+record was not yet emitted, and its S is at or after the horizon), so a gap is flagged
+at S at the latest, before t. The search confirms it, including the upstream causes
+(late boundary, late or queued command, order) that come earlier still. **Keep the compare:** it is the fault specification's definition of a late
+start (`Rec.faults`, used by `flags_iff`), it costs one 48-bit compare, and it is the
+only check that would catch a dispatcher bug that starts a record late without a gap.
+The mutant stays in the list, reported as not caught and why.
 
 **Synthesis only** (measured, post-synthesis, xczu49dr-ffvf1760-2-e, one clock at
 1.669 ns, default parameters):
@@ -426,6 +446,7 @@ model cycle to DAC word).
 | s1 | 9,610 | 11,074 | 13 | 13 | -1.445 | 3414 | 11: command-queue "queued now" priority loop -> first fault |
 | s2 | 9,861 | 11,438 | 13 | 13 | **-0.237** | 79 | 8: queue slot x -> head candidate (8:1 mux + saturation) |
 | s3 | 10,028 | 10,578 | 14 | 12.5 | -0.556 | 139 | 8: ramp product input (dur - 1 before the multiplier) |
+| s4 | 9,952 | 10,654 | 13 | 12.5 | **+0.074** | 0 | 4: FIFO register slots (shift enables, fanout) |
 
 s1 -> s2: the queued-command check registered and counted a cycle later; loop-condition
 fetch from its registered copy (successor word a cycle later, still inside lmin 6);
@@ -441,15 +462,70 @@ output into LUT RAM. **Both were undone after s3** (the ramp as dur^2 - dur agai
 facts a cycle later from a register) and the replays rerun (identical); that RTL is
 not synthesized: the three passes are used. The other s3 groups: -0.034 (7 levels:
 arrival x -> short-notice compare -> first fault), +0.02 to +0.06 (4 levels, fanout of
-the entry decision into the iteration registers), +0.08 (FIFO register slots). So the
-committed RTL is expected near 0 ns post-synthesis, not +0.2: **the gate is not met
-and no full run was made.** 0 URAM.
+the entry decision into the iteration registers), +0.08 (FIFO register slots). After s3
+the first gate (+0.2 ns, at most 6 levels) was not met; the coordinator then allowed a
+fourth pass and relaxed the gate for one full run (WNS >= -0.10 ns after synthesis, at
+most 8 levels, the rest fanout or muxes).
 
-**What would close it** (not built): the entry decision fans out to ~400 flip-flops
-(rA, D, base, counters, the descriptor push); replicate it or move the enables a cycle
-earlier (the decision is known a cycle ahead except for "room"). The short-notice
-compare can be registered and merged a stage later like the queued check. None of the
-remaining paths is a recurrence of the expander; they are fanout and the fault muxes.
+**s4** (the coordinator's fourth pass, after the commit of s3): the s3 regressions
+undone; phases A and B decide a cycle ahead. An event in cycle t forbids one in t + 1
+(rule 18), so the next cycle's boundary and command decisions are formed from the next
+values of their inputs assuming no event now, gated by "no event now", and registered
+(`aF_r`, `bF_r`, max_fanout 48 so Vivado replicates them); each queue slot keeps "due"
+and "zero" two cycles ahead. A simulation check compares the registered decisions with
+the original expressions every cycle (never differed in any replay). The short-notice
+flag is registered and merged into the fault stream a stage later at the first place
+in the cycle's order, so no fault moves to another cycle: **no model, emulator or replay
+change**. Post-synthesis +0.074 ns; the top 1000 paths have at most 9 levels (a 49-bit
+subtract, 7 of them carry stages), the worst is the FIFO's register-slot enables.
+
+**Out-of-context place and route** (one run, niced, alone; `ooc.tcl`: opt_design,
+place_design, phys_opt_design -directive AggressiveExplore (replication included),
+route_design, phys_opt_design again; s4 RTL, default parameters, measured):
+
+| Stage | WNS (ns) | TNS (ns) | Failing endpoints |
+|---|---|---|---|
+| after synthesis | +0.074 | 0 | 0 |
+| after placement | -0.132 | -3.613 | 82 |
+| after phys_opt (replication) | -0.050 | -0.230 | 9 |
+| **after routing + phys_opt** | **-0.014** | -0.031 | 5 |
+
+Hold met (WHS +0.029 ns). Placed: 9,418 LUT, 11,208 FF, 13 DSP48E2, 12.5 BRAM tiles, 0
+URAM. The 5 failing endpoints are one path: the arriving start command's relative time
+(`i1.dx`, a register) minus (kE + 1) into the queue slot's x (`cq_x`), 49 bits, 7
+CARRY8 + 1 LUT, 1.664 ns. It is not a recurrence: it is written once per arrival, and
+the slot is not used for at least 4 cycles (the word read), so it can be formed at the
+input register as cmd_time - t_now - (kE + 1) or given a second cycle; not done (no
+further runs in this round). The design runs at 594 MHz as placed; at 599.04 MHz it
+misses by 14 ps on that one path.
+
+**Chirp ramp end changed.** `toFrame` now makes a later pulse at the chirp's *final*
+frequency continuous (model rule 12). The datapath forms two more products in the
+existing 2 MP stages: frate x dur (its top pw bits are dF) and dF x (t_abs + dur);
+q = floor(frate tri(dur) / R) - dF (t_abs + dur). No latency change; +8 DSP48E2
+(measured below; the 48 x 32 and 32 x 53 products are wider than one DSP). Replay
+identical on traces re-exported from the changed model (346 cases, again with commands
+9 early); gen_seq bit-exact.
+
+**The 14 ps path fixed.** The arriving command's x = cmd_time - t_now - (kE + 1) is
+formed at the input register (a second field beside cmd_time - t_now), so the queue
+slot is written from a register. No fault moves: no model change.
+
+**Second place and route** (final RTL, the coordinator's last run; niced, alone among
+place-and-route jobs; same script, measured):
+
+| Stage | WNS (ns) | Failing endpoints |
+|---|---|---|
+| after synthesis | +0.071 | 0 (LUT 9,777, FF 10,835, DSP 21, BRAM 12.5) |
+| after placement | +0.051 | 0 |
+| after phys_opt | +0.051 | 0 |
+| **after routing + phys_opt** | **+0.030** (WHS +0.030) | **0** |
+
+Placed: 9,185 LUT, 11,205 FF, 21 DSP48E2, 12.5 BRAM tiles, 0 URAM. Worst path: the
+queue head pointer into the horizon register (4 levels, a mux). The committed RTL differs from the
+measured one only by one declaration moved earlier in the file (`emit`, `efin`, for a
+mutant), which changes no logic; the replay was rerun on it. Fmax 609 MHz as placed
+(1.639 ns).
 
 ## Fifth version: half-rate control (2026-11-29)
 

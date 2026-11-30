@@ -70,13 +70,26 @@ def searchB (n : Nat) (fault : Bool) : IO Unit := do
 /-- Never early, one start per cycle, on every random run. -/
 def searchMisc (n : Nat) : IO Unit := do
   let mut fails := 0
+  let mut lateStarts := 0
+  let mut unprec := 0
   for i in [0:n] do
     let k ← randCase (i % 2 = 0)
     let ps := pulsesOf k.run
     let ts := ps.map (·.t)
     if !(ps.all fun e => e.sched ≤ e.t) || ts != ts.mergeSort (· < ·) || ts.eraseDups.length != ts.length then
       fails := fails + 1
+    -- a late start is always preceded by a late fault of the expander or the dispatcher
+    -- (a record other than a start) at an earlier cycle: the late bit is already set and
+    -- the first fault already latched when the late start happens
+    let early := (k.run.log.filter fun r => match r with | .pulse _ => false | _ => true).flatMap
+      (Rec.faults k.c) |>.filter (·.kind = .late)
+    for e in ps do
+      if e.t ≠ e.sched then
+        lateStarts := lateStarts + 1
+        if !(early.any fun f => f.t < e.t) then unprec := unprec + 1
   IO.println s!"never early, at most one start per cycle, starts in order: {n} runs; failures {fails}"
+  IO.println s!"late starts preceded by an earlier late fault of another record: {lateStarts} late starts, \
+    {unprec} not preceded"
 
 /-- (c): dense programs: every block packed (n = len, dt = 0..len-1), linked in a
 cycle by fixed links and lookups whose bits are written every cycle. -/

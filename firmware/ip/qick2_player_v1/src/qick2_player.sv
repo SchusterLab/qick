@@ -319,6 +319,7 @@ typedef struct packed {
    logic             v;                // a model cycle (not reset)
    logic             cv;  logic [BAW-1:0] cb;  logic [TW-1:0] ct;
    logic signed [TW:0] dx;             // ct - t (t: the model cycle of this input)
+   logic signed [TW:0] x1;             // ct - t - (KE + 1): the queue slot's x a cycle later
    logic [NS-1:0]    swe; logic [NS*SW-1:0] swd;
    logic [NBUS-1:0]  bwe, bwd;
 } inp_t;
@@ -327,6 +328,7 @@ always_ff @(posedge clk) begin
    if (rst) i1 <= '0;
    else i1 <= '{v: 1'b1, cv: cmd_valid, cb: cmd_blk, ct: cmd_time,
                 dx: $signed({1'b0, cmd_time}) - $signed({1'b0, t_now}),
+                x1: $signed({1'b0, cmd_time}) - $signed({1'b0, t_now}) - (KE + 1),
                 swe: slot_we, swd: slot_wdata, bwe: bus_we, bwd: bus_wdata};
    i2 <= rst ? '0 : i1;
 end
@@ -341,6 +343,7 @@ endfunction
 // Queued start commands: time T, block, x = T - KE - t (exact), its flags for this
 // cycle (x <= 0: due; x = 0: on time; age >= CR: block word read), the block word.
 logic [CMDQ-1:0]       cq_v, cq_due, cq_z, cq_rd, cq_m;
+logic [CMDQ-1:0]       cq_due2, cq_z2;  // x <= 1, x = 1 (the next cycle's due, zero)
 logic [TW-1:0]         cq_T   [CMDQ];
 logic [BAW-1:0]        cq_b   [CMDQ];
 logic signed [XTW-1:0] cq_x   [CMDQ];
@@ -426,6 +429,7 @@ logic [1:0]       dhp_r, dtp_r;
 logic [SAW:0]     k_r;
 logic             kl_r;                 // k is the head's last entry
 logic             fin1_r;
+logic             emit, efin;           // the emitter emits; ... its head's last entry
 logic [SIDW-1:0]  sq_r;
 logic [SW-1:0]    ring_r [1<<SIDW][NS];
 logic [FQW:0]     cnt_f_r;              // records outstanding
@@ -433,6 +437,12 @@ logic             cred_r;
 
 // ===================================================================== sequencer: model cycle tm_r
 logic isLook, isFetch, evOk, lrdy, aF, aRep, aLast, aSucc, idleA, bF, bEnt, hand, entr;
+// Phases A and B decide a cycle ahead: an event in cycle t forbids one in t + 1 (rule
+// 18), so the next cycle's decision is formed from this cycle's registers' next values
+// assuming no event now, and gated by "no event now". Registered, and replicated.
+(* max_fanout = 48 *) logic aF_r, bF_r;
+logic aFn, bFn, roomn, lrn, gAn, vHn, dueHn, rdHn;
+logic [1:0] lk_n;
 logic condNow;
 logic [BAW-1:0] baddr;
 logic [1:0] bsrc_n;  logic bstop_n, btm_n;
@@ -449,12 +459,12 @@ always_comb begin
    isFetch = cd_r.next == NX_FIXED || cd_r.next == NX_LOOP;
    evOk    = !evp_r;
    lrdy    = isLook ? (dec_r && lr_r) : (isFetch ? fw_r : 1'b1);
-   aF      = i1.v && run_r && dueA_r && evOk && room_r && gA_r;
+   aF      = aF_r;                       // = i1.v && run_r && dueA_r && evOk && room_r && gA_r
    aRep    = aF && !last_r;
    aLast   = aF && last_r;
    aSucc   = aLast && lk_r == LK_ENTER;
    idleA   = !run_r || (aLast && lk_r != LK_ENTER);
-   bF      = i1.v && idleA && vH_r && dueH_r && rdH_r && evOk && room_r;
+   bF      = bF_r;                       // = i1.v && idleA && vH_r && dueH_r && rdH_r && evOk && room_r
    bEnt    = bF && !hm_r;
    entr    = aRep || aSucc || bEnt;
    hand    = (aRep && cd_r.n != 0) || (aSucc && nzS_r) || (bEnt && nzH_r);
@@ -477,6 +487,21 @@ end
 
 logic arr_ok, arrH, arr_q, arr_short;
 always_comb begin
+   roomn = (nseen_r - fin1_r) < DQ;
+   vHn   = arrH || cq_v[ch_r];
+   dueHn = arrH ? (i1.dx <= KE + 1) : cq_due2[ch_r];
+   rdHn  = arrH ? (1 >= CR) : (cq_age[ch_r] + 1 >= CR);
+   case (cd_r.next)
+      NX_STOP:   lk_n = LK_IDLE;
+      NX_FIXED:  lk_n = Sm_r ? LK_MISSB : LK_ENTER;
+      NX_LOOKUP: lk_n = (LW == 0) ? LK_IDLE : Stm_r ? LK_MISST : Sstop_r ? LK_IDLE : Sm_r ? LK_MISSB : LK_ENTER;
+      default:   lk_n = Sstop_r ? LK_IDLE : Sm_r ? LK_MISSB : LK_ENTER;
+   endcase
+   aFn = !rst && !aF_r && !bF_r && run_r && (rA_r <= 1) && roomn && gAn;
+   bFn = !rst && !aF_r && !bF_r && (!run_r || (aFn && last_r && lk_n != LK_ENTER)) && vHn && dueHn && rdHn && roomn;
+end
+
+always_comb begin
    arr_ok = i1.v && i1.cv && cqn_r < CMDQ;
    arrH   = arr_ok && ctl_r == ch_r;              // into the head slot (queue empty)
    arr_q  = arr_ok && (i1.dx == KE);
@@ -487,10 +512,12 @@ end
 // due now): their flags registered in cycle t + 1, counted in cycle t + 2
 logic [CMDQ-1:0] qz_r;  logic qa_r;  logic [BAW-1:0] qab_r;  logic [TW-1:0] qaT_r, qtm_r;
 logic [QNW-1:0] qn;  logic [BAW-1:0] qb;  logic [TW-1:0] qT;
+logic sh_r;  logic [BAW-1:0] sh_b;          // a short-notice arrival (merged a stage later)
 always_ff @(posedge clk) begin
    for (int i = 0; i < CMDQ; i++) qz_r[i] <= i1.v && cq_v[i] && cq_z[i] && !(bF && QIW'(i) == ch_r);
+   sh_r <= arr_short;  sh_b <= i1.cb;
    qa_r <= arr_q;  qab_r <= i1.cb;  qaT_r <= i1.ct;  qtm_r <= tm_r;
-   if (rst_i) begin qz_r <= '0; qa_r <= 1'b0; end
+   if (rst_i) begin qz_r <= '0; qa_r <= 1'b0; sh_r <= 1'b0; end
 end
 always_comb begin
    qn = '0; qb = '0; qT = '0;
@@ -510,7 +537,8 @@ always_ff @(posedge clk) begin
    logic [QIW-1:0] h1;
    // ---- command queue
    for (int i = 0; i < CMDQ; i++) begin
-      due_n[i] = cq_x[i] <= 1;  z_n[i] = cq_x[i] == 1;  rd_n[i] = cq_age[i] + 1 >= CR;
+      due_n[i] = cq_due2[i];  z_n[i] = cq_z2[i];  rd_n[i] = cq_age[i] + 1 >= CR;
+      cq_due2[i] <= cq_x[i] <= 2;  cq_z2[i] <= cq_x[i] == 2;
       cq_x[i]   <= cq_x[i] - 1'b1;
       cq_due[i] <= due_n[i];
       cq_z[i]   <= z_n[i];
@@ -520,8 +548,9 @@ always_ff @(posedge clk) begin
    if (bF) cq_v[ch_r] <= 1'b0;
    if (arr_ok) begin
       cq_v[ctl_r] <= 1'b1;  cq_T[ctl_r] <= i1.ct;  cq_b[ctl_r] <= i1.cb;
-      cq_x[ctl_r] <= i1.dx - (KE + 1);
+      cq_x[ctl_r] <= i1.x1;
       cq_due[ctl_r] <= i1.dx <= KE + 1;  cq_z[ctl_r] <= i1.dx == KE + 1;
+      cq_due2[ctl_r] <= i1.dx <= KE + 2;  cq_z2[ctl_r] <= i1.dx == KE + 2;
       cq_age[ctl_r] <= 4'd1;  cq_rd[ctl_r] <= 1 >= CR;
       cq_m[ctl_r] <= {1'b0, i1.cb} >= nb_r;
    end
@@ -540,10 +569,12 @@ always_ff @(posedge clk) begin
    for (int i = 0; i < CMDQ; i++) cs_r[i] <= satx(cq_x[i]);
    // the head's flags for the next cycle (from the head now: after a pop they are not
    // used in the next cycle)
-   vH_r   <= arrH || cq_v[ch_r];
-   dueH_r <= arrH ? (i1.dx <= KE + 1) : due_n[ch_r];
+   vH_r   <= vHn;
+   dueH_r <= dueHn;
    zH_r   <= arrH ? (i1.dx == KE + 1) : z_n[ch_r];
-   rdH_r  <= arrH ? (1 >= CR) : rd_n[ch_r];
+   rdH_r  <= rdHn;
+   aF_r   <= aFn;
+   bF_r   <= bFn;
    // the head's word (lags a pop by one cycle, as above)
    hW_r <= wst[ch_r];  hb_r <= cq_b[ch_r];  hT_r <= cq_T[ch_r];
    lastH_r <= wl_r[ch_r];  nzH_r <= wz_r[ch_r];  hm_r <= cq_m[ch_r];  remH_r <= wr_r[ch_r];
@@ -556,7 +587,7 @@ always_ff @(posedge clk) begin
    c_cmd_r <= xs_r[pop_r] - 4 + $signed({4'b0, hl_r[pop_r]});
    D_cmd_r <= hT2_r[pop_r] + TW'(hl_r[pop_r]);
    if (rst_i) begin cq_v <= '0; ch_r <= '0; ctl_r <= '0; cqn_r <= '0; lost_r <= 1'b0; cw_v <= 1'b0; cw2_v <= 1'b0;
-                    vH_r <= 1'b0; pop_r <= 1'b0; end
+                    vH_r <= 1'b0; pop_r <= 1'b0; aF_r <= 1'b0; bF_r <= 1'b0; end
 end
 
 // ---- running iteration, counters, slots
@@ -582,12 +613,7 @@ always_ff @(posedge clk) begin
    remS_r   <= reps1(S_r) - 1'b1;
    nzS_r    <= S_r.n != 0;
    condC_r  <= condNow;
-   case (cd_r.next)
-      NX_STOP:   lk_r <= LK_IDLE;
-      NX_FIXED:  lk_r <= Sm_r ? LK_MISSB : LK_ENTER;
-      NX_LOOKUP: lk_r <= (LW == 0) ? LK_IDLE : Stm_r ? LK_MISST : Sstop_r ? LK_IDLE : Sm_r ? LK_MISSB : LK_ENTER;
-      default:   lk_r <= Sstop_r ? LK_IDLE : Sm_r ? LK_MISSB : LK_ENTER;
-   endcase
+   lk_r <= lk_n;
    for (int j = 0; j < NL; j++) begin
       rs_r[j]  <= cd_r.lvl_en && li == j;
       lb_r[j]  <= cd_r.next == NX_LOOP && condC_r && ll == j;
@@ -626,7 +652,7 @@ always_ff @(posedge clk) begin
    for (int i = 0; i < NS; i++) if (i1.swe[i]) sbase_r[i] <= i1.swd[i*SW +: SW];
    // iterations outstanding (handed, minus finished two cycles or more ago)
    nseen_r <= nseen_r + hand - fin1_r;
-   room_r  <= (nseen_r - fin1_r) < DQ;
+   room_r  <= roomn;
    // successor / target word
    b_q <= bmem[baddr];  bsrc_r <= bsrc_n;  bix_r <= baddr;  bstop_r <= bstop_n;  btm_r <= btm_n;
    if (bsrc_r != 2'd0) begin
@@ -653,6 +679,9 @@ always_comb begin
    for (int j = 0; j < NBUS; j++) bv_e[j] = i2.bwe[j] ? i2.bwd[j] : bv_r[j];
    dec_e = ent_r ? 1'b0 : dec_r;
    dF = i2.v && (LW > 0) && run_r && cd_r.next == NX_LOOKUP && last_r && !dec_e && (rA_r <= DK - 1);
+   lrn = !dF && !dF_r && (((dc_r == 5'h1f) ? dc_r : dc_r + 1'b1) >= DK);
+   // phase A's readiness for the next cycle (cd, last unchanged without an entry)
+   gAn = !last_r || (isLook ? (dec_e && lrn) : (isFetch ? (((wc_r == 3'd7) ? 3'd7 : wc_r + 1'b1) >= L_MIN) : 1'b1));
    dOk = 1'b1;  didx = '0;
    for (int j = 0; j < LWX; j++)
       if (j < cd_r.nbits) begin
@@ -668,13 +697,8 @@ always_ff @(posedge clk) begin
    if (dF) didx_r <= didx;
    // cycles since the decision (as A sees them): 3 in the cycle after dF_r
    dc_r <= dF_r ? 5'd3 : ((dc_r == 5'h1f) ? dc_r : dc_r + 1'b1);
-   begin
-      logic lrn;
-      lrn = !dF && !dF_r && (((dc_r == 5'h1f) ? dc_r : dc_r + 1'b1) >= DK);
-      lr_r <= lrn;
-      // phase A's readiness for the next cycle (cd, last unchanged without an entry)
-      gA_r <= !last_r || (isLook ? (dec_e && lrn) : (isFetch ? (((wc_r == 3'd7) ? 3'd7 : wc_r + 1'b1) >= L_MIN) : 1'b1));
-   end
+   lr_r <= lrn;
+   gA_r <= gAn;
    // target read (the cycle after the decision), then its block word (bsrc 2)
    t_q <= target_t'(tmem[TAWX'(cd_r.tbase + didx_r)]);
    lk2_r <= dF_r;  tmiss2_r <= {1'b0, didx_r} >= cd_r.tlen;
@@ -701,7 +725,7 @@ end
 // ===================================================================== emitter
 // Descriptors are queued from registers a cycle after the hand-over (the model's avail
 // = entry + 2). The head emits entry k when fewer than FIFO records are outstanding.
-logic emit, efin; logic [SAW:0] ea;
+logic [SAW:0] ea;
 logic start_p, drop_p;
 always_comb begin
    emit = i1.v && hv_r && cred_r;
@@ -902,7 +926,8 @@ always_ff @(posedge clk) begin
 end
 
 // ===================================================================== datapath
-// stage rs (t + 2): t_abs; products freq * t_abs and frate * dur(dur-1)/2 in 2*MP stages;
+// stage rs (t + 2): t_abs; products freq * t_abs, frate * dur(dur-1)/2 and
+// floor(frate dur / R) * (t_abs + dur) (the toFrame phase) in 2*MP stages;
 // stage FSD - 1: sums; stage FSD: frames, end of pulses (overlap), flags, outputs.
 typedef struct packed {
    logic v; logic [TW-1:0] t; logic [TW-1:0] S; logic [SUBW-1:0] sub; logic [BAW-1:0] blk;
@@ -917,6 +942,10 @@ logic [PW-1:0]  ftp [2*MP];
 logic [EPW:0]   ddp [MP-1];
 logic [EPW:0]   ddq;
 logic [EPW-1:0] qm  [MP-1];
+// toFrame at the final frequency: dF = floor(frate dur / R), then dF (t_abs + dur)
+logic [EPW-1:0] fdp [MP-1];
+logic [PW-1:0]  dFr;  logic [XW:0] tdr;
+logic [PW-1:0]  pm  [MP-1];
 logic [PW-1:0]  qf;
 always_ff @(posedge clk) begin
    res_t r;
@@ -935,7 +964,12 @@ always_ff @(posedge clk) begin
    ddq <= ddp[MP-2] - (EPW+1)'(rp[MP-2].dur);
    qm[0] <= EPW'(rp[MP-1].frate * EPW'(ddq >> 1));
    for (int i = 1; i < MP - 1; i++) qm[i] <= qm[i-1];
-   qf <= rp[2*MP-2].ramp_end ? PW'(qm[MP-2] >> RF) : '0;
+   fdp[0] <= EPW'(rs.frate * EPW'(rs.dur));
+   for (int i = 1; i < MP - 1; i++) fdp[i] <= fdp[i-1];
+   dFr <= PW'(fdp[MP-2] >> RF);  tdr <= (XW+1)'(rp[MP-2].tabs) + (XW+1)'(rp[MP-2].dur);
+   pm[0] <= PW'(dFr * PW'(tdr));
+   for (int i = 1; i < MP - 1; i++) pm[i] <= pm[i-1];
+   qf <= rp[2*MP-2].ramp_end ? PW'(qm[MP-2] >> RF) - pm[MP-2] : '0;
 end
 
 // ===================================================================== faults
@@ -952,19 +986,21 @@ always_ff @(posedge clk) begin
    // sequencer (shorts, A, B), cycle t + 1
    la = aF && !zA_r;  lb = bF && !zH_r;
    s = '0;  s.v = i1.v;
-   s.late  = arr_short || la || lb;
+   s.late  = la || lb;
    s.under = (aLast && (lk_r == LK_MISSB || lk_r == LK_MISST)) || (bF && hm_r);
    s.fv = 1'b1;
-   if (arr_short)                           begin s.fk = 2'd0; s.fb = i1.cb; end
-   else if (la)                             begin s.fk = 2'd0; s.fb = cb_r; end
+   if (la)                                  begin s.fk = 2'd0; s.fb = cb_r; end
    else if (aLast && lk_r == LK_MISSB)      begin s.fk = 2'd3; s.fb = Si_r; end
    else if (aLast && lk_r == LK_MISST)      begin s.fk = 2'd3; s.fb = cb_r; end
    else if (lb)                             begin s.fk = 2'd0; s.fb = hb_r; end
    else if (bF && hm_r)                     begin s.fk = 2'd3; s.fb = hb_r; end
    else s.fv = 1'b0;
    fs_q[2] <= s;  ft_q[2] <= tm_r;
-   // ... and the queued records, cycle t + 3
-   fs_q[3] <= fs_q[2];
+   // ... the short-notice arrival (first in the cycle), cycle t + 2
+   s = fs_q[2];
+   if (sh_r) begin s.late = 1'b1; s.fv = 1'b1; s.fk = 2'd0; s.fb = sh_b; end
+   fs_q[3] <= s;
+   // ... and the queued records (last), cycle t + 3
    s = fs_q[3];
    s.late = s.late || q2_v;
    if (!s.fv && q2_v) begin s.fv = 1'b1; s.fk = 2'd0; s.fb = q2_b; end
@@ -1117,6 +1153,10 @@ assign st_run = run_r;  assign st_blk = cb_r;  assign st_pending = cqn_r;
 always @(posedge clk)
    if (!rst_i) begin
       if (push_r && dv_r[dtp_r]) $fatal(1, "qick2_player: descriptor queue overflow (t=%0d)", tm_r);
+      if (aF_r != (i1.v && run_r && dueA_r && !evp_r && room_r && gA_r))
+         $fatal(1, "qick2_player: registered boundary decision differs (t=%0d)", tm_r);
+      if (bF_r != (i1.v && (!run_r || (aF_r && last_r && lk_r != LK_ENTER)) && vH_r && dueH_r && rdH_r && !evp_r && room_r))
+         $fatal(1, "qick2_player: registered command decision differs (t=%0d)", tm_r);
       if (cnt_f_r > FIFO) $fatal(1, "qick2_player: FIFO overflow (t=%0d)", tm_r);
       if (fmn_r > FIFO - 4) $fatal(1, "qick2_player: FIFO RAM overflow (t=%0d)", tm_r);
       if (fs_q[FSD].v && pr.v && pr.t != ft_q[FSD]) $fatal(1, "qick2_player: fault streams out of step (t=%0d)", tm_r);

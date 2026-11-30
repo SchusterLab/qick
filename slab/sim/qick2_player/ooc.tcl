@@ -18,8 +18,13 @@ write_checkpoint -force synth.dcp
 if {[llength $argv] > 1 && [lindex $argv 1] eq "synth"} { exit }
 opt_design
 place_design
-phys_opt_design
+report_timing_summary -file place_timing.txt
+# physical optimisation with replication of high-fanout drivers (and the other passes
+# of the aggressive directive), then once more after routing
+phys_opt_design -directive AggressiveExplore
+report_timing_summary -file physopt_timing.txt
 route_design
+phys_opt_design -directive AggressiveExplore
 report_timing_summary -file timing.txt
 report_utilization -file util.txt
 report_utilization -hierarchical -file util_hier.txt

@@ -130,9 +130,9 @@ def entries (c : Cfg) (v : View) (h : Hist) (b : Nat) (blk : Block) (B : Nat) :
         let fa := if p.when = .after then (fb + inc) % c.mask else fb
         let dur := get p.dur
         let frate := get p.frate % c.emask
-        let q := if p.rampEnd = .toFrame then rampQ c frate dur else 0
         let sub := e.sub % c.spc
         let tAbs := S * c.spc + sub
+        let q := if p.rampEnd = .toFrame then rampQ c frate dur tAbs else 0
         if tAbs < s.busy ∧ c.overlapOK = false then .error (.overlap, S) else
         let fr := get p.freq % c.mask
         let ph0 := get p.phase

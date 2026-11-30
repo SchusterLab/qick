@@ -137,10 +137,17 @@ value used, pulse phase, t_abs, and where the previous pulses end. Sample n of a
     word; gain is an unbounded integer in the model: saturation and the *clipped* flag
     belong to the generator and are not modelled.
 12. **Ramp end.** `coherent`: nothing; the next pulse is on f x t_abs as always.
-    `toFrame`: q = floor((frate tri(dur) mod 2^(pw+rf)) / R) is added to the pulse's
-    frame, so a later pulse at the chirp's *starting* frequency on that frame continues the
-    chirp's phase (exactly when rf = 0, tested). Continuity with the *final* frequency
-    would need a different q; say if that is what is wanted.
+    `toFrame` (changed 2026-11-29 at the coordinator's request, recorded for the lab
+    head): the frame moves so that a later pulse on it at the chirp's *final* frequency
+    f1 = freq(dur) = f0 + dF, dF = floor((frate dur mod 2^(pw+rf)) / R), continues the
+    chirp's phase: q = floor((frate tri(dur) mod 2^(pw+rf)) / R) - dF (t_abs + dur),
+    mod 2^pw, where t_abs is the chirp's start sample. Then a pulse at f1 starting at
+    sample t_abs + dur has exactly the chirp's phase(dur), for any rf (tested at rf = 0
+    and rf = 16, sub-clock starts, a down-chirp). Before, q was the first term alone and
+    continuity was at the *starting* frequency. Cost: q now depends on the absolute start
+    time (a frequency step at time T always needs a frame jump of -(f1 - f0) T), so the
+    RTL forms two more products (frate dur, then dF (t_abs + dur)) in the datapath's
+    existing 2 MP stages; no latency change.
 13. **Flags** are sticky from reset (no clear command in the model). The first fault is
     the first in cycle order; within a cycle boundary, command, read; within one pulse,
     late before overlap. It latches kind, cycle, block and schedule address (for entry
@@ -299,6 +306,7 @@ rule 18, short notice, slot writes seen and not seen, underruns.
 | (b) fault-injecting tables | 3000 | 374 fault-free, 2580 faulty (first flag at most 2 cycles after), 46 skipped |
 | **new: no flag-free run differs from the intended schedule** (every run without a flag: `Spec.ideal` has no fault and the starts are identical) | 2000 + 2000 | 1115 + 231 flag-free runs, 0 differing |
 | never early, one start per cycle, starts in order | 3000 | 0 failures |
+| **new: a late start is always preceded by a late fault of another record** (bound, cmd, queued, short, decide, order or gap) at a strictly earlier cycle | 3000 runs, 9186 late starts | 0 not preceded |
 | (c) dense chains: a pulse due every cycle, blocks linked by fixed links and lookups (bits written every cycle), lookup blocks >= dlead - kE, fixed blocks >= lmin, slot and frame writes | 300 runs x 1000 cycles | a start on every cycle, no flag, in all |
 | (d) phase: change one pulse; no other pulse's start, frame or phase changes | 3000 runs, 39828 pulses | 0 failures |
 
@@ -349,8 +357,9 @@ since entry; rerun with the minimum block length).
   block); 70 shots with the right delays and frequencies, counters back at 0. A swept
   offset that runs past the block end is flagged late.
 - Chirp: with rf = 0 every sample's phase is exactly phi0 + f0 n + r n(n-1)/2 and the
-  running sum of the per-sample frequencies; a `toFrame` end makes a following f0 pulse
-  (on a sub-clock offset) continue the phase exactly. With rf = 16 the phase is the floor
+  running sum of the per-sample frequencies; a `toFrame` end makes a following pulse at
+  the final frequency (on a sub-clock offset) continue the phase exactly; also at rf = 16
+  with a down-chirp, for two start offsets. With rf = 16 the phase is the floor
   of the continuous form and the gain ramp is linear.
 
 ## What the RTL player must match
