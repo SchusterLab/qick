@@ -11,16 +11,17 @@ would. Used by the random search for property (b):
 model's business, and is only required to be flagged).
 
 Intended rules (same as Model.lean, stated on scheduled times only):
-* command j (time T, block b) starts its chain at T; the previous chain must
+* command j (time T, block b), sent at cycle a: T >= a + cnotice (a `start`
+  command has T = a + cnotice); it starts its chain at T; the previous chain must
   have ended (scheduled) at or before T;
 * iteration of block b at base B: entry k starts at S = B + dt + toff (slot
-  values as written at or before B; with a time-offset slot S >= B + tlead); starts strictly increase over the whole
+  values as written at or before B - kE); starts strictly increase over the whole
   run; the last start of an iteration is before B + len and len >= 2 (one boundary per
   two cycles); a command does not start in the cycle after the previous chain's end;
 * the iteration ends at B + len; then the next iteration, or the next block
   at B + len; a lookup is decided at B + len - dlead (late if that is before
-  B, i.e. len < dlead): it reads each bit's latest write at or before then,
-  which must be valid from a cycle >= B; a fixed or loop link out of a block
+  B - kE, i.e. len + kE < dlead): it reads each bit's latest write at or before then,
+  which must be valid from a cycle >= B - kE; a fixed or loop link out of a block
   with len < lmin is late (its successor is fetched during the block);
 * frames: a frame write at cycle T applies to pulses at S >= T; increments
   apply in start order;
@@ -55,9 +56,13 @@ def Hist.busAt (h : Hist) (bit D : Nat) : Option (Bool × Nat) := Id.run do
       if w.1 = bit then r := some (w.2, t)
   return r
 
-def Hist.starts (h : Hist) : List (Nat × Nat) :=
+/-- Start commands: arrival, time, block. -/
+def Hist.starts (c : Cfg) (h : Hist) : List (Nat × Nat × Nat) :=
   (List.range h.inps.length).flatMap fun t =>
-    (h.cmdsAt t).filterMap fun | .start b => some (t, b) | _ => none
+    (h.cmdsAt t).filterMap fun
+      | .start b => some (t, t + c.cnotice, b)
+      | .startAt b T => some (t, T, b)
+      | _ => none
 
 def Hist.frameSets (h : Hist) : List (Nat × Nat × Nat) :=
   (List.range h.inps.length).flatMap fun t =>
@@ -91,7 +96,7 @@ def IS.clear (s : IS) (l : Nat) : IS :=
 
 /-- Slot values at a block iteration that starts at B. -/
 def snapAt (c : Cfg) (h : Hist) (s : IS) (B : Nat) (i : Nat) : Nat :=
-  ((List.range c.nLevels).foldl (fun a j => a + s.acc i j) (h.slotAt c B i)) % c.smask
+  ((List.range c.nLevels).foldl (fun a j => a + s.acc i j) (h.slotAt c (B - c.kE) i)) % c.smask
 
 def applyFrames (c : Cfg) (s : IS) (S : Nat) : IS :=
   let now := s.fsets.takeWhile (fun x => x.1 ≤ S)
@@ -116,7 +121,6 @@ def entries (c : Cfg) (v : View) (h : Hist) (b : Nat) (blk : Block) (B : Nat) :
         let S := B + e.dt + toffOf c snap p
         if (match s.lastS with | some l => decide (S ≤ l) | none => false) then .error (.late, S) else
         if B + blk.len ≤ S then .error (.late, S) else
-        if p.toff.isSome && S < B + c.tlead then .error (.late, S) else
         let s := applyFrames c s S
         let get := Src.get snap c.nSlots
         let fi := p.frame % c.nFrames
@@ -170,9 +174,9 @@ def chain (c : Cfg) (v : View) (h : Hist) : Nat → IS → Nat → Nat → Nat �
           if blk.len < c.lmin then .error (some (.late, D)) else
           chain c v h fuel s b' D 0
         | .lookup bits tgt =>
-          if blk.len < c.dlead then .error (some (.late, B)) else
+          if blk.len + c.kE < c.dlead then .error (some (.late, B - c.kE)) else
           let Td := D - c.dlead
-          let (x, ok) := bitsAt h B Td (bits.take (min c.lw 4))
+          let (x, ok) := bitsAt h (B - c.kE) Td (bits.take (min c.lw 4))
           if !ok then .error (some (.stale, Td)) else
           match tgt[x]? with
           | none => .error (some (.underrun, D))
@@ -191,7 +195,8 @@ def ideal (c : Cfg) (v : View) (inps : List Inp) (fuel : Nat := 200) : Out := Id
   let mut s : IS := ⟨[], none, 0, fun _ => 0, h.frameSets, fun _ => 0, fun _ _ => 0⟩
   let mut free := 0
   let mut prevEnd : Option Nat := none
-  for (T, b) in h.starts do
+  for (a, T, b) in h.starts c do
+    if T < a + c.cnotice then return .fault .late s.evs a
     if T < free then return .fault .late s.evs T
     -- a start in the cycle after the previous chain's end waits a cycle (rule 18)
     if prevEnd.map (· + 1) = some T then return .fault .late s.evs T

@@ -7,35 +7,39 @@ slab/notes/qick2-player-model.md ("Rules chosen").
 Time is counted in player clock cycles t = 0, 1, 2, ... from reset. A cycle
 has SPC DAC samples; the absolute sample index of a start is t*SPC + sub.
 
-The generator is abstracted to one record per pulse start: cycle, sub-clock
-offset, and the resolved frequency, phase, gain, ramp rates and duration.
-The start phase is (freq * t_abs + frame + pulse phase) mod 2^pw, t_abs in
-samples. Sample n of a pulse (n = 0 at its start) has, with R = 2^rf
-fractional bits of the rates and tri n = n(n-1)/2:
-  phase(n) = floor((phase0 R + freq R n + frate tri n) mod 2^(pw+rf) / R)
-  freq(n)  = floor((freq R + frate n) mod 2^(pw+rf) / R)
-  gain(n)  = floor((gain R + grate n) / R)     (grate signed, gain unbounded)
-(section 2a: ramps defined from the pulse's own start; see `phaseAt`).
+The player is two stages (sixth version, 2026-11-29):
 
-Parameter slots (section 2a): value = base + sum over loop levels j of
-acc(slot, j), acc updated by adding step(slot, j) when level j's counter
-steps and cleared when it resets; mod 2^sw.
+* the EXPANDER runs `kE` cycles ahead of time. Its SEQUENCER enters the block
+  iteration whose scheduled start is B at cycle B - kE (never earlier; later is
+  late), takes the slot snapshot, steps the loop counters and decides lookups; it
+  hands each iteration with entries to its EMITTER, which turns the entries into
+  fully resolved pulse records (absolute start time S = B + dt + time offset, every
+  field from the snapshot), one per cycle, without looking at the time;
+* the DISPATCHER keeps the records in a FIFO and starts the head when S has come;
+  frames, the start phase and overlap are its business. A record emitted at cycle
+  t is in the FIFO from t + pipe.
 
 One cycle t, in this order:
-  0. inputs of cycle t: result-bus writes (valid from t), slot writes, frame
-     writes, start-block commands (queued with time t);
-  A. boundary: if the current block iteration has read all its entries and
-     t >= base + len (and, for a lookup, dlead cycles have passed since its
-     decision): next iteration, or the block's next (stop / fixed / the
-     looked-up target), scheduled at base + len;
-  B. command: if idle and a command is queued, start its block at the
-     command's time;
+  0. inputs of cycle t: result-bus writes (valid from t), slot-base writes, frame
+     writes, start commands (queued with their time T and the cycle their block
+     word is read, t + cnotice - kE);
+  A. boundary: if t + kE >= base + len of the current iteration (for a lookup,
+     also dlead - kE cycles after its decision; for a fixed or loop next, lmin
+     cycles after the iteration was entered), and the emitter has room: the next
+     iteration, or the block's next (stop / fixed / the looked-up target / counted
+     loop), scheduled at base + len;
+  B. command: if idle and a command is queued, its block word is read and
+     t + kE >= its time T: start its block at T;
   D. decision: in the last iteration of a block whose next is a lookup, at
      t = base + len - dlead (or at once, and late, if that is past): read the
-     result bits valid by t (written in [base, t]); stale if any is not;
-  C. read: if running and entries remain, look at the next schedule entry;
-     start it when t >= its scheduled time (one entry per cycle at most).
-At most one block is entered per cycle (in A or in B).
+     result bits valid by t (written in [entered, t]); stale if any is not;
+  C. emit: the oldest iteration handed over at least 2 cycles ago with entries
+     left emits its next entry (one per cycle), if the FIFO has room;
+  P. dispatch: the FIFO head, once in the FIFO, starts at t if S <= t (late if
+     S < t); with no record in the FIFO, a record was due if the expander's
+     horizon (pipe cycles ago) is at or before t: late (a "gap").
+At most one block is entered per cycle (in A or in B), and no boundary or
+command start in the cycle after another (rule 18).
 
 Every timing comparison is recorded in the log with its scheduled and
 actual times; `Rec.faults` says which records are faults, and the flags and
@@ -64,23 +68,33 @@ structure Cfg where
   sw        : Nat := 32
   /-- Loop levels (L): counters that step slots. Level index is taken mod L. -/
   nLevels   : Nat := 3
-  /-- Decision lead (at least 1): a block's lookup is decided `dlead` cycles before
-  its scheduled end (the next block's start), from result bits valid by then. -/
-  dlead     : Nat := 8
-  /-- Time-offset lead: an entry whose time offset is a slot starts no earlier than
-  `tlead` cycles after its iteration was entered (the slot snapshot is summed in
-  that time). -/
-  tlead     : Nat := 6
+  /-- Entry lead: the sequencer enters an iteration whose scheduled start is B at cycle
+  B - kE. A slot write is seen by the iterations entered after it, i.e. those that start
+  kE or more cycles later. -/
+  kE        : Nat := 16
+  /-- Pipeline: a record emitted at cycle t is in the dispatcher's FIFO from t + pipe
+  (at least 1). -/
+  pipe      : Nat := 12
+  /-- FIFO depth: records emitted and not yet started (or dropped); the emitter emits
+  only while fewer are outstanding. -/
+  fifo      : Nat := 32
+  /-- Iterations handed to the emitter and not yet finished (as the sequencer sees them,
+  two cycles late): a boundary or a start waits while this many are outstanding. -/
+  dq        : Nat := 4
+  /-- Decision lead (the lookahead K): a block's lookup is decided `dlead` cycles before
+  its scheduled end, from result bits valid by then; the target is read in the
+  following dlead - kE cycles. -/
+  dlead     : Nat := 24
   /-- Lookup width: result bits a lookup reads (at most 4; 0 = no lookups). -/
   lw        : Nat := 4
   /-- Minimum block length: the last iteration of a block whose next is fixed or a loop
   ends no earlier than `lmin` cycles after it was entered (its successor's word is
   fetched in that time). -/
   lmin      : Nat := 6
-  /-- Command notice: a start command with an explicit time (`Cmd.startAt`) must arrive
-  at least `cnotice` cycles before that time (its block word is fetched in that time);
-  with less it is late at its arrival and starts no earlier than arrival + cnotice. -/
-  cnotice   : Nat := 6
+  /-- Command notice: a start command must arrive at least `cnotice` cycles before its
+  time (its block word is read in the first cnotice - kE of them); with less it is late
+  at its arrival and starts no earlier than arrival + cnotice - kE + kE. -/
+  cnotice   : Nat := 24
 deriving Repr, DecidableEq
 
 def Cfg.mask (c : Cfg) : Nat := 2 ^ c.pw
@@ -220,12 +234,11 @@ def Tables.ofLists (ps : List Pulse) (es : List Entry) (bs : List Block)
    fun i => bs.getD i default, bs.length, steps⟩
 
 inductive Cmd where
-  /-- Start block b at this cycle (sent ahead with enough notice; the notice is not
-  modelled). -/
+  /-- Start block b as soon as the notice allows: at time now + cnotice. -/
   | start (b : Nat)
   /-- Start block b at cycle T, sent now (notice T - now, see `Cfg.cnotice`). -/
   | startAt (b T : Nat)
-  /-- Write slot s's base from this cycle. -/
+  /-- Write slot s's base from this cycle (seen by iterations entered from now on). -/
   | slot  (s v : Nat)
   /-- Write frame register f at this cycle (before any pulse of the cycle). -/
   | frame (f v : Nat)
@@ -274,15 +287,13 @@ deriving Repr, DecidableEq, Inhabited
 
 inductive Rec where
   | pulse  (e : Ev)
-  /-- End of an iteration of block b, scheduled at `sched`, taken at `t`. -/
+  /-- Start of an iteration of block b's successor (or of b's next iteration): b's
+  iteration ends at `sched`; the boundary was taken at cycle t, due at sched - kE. -/
   | bound  (b sched t : Nat)
-  /-- Start of block b by a command of time `sched`, taken at `t`. -/
+  /-- Start of block b by a command of time `sched`, taken at t (due at sched - kE). -/
   | cmd    (b sched t : Nat)
-  /-- Iteration of block b, due to end at `sched`, still had entries at `t`
-  (recorded once, at the first such cycle). -/
-  | overrun (b sched t : Nat)
-  /-- A start command of block b and time `sched` could not start in its own
-  cycle (the player was busy, or another command went first). -/
+  /-- A start command of block b and time `sched` has not started at its due cycle
+  t = sched - kE (the player was busy, or another command went first). -/
   | queued (b sched t : Nat)
   /-- A start command of block b and time `sched` arrived at t with less than
   `cnotice` cycles of notice. -/
@@ -292,6 +303,12 @@ inductive Rec where
   | decide (b sched t : Nat) (ok : Bool)
   /-- A read past loaded data: what, index, cycle, current block. -/
   | miss   (what : Miss) (idx t blk : Nat)
+  /-- The entry at schedule address a of block b, emitted at t, starts at S: not after
+  the previous record's start, or at or after its iteration's end. -/
+  | order  (b a S t : Nat)
+  /-- At cycle t the FIFO had no record although one may have been due: the expander's
+  horizon (the earliest start it could still emit, in block b) was `sched` <= t. -/
+  | gap    (b sched t : Nat)
 deriving Repr, DecidableEq, Inhabited
 
 inductive Kind where
@@ -311,14 +328,15 @@ def Rec.faults (c : Cfg) : Rec → List Fault
   | .pulse e =>
       (if e.t ≠ e.sched then [⟨.late, e.t, e.blk, some e.addr⟩] else []) ++
       (if e.tAbs < e.prevEnd ∧ c.overlapOK = false then [⟨.overlap, e.t, e.blk, some e.addr⟩] else [])
-  | .bound b s t  => if t ≠ s then [⟨.late, t, b, none⟩] else []
-  | .cmd b s t    => if t ≠ s then [⟨.late, t, b, none⟩] else []
-  | .overrun b _ t => [⟨.late, t, b, none⟩]
+  | .bound b s t  => if t + c.kE ≠ s then [⟨.late, t, b, none⟩] else []
+  | .cmd b s t    => if t + c.kE ≠ s then [⟨.late, t, b, none⟩] else []
   | .queued b _ t  => [⟨.late, t, b, none⟩]
   | .short b _ t   => [⟨.late, t, b, none⟩]
   | .decide b s t ok => (if t + c.dlead ≠ s then [⟨.late, t, b, none⟩] else []) ++
                         (if ok then [] else [⟨.stale, t, b, none⟩])
   | .miss w i t b => [⟨.underrun, t, b, if w = .entry then some i else none⟩]
+  | .order b a _ t => [⟨.late, t, b, some a⟩]
+  | .gap b _ t => [⟨.late, t, b, none⟩]
 
 structure Flags where
   late     : Bool := false
@@ -338,15 +356,12 @@ def Flags.addAll (fl : Flags) (fs : List Fault) : Flags :=
 
 def Flags.any (fl : Flags) : Bool := fl.late || fl.overlap || fl.stale || fl.underrun
 
-/-- A running block iteration. -/
+/-- A running block iteration (the sequencer's). -/
 structure Run where
   b    : Nat
   blk  : Block
   base : Nat
-  k    : Nat
   it   : Nat
-  /-- The iteration's overrun has been recorded. -/
-  ov   : Bool := false
 deriving Repr, DecidableEq, Inhabited
 
 inductive Mode where
@@ -356,10 +371,34 @@ deriving Repr, DecidableEq, Inhabited
 
 def upd {α} (f : Nat → α) (i : Nat) (v : α) : Nat → α := fun j => if j = i then v else f j
 
+/-- An iteration handed to the emitter: block, its iteration's start and end, first
+schedule address, entries, entries emitted, the cycle from which it may emit, and the
+slot snapshot taken when it was entered. -/
+structure Desc where
+  b     : Nat
+  base  : Nat
+  dend  : Nat
+  start : Nat
+  n     : Nat
+  k     : Nat
+  avail : Nat
+  snap  : Nat → Nat
+
+/-- A record in the FIFO (or on its way): the cycle it is in the FIFO from, its start
+time, block, schedule address, entry and pulse (`none`: a missing entry or pulse,
+dropped before the FIFO), and the iteration's slot snapshot. -/
+structure Tok where
+  arr  : Nat
+  S    : Nat
+  blk  : Nat
+  addr : Nat
+  ep   : Option (Entry × Pulse)
+  snap : Nat → Nat
+
 structure Core where
   t      : Nat
   mode   : Mode
-  /-- Queued start commands (time, block, earliest start), in order. -/
+  /-- Queued start commands (time, block, cycle its block word is read), in order. -/
   pend   : List (Nat × Nat × Nat)
   /-- Slot bases (written by commands), loop counters, and the per-level
   accumulated steps acc slot level. -/
@@ -379,13 +418,29 @@ structure Core where
   went   : Nat := 0
   /-- The last cycle with a boundary (phase A) or a command start (phase B). -/
   ev     : Option Nat := none
+  /-- Iterations handed to the emitter, oldest first, and the cycles at which
+  iterations were finished recently (the sequencer sees a finish two cycles late). -/
+  desc   : List Desc := []
+  fins   : List Nat := []
+  /-- Records emitted and not yet started or dropped, oldest first. -/
+  fifo   : List Tok := []
+  /-- Start time of the last record emitted. -/
+  lastS  : Option Nat := none
+  /-- The expander's horizon after each of the last `pipe` cycles, oldest first. -/
+  hz     : List (Option (Nat × Nat)) := []
 
-def Core.init : Core :=
-  ⟨0, .idle, [], fun _ => 0, fun _ => 0, fun _ _ => 0, fun _ => 0, fun _ => 0, fun _ => none, 0, none, 0, none⟩
+def Core.init (c : Cfg) : Core :=
+  ⟨0, .idle, [], fun _ => 0, fun _ => 0, fun _ _ => 0, fun _ => 0, fun _ => 0, fun _ => none, 0, none, 0,
+   none, [], [], [], none, List.replicate c.pipe none⟩
 
 /-- No boundary or command start in the previous cycle: the player takes at most one
-boundary per two cycles (it handles two cycles per clock of half the rate; rule 18). -/
+boundary per two cycles (its control handles two cycles per clock of half the rate;
+rule 18). -/
 def evOk (s : Core) : Bool := decide (s.ev.map (· + 1) ≠ some s.t)
+
+/-- Iterations outstanding at the emitter as the sequencer sees them: those handed over
+and not finished, and those finished in the last two cycles. -/
+def descSeen (s : Core) : Nat := s.desc.length + (s.fins.filter (fun f => s.t < f + 2)).length
 
 /-- Player state: the core, the sticky flags with the first-fault latch, and
 the log (output and timing record, oldest first). -/
@@ -395,13 +450,13 @@ structure St where
   first : Option Fault
   log   : List Rec
 
-def St.init : St := ⟨Core.init, {}, none, []⟩
+def St.init (c : Cfg) : St := ⟨Core.init c, {}, none, []⟩
 
 /-! Phase 0: inputs. -/
 
 def applyCmd (c : Cfg) (s : Core) : Cmd → Core
-  | .start b   => { s with pend := s.pend ++ [(s.t, b, s.t)] }
-  | .startAt b T => { s with pend := s.pend ++ [(T, b, s.t + c.cnotice)] }
+  | .start b   => { s with pend := s.pend ++ [(s.t + c.cnotice, b, s.t + (c.cnotice - c.kE))] }
+  | .startAt b T => { s with pend := s.pend ++ [(T, b, s.t + (c.cnotice - c.kE))] }
   | .slot i v  => { s with base := upd s.base (i % c.nSlots) (v % c.smask) }
   | .frame f v => { s with frames := upd s.frames (f % c.nFrames) (v % c.mask) }
 
@@ -428,17 +483,23 @@ def clear (s : Core) (l : Nat) : Core :=
 
 /-! Phase A/B: entering blocks. -/
 
-/-- Enter block b with scheduled start `base` (snapshot of the slots). -/
+/-- Hand the current iteration (entered now with snapshot `sn`) to the emitter. -/
+def handOver (s : Core) (b : Nat) (blk : Block) (base : Nat) (sn : Nat → Nat) : List Desc :=
+  if blk.n = 0 then s.desc else s.desc ++ [⟨b, base, base + blk.len, blk.start, blk.n, 0, s.t + 2, sn⟩]
+
+/-- Enter iteration 0 of block b with scheduled start `base` (snapshot of the slots). -/
 def enter (c : Cfg) (v : View) (s : Core) (b base : Nat) : Core × List Rec :=
   match v.block b with
   | none     => ({ s with mode := .idle }, [.miss .block b s.t b])
   | some blk =>
-    ({ s with mode := .run ⟨b, blk, base, 0, 0, false⟩, snap := slotsOf c s, dec := none, went := s.t }, [])
+    let sn := slotsOf c s
+    ({ s with mode := .run ⟨b, blk, base, 0⟩, snap := sn, dec := none, went := s.t,
+              desc := handOver s b blk base sn }, [])
 
 /-- Read up to 4 result bits for a decision at the current cycle t by an
 iteration entered at cycle `went`. A bit is valid if its latest write is
 valid from a cycle in [went, t] (for an iteration entered on time, went is its
-scheduled start). Invalid bits read as 0. -/
+scheduled start - kE). Invalid bits read as 0. -/
 def readBits (s : Core) (base : Nat) : List Nat → Nat × Bool
   | [] => (0, true)
   | j :: js =>
@@ -487,15 +548,15 @@ def Next.fetches : Next → Bool
   | .loop _ _ _ _ => true
   | _ => false
 
-/-- A last iteration that ends in a lookup may end only `dlead` cycles after its
-decision (the target is fetched in that time); one that ends in a fixed or loop link
-only `lmin` cycles after it was entered (the successor is fetched in that time). -/
+/-- A last iteration that ends in a lookup may end only when its target has been read,
+dlead - kE cycles after its decision; one that ends in a fixed or loop link only `lmin`
+cycles after it was entered (the successor is fetched in that time). -/
 def ready (c : Cfg) (s : Core) (r : Run) : Bool :=
-  evOk s &&
+  evOk s && decide (descSeen s < c.dq) &&
   if r.it + 1 < r.blk.reps then true
   else if r.blk.next.isLookup && c.lw ≠ 0 then
     match s.dec with
-    | some (_, td) => decide (td + c.dlead ≤ s.t)
+    | some (_, td) => decide (td + c.dlead ≤ s.t + c.kE)
     | none => false
   else if r.blk.next.fetches then decide (s.went + c.lmin ≤ s.t)
   else true
@@ -504,34 +565,35 @@ def phaseA (c : Cfg) (v : View) (s : Core) : Core × List Rec :=
   match s.mode with
   | .idle => (s, [])
   | .run r =>
-    if r.blk.n ≤ r.k ∧ r.base + r.blk.len ≤ s.t ∧ ready c s r = true then
+    if r.base + r.blk.len ≤ s.t + c.kE ∧ ready c s r = true then
       let rb := Rec.bound r.b (r.base + r.blk.len) s.t
       if r.it + 1 < r.blk.reps then
         let s' := lvlStep c v s r.blk.lvl
-        ({ s' with mode := .run { r with base := r.base + r.blk.len, k := 0, it := r.it + 1, ov := false },
-                   snap := slotsOf c s', dec := none, went := s'.t, ev := some s'.t }, [rb])
+        let sn := slotsOf c s'
+        let B := r.base + r.blk.len
+        ({ s' with mode := .run { r with base := B, it := r.it + 1 },
+                   snap := sn, dec := none, went := s'.t, ev := some s'.t,
+                   desc := handOver s' r.b r.blk B sn }, [rb])
       else
         let y := afterLast c v (lvlReset c s r.blk.lvl) r (r.base + r.blk.len)
         ({ y.1 with ev := some s.t }, rb :: y.2)
-    else if r.k < r.blk.n ∧ r.base + r.blk.len ≤ s.t ∧ r.ov = false then
-      ({ s with mode := .run { r with ov := true } }, [.overrun r.b (r.base + r.blk.len) s.t])
     else (s, [])
 
 /-- A start command resets every loop counter. -/
 def startCmd (c : Cfg) (v : View) (s : Core) : Core × List Rec :=
   match s.mode, s.pend with
   | .idle, (T, b, rdy) :: rest =>
-    if T ≤ s.t ∧ rdy ≤ s.t ∧ evOk s = true then
+    if T ≤ s.t + c.kE ∧ rdy ≤ s.t ∧ evOk s = true ∧ descSeen s < c.dq then
       let y := enter c v { s with pend := rest, cnt := fun _ => 0, acc := fun _ _ => 0 } b T
       ({ y.1 with ev := some s.t }, Rec.cmd b T s.t :: y.2)
     else (s, [])
   | _, _ => (s, [])
 
-/-- Start a queued command if idle; then every command of this cycle still
-queued is recorded as late now. -/
+/-- Start a queued command if idle; then every queued command due now (its time is
+t + kE) and still queued is recorded as late. -/
 def phaseB (c : Cfg) (v : View) (s : Core) : Core × List Rec :=
   let x := startCmd c v s
-  (x.1, x.2 ++ (x.1.pend.filter (fun q => q.1 = s.t)).map (fun q => Rec.queued q.2.1 q.1 s.t))
+  (x.1, x.2 ++ (x.1.pend.filter (fun q => q.1 = s.t + c.kE)).map (fun q => Rec.queued q.2.1 q.1 s.t))
 
 /-! Phase D: the lookup decision, `dlead` cycles before the last iteration's
 scheduled end (or at once, and late, if that time has passed). -/
@@ -549,25 +611,67 @@ def phaseD (c : Cfg) (s : Core) : Core × List Rec :=
       else (s, [])
     | _, _ => (s, [])
 
-/-! Phase C: one schedule read. -/
-
-def Src.get (snap : Nat → Nat) (nS : Nat) : Src → Nat
-  | .imm v  => v
-  | .slot i => snap (i % nS)
+/-! Phase C: the emitter. -/
 
 def toffOf (c : Cfg) (snap : Nat → Nat) (p : Pulse) : Nat :=
   match p.toff with
   | none   => 0
   | some i => snap (i % c.nSlots)
 
+/-- Out of order: not after the previous record's start, or at or after the end of its
+iteration. -/
+def badOrder (last : Option Nat) (S dend : Nat) : Bool :=
+  (match last with | some l => decide (S ≤ l) | none => false) || decide (dend ≤ S)
+
+/-- Emit entry d.k of iteration d at the current cycle. -/
+def emit (c : Cfg) (v : View) (s : Core) (d : Desc) : Core × List Rec :=
+  let a := d.start + d.k
+  let tk : Tok := ⟨s.t + c.pipe, 0, d.b, a, none, d.snap⟩
+  match v.entry a with
+  | none => ({ s with fifo := s.fifo ++ [tk] }, [.miss .entry a s.t d.b])
+  | some e =>
+    match v.pulse e.pulse with
+    | none => ({ s with fifo := s.fifo ++ [tk] }, [.miss .pulse e.pulse s.t d.b])
+    | some p =>
+      let S := d.base + e.dt + toffOf c d.snap p
+      ({ s with fifo := s.fifo ++ [{ tk with S := S, ep := some (e, p) }], lastS := some S },
+       if badOrder s.lastS S d.dend then [.order d.b a S s.t] else [])
+
+def phaseC (c : Cfg) (v : View) (s : Core) : Core × List Rec :=
+  match s.desc with
+  | d :: rest =>
+    if d.avail ≤ s.t ∧ s.fifo.length < c.fifo then
+      let d' := { d with k := d.k + 1 }
+      let x := emit c v { s with desc := if d'.k < d'.n then d' :: rest else rest,
+                                 fins := if d'.k < d'.n then s.fins else s.fins ++ [s.t] } d
+      x
+    else (s, [])
+  | [] => (s, [])
+
+/-- The expander's horizon after the cycle: no record it emits later starts before
+this time (block b). -/
+def horizon (s : Core) : Option (Nat × Nat) :=
+  match s.desc with
+  | d :: _ => some (d.base, d.b)
+  | [] =>
+    match s.mode with
+    | .run r => some (r.base + r.blk.len, r.b)
+    | .idle => s.pend.head?.map fun q => (q.1, q.2.1)
+
+/-! Phase P: the dispatcher. -/
+
+def Src.get (snap : Nat → Nat) (nS : Nat) : Src → Nat
+  | .imm v  => v
+  | .slot i => snap (i % nS)
+
 /-- Phase added to the frame by a continuous ramp end. -/
 def rampQ (c : Cfg) (frate dur : Nat) : Nat := (frate * tri dur % c.emask) / 2 ^ c.rf
 
-/-- Start pulse p of entry e (address a) of iteration r at the current cycle.
-All of a pulse's frame updates (increment, ramp end) are made at its start:
-pulses starting on later cycles see them. -/
-def startPulse (c : Cfg) (s : Core) (r : Run) (a : Nat) (e : Entry) (p : Pulse) (S : Nat) : Core × List Rec :=
-  let get := Src.get s.snap c.nSlots
+/-- Start record tk (entry e, pulse p) at the current cycle. All of a pulse's frame
+updates (increment, ramp end) are made at its start: pulses starting on later cycles
+see them. -/
+def startPulse (c : Cfg) (s : Core) (tk : Tok) (e : Entry) (p : Pulse) : Core × List Rec :=
+  let get := Src.get tk.snap c.nSlots
   let fi := p.frame % c.nFrames
   let inc := get p.inc
   let f0 := s.frames fi
@@ -580,43 +684,47 @@ def startPulse (c : Cfg) (s : Core) (r : Run) (a : Nat) (e : Entry) (p : Pulse) 
   let tAbs := s.t * c.spc + sub
   let fr := get p.freq % c.mask
   let ph0 := get p.phase
-  let ev : Ev := ⟨s.t, S, sub, r.b, a, e.pulse, fr, (fr * tAbs + fb + ph0) % c.mask, get p.gain,
+  let ev : Ev := ⟨s.t, tk.S, sub, tk.blk, tk.addr, e.pulse, fr, (fr * tAbs + fb + ph0) % c.mask, get p.gain,
                   p.env, dur, frate, toSigned (c.gw + c.rf) (get p.grate), q, fb, ph0, tAbs, s.busy⟩
-  ({ s with mode := .run { r with k := r.k + 1 }, frames := upd s.frames fi ((fa + q) % c.mask),
-            busy := max s.busy (tAbs + dur) }, [.pulse ev])
+  ({ s with frames := upd s.frames fi ((fa + q) % c.mask), busy := max s.busy (tAbs + dur) }, [.pulse ev])
 
-def phaseC (c : Cfg) (v : View) (s : Core) : Core × List Rec :=
-  match s.mode with
-  | .idle => (s, [])
-  | .run r =>
-    if r.k < r.blk.n then
-      let a := r.blk.start + r.k
-      match v.entry a with
-      | none => ({ s with mode := .run { r with k := r.k + 1 } }, [.miss .entry a s.t r.b])
-      | some e =>
-        match v.pulse e.pulse with
-        | none => ({ s with mode := .run { r with k := r.k + 1 } }, [.miss .pulse e.pulse s.t r.b])
-        | some p =>
-          let S := r.base + e.dt + toffOf c s.snap p
-          -- a time-offset slot: not before tlead cycles after the iteration was entered
-          if S ≤ s.t ∧ (p.toff.isNone || decide (s.went + c.tlead ≤ s.t)) then startPulse c s r a e p S
-          else (s, [])
-    else (s, [])
+/-- Missing entries and pulses are dropped when they reach the FIFO. -/
+def dropVoid (t : Nat) (l : List Tok) : List Tok :=
+  l.filter fun tk => !(tk.ep.isNone && tk.arr ≤ t)
 
-/-- Start commands of this cycle with less than `cnotice` cycles of notice. -/
+def phaseP (c : Cfg) (s : Core) : Core × List Rec :=
+  let s := { s with fifo := dropVoid s.t s.fifo }
+  let gap : Core × List Rec :=
+    match s.hz.head? with
+    | some (some (H, b)) => if H ≤ s.t then (s, [.gap b H s.t]) else (s, [])
+    | _ => (s, [])
+  match s.fifo with
+  | tk :: rest =>
+    if tk.arr ≤ s.t then
+      match tk.ep with
+      | some (e, p) =>
+        if tk.S ≤ s.t then startPulse c { s with fifo := rest } tk e p else (s, [])
+      | none => (s, [])
+    else gap
+  | [] => gap
+
+/-- One cycle of the core: the new core and the cycle's records. -/
 def shorts (c : Cfg) (t : Nat) (i : Inp) : List Rec :=
   i.cmds.filterMap fun
     | .startAt b T => if T < t + c.cnotice then some (Rec.short b T t) else none
     | _ => none
 
-/-- One cycle of the core: the new core and the cycle's records. -/
 def cstep (c : Cfg) (v : View) (s : Core) (i : Inp) : Core × List Rec :=
   let s0 := applyInp c s i
   let a := phaseA c v s0
   let b := phaseB c v a.1
   let e := phaseD c b.1
   let d := phaseC c v e.1
-  ({ d.1 with t := d.1.t + 1 }, shorts c s.t i ++ a.2 ++ b.2 ++ e.2 ++ d.2)
+  let p := phaseP c d.1
+  let t := p.1.t
+  ({ p.1 with t := t + 1, hz := p.1.hz.tail ++ [horizon d.1],
+              fins := p.1.fins.filter (fun f => t + 1 < f + 2) },
+   shorts c s.t i ++ a.2 ++ b.2 ++ e.2 ++ d.2 ++ p.2)
 
 /-- Record a cycle's records: log, flags, first fault. -/
 def note (c : Cfg) (s : St) (core : Core) (rs : List Rec) : St :=
@@ -629,7 +737,7 @@ def step (c : Cfg) (v : View) (s : St) (i : Inp) : St :=
 
 /-- Run from reset, one input per cycle. -/
 def run (c : Cfg) (tb : Tables) (is : List Inp) : St :=
-  is.foldl (step c tb.view) St.init
+  is.foldl (step c tb.view) (St.init c)
 
 /-! Readouts of the log. -/
 

@@ -1,7 +1,7 @@
 /-
     lake exe player search [N]          -- random search of properties (b), (c), (d)
     lake exe player export N SEED FILE  -- N random runs with the model's results (JSON)
-    lake exe player export N SEED FILE SPC PW F S OVERLAP_OK RF GW SW L DLEAD TLEAD LW LMIN
+    lake exe player export N SEED FILE SPC PW F S OVERLAP_OK RF GW SW L KE PIPE FIFO DQ DLEAD LW LMIN CNOTICE
                                         -- the same with fixed build parameters and at most
                                         -- one start command per cycle (RTL replay)
 -/
@@ -18,10 +18,26 @@ def searchB (n : Nat) (fault : Bool) : IO Unit := do
   let mut kindAgree := 0
   let mut fails := 0
   let mut maxDelay := 0
+  let mut maxEarly := 0
+  let mut clean := 0
+  let mut cleanFails := 0
   for _ in [0:n] do
     let k ← randCase fault
     let s := k.run
     let ncyc := k.inps.length
+    -- the converse: a run with no flag plays exactly the intended schedule
+    if !s.flags.any then
+      match ideal k.c k.tables.view k.inps with
+      | .ok evs endT =>
+        if endT + 2 ≤ ncyc then
+          clean := clean + 1
+          if pulsesOf s != evs then cleanFails := cleanFails + 1
+      | .fault kd evs at_ =>
+        if at_ + 50 ≤ ncyc then
+          clean := clean + 1; cleanFails := cleanFails + 1
+          if cleanFails ≤ 3 then IO.println s!"  FAIL (flag-free run, intended fault {repr kd} at {at_})"
+        else if (pulsesOf s).take evs.length != evs then cleanFails := cleanFails + 1
+      | .long => pure ()
     match ideal k.c k.tables.view k.inps with
     | .ok evs endT =>
       if endT + 2 ≤ ncyc then
@@ -38,14 +54,18 @@ def searchB (n : Nat) (fault : Bool) : IO Unit := do
           fails := fails + 1
           if fails ≤ 3 then IO.println s!"  FAIL (faulty schedule {repr kd} at {at_}): flags {repr s.flags}"
         if (s.first.map (·.kind)) == some kd then kindAgree := kindAgree + 1
-        if let some f := s.first then maxDelay := max maxDelay (f.t - at_)
+        if let some f := s.first then
+          maxDelay := max maxDelay (f.t - at_)
+          maxEarly := max maxEarly (at_ - f.t)
       else skipped := skipped + 1
     | .long => skipped := skipped + 1
+  fails := fails + cleanFails
   IO.println s!"(b) {if fault then "fault-injecting" else "clean-biased"} tables: {n} draws; \
     {okRuns} fault-free schedules (no flag, pulses identical), {faultRuns} faulty schedules (flag set, \
     pulses identical up to the fault; first fault kind agrees in {kindAgree}; first flag at most \
-    {maxDelay} cycles after the intended fault's time), {skipped} skipped \
-    (did not finish within the horizon); failures {fails}"
+    {maxDelay} cycles after and at most {maxEarly} before the intended fault's time), {skipped} skipped \
+    (did not finish within the horizon); failures {fails}. Flag-free runs compared with the \
+    intended schedule: {clean}, differing {cleanFails}"
 
 /-- Never early, one start per cycle, on every random run. -/
 def searchMisc (n : Nat) : IO Unit := do
@@ -72,10 +92,11 @@ def denseCase (ncyc : Nat) (cfg? : Option Cfg := none) (t0 : Nat := 0) : IO Case
   let mut bs : Array Block := #[]
   for i in [0:nB] do
     let fx ← if c.lw = 0 then pure true else chance 50
-    -- a lookup block is at least dlead cycles long (decided on time)
+    -- a lookup block is at least dlead - kE cycles long (decided on time)
     -- a fixed block at least lmin (its successor is fetched in time)
     -- and every block at least 2 (one boundary per two cycles)
-    let L ← if fx then rnd (max 2 c.lmin) (max 2 c.lmin + 4) else rnd (max 2 c.dlead) (max 2 c.dlead + 4)
+    let L ← if fx then rnd (max 2 c.lmin) (max 2 c.lmin + 4)
+            else rnd (max 2 (c.dlead - c.kE)) (max 2 (c.dlead - c.kE) + 4)
     let start := es.size
     for j in [0:L] do es := es.push ⟨← rnd 0 (nP - 1), j, 0⟩
     let next ← if fx then pure (Next.fixed ((i + 1) % nB)) else do
@@ -101,7 +122,11 @@ def searchC (n ncyc : Nat) : IO Unit := do
   for _ in [0:n] do
     let k ← denseCase ncyc
     let s := k.run
-    if s.flags.any || (pulsesOf s).map (·.t) != List.range ncyc then fails := fails + 1
+    if s.flags.any || (pulsesOf s).map (·.t) != List.range' k.c.cnotice (ncyc - k.c.cnotice) then
+      fails := fails + 1
+      if fails ≤ 2 then
+        IO.println s!"  FAIL (c): {repr k.c}; first {repr s.first}; blocks {repr k.bs}"
+        IO.println s!"  log near the fault: {repr ((s.log.filter fun r => match r with | .pulse _ => false | _ => true).take 12)}"
   IO.println s!"(c) dense programs: {n} runs of {ncyc} cycles, a pulse due every cycle; \
     runs without a start on every cycle or with a flag: {fails}"
 
@@ -174,7 +199,7 @@ def exportRuns (n seed : Nat) (file : String) (cfg? : Option Cfg := none) : IO U
   -- with a fixed configuration (export for the RTL): at most one start command per cycle
   let one := cfg?.isSome
   for i in [0:n] do
-    let k ← if i % 10 = 9 then denseCase 150 cfg? (if one then 6 else 0)
+    let k ← if i % 10 = 9 then denseCase 150 cfg? 0
             else randCase (i % 2 = 1) 60 140 cfg? one
     out := out.push (k.json s!"rand{i}")
   IO.FS.writeFile file (jl out.toList ++ "\n")
@@ -186,11 +211,12 @@ def main (args : List String) : IO Unit := do
   | ["search", n] => search n.toNat!
   | ["kinds", n] => kinds n.toNat!
   | ["export", n, seed, file] => exportRuns n.toNat! seed.toNat! file
-  | ["export", n, seed, file, spc, pw, nF, nS, ovl, rf, gw, sw, nL, dl, tl, lw, lm] =>
+  | ["export", n, seed, file, spc, pw, nF, nS, ovl, rf, gw, sw, nL, ke, pp, ff, dq, dl, lw, lm, cn] =>
     -- fixed build parameters, one start command per cycle: runs for the RTL replay
     exportRuns n.toNat! seed.toNat! file (some
       { spc := spc.toNat!, pw := pw.toNat!, nFrames := nF.toNat!, nSlots := nS.toNat!,
         overlapOK := ovl = "1", rf := rf.toNat!, gw := gw.toNat!, sw := sw.toNat!,
-        nLevels := nL.toNat!, dlead := dl.toNat!, tlead := tl.toNat!, lw := lw.toNat!, lmin := lm.toNat! })
+        nLevels := nL.toNat!, kE := ke.toNat!, pipe := pp.toNat!, fifo := ff.toNat!, dq := dq.toNat!,
+        dlead := dl.toNat!, lw := lw.toNat!, lmin := lm.toNat!, cnotice := cn.toNat! })
   | _ => IO.println "usage: player search [N] | player export N SEED FILE \
-      [SPC PW F S OVERLAP_OK RF GW SW L DLEAD TLEAD LW LMIN]"
+      [SPC PW F S OVERLAP_OK RF GW SW L KE PIPE FIFO DQ DLEAD LW LMIN CNOTICE]"

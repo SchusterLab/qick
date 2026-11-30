@@ -116,17 +116,16 @@ def randTables (c : Cfg) (fault : Bool) : IO (List Pulse × List Entry × List B
 
 /-- Inputs for `ncyc` cycles with activity in the first `act` cycles. -/
 def randInputs (nB : Nat) (fault : Bool) (act ncyc : Nat) (oneStart : Bool := false)
-    (useAt : Bool := false) : IO (List Inp) := do
+    (useAt : Bool := false) (cnotice : Nat := 0) : IO (List Inp) := do
   let mut out := #[]
-  -- oneStart (export for the RTL): no start command before cycle 6, the RTL's command
-  -- notice (a command reaches the player at least 6 cycles before its time).
-  -- useAt: every start is a `startAt` sent at this cycle for a time 0..9 cycles ahead
-  -- (less than cnotice = 6 in about 40%: late at arrival), times increasing as a
-  -- conductor sends them
-  let cmdFrom := if oneStart then 6 else 0
+  -- useAt: every start is a `startAt` sent at this cycle for a time up to cnotice + 3
+  -- cycles ahead (less than cnotice in about a quarter: late at arrival), times
+  -- increasing as a conductor sends them
+  let cmdFrom := 0
   let mk (b t last : Nat) : IO (Cmd × Nat) := do
     if useAt then
-      let T := max (last + 1) (t + (← rnd 0 9))
+      let lo := if (← chance 25) then 0 else cnotice
+      let T := max (last + 1) (t + (← rnd lo (cnotice + 3)))
       return (.startAt b T, T)
     else return (.start b, last)
   let mut lastT := 0
@@ -157,10 +156,16 @@ def randInputs (nB : Nat) (fault : Bool) (act ncyc : Nat) (oneStart : Bool := fa
     out := out.push ({ cmds, bus } : Inp)
   return out.toList
 
+/-- Build parameters: widths small enough that every wrap is reached; the timing
+parameters in the relation the RTL has (kE >= pipe + 2, dlead and cnotice >= kE,
+the FIFO deeper than the pipeline). -/
 def randCfg : IO Cfg := do
+  let pipe ← rnd 1 6
+  let kE := pipe + (← rnd 2 4)
   return { spc := ← rnd 1 4, pw := ← rnd 3 8, nFrames := ← rnd 1 3, nSlots := ← rnd 1 4,
            overlapOK := ← chance 25, rf := ← rnd 0 3, gw := ← rnd 4 10, sw := ← rnd 3 10,
-           nLevels := ← rnd 1 3, dlead := ← rnd 1 7, tlead := ← rnd 0 5,
+           nLevels := ← rnd 1 3, kE, pipe, fifo := pipe + (← rnd 2 8), dq := ← rnd 3 5,
+           dlead := kE + (← rnd 1 6), cnotice := kE + (← rnd 0 6),
            lw := ← rnd 0 4, lmin := ← rnd 0 5 }
 
 def randSteps (c : Cfg) : IO (List (List Nat)) := do
@@ -177,8 +182,8 @@ def randCase (fault : Bool) (act := 60) (ncyc := 400) (cfg? : Option Cfg := none
     (oneStart := false) : IO Case := do
   let c ← match cfg? with | some c => pure c | none => randCfg
   let (ps, es, bs, nP, nS, nB) ← randTables c fault
-  let useAt ← if oneStart then chance 30 else pure false
-  let inps ← randInputs bs.length fault act ncyc oneStart useAt
+  let useAt ← chance 30
+  let inps ← randInputs bs.length fault act ncyc oneStart useAt c.cnotice
   return ⟨c, ps, es, bs, nP, nS, nB, inps, ← randSteps c⟩
 
 end QickPlayer.Gen
@@ -238,11 +243,12 @@ def Rec.json : Rec → String
   | .pulse e => jl ["\"pulse\"", e.json]
   | .bound b s t => jl ["\"bound\"", jn b, jn s, jn t]
   | .cmd b s t => jl ["\"cmd\"", jn b, jn s, jn t]
-  | .overrun b s t => jl ["\"overrun\"", jn b, jn s, jn t]
   | .queued b s t => jl ["\"queued\"", jn b, jn s, jn t]
   | .short b s t => jl ["\"short\"", jn b, jn s, jn t]
   | .decide b s t ok => jl ["\"decide\"", jn b, jn s, jn t, jb ok]
   | .miss w i t b => jl ["\"miss\"", w.json, jn i, jn t, jn b]
+  | .order b a S t => jl ["\"order\"", jn b, jn a, jn S, jn t]
+  | .gap b s t => jl ["\"gap\"", jn b, jn s, jn t]
 
 def Kind.json : Kind → String
   | .late => "\"late\"" | .overlap => "\"overlap\"" | .stale => "\"stale\"" | .underrun => "\"underrun\""
@@ -253,7 +259,8 @@ def Fault.json (f : Fault) : String :=
 def Cfg.json (c : Cfg) : String :=
   jo [("spc", jn c.spc), ("pw", jn c.pw), ("nFrames", jn c.nFrames), ("nSlots", jn c.nSlots),
       ("overlapOK", jb c.overlapOK), ("rf", jn c.rf), ("gw", jn c.gw), ("sw", jn c.sw),
-      ("nLevels", jn c.nLevels), ("dlead", jn c.dlead), ("tlead", jn c.tlead), ("lw", jn c.lw), ("lmin", jn c.lmin), ("cnotice", jn c.cnotice)]
+      ("nLevels", jn c.nLevels), ("kE", jn c.kE), ("pipe", jn c.pipe), ("fifo", jn c.fifo), ("dq", jn c.dq),
+      ("dlead", jn c.dlead), ("lw", jn c.lw), ("lmin", jn c.lmin), ("cnotice", jn c.cnotice)]
 
 end QickPlayer
 

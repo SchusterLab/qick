@@ -7,7 +7,9 @@ open, are in ``slab/notes/qick2-player-model.md``.
 
 One player: a pulse table, a schedule, a block table, frame registers, parameter slots
 stepped per loop level, the player's view of the result bus, and sticky flags (late,
-overlap, stale result, underrun) with the first fault latched. The generator is
+overlap, stale result, underrun) with the first fault latched. Two stages: an expander
+that runs ``kE`` cycles ahead of time and turns the tables into resolved pulse records,
+and a dispatcher that starts each record from a FIFO when its time has come. The generator is
 abstracted: each pulse start is one :class:`Ev` record (cycle, sub-clock offset,
 frequency, phase, gain, ramp rates, duration); :meth:`Ev.phase_at` and friends give the
 values at each sample.
@@ -18,8 +20,8 @@ Small example::
     tb = Tables(Cfg())
     x90 = tb.pulse(freq=1000, gain=5000, dur=16)
     b0 = tb.block([(x90, 0), (x90, 1)], length=2, reps=10)
-    res = Player(tb).run(40, {0: Inp(cmds=[Cmd.start(b0)])})
-    assert not res.flags.any() and [e.t for e in res.pulses] == list(range(20))
+    res = Player(tb).run(60, {0: Inp(cmds=[Cmd.start(b0)])})   # starts at cnotice = 24
+    assert not res.flags.any() and [e.t for e in res.pulses] == list(range(24, 44))
 """
 
 from __future__ import annotations
@@ -48,16 +50,21 @@ class Cfg:
     gw: int = 16           # gain width (the gain rate is a signed (gw+rf)-bit word)
     sw: int = 32           # slot word width
     nLevels: int = 3       # loop levels that step slots; level index taken mod this
-    dlead: int = 8         # decision lead: a lookup is decided dlead cycles before the
-                           # block's scheduled end, from result bits valid by then
-    tlead: int = 6         # an entry with a time-offset slot starts no earlier than tlead
-                           # cycles after its iteration was entered
+    kE: int = 16           # entry lead: an iteration starting at B is entered at B - kE
+                           # (slot writes are seen by iterations entered after them)
+    pipe: int = 12         # a record emitted at t is in the dispatcher's FIFO from t + pipe
+    fifo: int = 32         # FIFO depth (records emitted and not yet started or dropped)
+    dq: int = 4            # iterations outstanding at the emitter (seen two cycles late)
+                           # before a boundary or start waits
+    dlead: int = 24        # decision lead (the lookahead K): a lookup is decided dlead cycles
+                           # before the block's scheduled end, from result bits valid by
+                           # then; its target is read in the next dlead - kE cycles
     lw: int = 4            # lookup width: result bits a lookup reads (0..4)
     lmin: int = 6          # minimum block length: a fixed or loop link is taken no earlier
                            # than lmin cycles after the last iteration was entered
-    cnotice: int = 6       # a start command with an explicit time must arrive at least
-                           # cnotice cycles ahead (else late at arrival, started at
-                           # arrival + cnotice at the earliest)
+    cnotice: int = 24      # a start command must arrive at least cnotice cycles before its
+                           # time (else late at arrival); its block word is read in the
+                           # first cnotice - kE cycles
 
     @property
     def mask(self) -> int:
@@ -193,7 +200,9 @@ class Tables:
         Checks what the model would flag in any run: times strictly increasing, the last
         start inside the block, length at least 2 (one boundary per two cycles), and at
         least lmin when the next is a
-        fixed or loop link (the player fetches the successor during the block)."""
+        fixed or loop link (the player fetches the successor during the block), and at
+        least dlead - kE when it is a lookup (decided when the last iteration is entered at
+        the latest)."""
         es = [Entry(*e) for e in entries]
         for a, b in zip(es, es[1:]):
             if b.dt <= a.dt:
@@ -203,6 +212,9 @@ class Tables:
         if isinstance(next, (Fixed, Loop)) and length < self.cfg.lmin:
             raise ValueError(f"a block with a fixed or loop next must be at least lmin = "
                              f"{self.cfg.lmin} cycles long (merge short blocks)")
+        if isinstance(next, Lookup) and self.cfg.lw and length + self.cfg.kE < self.cfg.dlead:
+            raise ValueError(f"a block with a lookup next must be at least dlead - kE = "
+                             f"{self.cfg.dlead - self.cfg.kE} cycles long (decided in time)")
         start = len(self.sched)
         self.sched.extend(es)
         self.blocks.append(Block(start, len(es), length, reps, lvl, next))
@@ -239,7 +251,7 @@ class Cmd:
 
     @staticmethod
     def start(block: int) -> "Cmd":
-        """Start ``block`` at this cycle (sent ahead with enough notice)."""
+        """Start ``block`` as soon as the notice allows: at this cycle + ``Cfg.cnotice``."""
         return Cmd("start", block)
 
     @staticmethod
@@ -341,10 +353,13 @@ def rec_faults(cfg: Cfg, r: tuple) -> List[Fault]:
         return out
     if k in ("bound", "cmd"):
         _, b, s, t = r
-        return [Fault("late", t, b, None)] if t != s else []
-    if k in ("overrun", "queued", "short"):
+        return [Fault("late", t, b, None)] if t + cfg.kE != s else []
+    if k in ("queued", "short", "gap"):
         _, b, s, t = r
         return [Fault("late", t, b, None)]
+    if k == "order":
+        _, b, a, S, t = r
+        return [Fault("late", t, b, a)]
     if k == "decide":
         _, b, s, t, ok = r
         out = [] if t + cfg.dlead == s else [Fault("late", t, b, None)]
@@ -377,9 +392,31 @@ class _Run:
     b: int
     blk: Block
     base: int
-    k: int
     it: int
-    ov: bool = False   # this iteration's overrun has been recorded
+
+
+@dataclass
+class _Desc:
+    """An iteration handed to the emitter."""
+    b: int
+    base: int
+    dend: int
+    start: int
+    n: int
+    k: int
+    avail: int
+    snap: List[int]
+
+
+@dataclass
+class _Tok:
+    """A record in the FIFO or on its way (ep None: a missing entry or pulse)."""
+    arr: int
+    S: int
+    blk: int
+    addr: int
+    ep: Optional[Tuple[Entry, Pulse]]
+    snap: List[int]
 
 
 class Player:
@@ -395,7 +432,7 @@ class Player:
         c = self.cfg
         self.t = 0
         self.mode: Optional[_Run] = None   # None = idle
-        self.pend: List[Tuple[int, int, int]] = []   # (time, block, earliest start)
+        self.pend: List[Tuple[int, int, int]] = []   # (time, block, cycle its word is read)
         self.ev: Optional[int] = None    # last cycle with a boundary or a command start
         self.base = [0] * c.nSlots
         self.cnt: Dict[int, int] = {}
@@ -406,6 +443,11 @@ class Player:
         self.busy = 0
         self.dec: Optional[Tuple[int, int]] = None   # current block's lookup: (index, cycle)
         self.went = 0                                 # cycle the current iteration was entered
+        self.desc: List[_Desc] = []
+        self.fins: List[int] = []
+        self.fifo: List[_Tok] = []
+        self.lastS: Optional[int] = None
+        self.hz: List[Optional[Tuple[int, int]]] = [None] * c.pipe
         self.flags = Flags()
         self.first: Optional[Fault] = None
         self.log: List[tuple] = []
@@ -436,9 +478,9 @@ class Player:
             self.bus[bit] = (bool(val), self.t)
         for cm in inp.cmds:
             if cm.kind == "start":
-                self.pend.append((self.t, cm.a, self.t))
+                self.pend.append((self.t + c.cnotice, cm.a, self.t + (c.cnotice - c.kE)))
             elif cm.kind == "startAt":
-                self.pend.append((cm.b, cm.a, self.t + c.cnotice))
+                self.pend.append((cm.b, cm.a, self.t + (c.cnotice - c.kE)))
             elif cm.kind == "slot":
                 self.base[cm.a % c.nSlots] = cm.b % c.smask
             elif cm.kind == "frame":
@@ -446,16 +488,26 @@ class Player:
             else:
                 raise ValueError(cm.kind)
 
+    def _desc_seen(self) -> int:
+        # outstanding iterations as the sequencer sees them (a finish two cycles late)
+        return len(self.desc) + sum(1 for f in self.fins if self.t < f + 2)
+
     # entering blocks
+    def _hand_over(self, b: int, blk: Block, base: int):
+        if blk.n:
+            self.desc.append(_Desc(b, base, base + blk.len, blk.start, blk.n, 0, self.t + 2,
+                                   list(self.snap)))
+
     def _enter(self, b: int, base: int) -> List[tuple]:
         blk = self.tb.get_block(b)
         if blk is None:
             self.mode = None
             return [("miss", "block", b, self.t, b)]
-        self.mode = _Run(b, blk, base, 0, 0)
+        self.mode = _Run(b, blk, base, 0)
         self.snap = self._slots()
         self.dec = None
         self.went = self.t
+        self._hand_over(b, blk, base)
         return []
 
     def _target(self, b: int, D: int, tg) -> List[tuple]:
@@ -509,53 +561,52 @@ class Player:
         return self.ev is None or self.ev + 1 != self.t
 
     def _ready(self, r: _Run) -> bool:
-        # a last iteration that ends in a lookup ends only dlead cycles after its decision
-        if not self._ev_ok():
+        c = self.cfg
+        if not self._ev_ok() or self._desc_seen() >= c.dq:
             return False
         if r.it + 1 < r.blk.reps:
             return True
+        if isinstance(r.blk.next, Lookup) and c.lw != 0:
+            # the target is read in the dlead - kE cycles after the decision
+            return self.dec is not None and self.dec[1] + c.dlead <= self.t + c.kE
         if isinstance(r.blk.next, (Fixed, Loop)):
-            return self.went + self.cfg.lmin <= self.t
-        if not isinstance(r.blk.next, Lookup) or self.cfg.lw == 0:
-            return True
-        return self.dec is not None and self.dec[1] + self.cfg.dlead <= self.t
+            return self.went + c.lmin <= self.t
+        return True
 
     def _phase_a(self) -> List[tuple]:
+        # the sequencer, kE cycles ahead: an iteration ending at D is left at D - kE
         r = self.mode
-        if r is None:
-            return []
-        if not (r.blk.n <= r.k and r.base + r.blk.len <= self.t and self._ready(r)):
-            if r.k < r.blk.n and r.base + r.blk.len <= self.t and not r.ov:
-                r.ov = True
-                return [("overrun", r.b, r.base + r.blk.len, self.t)]
-            return []
         c = self.cfg
+        if r is None or not (r.base + r.blk.len <= self.t + c.kE and self._ready(r)):
+            return []
         D = r.base + r.blk.len
         rb = ("bound", r.b, D, self.t)
         self.ev = self.t
         if r.it + 1 < r.blk.reps:
             if r.blk.lvl is not None:
                 self._bump(r.blk.lvl % c.nLevels)
-            self.mode = _Run(r.b, r.blk, D, 0, r.it + 1)
+            self.mode = _Run(r.b, r.blk, D, r.it + 1)
             self.snap = self._slots()
             self.dec = None
             self.went = self.t
+            self._hand_over(r.b, r.blk, D)
             return [rb]
         if r.blk.lvl is not None:
             self._clear(r.blk.lvl % c.nLevels)
         return [rb] + self._after_last(r, D)
 
     def _phase_b(self) -> List[tuple]:
+        c = self.cfg
         rs = []
-        if (self.mode is None and self.pend and self.pend[0][0] <= self.t
-                and self.pend[0][2] <= self.t and self._ev_ok()):
+        if (self.mode is None and self.pend and self.pend[0][0] <= self.t + c.kE
+                and self.pend[0][2] <= self.t and self._ev_ok() and self._desc_seen() < c.dq):
             T, b, _ = self.pend.pop(0)
             self.ev = self.t
             self.cnt = {}
             self.acc = {}
             rs = [("cmd", b, T, self.t)] + self._enter(b, T)
-        # a command of this cycle that is still queued is late now
-        return rs + [("queued", b, T, self.t) for T, b, _ in self.pend if T == self.t]
+        # a command due now (time t + kE) that is still queued is late now
+        return rs + [("queued", b, T, self.t) for T, b, _ in self.pend if T == self.t + c.kE]
 
     def _phase_d(self) -> List[tuple]:
         # the lookup decision, dlead cycles before the last iteration's scheduled end
@@ -573,25 +624,46 @@ class Player:
         return [("decide", r.b, D, self.t, ok)]
 
     def _phase_c(self) -> List[tuple]:
-        r = self.mode
-        if r is None or not r.k < r.blk.n:
-            return []
+        # the emitter: one entry of the oldest iteration handed over, if the FIFO has room
         c = self.cfg
-        a = r.blk.start + r.k
+        if not self.desc:
+            return []
+        d = self.desc[0]
+        if not (d.avail <= self.t and len(self.fifo) < c.fifo):
+            return []
+        a = d.start + d.k
+        d.k += 1
+        if d.k >= d.n:
+            self.desc.pop(0)
+            self.fins.append(self.t)
+        tk = _Tok(self.t + c.pipe, 0, d.b, a, None, d.snap)
+        self.fifo.append(tk)
         e = self.tb.get_entry(a)
         if e is None:
-            r.k += 1
-            return [("miss", "entry", a, self.t, r.b)]
+            return [("miss", "entry", a, self.t, d.b)]
         p = self.tb.get_pulse(e.pulse)
         if p is None:
-            r.k += 1
-            return [("miss", "pulse", e.pulse, self.t, r.b)]
-        snap, nS = self.snap, c.nSlots
-        toff = 0 if p.toff is None else snap[p.toff % nS]
-        S = r.base + e.dt + toff
-        if S > self.t or (p.toff is not None and self.t < self.went + c.tlead):
-            return []
-        # start the pulse
+            return [("miss", "pulse", e.pulse, self.t, d.b)]
+        toff = 0 if p.toff is None else d.snap[p.toff % c.nSlots]
+        S = d.base + e.dt + toff
+        tk.S, tk.ep = S, (e, p)
+        bad = (self.lastS is not None and S <= self.lastS) or d.dend <= S
+        self.lastS = S
+        return [("order", d.b, a, S, self.t)] if bad else []
+
+    def _horizon(self) -> Optional[Tuple[int, int]]:
+        if self.desc:
+            return (self.desc[0].base, self.desc[0].b)
+        if self.mode is not None:
+            return (self.mode.base + self.mode.blk.len, self.mode.b)
+        if self.pend:
+            return (self.pend[0][0], self.pend[0][1])
+        return None
+
+    def _start(self, tk: _Tok) -> tuple:
+        c = self.cfg
+        e, p = tk.ep
+        snap, nS = tk.snap, c.nSlots
         fi = p.frame % c.nFrames
         inc = _get(snap, nS, p.inc)
         f0 = self.frames.get(fi, 0)
@@ -604,13 +676,29 @@ class Player:
         tAbs = self.t * c.spc + sub
         fr = _get(snap, nS, p.freq) % c.mask
         ph0 = _get(snap, nS, p.phase)
-        ev = Ev(self.t, S, sub, r.b, a, e.pulse, fr, (fr * tAbs + fb + ph0) % c.mask,
+        ev = Ev(self.t, tk.S, sub, tk.blk, tk.addr, e.pulse, fr, (fr * tAbs + fb + ph0) % c.mask,
                 _get(snap, nS, p.gain), p.env, dur, frate,
                 to_signed(c.gw + c.rf, _get(snap, nS, p.grate)), q, fb, ph0, tAbs, self.busy)
-        r.k += 1
         self.frames[fi] = (fa + q) % c.mask
         self.busy = max(self.busy, tAbs + dur)
-        return [("pulse", ev)]
+        return ("pulse", ev)
+
+    def _phase_p(self) -> List[tuple]:
+        # the dispatcher: missing entries are dropped when they reach the FIFO; the head
+        # starts once in the FIFO and its time has come; with none in the FIFO, a record
+        # may have been due if the expander's horizon (pipe cycles ago) has come
+        t = self.t
+        self.fifo = [tk for tk in self.fifo if not (tk.ep is None and tk.arr <= t)]
+        if self.fifo and self.fifo[0].arr <= t:
+            tk = self.fifo[0]
+            if tk.S <= t:
+                self.fifo.pop(0)
+                return [self._start(tk)]
+            return []
+        h = self.hz[0] if self.hz else None
+        if h is not None and h[0] <= t:
+            return [("gap", h[1], h[0], t)]
+        return []
 
     def step(self, inp: Optional[Inp] = None) -> List[tuple]:
         """One clock cycle; returns its records."""
@@ -621,6 +709,11 @@ class Player:
         rs += self._phase_b()
         rs += self._phase_d()
         rs += self._phase_c()
+        h = self._horizon()
+        rs += self._phase_p()
+        if self.hz:
+            self.hz = self.hz[1:] + [h]
+        self.fins = [f for f in self.fins if self.t + 1 < f + 2]
         for r in rs:
             for f in rec_faults(self.cfg, r):
                 setattr(self.flags, f.kind, True)
@@ -644,7 +737,8 @@ class Player:
 
 def cfg_from_json(d: dict) -> Cfg:
     return Cfg(**{k: d[k] for k in ("spc", "pw", "nFrames", "nSlots", "overlapOK", "rf", "gw",
-                                     "sw", "nLevels", "dlead", "tlead", "lw", "lmin", "cnotice") if k in d})
+                                     "sw", "nLevels", "kE", "pipe", "fifo", "dq", "dlead", "lw",
+                                     "lmin", "cnotice") if k in d})
 
 
 def _src(d) -> Src:
