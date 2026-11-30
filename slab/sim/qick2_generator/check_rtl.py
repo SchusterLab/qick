@@ -189,7 +189,9 @@ def run(cfgname):
             st = 16 * k + (sub if SR else 0); last = st + p["dur"] - 1
             if flat[last] != g1 or flat[last + 1] != g1: errs += 1
         print(f"    landing: {len(landing) - errs}/{len(landing)} ramps end exactly on target and hold it")
-    return len(bad) == 0 and qgot == q
+    if D != gm.LATENCY[cfgname]:
+        print(f"    LATENCY {D} differs from gen_model.LATENCY[{cfgname!r}] = {gm.LATENCY[cfgname]}")
+    return len(bad) == 0 and qgot == q and D == gm.LATENCY[cfgname]
 
 allok = all([run(nm) for nm in names])
 print("ALL CONFIGURATIONS BIT-EXACT" if allok else "MISMATCH")

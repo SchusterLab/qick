@@ -687,6 +687,8 @@ every word, as today.
 
 **Latency.** With the event-driven core of §9 the block's wave-push-to-DAC-word latency
 equals v6's with no extra registers (EXTRA_LAT = 0; it was 4 with the earlier core).
+Since the timing fix of §10 it is 2 clocks later than v6, and the envelope is in UltraRAM
+(the resource and risk lines below are from before §10).
 Measured in xsim: first output word in the same cycle, and the same 169 pulse words
 within 2 LSB16 as before.
 
@@ -948,6 +950,78 @@ difference from the one run; marked).**
 - The ramp-end report duplicates a product the player already computes
   (`qick2-player-rtl.md`: frate × tri(dur)). One of the two should go. The player is the
   natural owner, because it adds q to the frame.
+
+## 10. In-design timing: the first full build, and the fix
+
+**The first full build** (`lab/box-firmware` image `2026-11-29_standard-sgb`, block
+from c6c10fe1, i.e. the stateless core of §5 with EXTRA_LAT = 4) missed timing on the
+generator clock: RFDAC0 WNS −0.165 ns over 1198 endpoints, against +3 ps without the block.
+Classified from its routed checkpoint (`get_timing_paths`, every failing endpoint, measured):
+
+| Endpoints | Where | Path | Worst |
+|---|---|---|---|
+| 509 | `axis_sg_b_v1_0` | | |
+| 224 | | outsel delay register → LUT (rounding-constant select) → DSP C port of `pp1` | −0.163 |
+| 89 | | `th` → carrier RAMB18 address (an inverter, `1023 − x`, then 1.3-1.4 ns of route; the address register was absorbed into the RAM) | −0.165 |
+| 44 | | lane phase add into `th` (`pj3`, `phi_g`) | −0.161 |
+| 60 | | lane offsets `pinc*j` (`p_pinc` → `pj1`, 5 levels) | −0.124 |
+| 37 | | carrier RAMB18 output → fabric (`s0`, `c0`, `c10`, no logic, 1.2 ns route) | −0.160 |
+| 23 | | `y` → `dout` (saturation and idle mux) | −0.112 |
+| 6 | | envelope RAMB36 output → `ia1` | −0.100 |
+| 26 | | smaller groups (≤ 6 endpoints each) | |
+| 662 | stock `axis_signal_gen_v6_1/2/3` | `ctrl_i` phase and `pinc` registers → per-lane phase registers, 0-5 levels, 1.2-1.5 ns of route in a ~1.6 ns path | −0.165 |
+| 27 | `axis_cdcsync_v1_0`, register slices | | |
+
+- **The v6 paths are victims.** They are v6's known near-critical paths (+3 to +21 ps
+  before, §1.6), now with longer routes. Nothing in them changed; the region got crowded.
+- **Why 72 RAM tiles, not 10 + 8 URAM.** The drop-in kept v6's envelope memory: 32
+  `bram_dp_xpm` (16 lanes × I, Q) of 4096 × 16 bits, dual clock, i.e. 64 RAMB36. With the
+  16 carrier RAMB18 (8 tiles) that is 72 (measured: `report_utilization -cells`). The
+  out-of-context runs of §5 were of `cand_gen.sv`, whose envelope is in UltraRAM; the
+  drop-in had never been run out of context. In a design at 94 % block RAM, those 72
+  tiles went where space was: the carrier tables of a few lanes landed 50 RAMB36 rows from
+  the others (RAMB18 rows 8-17 against 72 and 114-118).
+
+**What changed (this round):**
+- Envelope in UltraRAM (`sg_b_top.sv`): one `xpm_memory_sdpram` of 4096 × 512 bits
+  (8 URAM288), byte-write mask per lane. UltraRAM has one clock, so host writes cross from
+  the PS clock through a 16-deep asynchronous FIFO (`hdl/fifo_dc_axi_xpm.sv`, distributed
+  RAM); at about 6 aclk cycles per write it cannot fill. Read: two address registers, 3 URAM
+  stages, one fabric register (ENV_LAT = 6). The register map, load protocol and memory
+  layout are v6's; no driver change.
+- Carrier tables: an address register at the RAM (no logic in front of it) and a fabric
+  register after its output register: +2 lane stages (CA = TH + 12).
+- The DSP rounding constant is registered (`rk1`, maps to the C register).
+- Fold registers `cosv`/`sinv` kept in fabric (`dont_touch`), so the fold's negation no longer
+  feeds the DSP A port (the §9.4 path).
+- SR builds: the rotate amounts are held in one copy per lane (`keep`), not one copy for 512
+  select bits (the other §9.4 path; SR is off in the drop-in, so not timed here).
+- Latency: +2 clocks on every configuration. Command to first word (`gen_model.LATENCY`,
+  checked by `check_rtl.py`): base 32, half 32, sr 35, ramps 34, full 37, bb 37. The
+  drop-in is now 2 generator clocks (3.3 ns) later than v6 from wave push to DAC word
+  (`AxisSgB.LAT_VS_V6`, `cfg['latency_vs_v6']`).
+
+**Checks (measured):**
+- `check_rtl.py`, six configurations: all bit-exact against `gen_model.py` (1043-1048
+  words each, 53/53 ramp-end reports), latencies as above.
+- `v6_vs_b/run_compare.py` (drop-in against v6, envelope loaded through s0_axis into the
+  URAM): latency difference +2 cycles; the 169 pulse words within 2 LSB16 (COMPAT_HALF 1);
+  the remaining differences are the idle last-value hold (§8, item 6). The script no longer
+  uses `--override_timeunit`: with it the XPM asynchronous FIFO model never leaves reset
+  (`wr_rst_busy` stays high) and the envelope reads as zero.
+- Out of context, `axis_sg_b_v1` itself as built in the lab design (N 12, COMPAT_HALF 1,
+  TIME_ZERO 1), 599.04 MHz, niced, one thread:
+
+  | | LUT | FF | RAMB36 tiles | URAM | DSP | WNS | WHS |
+  |---|---|---|---|---|---|---|---|
+  | post-synthesis | 8429 | 11485 | 9 (18 RAMB18) | 8 | 51 | +0.476 | |
+  | post-place phys_opt | | | | | | +0.307 | |
+  | post-route (+ phys_opt) | **8175** | **11443** | **9** | **8** | **51** | **+0.117 ns** | +0.039 |
+
+  The 9 tiles are 16 carrier RAMB18 and 2 for the wave FIFO. Worst paths: the lane-offset
+  add (`zc_f` → `f1`, fan-out to four lanes, 2 levels) and the lane phase add into `th`
+  (4 levels). Worst path from or to a RAM: URAM out +0.279, URAM in +0.266, RAMB18 out
+  +0.316, RAMB18 address +0.598, into a DSP +0.252.
 
 ## Open questions
 

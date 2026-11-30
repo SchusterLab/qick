@@ -55,31 +55,34 @@ wire [L*NE-1:0] ra_c, ra_n;
 wire [L*32-1:0] rd_c, rd_n;
 generate if (SR == 0) begin : G_env1
    (* ram_style = "ultra" *) reg [L*32-1:0] env [0:(1<<NE)-1];
-   reg [L*32-1:0] q1, q2, q3;
-   always @(posedge clk) begin
-      if (env_we) env[env_waddr] <= env_din;
-      q1 <= env[ra_c[NE-1:0]];  q2 <= q1;  q3 <= q2;
+   reg [L*32-1:0] q1, q2, q3, q4; reg [NE-1:0] ar1, ar2;
+   always @(posedge clk) begin                    // as axis_sg_b_v1: 2 address registers,
+      if (env_we) env[env_waddr] <= env_din;      // 3 URAM stages, 1 fabric register
+      ar1 <= ra_c[NE-1:0];  ar2 <= ar1;
+      q1 <= env[ar2];  q2 <= q1;  q3 <= q2;  q4 <= q3;
    end
-   assign rd_c = q3;  assign rd_n = q3;
+   assign rd_c = q4;  assign rd_n = q4;
 end else begin : G_env16
    genvar b;
    for (b = 0; b < L; b = b + 1) begin : G_bank
       (* ram_style = "ultra" *) reg [31:0] bk [0:(1<<NE)-1];
-      wire [NE-1:0] aa = env_we ? env_waddr : ra_c[b*NE +: NE];
-      reg [31:0] qa1, qa2, qa3, qb1, qb2, qb3;
+      reg [NE-1:0] ac1, ac2, an1, an2;
+      always @(posedge clk) begin ac1 <= ra_c[b*NE +: NE]; ac2 <= ac1; an1 <= ra_n[b*NE +: NE]; an2 <= an1; end
+      wire [NE-1:0] aa = env_we ? env_waddr : ac2;
+      reg [31:0] qa1, qa2, qa3, qa4, qb1, qb2, qb3, qb4;
       always @(posedge clk) begin                    // port A: write, or read for the current pulse
          if (env_we) bk[aa] <= env_din[32*b +: 32];     // no-change mode (UltraRAM needs it)
          else        qa1 <= bk[aa];
-         qa2 <= qa1;  qa3 <= qa2;
+         qa2 <= qa1;  qa3 <= qa2;  qa4 <= qa3;
       end
       always @(posedge clk) begin                    // port B: read for the new pulse
-         qb1 <= bk[ra_n[b*NE +: NE]];  qb2 <= qb1;  qb3 <= qb2;
+         qb1 <= bk[an2];  qb2 <= qb1;  qb3 <= qb2;  qb4 <= qb3;
       end
-      assign rd_c[32*b +: 32] = qa3;  assign rd_n[32*b +: 32] = qb3;
+      assign rd_c[32*b +: 32] = qa4;  assign rd_n[32*b +: 32] = qb4;
    end
 end endgenerate
 
-cand_gen_core #(.L(L), .NE(NE), .ENV_LAT(3), .COMPAT_HALF(COMPAT_HALF), .SR(SR), .RAMPS(RAMPS), .BB(BB)) core (
+cand_gen_core #(.L(L), .NE(NE), .ENV_LAT(6), .COMPAT_HALF(COMPAT_HALF), .SR(SR), .RAMPS(RAMPS), .BB(BB)) core (
    .clk(clk), .t(tcnt), .ev_valid(cv_2), .ev_sub(cs_2), .ev_dur(tab_q2[116:96]),
    .ev_pinc(tab_q2[31:0]), .ev_phase(tab_q2[63:32]), .ev_gain(tab_q2[79:64]),
    .ev_grate(tab_q2[227:196]), .ev_frate(tab_q2[195:148]), .ev_dc(tab_q2[143:128]),

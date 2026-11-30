@@ -73,7 +73,7 @@ localparam FW  = RAMPS ? 48 : 32;            // phase and frequency words (R uni
 localparam GA  = 54;                         // gain accumulator: |g R + grate n| < 2^53 for n < 2^21
 localparam PD  = RAMPS ? 7 : 6;              // prepared values valid in cycle PD after the event
 localparam TH  = RAMPS ? 4 : 3;              // lane stage of the lane phase
-localparam CA  = TH + 10;                    // lane stage of the carrier (as before)
+localparam CA  = TH + 12;                    // lane stage of the carrier (10 + 2 table pipeline stages)
 localparam SC  = (SR != 0) || (BB != 0);     // hold scan at the output
 localparam RT  = (SR != 0) ? 3 : 0;          // envelope rotate and select stages
 localparam EA  = CA - 1 - ENV_LAT - RT;      // lane stage of the envelope address
@@ -355,15 +355,22 @@ end
 wire [L*32-1:0] env_lane;
 generate if (SR != 0) begin : G_rot
    reg [L*32-1:0] rc1, rn1, rc2, rn2, sel;
+   // rotate amounts, one copy per output lane (one copy fanned out to all 512 select bits
+   // was a long route); keep stops synthesis from merging the copies
+   (* keep = "true" *) reg [1:0] rcl [0:L-1], rnl [0:L-1], rch [0:L-1], rnh [0:L-1];
    integer jr;
    always @(posedge clk) begin
       for (jr = 0; jr < L; jr = jr + 1) begin
-         rc1[32*jr +: 32] <= env_rdata_c[32*((jr - rcs[EA+ENV_LAT][1:0] + L) % L) +: 32];
-         rn1[32*jr +: 32] <= env_rdata_n[32*((jr - rns[EA+ENV_LAT][1:0] + L) % L) +: 32];
+         rcl[jr] <= rcs[EA+ENV_LAT-1][1:0];  rnl[jr] <= rns[EA+ENV_LAT-1][1:0];   // = r?s[EA+ENV_LAT]
+         rch[jr] <= rcs[EA+ENV_LAT][3:2];    rnh[jr] <= rns[EA+ENV_LAT][3:2];     // = r?s[EA+ENV_LAT+1]
       end
       for (jr = 0; jr < L; jr = jr + 1) begin
-         rc2[32*jr +: 32] <= rc1[32*((jr - 4*rcs[EA+ENV_LAT+1][3:2] + L) % L) +: 32];
-         rn2[32*jr +: 32] <= rn1[32*((jr - 4*rns[EA+ENV_LAT+1][3:2] + L) % L) +: 32];
+         rc1[32*jr +: 32] <= env_rdata_c[32*((jr - rcl[jr] + L) % L) +: 32];
+         rn1[32*jr +: 32] <= env_rdata_n[32*((jr - rnl[jr] + L) % L) +: 32];
+      end
+      for (jr = 0; jr < L; jr = jr + 1) begin
+         rc2[32*jr +: 32] <= rc1[32*((jr - 4*rch[jr] + L) % L) +: 32];
+         rn2[32*jr +: 32] <= rn1[32*((jr - 4*rnh[jr] + L) % L) +: 32];
       end
       for (jr = 0; jr < L; jr = jr + 1)
          sel[32*jr +: 32] <= down[CA-2][jr] ? rn2[32*jr +: 32] : rc2[32*jr +: 32];
@@ -455,22 +462,25 @@ generate for (j = 0; j < L; j = j + 1) begin : G_lane
    always @(posedge clk) begin e1 <= ei; e2 <= e1; e3 <= e2; e4 <= e3; end
    wire signed [17:0] x;
    if (BB == 0) begin : G_car
-      // TH+1: addresses
-      reg [9:0] ia, ib; reg [1:0] q7; reg [7:0] fd7;
+      // TH+1: addresses (fabric); TH+2: address register at the RAM (no logic in front of
+      // the RAM, so the route to a distant RAMB18 has the whole cycle)
+      reg [9:0] ia, ib, iar, ibr; reg [1:0] q7, q7b; reg [7:0] fd7, fd7b;
       always @(posedge clk) begin
-         ia <= th[29:20];  ib <= 10'd1023 - th[29:20];  q7 <= th[31:30];  fd7 <= th[19:12];
+         ia <= th[29:20];  ib <= ~th[29:20];  q7 <= th[31:30];  fd7 <= th[19:12];
+         iar <= ia;  ibr <= ib;  q7b <= q7;  fd7b <= fd7;
       end
-      // TH+2, TH+3: table read (two ports of one RAMB18), dk lookup
+      // TH+3, TH+4: table read (two ports of one RAMB18, with its output register);
+      // TH+5: fabric register after the RAM; dk lookup alongside
       (* ram_style = "block" *) reg [16:0] tabl [0:1023];
       integer it;
       initial for (it = 0; it < 1024; it = it + 1) tabl[it] = sintab(it);
-      reg [16:0] s0a, c0a, s0, c0; reg [1:0] q8, q9; reg signed [9:0] dk8, dk9;
+      reg [16:0] s0a, c0a, s0b, c0b, s0, c0; reg [1:0] q8, q8b, q9; reg signed [9:0] dk8, dk8b, dk9;
       always @(posedge clk) begin
-         s0a <= tabl[ia];  c0a <= tabl[ib];  s0 <= s0a;  c0 <= c0a;
-         q8 <= q7; q9 <= q8;
-         dk8 <= dkr[fd7 ^ 8'h80];  dk9 <= dk8;
+         s0a <= tabl[iar];  c0a <= tabl[ibr];  s0b <= s0a;  c0b <= c0a;  s0 <= s0b;  c0 <= c0b;
+         q8 <= q7b; q8b <= q8; q9 <= q8b;
+         dk8 <= dkr[fd7b ^ 8'h80];  dk8b <= dk8;  dk9 <= dk8b;
       end
-      // TH+4 .. TH+6: Taylor products dk * (top 8 bits of the other value)
+      // TH+6 .. TH+8: Taylor products dk * (top 8 bits of the other value)
       (* use_dsp = "no" *) reg signed [12:0] cp0, cp1, cp2, cp3, sp0, sp1, sp2, sp3;
       (* use_dsp = "no" *) reg signed [16:0] csa, csb, cca, ccb;
       (* use_dsp = "no" *) reg signed [18:0] cs, cc;
@@ -487,7 +497,7 @@ generate for (j = 0; j < L; j = j + 1) begin : G_lane
          cs <= csa + (csb <<< 4);   cc <= cca + (ccb <<< 4);
          s10 <= s9c; c10 <= c9c; q10 <= q9c;
       end
-      // TH+7: round the correction; TH+8: apply it; TH+9: quadrant folding
+      // TH+9: round the correction; TH+10: apply it; TH+11: quadrant folding
       reg signed [8:0] csr, ccr; reg [16:0] s12, c12; reg [1:0] q12;
       always @(posedge clk) begin
          csr <= (cs + 19'sd512) >>> 10;  ccr <= (cc + 19'sd512) >>> 10;
@@ -499,7 +509,9 @@ generate for (j = 0; j < L; j = j + 1) begin : G_lane
          c11 <= $signed({1'b0, c12}) - ccr;
          q11 <= q12;
       end
-      reg signed [17:0] cosv, sinv;
+      // fold result kept in fabric: otherwise synthesis pulls cosv/sinv and ca/sa into the
+      // DSP's A1/A2 registers and the fold's negation (3 CARRY8) feeds the DSP A port
+      (* dont_touch = "true" *) reg signed [17:0] cosv, sinv;
       always @(posedge clk) begin
          case (q11)
             2'd0: begin cosv <=  c11; sinv <=  s11; end
@@ -510,15 +522,16 @@ generate for (j = 0; j < L; j = j + 1) begin : G_lane
       end
       // CA .. CA+3: x = c*I - s*Q (two DSPs, cascade), rounded
       reg signed [17:0] ca, sa, sa2; reg signed [15:0] ia1, qa1, qa2;
-      reg signed [34:0] pm1, pm2, pp1, pp2;
-      wire half17 = (COMPAT_HALF != 0) && (osd[CA+1] == 2'd0);
+      reg signed [34:0] pm1, pm2, pp1, pp2, rk1;
       wire half19 = (COMPAT_HALF != 0) && (osd[CA+3] == 2'd0);
       always @(posedge clk) begin
          ca <= cosv; sa <= sinv;
          ia1 <= (osd[CA-1] == 2'd1) ? 16'sd32767 : ei;
          qa1 <= (osd[CA-1] == 2'd1) ? 16'sd0     : eq;
+         // rounding constant registered (DSP C register): no LUT in front of the C port
+         rk1 <= ((COMPAT_HALF != 0) && (osd[CA] == 2'd0)) ? 35'sd131072 : 35'sd65536;
          pm1 <= ca * ia1;        sa2 <= sa;  qa2 <= qa1;
-         pp1 <= pm1 + (half17 ? 35'sd131072 : 35'sd65536);
+         pp1 <= pm1 + rk1;
          pm2 <= sa2 * qa2;
          pp2 <= pp1 - pm2;
       end

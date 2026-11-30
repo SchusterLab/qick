@@ -126,7 +126,7 @@ s = once(r"(    CONFIG\.OUT_TRIG_QTY \{\d+\} \\\n)", r"\1    CONFIG.TIME_SYNC_PE
 SG_B_SOURCES = ["ip/axis_sg_b_v1/src/axis_sg_b_v1.v", "ip/axis_sg_b_v1/src/sg_b_top.sv",
                 "ip/axis_sg_b_v1/src/cand_gen_core.sv", "ip/axis_sg_b_v1/src/cand_gen_pkg.sv",
                 "ip/axis_signal_gen_v6/src/axi_slv_sg_v6.vhd", "ip/axis_signal_gen_v6/src/data_writer.vhd",
-                "ip/axis_signal_gen_v6/src/synchronizer_n.vhd", "hdl/fifo_xpm.sv", "hdl/bram_dp_xpm.sv"]
+                "ip/axis_signal_gen_v6/src/synchronizer_n.vhd", "hdl/fifo_xpm.sv", "hdl/fifo_dc_axi_xpm.sv"]
 def add_sg_b(s):
     old, new = "axis_signal_gen_v6_0", "axis_sg_b_v1_0"
     s = once(r"  set %s \[ create_bd_cell -type ip -vlnv QICK:QICK:axis_signal_gen_v6:1\.0 %s \]\n" % (old, old),
@@ -146,6 +146,9 @@ def add_sg_b(s):
     net = re.search(r"  connect_bd_net -net (\S+) [^\n]*\[get_bd_pins qick_processor_0/t_clk_i\]", s).group(1)
     s = extend_net(s, net, ["%s/t_clk" % new])
     assert "qick_processor_0/t_time_abs_o" not in s
+    # t_time_abs_o is a port of the tProc IP only with OUT_TIME = 1 (or DEBUG > 2); the RTL drives it
+    # either way. Without this the net has no source, Vivado grounds it and opt_design stops (Opt 31-67).
+    s = once(r"(    CONFIG\.OUT_TRIG_QTY \{\d+\} \\\n)", r"\1    CONFIG.OUT_TIME {1} \\\n", s)
     k = s.rindex(marker) + len(marker)
     s = s[:k] + "  connect_bd_net -net qick_processor_0_t_time_abs_o [get_bd_pins qick_processor_0/t_time_abs_o] [get_bd_pins %s/t_time_abs]\n" % new + s[k:]
     return s

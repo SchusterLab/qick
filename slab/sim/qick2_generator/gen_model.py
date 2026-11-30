@@ -25,6 +25,15 @@ Idle samples: the last active sample if that sample's pulse has hold set, else 0
 import numpy as np
 import numerics as m
 
+# Pipeline latency, clocks from a command at cand_gen.sv's input to its first output word,
+# per build configuration (check_rtl.py measures it and compares). The core's carrier table
+# has two extra registers since the in-design timing fix (address register at the RAM, fabric
+# register after its output): +2 on every configuration. The envelope read latency (6 in the
+# drop-in: 2 address registers, 3 URAM stages, 1 fabric register) is hidden in the pipeline.
+# The axis_sg_b_v1 drop-in is LAT_VS_V6 = 2 clocks later than axis_signal_gen_v6.
+LATENCY = {"base": 32, "half": 32, "sr": 35, "ramps": 34, "full": 37, "bb": 37}
+LAT_VS_V6 = 2
+
 R = 1 << 16
 M32, M48 = (1 << 32) - 1, (1 << 48) - 1
 L = 16

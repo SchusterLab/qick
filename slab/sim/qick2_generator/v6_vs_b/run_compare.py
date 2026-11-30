@@ -13,12 +13,18 @@ os.makedirs(work, exist_ok=True)
 fw = f"{repo}/firmware"
 v6 = f"{fw}/ip/axis_signal_gen_v6/src"; bsrc = f"{fw}/ip/axis_sg_b_v1/src"
 vhdl = [f"{v6}/synchronizer_n.vhd", f"{v6}/axi_slv_sg_v6.vhd", f"{v6}/data_writer.vhd"]
-vlog = [f"{fw}/hdl/bram_dp_xpm.sv", f"{fw}/hdl/fifo_xpm.sv", f"{v6}/latency_reg.v", f"{v6}/ctrl_sg_v6.sv",
+vlog = [f"{fw}/hdl/bram_dp_xpm.sv", f"{fw}/hdl/fifo_xpm.sv", f"{fw}/hdl/fifo_dc_axi_xpm.sv", f"{v6}/latency_reg.v", f"{v6}/ctrl_sg_v6.sv",
         f"{v6}/signal_gen.v", f"{v6}/signal_gen_top.v", f"{v6}/axis_signal_gen_v6.v",
         f"{here}/dds_compiler_0_model.sv", f"{bsrc}/cand_gen_pkg.sv", f"{bsrc}/cand_gen_core.sv",
         f"{bsrc}/sg_b_top.sv", f"{bsrc}/axis_sg_b_v1.v", f"{here}/tb_v6_vs_b.sv"]
 for p in vhdl + vlog:
     subprocess.run(["cp", p, work], check=True)
+# Verilog copies without a `timescale get one. (--override_timeunit instead breaks the XPM
+# asynchronous FIFO model: its wr_rst_busy never falls.)
+for p in vlog:
+    q = os.path.join(work, os.path.basename(p)); t = open(q).read()
+    if "`timescale" not in t:
+        open(q, "w").write("`timescale 1ns/1ps\n" + t)
 
 # ---------------------------------------------------------------- stimulus
 NS = 1024                                   # envelope samples (64 words)
@@ -52,7 +58,7 @@ with open(f"{work}/waves.hex", "w") as f:
 
 cmd = ("set -e; cd %s; xvhdl %s > xvhdl.log; xvlog -sv %s > xvlog.log; "
        "xelab -debug off -L xpm -L unisims_ver -generic_top COMPAT_HALF=%d -generic_top TZ=%d tb_v6_vs_b glbl -s tb "
-       "--timescale 1ns/1ps --override_timeunit --override_timeprecision > xelab.log; xsim tb -R > xsim.log"
+       "> xelab.log; xsim tb -R > xsim.log"
        % (work, " ".join(os.path.basename(p) for p in vhdl),
           " ".join(os.path.basename(p) for p in vlog) + " $XILINX_VIVADO/data/verilog/src/glbl.v", half, tz))
 subprocess.run(["/opt/xilinx/vivado-shell", "bash", "-c", cmd], check=True)
