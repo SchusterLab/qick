@@ -91,6 +91,39 @@ class ChannelResult:
             parts = [p.astype(_dtype(object)) for p in parts]
         return np.concatenate(parts)
 
+    def pulse_slots(self) -> Optional[np.ndarray]:
+        """(npulses, nSlots) int64: the slot snapshot each pulse of :meth:`pulses` (whole
+        run) was resolved with, in the same order; None if the engine did not keep them
+        (only readout channels do, and not the reference backend)."""
+        e = self.engine
+        if not hasattr(e, "ws_array"):
+            return None
+        ws = e.ws_array()
+        nS = self.cfg.nSlots
+        parts = []
+        k = 0
+        rows = 0
+        for r in e.log:
+            if type(r) is tuple:
+                rows += r[0] == "pulse"
+                continue
+            if hasattr(r, "slot_array"):            # closed-form chunk
+                if rows:
+                    parts.append(ws[k:k + rows])
+                    k += rows
+                    rows = 0
+                parts.append(r.slot_array())
+            else:
+                rows += r.npulses
+        if rows:
+            parts.append(ws[k:k + rows])
+            k += rows
+        if k != len(ws):
+            raise RuntimeError("slot snapshots out of step with the pulse records")
+        if not parts:
+            return np.zeros((0, nS), dtype=np.int64)
+        return np.concatenate(parts)
+
     def samples(self, env, t0: int, t1: int, **kw) -> np.ndarray:
         """int16 DAC samples of this channel for clock cycles [t0, t1) (16 t0 ... 16 t1 - 1
         in player sample time), bit-exact to the generator model; ``env`` (words, 16, 2)
@@ -166,9 +199,8 @@ class RowBlock:
                 raise ValueError(k)
 
     def pulse_array(self, t0, t1):
-        p = self.rows[self.rows[:, 0] == 1]
-        p = p[(p[:, 1] >= t0) & (p[:, 1] < t1)]
-        a = np.empty(len(p), dtype=_dtype())
-        for i, f in enumerate(EV_FIELDS):
-            a[f] = p[:, 1 + i]
-        return a
+        r = self.rows
+        sel = r[:, 0] == 1
+        if t0 > 0 or t1 < (1 << 62):
+            sel &= (r[:, 1] >= t0) & (r[:, 1] < t1)
+        return as_records(r[sel, 1:19])

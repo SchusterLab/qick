@@ -11,6 +11,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stddef.h>
 
 #if defined(_WIN32)
 #define API __declspec(dllexport)
@@ -77,6 +78,7 @@ typedef struct {
     /* log */
     i64 *log; i64 nlog, clog;
     int track; u64 *snaps; i64 nsnaps, csnaps;
+    int wtrack; u64 *ws; i64 nws, cws;   /* slot snapshot of every pulse start, kept (windows) */
     i64 npulse, nemit, last_input;
     /* per-step inputs */
     i64 *in; int nin, cin;         /* rows of 4: kind, a, b, c */
@@ -88,7 +90,7 @@ static i64 imod(i64 a, i64 n) { i64 r = a % n; return r < 0 ? r + n : r; }
 
 static i64 *rec(E *e, i64 kind) {
     if (e->nlog == e->clog) {
-        e->clog = e->clog ? 2 * e->clog : 1024;
+        e->clog = e->clog ? 2 * e->clog : 64;
         e->log = (i64 *)realloc(e->log, sizeof(i64) * RW * e->clog);
     }
     i64 *r = e->log + RW * e->nlog++;
@@ -304,6 +306,13 @@ static void start(E *e, Tok *k, i64 t) {
             e->snaps = (u64 *)realloc(e->snaps, sizeof(u64) * e->nS * e->csnaps);
         }
         memcpy(e->snaps + e->nS * e->nsnaps++, snap, sizeof(u64) * e->nS);
+    }
+    if (e->wtrack) {
+        if (e->nws == e->cws) {
+            e->cws = e->cws ? 2 * e->cws : 256;
+            e->ws = (u64 *)realloc(e->ws, sizeof(u64) * e->nS * e->cws);
+        }
+        memcpy(e->ws + e->nS * e->nws++, snap, sizeof(u64) * e->nS);
     }
     e->npulse++;
     e->frames[fi] = (fa + q) & mask;
@@ -656,7 +665,7 @@ API E *emu_new(const i64 *cfg, i64 nP, const i64 *pul, i64 nSd, const i64 *ent, 
 
 API void emu_free(E *e) {
     if (!e) return;
-    free(e->desc); free(e->ring); free(e->pend); free(e->log); free(e->snaps); free(e->in);
+    free(e->desc); free(e->ring); free(e->pend); free(e->log); free(e->snaps); free(e->ws); free(e->in);
     free(e->pul); free(e->ent); free(e->blk); free(e->tgt); free(e->steps);
     free(e->base); free(e->snap); free(e->sp_has); free(e->sp_val); free(e->sp_T);
     free(e->cnt); free(e->nclr); free(e->frames); free(e->hz_has); free(e->hz0); free(e->hzb);
@@ -664,6 +673,11 @@ API void emu_free(E *e) {
 }
 
 API void emu_track(E *e, int on) { e->track = on; }
+API void emu_wtrack(E *e, int on) { e->wtrack = on; }
+API i64 emu_nws(E *e) { return e->nws; }
+API u64 *emu_ws(E *e) { return e->ws; }
+API void emu_ws_clear(E *e) { e->nws = 0; }
+API i64 emu_nslots(E *e) { return e->nS; }
 API i64 emu_nlog(E *e) { return e->nlog; }
 API i64 *emu_log(E *e) { return e->log; }
 API void emu_log_clear(E *e) { e->nlog = 0; }
@@ -832,6 +846,7 @@ typedef struct {
     i64 tn; int phase;      /* phase 1: handing out the windows of cycle tn */
     i64 *dv; i64 ndv, cdv;  /* bus writes for the cycle being stepped (bit, val) */
     i64 *win; i64 nwin, cwin;   /* window records (RW wide), in order of appearance */
+    i64 *wsl;                   /* their slot snapshots, SMAX wide (zero padded) */
     const i64 *bits; i64 nbits, bpos, bdef; int use_bits;   /* bit-stream measurement */
     i64 *res; i64 nres, cres;   /* bit stream: (window, engine, last, valid, bit) per result */
 } Sys;
@@ -855,7 +870,7 @@ API void sys_set(Sys *s, int i, E *e, const i64 *ins, i64 nins, int readout, i64
 API void sys_free(Sys *s) {
     if (!s) return;
     free(s->e); free(s->ins); free(s->nins); free(s->pos); free(s->ro); free(s->lat);
-    free(s->meas.a); free(s->deliv.a); free(s->dv); free(s->win); free(s->res); free(s);
+    free(s->meas.a); free(s->deliv.a); free(s->dv); free(s->win); free(s->wsl); free(s->res); free(s);
 }
 
 API void sys_deliver(Sys *s, i64 valid_at, i64 bit, i64 v) {
@@ -864,6 +879,8 @@ API void sys_deliver(Sys *s, i64 valid_at, i64 bit, i64 v) {
 }
 
 API i64 *sys_window(Sys *s, i64 k) { return s->win + RW * k; }
+API i64 *sys_wslots(Sys *s, i64 k) { return s->wsl + SMAX * k; }
+API void sys_drop_windows(Sys *s) { if (!s->meas.n) s->nwin = 0; }   /* when none is pending */
 
 /* measure from a fixed bit stream (in window order, then dflt) without returning */
 API void sys_bits(Sys *s, const i64 *bits, i64 n, i64 dflt) { s->bits = bits; s->nbits = n; s->bdef = dflt; s->use_bits = 1; }
@@ -921,22 +938,207 @@ API int sys_run(Sys *s, i64 until, i64 *out) {
                 s->pos[i]++;
             }
             for (i64 k = 0; k < s->ndv; k++) emu_add_input(e, I_BUS, s->dv[2 * k], s->dv[2 * k + 1], 0);
-            i64 n0 = e->nlog;
+            i64 n0 = e->nlog, w0 = e->nws;
             step(e);
             if (s->ro[i]) {
+                i64 wj = w0;
                 for (i64 k = n0; k < e->nlog; k++) {
                     i64 *r = e->log + RW * k;
                     if (r[0] != R_PULSE) continue;
                     i64 dur = r[11] > 1 ? r[11] : 1;
                     i64 last = (r[17] + dur - 1) / e->spc;
-                    if (s->nwin == s->cwin) { s->cwin = s->cwin ? 2 * s->cwin : 256; s->win = (i64 *)realloc(s->win, sizeof(i64) * RW * s->cwin); }
+                    if (s->nwin == s->cwin) {
+                        s->cwin = s->cwin ? 2 * s->cwin : 256;
+                        s->win = (i64 *)realloc(s->win, sizeof(i64) * RW * s->cwin);
+                        s->wsl = (i64 *)realloc(s->wsl, sizeof(i64) * SMAX * s->cwin);
+                    }
                     memcpy(s->win + RW * s->nwin, r, sizeof(i64) * RW);
+                    i64 *sl = s->wsl + SMAX * s->nwin;
+                    memset(sl, 0, sizeof(i64) * SMAX);
+                    if (e->wtrack) { for (i64 j = 0; j < e->nS; j++) sl[j] = (i64)e->ws[e->nS * wj + j]; wj++; }
                     HItem it = {last, s->seq++, i, s->nwin++, last};
                     hpush(&s->meas, it);
                 }
+                e->nws = 0;
             }
         }
         s->tn = tn;
         s->phase = 1;
     }
+}
+
+
+/* back to the state of `proto` (an engine on the same tables that has not run), keeping
+ * this engine's buffers: much cheaper than emu_free + emu_new */
+API void emu_reset_to(E *e, const E *proto) {
+    /* the owned buffers (pointer fields) and their capacities stay */
+    Pul *pul = e->pul; Ent *ent = e->ent; Blk *blk = e->blk; i64 *tgt = e->tgt; u64 *steps = e->steps;
+    Desc *desc = e->desc; int cdesc = e->cdesc; Tok *ring = e->ring; int rcap = e->rcap;
+    i64 *pend = e->pend, cpend = e->cpend; i64 *log = e->log, clog = e->clog;
+    u64 *snaps = e->snaps; i64 csnaps = e->csnaps; u64 *ws = e->ws; i64 cws = e->cws;
+    i64 *in = e->in; int cin = e->cin;
+    u64 *base = e->base, *snap = e->snap, *sp_val = e->sp_val, *frames = e->frames;
+    int *sp_has = e->sp_has; i64 *sp_T = e->sp_T, *cnt = e->cnt, *nclr = e->nclr;
+    int8_t *hz_has = e->hz_has; i64 *hz0 = e->hz0, *hzb = e->hzb;
+    /* everything but the bus arrays from proto; the bus is empty in a fresh engine */
+    size_t a = offsetof(E, bus_has), b = offsetof(E, busy);
+    memcpy(e, proto, a);
+    memset(e->bus_has, 0, sizeof(e->bus_has));
+    memcpy((char *)e + b, (const char *)proto + b, sizeof(E) - b);
+    e->pul = pul; e->ent = ent; e->blk = blk; e->tgt = tgt; e->steps = steps;
+    e->desc = desc; e->cdesc = cdesc; e->ring = ring; e->rcap = rcap; e->pend = pend; e->cpend = cpend;
+    e->log = log; e->clog = clog; e->snaps = snaps; e->csnaps = csnaps; e->ws = ws; e->cws = cws;
+    e->in = in; e->cin = cin; e->base = base; e->snap = snap; e->sp_val = sp_val; e->frames = frames;
+    e->sp_has = sp_has; e->sp_T = sp_T; e->cnt = cnt; e->nclr = nclr;
+    e->hz_has = hz_has; e->hz0 = hz0; e->hzb = hzb;
+    size_t nS = (size_t)(e->nS > 0 ? e->nS : 1);
+    memcpy(e->base, proto->base, sizeof(u64) * nS); memcpy(e->snap, proto->snap, sizeof(u64) * nS);
+    memcpy(e->sp_has, proto->sp_has, sizeof(int) * (size_t)(e->nS + 1));
+    memcpy(e->sp_val, proto->sp_val, sizeof(u64) * nS);
+    memcpy(e->sp_T, proto->sp_T, sizeof(i64) * (size_t)(e->nS + 1));
+    memcpy(e->cnt, proto->cnt, sizeof(i64) * (size_t)(e->nL + 1));
+    memcpy(e->nclr, proto->nclr, sizeof(i64) * (size_t)(e->nL + 1));
+    memcpy(e->frames, proto->frames, sizeof(u64) * (size_t)(e->nF + 1));
+    memcpy(e->hz_has, proto->hz_has, (size_t)e->pipe + 1);
+    memcpy(e->hz0, proto->hz0, sizeof(i64) * (size_t)(e->pipe + 1));
+    memcpy(e->hzb, proto->hzb, sizeof(i64) * (size_t)(e->pipe + 1));
+    e->fhead = 0; e->nfifo = 0; e->nmiss = 0; e->ndesc = 0; e->npend = 0;
+    e->nlog = 0; e->nsnaps = 0; e->nws = 0; e->nin = 0;
+}
+
+static void sys_reset(Sys *s) {
+    for (int i = 0; i < s->n; i++) s->pos[i] = 0;
+    s->meas.n = s->deliv.n = 0; s->seq = s->dseq = 0; s->tn = 0; s->phase = 0;
+    s->ndv = 0; s->nwin = 0; s->nres = 0; s->bpos = 0;
+}
+
+/* ------------------------------------------------------------------ batches of shots
+ * B independent copies of one system (each its own engines from reset), advanced together
+ * one measurement round at a time: bat_run brings every running shot to its next window
+ * (or to the end) and writes one row per shot that has one: shot, engine, last, valid,
+ * bus bit, the 18 pulse fields, SMAX slots (BW = 5 + 18 + SMAX). bat_deliver gives each
+ * of those shots its result bit, in the same row order. */
+#define BW (5 + 18 + SMAX)
+typedef struct { int B, n, cap; Sys **s; int *done; int *waiting; i64 *wrow; } Bat;
+
+API Bat *bat_new(int B, int n) {
+    Bat *b = (Bat *)calloc(1, sizeof(Bat));
+    b->B = B; b->n = n; b->cap = B;
+    b->s = (Sys **)calloc((size_t)B, sizeof(Sys *));
+    for (int i = 0; i < B; i++) b->s[i] = sys_new(n);
+    b->done = (int *)calloc((size_t)B, sizeof(int));
+    b->waiting = (int *)calloc((size_t)B, sizeof(int));
+    b->wrow = (i64 *)calloc((size_t)B * 4, sizeof(i64));
+    return b;
+}
+
+API void bat_set(Bat *b, int shot, int i, E *e, const i64 *ins, i64 nins, int readout, i64 lat) {
+    sys_set(b->s[shot], i, e, ins, nins, readout, lat);
+}
+
+API E *bat_engine(Bat *b, int shot, int i) { return b->s[shot]->e[i]; }
+
+/* start the first B shots again from the state of the engines protos[0..n-1] */
+API void bat_reset(Bat *b, int B, E **protos) {
+    b->B = B < b->cap ? B : b->cap;
+    for (int k = 0; k < b->B; k++) {
+        Sys *s = b->s[k];
+        for (int i = 0; i < b->n; i++) emu_reset_to(s->e[i], protos[i]);
+        sys_reset(s);
+        b->done[k] = 0; b->waiting[k] = 0;
+    }
+}
+
+API void bat_free(Bat *b) {
+    if (!b) return;
+    for (int i = 0; i < b->cap; i++) {
+        for (int j = 0; j < b->n; j++) emu_free(b->s[i]->e[j]);
+        sys_free(b->s[i]);
+    }
+    free(b->s); free(b->done); free(b->waiting); free(b->wrow); free(b);
+}
+
+/* returns the number of rows written (0: every shot finished) */
+API i64 bat_run(Bat *b, i64 until, i64 *out) {
+    i64 n = 0;
+    for (int i = 0; i < b->B; i++) {
+        if (b->done[i]) continue;
+        Sys *s = b->s[i];
+        i64 *w = b->wrow + 4 * i;
+        if (!sys_run(s, until, w)) { b->done[i] = 1; b->waiting[i] = 0; continue; }
+        b->waiting[i] = 1;
+        i64 *o = out + BW * n++;
+        const i64 *r = s->win + RW * w[1];
+        o[0] = i; o[1] = w[0]; o[2] = w[2]; o[3] = w[3]; o[4] = r[10];
+        memcpy(o + 5, r + 1, sizeof(i64) * 18);
+        memcpy(o + 23, s->wsl + SMAX * w[1], sizeof(i64) * SMAX);
+    }
+    return n;
+}
+
+API void bat_deliver(Bat *b, const i64 *bits) {
+    i64 k = 0;
+    for (int i = 0; i < b->B; i++) {
+        if (!b->waiting[i]) continue;
+        i64 *w = b->wrow + 4 * i;
+        Sys *s = b->s[i];
+        sys_deliver(s, w[3], s->win[RW * w[1] + 10], bits[k++] ? 1 : 0);
+        b->waiting[i] = 0;
+        sys_drop_windows(s);
+    }
+}
+
+/* pulse records of engine i of every shot since the last bat_clear: rows of 19 (shot, 18
+ * fields), at most max; returns the count (call again with more room if it equals max) */
+API i64 bat_npulses(Bat *b, int i) {
+    i64 n = 0;
+    for (int k = 0; k < b->B; k++) {
+        E *e = b->s[k]->e[i];
+        for (i64 j = 0; j < e->nlog; j++) n += e->log[RW * j] == R_PULSE;
+    }
+    return n;
+}
+
+API i64 bat_pulses(Bat *b, int i, i64 *out) {
+    i64 n = 0;
+    for (int k = 0; k < b->B; k++) {
+        E *e = b->s[k]->e[i];
+        for (i64 j = 0; j < e->nlog; j++) {
+            const i64 *r = e->log + RW * j;
+            if (r[0] != R_PULSE) continue;
+            out[19 * n] = k;
+            memcpy(out + 19 * n + 1, r + 1, sizeof(i64) * 18);
+            n++;
+        }
+    }
+    return n;
+}
+
+/* how many times each pulse-table entry (0..nP-1) was started by engine i of each shot
+ * since the last bat_clear: out[shot * nP + pulse] */
+API void bat_counts(Bat *b, int i, i64 nP, i64 *out) {
+    memset(out, 0, sizeof(i64) * b->B * nP);
+    for (int k = 0; k < b->B; k++) {
+        E *e = b->s[k]->e[i];
+        for (i64 j = 0; j < e->nlog; j++) {
+            const i64 *r = e->log + RW * j;
+            if (r[0] == R_PULSE && r[6] >= 0 && r[6] < nP) out[k * nP + r[6]]++;
+        }
+    }
+}
+
+API void bat_clear(Bat *b) {
+    for (int k = 0; k < b->B; k++)
+        for (int i = 0; i < b->n; i++) b->s[k]->e[i]->nlog = 0;
+}
+
+/* per shot and engine: flags[4], has_first, kind, t, blk, has_addr, addr, npulse */
+API void bat_flags(Bat *b, i64 *out) {
+    for (int k = 0; k < b->B; k++)
+        for (int i = 0; i < b->n; i++) {
+            E *e = b->s[k]->e[i];
+            i64 *o = out + 11 * (k * b->n + i);
+            emu_flags(e, o);
+            o[10] = e->npulse;
+        }
 }

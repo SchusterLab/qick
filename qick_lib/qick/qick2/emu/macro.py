@@ -90,6 +90,9 @@ class MacroEngine:
         # state are a valid period, so sampling loses no exactness)
         self.cheap = e.backend == "py"
         self.stride, self.fails, self.nb = 1, 0, 0
+        # C core: a chunk costs about as much as running a few thousand records; when the
+        # chunks found are small, sample rarely (exactness does not depend on sampling)
+        self.min_stride, self.saved = 1, 0
 
     # the engine interface
     @property
@@ -113,6 +116,12 @@ class MacroEngine:
 
     def pulse_count(self):
         return self.e.pulse_count()
+
+    def set_wtrack(self, on):
+        self.e.set_wtrack(on)
+
+    def ws_array(self):
+        return self.e.ws_array()
 
     def skip_to(self, c):
         self.e.skip_to(c)
@@ -196,10 +205,10 @@ class MacroEngine:
         old = self.hist.get(key)
         if old is not None and self._try(s, old, here, t_limit):
             self._reset_hist()
-            self.stride, self.fails = 1, 0
+            self.stride, self.fails = self.min_stride, 0
             return
         self.fails += 1
-        if not self.cheap and self.fails >= 64 and self.stride < 1024:
+        if not self.cheap and self.fails >= 64 and self.stride < max(1024, self.min_stride):
             self.stride *= 2
             self.fails = 0
         if len(self.hist) > 512:
@@ -313,6 +322,9 @@ class MacroEngine:
         s.nemit += M * nemit
         self.nchunks += 1
         self.periods += M
+        self.saved += M * len(ch.tmpl)
+        if not self.cheap and self.nchunks >= 16 and self.saved < 2000 * self.nchunks:
+            self.min_stride = 4096
 
 
 class Chunk:
@@ -521,6 +533,19 @@ class Chunk:
             m += n
         a = np.concatenate(parts)
         return a[(a["t"] >= t0) & (a["t"] < t1)]
+
+    def slot_array(self) -> np.ndarray:
+        """(npulses, nSlots) int64: the slot snapshot of every pulse start of the chunk,
+        in record order (period m, pulse j: template snapshot + m Delta mod 2^sw)."""
+        c = self.cfg
+        if not self.J:
+            return np.zeros((0, c.nSlots), dtype=np.int64)
+        sm = _u(c.smask)
+        sn = _u([[int(v) for v in x] for x in self.sn])               # (J, nS)
+        d = _u([int(v) for v in self.delta])                          # (nS,)
+        m = np.arange(1, self.M + 1, dtype=np.uint64)
+        out = (sn[None, :, :] + m[:, None, None] * d[None, None, :]) % sm
+        return out.reshape(self.M * self.J, c.nSlots).astype(np.int64)
 
     def records(self):
         """Every record of the chunk, in order (exact Python ints)."""

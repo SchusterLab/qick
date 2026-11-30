@@ -128,6 +128,32 @@ def _load():
     lib.emu_run.restype = C.c_int
     lib.emu_run.argtypes = [P, I, pI, I, pI, C.c_int]
     lib.emu_track.argtypes = [P, C.c_int]
+    lib.emu_wtrack.argtypes = [P, C.c_int]
+    lib.emu_nws.restype = I
+    lib.emu_nws.argtypes = [P]
+    lib.emu_ws.restype = pI
+    lib.emu_ws.argtypes = [P]
+    lib.emu_ws_clear.argtypes = [P]
+    lib.emu_new.restype = P
+    lib.sys_wslots.restype = pI
+    lib.sys_wslots.argtypes = [P, I]
+    lib.bat_new.restype = P
+    lib.bat_new.argtypes = [C.c_int, C.c_int]
+    lib.bat_set.argtypes = [P, C.c_int, C.c_int, P, pI, I, C.c_int, I]
+    lib.bat_engine.restype = P
+    lib.bat_engine.argtypes = [P, C.c_int, C.c_int]
+    lib.bat_free.argtypes = [P]
+    lib.bat_run.restype = I
+    lib.bat_run.argtypes = [P, I, pI]
+    lib.bat_deliver.argtypes = [P, pI]
+    lib.bat_npulses.restype = I
+    lib.bat_npulses.argtypes = [P, C.c_int]
+    lib.bat_pulses.restype = I
+    lib.bat_pulses.argtypes = [P, C.c_int, pI]
+    lib.bat_clear.argtypes = [P]
+    lib.bat_reset.argtypes = [P, C.c_int, C.POINTER(C.c_void_p)]
+    lib.bat_counts.argtypes = [P, C.c_int, I, pI]
+    lib.bat_flags.argtypes = [P, pI]
     lib.emu_log.restype = pI
     lib.emu_log.argtypes = [P]
     lib.emu_snaps.restype = C.POINTER(C.c_uint64)
@@ -285,6 +311,8 @@ class Engine:
                       np.array([py.steps[i][j] for i in range(c.nSlots) for j in range(c.nLevels)] or [0],
                                dtype=np.uint64).view(np.int64)]
         k = self._keep
+        self._ntgt = len(tgt)
+        self._counts = (len(pul), len(ent), len(blk))
         self.h = lib.emu_new(_p(k[0]), len(pul), _p(k[1]), len(ent), _p(k[2]), len(blk), _p(k[3]),
                              len(tgt), _p(k[4]), _p(k[5]))
         self._segs = []
@@ -418,6 +446,26 @@ class Engine:
     def set_track(self, on):
         self.track = on
         self.lib.emu_track(self.h, 1 if on else 0)
+
+    def set_wtrack(self, on):
+        self.lib.emu_wtrack(self.h, 1 if on else 0)
+
+    def ws_array(self):
+        """(pulses, nSlots) int64: the slot snapshot of every pulse start so far."""
+        n, nS = self.lib.emu_nws(self.h), self.cfg.nSlots
+        if not n:
+            return np.zeros((0, nS), dtype=np.int64)
+        return np.ctypeslib.as_array(self.lib.emu_ws(self.h), shape=(n, nS)).copy()
+
+    def new_handle(self):
+        """A fresh C engine (raw handle, from reset) on the same tables; the caller frees it."""
+        k = self._keep
+        a = getattr(self, "_new_args", None)
+        if a is None:
+            nP, nE, nB = self._counts
+            a = self._new_args = (_p(k[0]), nP, _p(k[1]), nE, _p(k[2]), nB, _p(k[3]),
+                                  self._ntgt, _p(k[4]), _p(k[5]))
+        return self.lib.emu_new(*a)
 
     def nsnaps(self):
         return self.lib.emu_nsnaps(self.h)

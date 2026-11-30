@@ -79,6 +79,72 @@ class ToyQubit:
         return I, 0.3 * rng.standard_normal(), bool(bit)
 
 
+class RoundToyQubit:
+    """:class:`ToyQubit` for :meth:`System.run_shots`: the same physics, one state per
+    shot, vectorised over the shots of a round. Each shot starts thermal (excited with
+    ``p_th``). Draws per row, in this order: the thermal start (first round only), the
+    gate error (only if the row's shot played gates), the readout error."""
+
+    def __init__(self, drive="q", pi_pulse=0, gate_pulses=(), eps=0.002, e_ro=0.02, p_th=0.1):
+        self.drive, self.pi = drive, pi_pulse
+        self.is_gate = np.zeros(max(list(gate_pulses) + [pi_pulse]) + 1, dtype=bool)
+        self.is_gate[list(gate_pulses)] = True
+        self.eps, self.e_ro, self.p_th = eps, e_ro, p_th
+        self.state = {}
+
+    def measure_round(self, W, ctx):
+        shots = W["shot"]
+        first = W["round"] == 0
+        u = ctx.random(first)
+        s = np.array([self.state.get(int(k), 0) for k in shots], dtype=np.int64)
+        s = np.where(first, (u < self.p_th).astype(np.int64), s)
+        # per row: pi pulses and gates its shot played since its previous window
+        cnt = ctx.pulse_counts(self.drive)
+        npi = cnt[:, self.pi]
+        ng = cnt[:, :len(self.is_gate)] @ self.is_gate[:cnt.shape[1]].astype(np.int64)
+        s ^= npi & 1
+        g = ctx.random(ng > 0)
+        flip = (ng > 0) & (g > 0.5 + 0.5 * (1 - self.eps) ** ng)
+        s ^= flip.astype(np.int64)
+        r = ctx.random()
+        bit = s ^ (r < self.e_ro)
+        for k, b in zip(shots.tolist(), bit.tolist()):
+            self.state[k] = int(b)
+        I = np.where(bit, 1.0, -1.0)
+        return I, np.zeros(len(W)), bit.astype(bool)
+
+
+class SweepModel:
+    """A resonator stand-in for sweeps: I = a Lorentzian in the window's frequency offset
+    from ``f0`` plus noise, bit = I > 0. ``measure`` per window, ``measure_all`` over
+    every window at once (same distribution; the draws are in a different order)."""
+
+    def __init__(self, f0=0x0800_0000, width=1 << 22, sigma=0.3):
+        self.f0, self.w, self.sigma = f0, width, sigma
+
+    def _I(self, freq, z):
+        d = (np.asarray(freq, dtype=np.float64) - self.f0) / self.w
+        return 1.0 / (1.0 + d * d) - 0.5 + self.sigma * z
+
+    def measure(self, w, ctx):
+        I = float(self._I(w.freq, ctx.normal()))
+        return I, 0.0, I > 0
+
+    def measure_all(self, W, ctx):
+        I = self._I(W["freq"], ctx.normal(len(W)))
+        return I, np.zeros(len(W)), I > 0
+
+
+def rb_shot(n_gates=100, seed=7, backend="auto", lat=24, model=None):
+    """One shot of ``rb_reset`` (reset loop, gates, final measurement) for
+    :meth:`System.run_shots`; returns (system, cycles per shot)."""
+    s, ncyc = rb_reset(shots=1, n_gates=n_gates, seed=seed, backend=backend, macro=False, lat=lat)
+    d = s.chans["q"].tables
+    gates = list(range(1, len(d.pulses)))
+    s.measure_with(model or RoundToyQubit("q", 0, gates))
+    return s, ncyc
+
+
 def rb_reset(shots=1000, n_gates=100, seed=7, backend="auto", macro=True, lat=24, model=None):
     cfg = Cfg()
     rng = random.Random(seed)
@@ -127,6 +193,8 @@ def sweep2d(nd=100, nf=100, navg=1, rep=1000, backend="auto", macro=True):
     w = ro.pulse(freq=0x0800_0000, gain=1, env=1, dur=512)
     ro.block([(w, 10)], length=rep, reps=nd, lvl=0, next=Loop(1, nf, SW, AVG))
     ro.block([], length=6, next=Loop(2, navg, SW, None))
+    for lvl in range(3):            # index slots: slot l = the loop index of level l
+        ro.step(lvl, lvl, 1)
     s = System(backend=backend, macro=macro)
     s.tone("q", tb)
     s.readout("r", ro)

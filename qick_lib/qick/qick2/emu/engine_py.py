@@ -21,6 +21,8 @@ reads and writes the state through :meth:`Engine.state` / :meth:`Engine.load`.
 from __future__ import annotations
 
 from collections import deque
+
+import numpy as np
 from typing import List, Optional
 
 from ..player_emu import Cfg, Tables, Slot, Stop, Fixed, Lookup, Loop, Ev, Fault, Flags
@@ -95,6 +97,8 @@ class Engine:
         self.nB = nB
         self.steps = [[tables.get_step(i, j) for j in range(c.nLevels)] for i in range(c.nSlots)]
         self.track = False          # macro layer: record each pulse's snapshot
+        self.wtrack = False         # keep every pulse's slot snapshot (windows)
+        self.ws = []
         self.reset()
 
     # ------------------------------------------------------------------ state
@@ -418,6 +422,8 @@ class Engine:
                              p.env, dur, frate, gr, q, fb, ph0, tAbs, self.busy)))
         if self.track:
             self.snaps.append(snap)
+        if self.wtrack:
+            self.ws.append(snap)
         self.npulse += 1
         self.frames[fi] = (fa + q) % mask
         end = tAbs + dur
@@ -606,6 +612,13 @@ class Engine:
 
     def set_track(self, on):
         self.track = on
+
+    def set_wtrack(self, on):
+        self.wtrack = on
+
+    def ws_array(self):
+        """(pulses, nSlots) int64: the slot snapshot of every pulse start so far."""
+        return np.array(self.ws, dtype=np.int64).reshape(len(self.ws), self.cfg.nSlots)
 
     def nsnaps(self):
         return len(self.snaps)

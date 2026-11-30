@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import json
 import os
+
+import numpy as np
 import sys
 import time
 
@@ -25,8 +27,29 @@ FCLK = 599.04e6
 
 def run(builder, kw, backend, macro=True, keep=True):
     kw = dict(kw)
+    if kw.pop("vector", None) is not None:      # every window at once (measure_all)
+        s, ncyc = builder(backend=backend, macro=macro, **kw)
+        s.measure_with(P.SweepModel())
+        t0 = time.perf_counter()
+        res = s.run(ncyc)
+        _ = res.bits
+        dt = time.perf_counter() - t0
+        npulse = sum(res[n].npulses for n in res.chans)
+        return dict(cycles=ncyc, wall=dt, pulses=npulse, cyc_per_s=ncyc / dt, pulses_per_s=npulse / dt,
+                    x_real=ncyc / FCLK / dt), res
+    if "nshots" in kw:                           # batched shots (run_shots)
+        nshots = kw.pop("nshots")
+        s, ncyc = P.rb_shot(backend=backend, **kw)
+        t0 = time.perf_counter()
+        res = s.run_shots(nshots, ncyc, backend=backend if backend != "ref" else "ref")
+        dt = time.perf_counter() - t0
+        # simulated time: each shot up to its last result (the shot's real duration)
+        W = res.windows
+        cyc = int(np.maximum.reduceat(W["valid_at"], np.r_[0, np.flatnonzero(np.diff(W["shot"])) + 1]).sum())
+        npulse = int(res.npulses.sum())
+        return dict(cycles=cyc, wall=dt, pulses=npulse, cyc_per_s=cyc / dt, pulses_per_s=npulse / dt,
+                    x_real=cyc / FCLK / dt), res
     if kw.pop("bits", False):
-        import numpy as np
         from qick.qick2.emu.system import BitStream
         kw["model"] = BitStream(np.random.default_rng(0).random(4 * kw["shots"]) < 0.3)
     s, ncyc = builder(backend=backend, macro=macro, **kw)
@@ -39,13 +62,23 @@ def run(builder, kw, backend, macro=True, keep=True):
 
 
 def same(a, b):
+    # the reference backend keeps no slot snapshots: compare everything else
+    if hasattr(a, "nshots"):
+        fs = [f for f in a.windows.dtype.names if f != "slots"]
+        return bool(all((a.windows[f] == b.windows[f]).all() for f in fs) and (a.bits == b.bits).all()
+                    and (a.npulses == b.npulses).all() and (a.flags == b.flags).all())
+    if hasattr(a._sys, "warr") and a._sys.warr is not None:
+        fa = [f for f in a.windows.dtype.names if f != "slots"]
+        if not all((a.windows[f] == b.windows[f]).all() for f in fa) or not (a.bits == b.bits).all():
+            return False
     for n in a.chans:
         if list(a[n].records()) != list(b[n].records()):
             return False
         if vars(a[n].flags) != vars(b[n].flags) or a[n].first != b[n].first:
             return False
-    ma = [(m.window, m.bit) for m in a.measurements]
-    mb = [(m.window, m.bit) for m in b.measurements]
+    import dataclasses
+    ma = [(dataclasses.replace(m.window, slots=None), m.bit) for m in a.measurements]
+    mb = [(dataclasses.replace(m.window, slots=None), m.bit) for m in b.measurements]
     return ma == mb
 
 
@@ -56,6 +89,8 @@ CASES = {
     "rb_bits": (P.rb_reset, dict(shots=100, n_gates=100, bits=True),
                 dict(shots=100_000, n_gates=100, bits=True)),
     "sweep2d": (P.sweep2d, dict(nd=10, nf=10, navg=1), dict(nd=100, nf=100, navg=100)),
+    "sweep_all": (P.sweep2d, dict(nd=10, nf=10, navg=1, vector=1), dict(nd=100, nf=100, navg=100, vector=1)),
+    "rb_shots": (None, dict(nshots=100, n_gates=100), dict(nshots=100_000, n_gates=100)),
     "ramsey2d": (P.ramsey2d, dict(nd=10, nf=10, navg=1), dict(nd=100, nf=100, navg=100)),
     "idle": (P.idle, dict(n=3, wait=20_000), dict(n=10, wait=599_040_000)),
 }
@@ -64,6 +99,7 @@ CASES = {
 # the pure-Python engine where the full size would take many minutes (its rate does not
 # depend on the length either; the size used is printed)
 PY_FULL = {"dense": dict(ncyc=1_000_000), "rb_reset": dict(shots=2_000, n_gates=100),
+           "rb_shots": dict(nshots=2_000, n_gates=100),
            "rb_bits": dict(shots=2_000, n_gates=100, bits=True)}
 
 
@@ -83,6 +119,8 @@ def main():
               flush=True)
         for be in backends:
             for macro in (False, True):
+                if macro and name == "rb_shots":     # feedback: no closed forms anyway
+                    continue
                 tag = be + ("+macro" if macro else "")
                 try:
                     r, res = run(b, short, be, macro)

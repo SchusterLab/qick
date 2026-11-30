@@ -1,9 +1,10 @@
 """Using the QICK II emulator: build a program with the driver, run it, read the flags, get
-the DAC samples of one pulse, and close a feedback loop against a toy qubit.
+the DAC samples of one pulse, close a feedback loop against a toy qubit, measure a sweep's
+windows all at once, and run 10^4 feedback shots in batches.
 
     python example.py
 
-Runs in well under a second with the C core, a few seconds on the pure-Python engine
+Runs in a few seconds with the C core, under a minute on the pure-Python engine
 (chosen automatically when no C compiler is found; QICK_EMU_BACKEND=py forces it).
 """
 import os
@@ -112,3 +113,29 @@ first = [x.bit for i, x in enumerate(m) if x.window.bit == 0 and (i == 0 or m[i 
 print(f"1000 shots: {len(resets)} reset measurements, {int((r3['q'].pulses()['pulse'] == 0).sum())} "
       f"pi pulses; excited fraction: first measurement {np.mean(first):.3f}, final {np.mean(final):.3f}; "
       f"faults: {r3.any_fault()}")
+
+# ---------------------------------------------------------------- 4. vectorised measurement
+# Without feedback, the model can take every window at once: measure_all(W, ctx) gets a
+# structured array (start, length, frequency, phase, gain, pulse, ..., and the slot
+# snapshot each window was resolved with) and returns arrays. With index slots (slot l
+# stepped by 1 at loop level l) the slots are the loop indices of each window.
+import programs as P  # noqa: E402
+s4, n4 = P.sweep2d(nd=100, nf=100, navg=10, rep=100)
+s4.measure_with(P.SweepModel())
+r4 = s4.run(n4)
+W = r4.windows
+mean_I = np.zeros((10, 100, 100))
+mean_I[W["slots"][:, 2], W["slots"][:, 1], W["slots"][:, 0]] = r4.I
+print(f"sweep: {len(W)} windows; mean I over averages at (f 50, g 0..4):",
+      np.round(mean_I.mean(axis=0)[50, :5], 3))
+
+# ---------------------------------------------------------------- 5. batched shots
+# Independent shots of one program (reset loop + 100 gates + final measurement), 10^4 of
+# them advanced together; the model is called once per round with arrays over the shots.
+# Shot k draws from the stream of System(seed=(seed, k)): the same as running it alone.
+nshots = 10_000 if backend.available()["c"][0] else 300     # pure Python: shot by shot
+s5, n5 = P.rb_shot(n_gates=100)
+r5 = s5.run_shots(nshots, n5)
+fin = r5.windows["env"] == 1
+print(f"{nshots} batched shots: {len(r5.windows)} windows, final excited fraction "
+      f"{r5.bits[fin].mean():.3f}, any fault: {bool(r5.flags.any())}")

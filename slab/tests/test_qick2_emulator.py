@@ -390,3 +390,180 @@ def test_long_lean_100k():
 @pytest.mark.long
 def test_long_random_10k():
     assert diff.main_random(5000, 1000, True, BACKENDS) == 0
+
+
+# ------------------------------------------------------------------ vectorised measurement
+class _PerWindow:
+    """Per-window model: a bit with a probability set by the window's gain and slots, an
+    I value; draws from the run's counter stream (ctx.random / ctx.normal)."""
+
+    def measure(self, w, ctx):
+        p = 0.2 + 0.6 * ((w.slots[0] + 3 * w.slots[1]) % 7) / 7
+        b = ctx.random() < p
+        return ctx.normal() + (1.0 if b else -1.0), 0.0, bool(b)
+
+
+class _AllAtOnce:
+    """The same model, vectorised over every window of a run."""
+
+    def measure_all(self, W, ctx):
+        n = len(W)
+        p = 0.2 + 0.6 * ((W["slots"][:, 0] + 3 * W["slots"][:, 1]) % 7) / 7
+        # draws in window order, as the per-window model makes them: u, z, u, z, ...
+        from qick.qick2.emu.system import _uniform, _normal
+        i = np.arange(n, dtype=np.uint64) * np.uint64(3)
+        u = _uniform(ctx._key, i)
+        z = _normal(ctx._key, i + np.uint64(1))
+        ctx._n += 3 * n
+        b = u < p
+        return z + np.where(b, 1.0, -1.0), np.zeros(n), b
+
+
+def _sweep(backend, macro, model, nd=6, nf=5, navg=4):
+    import programs as P
+    s, n = P.sweep2d(nd=nd, nf=nf, navg=navg, rep=40, backend=backend, macro=macro)
+    s.measure_with(model)
+    return s.run(n)
+
+
+def test_measure_all_equals_per_window():
+    ref = _sweep("py", False, _PerWindow())
+    for be in BACKENDS:
+        b, _, mac = be.partition("+")
+        for model in (_PerWindow(), _AllAtOnce()):
+            r = _sweep(b, bool(mac), model)
+            assert (r.windows == ref.windows).all(), (be, type(model).__name__)
+            assert (r.bits == ref.bits).all()
+            assert [m.I for m in r.measurements] == [m.I for m in ref.measurements]
+            assert [m.window for m in r.measurements] == [m.window for m in ref.measurements]
+    # the reference backend keeps no slot snapshots: every other field agrees
+    r = _sweep("ref", False, _AllAtOnce())
+    for f in ref.windows.dtype.names:
+        if f != "slots":
+            assert (r.windows[f] == ref.windows[f]).all(), f
+
+
+def test_window_slots_are_loop_indices_with_closed_forms():
+    """Index slots (step 1 per level) give each window its loop indices; also across
+    closed-form chunks (checked to be taken)."""
+    nd, nf, navg = 30, 7, 5
+    for be in [b for b in BACKENDS if b.endswith("macro")]:
+        r = _sweep(be.split("+")[0], True, None, nd, nf, navg)
+        W = r.windows
+        k = np.arange(nd * nf * navg)
+        want = np.stack([k % nd, (k // nd) % nf, k // (nd * nf)], axis=1)
+        assert (W["slots"][:, :3] == want).all()
+        e = r["r"].engine
+        assert any(hasattr(x, "slot_array") for x in e.log), "no closed-form chunk taken"
+
+
+def test_numpy_rng_vector_equals_scalar():
+    """ctx.rng.random(n) gives the same numbers as n calls of ctx.rng.random()."""
+    a = np.random.default_rng(5)
+    b = np.random.default_rng(5)
+    assert (a.random(1000) == np.array([b.random() for _ in range(1000)])).all()
+
+
+# ------------------------------------------------------------------ batched shots
+class _OneShotToy:
+    """The per-window twin of programs.RoundToyQubit (same draws in the same order)."""
+
+    def __init__(self, gates, pi=0, eps=0.002, e_ro=0.02, p_th=0.1):
+        self.gates, self.pi, self.eps, self.e_ro, self.p_th = set(gates), pi, eps, e_ro, p_th
+        self.s, self.prev, self.k = 0, -1, 0
+
+    def measure(self, w, ctx):
+        if self.k == 0:
+            self.s = int(ctx.random() < self.p_th)
+        ps = ctx.pulses("q", self.prev + 1, w.last + 1)["pulse"].tolist()
+        self.s ^= sum(1 for p in ps if p == self.pi) & 1
+        ng = sum(1 for p in ps if p in self.gates)
+        if ng and ctx.random() > 0.5 + 0.5 * (1 - self.eps) ** ng:
+            self.s ^= 1
+        bit = self.s ^ int(ctx.random() < self.e_ro)
+        self.s = bit
+        self.prev, self.k = w.last, self.k + 1
+        return (1.0 if bit else -1.0), 0.0, bool(bit)
+
+
+def _one_shot(k, backend, n_gates=20, seed=11):
+    import programs as P
+    s, n = P.rb_shot(n_gates=n_gates, seed=3, backend=backend)
+    gates = list(range(1, len(s.chans["q"].tables.pulses)))
+    s.seed = (seed, k)
+    s.measure_with(_OneShotToy(gates))
+    return s.run(n), n
+
+
+def test_shots_equal_one_shot_runs():
+    import programs as P
+    nshots = 25
+    s, n = P.rb_shot(n_gates=20, seed=3)
+    s.seed = 11
+    res = {B: s.run_shots(nshots, n, batch=B) for B in (1, 7, 64)}
+    if "c" in BACKENDS:
+        fb = s.run_shots(nshots, n, batch=64, backend="py")       # per-shot fallback
+        res["py"] = fb
+    a = res[64]
+    assert a.bits.sum() > 0 and len(a.windows) > 2 * nshots
+    for k, r in res.items():
+        assert (r.windows == a.windows).all() and (r.bits == a.bits).all(), k
+        assert (r.npulses == a.npulses).all() and (r.flags == a.flags).all() and r.first == a.first
+    names = s.channels if hasattr(s, "channels") else list(s.chans)
+    for be in [b for b in ("py", "c") if b in BACKENDS]:
+        for k in range(nshots):
+            one, _ = _one_shot(k, be)
+            W, bits = a.shot(k)
+            ms = one.measurements
+            assert len(ms) == len(W), (be, k)
+            assert [m.bit for m in ms] == bits.tolist(), (be, k)
+            assert [m.I for m in ms] == a.I[a.windows["shot"] == k].tolist()
+            OW = one.windows
+            for f in OW.dtype.names:
+                assert (OW[f] == W[f]).all(), (be, k, f)
+            for i, ch in enumerate(names):
+                assert one[ch].npulses == a.npulses[k, i]
+                f = one[ch].flags
+                assert [f.late, f.overlap, f.stale, f.underrun] == a.flags[k, i].tolist()
+                assert one[ch].first == a.first[k][i]
+
+
+def test_shots_flags_and_first_fault():
+    """A batch whose shots fault (stale lookup, late command) reports every shot's flags
+    and first fault as its one-shot run."""
+    c = Cfg()
+    tb = Tables(c)
+    p = tb.pulse(freq=1, gain=100, env=0, dur=16)
+    tb.block([(p, 0)], c.dlead - c.kE + 2, next=Lookup((0,), (1, 2)))
+    tb.block([(p, 0)], 4)
+    tb.block([(p, 1)], 4)
+    ro = Tables(c)
+    w = ro.pulse(freq=1, gain=1, env=0, dur=16)
+    ro.block([(w, 0)], 40)
+
+    class M:
+        def measure_round(self, W, ctx):
+            return ctx.random() < 0.5
+
+    from qick.qick2.emu.system import System
+    s = System(seed=2)
+    s.tone("q", tb)
+    s.readout("r", ro)
+    s.measure_with(M())
+    s.send(0, "q", Cmd.start_at(0, 5))
+    s.send(0, "r", Cmd.start(0))
+    r = s.run_shots(6, 200, batch=4)
+    assert r.flags[:, 0].any(axis=1).all()          # every shot: the drive flagged
+    for be in [b for b in ("py", "c") if b in BACKENDS]:
+        r2 = s.run_shots(6, 200, batch=6, backend=be)
+        assert (r2.flags == r.flags).all() and r2.first == r.first
+
+
+def test_random_feedback_shots():
+    """Random feedback systems: batched shots equal one-shot runs (diff.py shots)."""
+    assert diff.main_shots(2, 1, nshots=4) == 0
+
+
+@pytest.mark.long
+def test_long_feedback_shots():
+    assert diff.main_shots(60, 100) == 0
