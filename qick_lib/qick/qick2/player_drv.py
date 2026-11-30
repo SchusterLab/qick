@@ -47,7 +47,13 @@ def compile_pulses(pulses: Sequence[dict], cfg: Optional[Cfg] = None, reps: int 
     Each pulse is a dict: ``t`` (start, cycles from the block's start), ``freq``, ``phase``,
     ``gain``, ``env`` (envelope address, in 16-sample words), ``dur`` (samples), and
     optionally ``sub`` (sample offset, 0..15; the v6 wave word cannot place it), ``frame``,
-    ``inc`` and ``when`` (frame increment), and any field given as ``player_emu.Slot(i)``.
+    ``inc`` and ``when`` (frame increment), ``frate`` / ``grate`` (ramps; the v6 wave word
+    cannot carry them) and ``rampEnd``, and any field given as ``player_emu.Slot(i)``.
+    ``rampEnd`` defaults to "coherent", the lab head's rule: after a chirp every pulse has
+    the phase f x t_abs + frame + phase, as if the chirp had not happened (a later pulse at
+    the starting frequency continues it as an uninterrupted tone). "toFrame" / "toFrameStart"
+    move the frame so that a later pulse continues the chirp's phase at its final / starting
+    frequency instead.
     The block's length is ``length`` or the end of the last pulse (whole clocks); it plays
     ``reps`` times. Pulses must not overlap (the player flags it)."""
     cfg = cfg or default_cfg()
@@ -55,7 +61,8 @@ def compile_pulses(pulses: Sequence[dict], cfg: Optional[Cfg] = None, reps: int 
     ents = []
     end = 2
     for p in sorted(pulses, key=lambda p: (p["t"], p.get("sub", 0))):
-        kw = {k: p[k] for k in ("freq", "phase", "gain", "env", "dur", "frame", "inc", "when") if k in p}
+        kw = {k: p[k] for k in ("freq", "phase", "gain", "env", "dur", "frame", "inc", "when",
+                                         "frate", "grate", "rampEnd") if k in p}
         i = tb.pulse(**kw)
         dur = p["dur"] if isinstance(p["dur"], int) else 16
         ents.append((i, p["t"], p.get("sub", 0)))

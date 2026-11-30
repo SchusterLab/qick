@@ -378,6 +378,33 @@ synthesis numbers are below if they were measured.
 existing products serve all three, q = (frate tri(dur) >> RF) - (bit 0 ? f-shift
 product : 0). So the estimate is no extra DSP; the mux sits after the multiplier.
 
+**The lab head's phase rule after a chirp** (2026-11-29): "the phase should be what the
+phase would have been if the starting frequency had been running the whole time, i.e.
+sin(w0 (t - t0))". That is the `coherent` ramp end (encoding 0), the default in the
+model, the emulator, the driver and the table word (a zeroed field is coherent).
+`chirp_check.py WORK GEN_ROOT` states it literally:
+
+- The program: a pulse at w0, a chirp w0 -> w1 (165 samples, ending inside a clock), a
+  later pulse at w0, then a pulse at w1. The reference is one uninterrupted w0 tone from
+  the same start.
+- The path: player RTL -> the generator branch's `cand_gen_core` (SR = 1, RAMPS = 1;
+  bench `tb_replay.sv -d GENR`, records mapped field for field) -> DAC words, compared
+  with that branch's bit model `gen_model.py`.
+
+Results (measured, xsim 2024.1):
+
+| Ramp end | Records vs emulator | DAC words vs bit model | Later w0 pulse vs uninterrupted w0 tone (bit model and RTL) | Frame after the chirp |
+|---|---|---|---|---|
+| coherent (default) | match | 70/70, 0 samples differ | **identical, 64/64 samples** | unchanged |
+| toFrame | match | 70/70, 0 | 64 of 64 differ | moved by q = 0xa693e80b |
+| toFrameStart | match | 70/70, 0 | 64 of 64 differ | moved by q = 0x210803c2 |
+| (reference) | match | 70/70, 0 | - | - |
+
+During the chirp, in all three settings, the first sample has exactly the coherent w0
+phase, w0 t_abs + frame + phase, and its sample equals the reference's. After n samples
+the phase leads the w0 tone by floor(frate tri(n) / R), for all 165 samples. The ramp-end
+setting changes only the frame left for later pulses, never the chirp.
+
 **CHIRP build parameter.** `CHIRP = 0` ties frate, grate and ramp_end to 0 at the
 table read and forces the ramp products' inputs to 0, so synthesis removes the
 frequency and gain ramp multipliers, the ramp-end products and their pipeline

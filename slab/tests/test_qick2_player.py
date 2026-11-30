@@ -473,6 +473,9 @@ def test_driver_pulse_list_and_commands():
     tb, b = drv.compile_pulses([dict(t=0, freq=5, gain=Slot(0), env=0, dur=16),
                                 dict(t=2, freq=7, gain=100, env=1, dur=32)], cfg, reps=3, length=8)
     assert tb.blocks[b].len == 8 and tb.blocks[b].reps == 3 and len(tb.pulses) == 2
+    assert all(p.rampEnd == "coherent" for p in tb.pulses)
+    tb2, _ = drv.compile_pulses([dict(t=0, freq=5, gain=1, dur=64, frate=9, rampEnd="toFrame")], cfg)
+    assert tb2.pulses[0].frate == 9 and tb2.pulses[0].rampEnd == "toFrame"
     ops = drv.load_ops(tb)
     commits = [o for o in ops if o[0] == "w" and o[1] == drv.COMMIT]
     # 2 pulses, 2 entries, 1 block, 0 targets, 4 x 3 steps, depths
@@ -492,3 +495,44 @@ def test_driver_pulse_list_and_commands():
         res = Player(tb).run(120, drv.cmd_inputs(sched, cfg, t0))
         assert [e.gain for e in res.pulses if e.addr == 0] == want
         assert res.flags.late == late and any(r[0] == "slotLate" for r in res.log) == late
+
+
+def test_lab_head_phase_after_chirp():
+    """The lab head's rule: after a chirp, "the phase should be what the phase would have
+    been if the starting frequency had been running the whole time, i.e. sin(w0 (t - t0))".
+    Pulse at w0, chirp w0 -> w1, later pulse at w0: with the default ramp end (coherent) the
+    later pulse's samples equal those of an uninterrupted w0 tone from the same reference,
+    sample for sample (candidate B's bit model, numerics.cand_rtl_output; flat envelope).
+    The two frame-moving ramp ends do not give it. The chirp starts at the coherent w0
+    phase and leads it by floor(frate tri(n) / R). (Through the player RTL and the
+    generator core: slab/sim/qick2_player/chirp_check.py.)"""
+    np = pytest.importorskip("numpy")
+    sys.path.insert(0, os.path.join(HERE, '..', 'sim', 'qick2_generator'))
+    import numerics
+    from qick.qick2.player_emu import Pulse
+    assert Pulse().rampEnd == "coherent"                     # the default
+    cfg = Cfg()
+    w0, frate, cdur = 0x0A3D70A4, 0x0014_0000_1235, 165
+    M = cfg.mask
+
+    def samples(e, n0, n1):
+        ph = [(e.phase + e.freq * n + ((e.frate * (n * (n - 1) // 2)) % cfg.emask >> cfg.rf)) % M
+              for n in range(n0, n1)]
+        return list(numerics.cand_rtl_output(np.array(ph), 30000, 0, e.gain))
+
+    def run(prog):
+        tb = Tables(cfg)
+        ents = [(tb.pulse(freq=w0, gain=20000, dur=d, **kw), at) for at, d, kw in prog]
+        tb.block(ents, length=30)
+        return Player(tb).run(80, {0: Inp(cmds=[Cmd.start(0)])}).pulses
+
+    ref = run([(0, 30 * 16, {})])[0]
+    for re, want in (("coherent", True), ("toFrame", False), ("toFrameStart", False)):
+        p0, ch, p2 = run([(0, 64, {}), (6, cdur, dict(frate=frate, rampEnd=re)), (20, 64, {})])
+        k = p2.tAbs - ref.tAbs
+        assert (samples(p2, 0, 64) == samples(ref, k, k + 64)) == want, re
+        assert ch.phase == (w0 * ch.tAbs + p0.frame + p0.ph0) % M          # chirp starts coherent
+        k = ch.tAbs - ref.tAbs
+        lead = [((ch.phase + ch.freq * n + ((frate * (n * (n - 1) // 2)) % cfg.emask >> cfg.rf))
+                 - (ref.phase + w0 * (k + n))) % M for n in range(cdur)]
+        assert lead == [(frate * (n * (n - 1) // 2)) % cfg.emask >> cfg.rf for n in range(cdur)]

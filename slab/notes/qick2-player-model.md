@@ -137,7 +137,17 @@ value used, pulse phase, t_abs, and where the previous pulses end. Sample n of a
     2^(pw+rf) (a down-chirp is two's complement); the gain rate is a signed (gw+rf)-bit
     word; gain is an unbounded integer in the model: saturation and the *clipped* flag
     belong to the generator and are not modelled.
-12. **Ramp end.** `coherent`: nothing; the next pulse is on f x t_abs as always.
+12. **Ramp end.** `coherent`, **the default** (the lab head's rule, 2026-11-29: "the phase
+    should be what the phase would have been if the starting frequency had been running
+    the whole time, i.e. sin(w0 (t - t0))"): nothing moves; every later pulse is on
+    f x t_abs + frame + phase as if the chirp had not happened, so a later pulse at the
+    starting frequency w0 continues an uninterrupted w0 tone, sample for sample. The chirp
+    itself starts at the coherent w0 phase and leads it by floor(frate tri(n) / R) n
+    samples in. Proved: `coherent_keeps_frame`, `chirp_start_phase`; tested bit-exact in
+    the emulator (`test_lab_head_phase_after_chirp`) and through the player RTL and the
+    generator branch's core (`slab/sim/qick2_player/chirp_check.py`). The two settings
+    below are explicit options; neither gives his behaviour for a later w0 pulse (its
+    frame moves by q).
     `toFrame` (changed 2026-11-29 at the coordinator's request, recorded for the lab
     head): the frame moves so that a later pulse on it at the chirp's *final* frequency
     f1 = freq(dur) = f0 + dF, dF = floor((frate dur mod 2^(pw+rf)) / R), continues the
@@ -153,8 +163,8 @@ value used, pulse phase, t_abs, and where the previous pulses end. Sample n of a
     third choice, continuity at the *starting* frequency f0: q = floor((frate tri(dur)
     mod 2^(pw+rf)) / R) mod 2^pw. A pulse at f0 starting at t_abs + dur continues the
     chirp's phase (tested at rf = 16 with a sub-clock start). In the RTL the third mode
-    gates the dF (t_abs + dur) product that toFrame already forms: no DSP beyond the 21
-    of the two-way build (measured, `qick2-player-rtl.md`); the pulse word's ramp-end
+    gates the dF (t_abs + dur) product that toFrame already forms: estimated no DSP
+    beyond the 21 of the two-way build (synthesis check in `qick2-player-rtl.md`); the pulse word's ramp-end
     field is 2 bits (0 coherent, 1 toFrame, 2 toFrameStart).
 13. **Flags** are sticky from reset (no clear command in the model). The first fault is
     the first in cycle order; within a cycle boundary, command, read; within one pulse,
