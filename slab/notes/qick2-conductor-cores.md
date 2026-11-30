@@ -222,8 +222,8 @@ the result register; C header `sw/qick2_helper.h` (draft fragment of `qick2.h`).
 extract (pext), popcount, parity, majority, a 256 × 32 lookup table indexed by the
 extracted bits, stalling reads of each (answer the clock after the result is valid; the
 LUT one clock later), a stalling WAIT_UNTIL(time) write. Self-checking bench
-`tb/tb_q2_helper.sv` (2212 checks, latencies included): passes in Verilator and xsim
-(`syn/xsim_helper.sh`). It halves (a) and (b) on every core (table above) with plain
+`tb/tb_q2_helper.sv` (2212 checks, latencies included): passes in Verilator; the xsim run
+(`syn/xsim_helper.sh`) waits for a free Vivado slot and has not run yet. It halves (a) and (b) on every core (table above) with plain
 RV32I loads, and needs nothing from the compiler.
 
 ## Recommendation

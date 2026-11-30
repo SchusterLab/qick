@@ -34,7 +34,7 @@ Note `slab/notes/qick2-conductor-cores.md`. All measured in Verilator; FPGA jobs
 - Helper registers (`rtl/q2_helper.sv`, `sw/qick2_helper.h`): masked extract, popcount,
   parity, majority, 256-entry table, stalling reads and wait-until-time on a plain
   request/grant bus. Halve (a) and (b) on every core (RISC-Q (a) 15-24 -> 6-10 clocks).
-  Self-checking bench passes (Verilator; xsim queued with the Vivado jobs).
+  Self-checking bench passes in Verilator (the xsim run is still waiting for a Vivado slot).
 - Timing model extended (variant table, extensions, helper block): exact on 40 random
   programs and 30 benchmark runs for each of five variants.
 - RISC-Q misaligned loads/stores neither trap nor work (silent wrong data).
