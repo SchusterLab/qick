@@ -1,0 +1,226 @@
+"""Driver for qick2_player_axi (firmware/ip/qick2_player_v1/src/qick2_player_axi.sv): the
+QICK II tone player beside the tProc, in front of one generator. Lab-only, experimental.
+
+* ``compile_pulses``: a simple pulse list -> the player's tables, in the emulator's format
+  (``player_emu.Tables``), so the same object runs in the emulator and loads the hardware.
+* ``load_ops`` / ``Player.load``: the tables -> register writes (table words staged in
+  DATA0..7 and committed one at a time).
+* ``cmd_*``: the 168-bit command words the tProc sends on its wave port (see the module
+  header for the format); ``tproc_wave_regs`` splits one into the tProc's wave registers,
+  ``cmd_inputs`` turns a command schedule into emulator inputs.
+* ``Player.snapshot``: flags, first fault, player time and counters.
+
+Times are player cycles (generator clock, 599.04 MHz on the ZCU216): the player's time is
+the generator's sample counter / 16, restarted at tProc time zero (``T_OFF`` in the RTL).
+"""
+from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+
+from .player_emu import Cfg, Tables, Inp, Cmd
+from .player_layout import Widths, tables_dict, table_images
+
+# register map (byte offsets)
+CTRL, SEL, ADDR, COMMIT, SNAP, STATUS = 0x00, 0x04, 0x08, 0x0C, 0x10, 0x14
+DATA0 = 0x20
+FLAGS, FFBLK, FFADDR, FFT_LO, FFT_HI, FLT_LO, FLT_HI, TIME_LO, TIME_HI, NPULSE, NCMD = \
+    0x40, 0x44, 0x48, 0x4C, 0x50, 0x54, 0x58, 0x5C, 0x60, 0x64, 0x68
+TBL = {"pulse": 0, "sched": 1, "block": 2, "target": 3, "step": 4, "depths": 5}
+
+# command opcodes
+OP_START, OP_START_AT, OP_SLOT, OP_SLOT_AT, OP_FRAME, OP_BITS = 1, 2, 3, 4, 5, 6
+
+SPC = 16
+# the build of qick2_player_axi (its localparams)
+WIDTHS = Widths(spc=16, pw=32, rf=16, gw=16, sw=32)
+
+
+def default_cfg() -> Cfg:
+    """The emulator configuration of qick2_player_axi's player."""
+    return Cfg(spc=16, pw=32, nFrames=2, nSlots=4, rf=16, gw=16, sw=32, nLevels=3)
+
+
+# ----------------------------------------------------------------------------- tables
+
+def compile_pulses(pulses: Sequence[dict], cfg: Optional[Cfg] = None, reps: int = 1,
+                   length: Optional[int] = None, tables: Optional[Tables] = None) -> Tuple[Tables, int]:
+    """One block from a pulse list; returns (tables, block index).
+
+    Each pulse is a dict: ``t`` (start, cycles from the block's start), ``freq``, ``phase``,
+    ``gain``, ``env`` (envelope address, in 16-sample words), ``dur`` (samples), and
+    optionally ``sub`` (sample offset, 0..15; the v6 wave word cannot place it), ``frame``,
+    ``inc`` and ``when`` (frame increment), and any field given as ``player_emu.Slot(i)``.
+    The block's length is ``length`` or the end of the last pulse (whole clocks); it plays
+    ``reps`` times. Pulses must not overlap (the player flags it)."""
+    cfg = cfg or default_cfg()
+    tb = tables if tables is not None else Tables(cfg)
+    ents = []
+    end = 2
+    for p in sorted(pulses, key=lambda p: (p["t"], p.get("sub", 0))):
+        kw = {k: p[k] for k in ("freq", "phase", "gain", "env", "dur", "frame", "inc", "when") if k in p}
+        i = tb.pulse(**kw)
+        dur = p["dur"] if isinstance(p["dur"], int) else 16
+        ents.append((i, p["t"], p.get("sub", 0)))
+        end = max(end, p["t"] + (p.get("sub", 0) + dur + SPC - 1) // SPC)
+    b = tb.block(ents, length=length or end, reps=reps)
+    return tb, b
+
+
+def load_ops(tb: Tables, W: Widths = WIDTHS) -> List[Tuple[str, int, int]]:
+    """Register operations that load the tables: ("w", offset, value) writes and
+    ("wait", STATUS, 1) (wait until STATUS bit 0, commit pending, is clear)."""
+    img = table_images(tables_dict(tb), W)
+    ops: List[Tuple[str, int, int]] = []
+
+    def put(sel, addr, word):
+        ops.append(("w", SEL, sel))
+        ops.append(("w", ADDR, addr))
+        for k in range(8):
+            ops.append(("w", DATA0 + 4 * k, (word >> (32 * k)) & 0xFFFFFFFF))
+        ops.append(("w", COMMIT, 1))
+        ops.append(("wait", STATUS, 1))
+
+    for name in ("pulse", "sched", "block", "target"):
+        for a, w in enumerate(img[name]):
+            put(TBL[name], a, w)
+    for i, j, v in img["steps"]:
+        put(TBL["step"], i * 4 + j, v)
+    nP, nS, nB = img["depths"]
+    put(TBL["depths"], 0, nP | (nS << 32) | (nB << 64))
+    return ops
+
+
+# ----------------------------------------------------------------------------- commands
+
+def _word(op: int, idx: int = 0, data: int = 0, T: int = 0) -> int:
+    if not 0 <= idx < 1 << 12:
+        raise ValueError("index too wide")
+    T &= (1 << 48) - 1
+    return ((data & 0xFFFFFFFF) | ((T & 0xFFFFFFFF) << 32) | ((T >> 32) << 64)
+            | (idx << 152) | (op << 164) | (1 << 167))
+
+
+def cmd_start(block: int) -> int:
+    """Start ``block`` at arrival + cnotice."""
+    return _word(OP_START, block)
+
+
+def cmd_start_at(block: int, T: int) -> int:
+    """Start ``block`` at player time T (at least cnotice after arrival, else late)."""
+    return _word(OP_START_AT, block, 0, T)
+
+
+def cmd_slot(slot: int, value: int) -> int:
+    """Write a slot's base now (seen by iterations entered from now on; no deadline)."""
+    return _word(OP_SLOT, slot, value)
+
+
+def cmd_slot_at(slot: int, value: int, T: int) -> int:
+    """Write a slot's base for the iterations starting at or after player time T (rule 20):
+    late (flagged) if it arrives after T - kE or while an earlier one of the slot is held."""
+    return _word(OP_SLOT_AT, slot, value, T)
+
+
+def cmd_frame(frame: int, value: int) -> int:
+    return _word(OP_FRAME, frame, value)
+
+
+def cmd_bits(mask: int, values: int) -> int:
+    """Write result bits (bit i of ``mask``: write bit i of ``values``)."""
+    return _word(OP_BITS, 0, (mask & 0xFFFF) | ((values & 0xFFFF) << 16))
+
+
+def tproc_wave_regs(word: int) -> Dict[str, int]:
+    """A command word as the tProc's wave registers (freq, phase, env, gain, length, conf)."""
+    return {"freq": word & 0xFFFFFFFF, "phase": (word >> 32) & 0xFFFFFFFF,
+            "env": (word >> 64) & 0xFFFFFF, "gain": (word >> 88) & 0xFFFFFFFF,
+            "length": (word >> 120) & 0xFFFFFFFF, "conf": (word >> 152) & 0xFFFF}
+
+
+def decode(word: int, cfg: Cfg) -> Tuple[List[Cmd], List[Tuple[int, bool]]]:
+    """A command word as the emulator's commands and result-bus writes."""
+    if not (word >> 167) & 1:
+        return [], []                      # today's wave word, passed to the generator
+    op, idx = (word >> 164) & 0x7, (word >> 152) & 0xFFF
+    data = word & 0xFFFFFFFF
+    T = ((word >> 32) & 0xFFFFFFFF) | (((word >> 64) & 0xFFFF) << 32)
+    if op == OP_START:
+        return [Cmd.start(idx)], []
+    if op == OP_START_AT:
+        return [Cmd.start_at(idx, T)], []
+    if op == OP_SLOT:
+        return [Cmd.slot(idx, data)], []
+    if op == OP_SLOT_AT:
+        return [Cmd.slot_at(idx, data, T)], []
+    if op == OP_FRAME:
+        return [Cmd.frame(idx, data)], []
+    if op == OP_BITS:
+        return [], [(b, bool((data >> (16 + b)) & 1)) for b in range(16) if (data >> b) & 1]
+    return [], []
+
+
+def cmd_inputs(sched: Iterable[Tuple[int, int]], cfg: Optional[Cfg] = None, t0: int = 0) -> Dict[int, Inp]:
+    """Emulator inputs for a command schedule [(player time of arrival at the player, word)]
+    (one word per cycle); model time = player time - t0 (times in the words are shifted)."""
+    cfg = cfg or default_cfg()
+    out: Dict[int, Inp] = {}
+    for t, w in sched:
+        cmds, bus = decode(w, cfg)
+        cmds = [Cmd(c.kind, c.a, c.b - t0, c.c) if c.kind == "startAt" else
+                Cmd(c.kind, c.a, c.b, c.c - t0) if c.kind == "slotAt" else c for c in cmds]
+        if t - t0 in out:
+            raise ValueError("one command word per cycle")
+        out[t - t0] = Inp(cmds=cmds, bus=bus)
+    return out
+
+
+# ----------------------------------------------------------------------------- hardware
+
+class Player:
+    """Register access through ``mmio`` (an object with ``read(offset)`` and
+    ``write(offset, value)``, e.g. pynq.MMIO over the player's address range)."""
+
+    def __init__(self, mmio):
+        self.mmio = mmio
+
+    def _wait(self, bit: int, tries: int = 100000):
+        for _ in range(tries):
+            if not (self.mmio.read(STATUS) >> bit) & 1:
+                return
+        raise TimeoutError("qick2_player_axi does not acknowledge")
+
+    def hold(self, on: bool = True):
+        self.mmio.write(CTRL, 1 if on else 0)
+
+    def load(self, tb: Tables):
+        """Hold the player in reset and load the tables (it stays held: call release)."""
+        self.hold(True)
+        for kind, off, v in load_ops(tb):
+            if kind == "w":
+                self.mmio.write(off, v)
+            else:
+                self._wait(0)
+
+    def release(self):
+        self.hold(False)
+
+    def snapshot(self) -> dict:
+        self.mmio.write(SNAP, 1)
+        self._wait(1)
+        r = self.mmio.read
+        f = r(FLAGS)
+        names = ("late", "overlap", "stale", "underrun", "cmd_lost", "slot_late", "wave_lost",
+                 "unsupported", "flags_valid")
+        out = {n: bool((f >> i) & 1) for i, n in enumerate(names)}
+        fb = r(FFBLK)
+        if (f >> 9) & 1:
+            out["first"] = {"kind": ("late", "overlap", "stale", "underrun")[(f >> 11) & 3],
+                            "slot_write": bool((f >> 10) & 1), "blk": fb & 0xFF,
+                            "addr": r(FFADDR) if (f >> 13) & 1 else None,
+                            "t": r(FFT_LO) | (r(FFT_HI) << 32)}
+        else:
+            out["first"] = None
+        out["running"] = bool((f >> 14) & 1)
+        out["block"], out["queued"] = (fb >> 8) & 0xFF, (fb >> 16) & 0xF
+        out["flags_t"] = r(FLT_LO) | (r(FLT_HI) << 32)
+        out["time"] = r(TIME_LO) | (r(TIME_HI) << 32)
+        out["pulses"], out["cmds"] = r(NPULSE), r(NCMD)
+        return out

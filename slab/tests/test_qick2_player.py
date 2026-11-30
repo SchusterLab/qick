@@ -276,6 +276,70 @@ def test_chirp_to_frame_final_frequency_rf16():
         assert e2.phase == e.phase_at(cfg, dur)
 
 
+def test_chirp_to_frame_start_frequency():
+    """toFrameStart: the pulse after the chirp, at the chirp's STARTING frequency f0,
+    starts with the phase the chirp would have at sample dur."""
+    cfg = Cfg()          # rf = 16
+    f0, r, dur = 987654321, 123457, 333
+    for start_sub in (0, 5):
+        tb = Tables(cfg)
+        ch = tb.pulse(freq=f0, frate=r, dur=dur, phase=77, rampEnd='toFrameStart')
+        flat = tb.pulse(freq=f0, dur=16, phase=77)
+        nclk, sub = divmod(start_sub + dur, cfg.spc)
+        b = tb.block([(ch, 0, start_sub), (flat, nclk, sub)], length=nclk + 1)
+        res = Player(tb).run(C + nclk + 8, {3: Inp(cmds=[Cmd.start(b)])})
+        assert not res.flags.any()
+        e, e2 = res.pulses
+        assert e2.tAbs == e.tAbs + dur
+        assert e2.phase == e.phase_at(cfg, dur)
+
+
+# --- timed slot writes (rule 20) --------------------------------------------------------
+
+def _slot_sweep(cmds_at):
+    """Block b (length 40, 4 repetitions) plays one pulse whose gain is slot 0."""
+    cfg = Cfg()
+    tb = Tables(cfg)
+    x = tb.pulse(freq=1, gain=Slot(0), dur=16)
+    b = tb.block([(x, 0)], length=40, reps=4)
+    inputs = {0: Inp(cmds=[Cmd.start(b)])}
+    for t, cm in cmds_at.items():
+        inputs.setdefault(t, Inp()).cmds.append(cm)
+    return cfg, Player(tb).run(C + 4 * 40 + 4, inputs)
+
+
+def test_slot_at_in_time_applies_to_its_iteration():
+    """A timed write for iteration 2's start (C + 80), sent kE cycles ahead: iteration 2
+    and later see it, iteration 1 does not; no flag."""
+    cfg = Cfg()
+    T = C + 80
+    _, res = _slot_sweep({T - cfg.kE: Cmd.slot_at(0, 7, T)})
+    assert not res.flags.any()
+    assert [e.gain for e in res.pulses] == [0, 0, 7, 7]
+    # sent long before, still held to T - kE (iteration 1 does not see it)
+    _, res = _slot_sweep({2: Cmd.slot_at(0, 7, T)})
+    assert not res.flags.any() and [e.gain for e in res.pulses] == [0, 0, 7, 7]
+
+
+def test_slot_at_late_is_flagged_and_applies_to_the_next_pass():
+    """One cycle late (inside the last kE cycles before T): the slotLate record and the late
+    flag; the write applies at arrival, so iteration 2 misses it and iteration 3 has it."""
+    cfg = Cfg()
+    T = C + 80
+    _, res = _slot_sweep({T - cfg.kE + 1: Cmd.slot_at(0, 7, T)})
+    assert res.flags.late and res.first.kind == 'late' and res.first.t == T - cfg.kE + 1
+    assert ('slotLate', 0, T - cfg.kE + 1) in res.log
+    assert [e.gain for e in res.pulses] == [0, 0, 0, 7]
+
+
+def test_slot_at_over_a_held_write_is_flagged():
+    """A second timed write of the slot while the first is held: flagged; it replaces it."""
+    cfg = Cfg()
+    _, res = _slot_sweep({2: Cmd.slot_at(0, 7, C + 80), 3: Cmd.slot_at(0, 9, C + 120)})
+    assert res.flags.late and ('slotLate', 0, 3) in res.log
+    assert [e.gain for e in res.pulses] == [0, 0, 0, 9]
+
+
 def test_chirp_fractional_rate_and_gain_ramp():
     """rf = 16: the phase follows the continuous form phi0 + f0 n + (r/2) n(n-1) to within
     one phase LSB (it is that form rounded down), and gain ramps linearly from g0."""
@@ -395,3 +459,36 @@ def test_slot_write_notice():
         b = tb.block([(x, 0)], length=4)
         res = Player(tb).run(40, {0: Inp(cmds=[Cmd.start(b)]), tw: Inp(cmds=[Cmd.slot(0, 77)])})
         assert [e.gain for e in res.pulses] == [77 if seen else 0], tw
+
+
+# --- driver (qick2_player_axi) ------------------------------------------------------------
+
+def test_driver_pulse_list_and_commands():
+    """compile_pulses builds emulator tables; command words decode to the emulator's
+    commands (times shifted to model time); a timed slot write sent kE ahead is in time,
+    one cycle later it is flagged; today's wave words (conf bit 15 clear) are not
+    player commands."""
+    from qick.qick2 import player_drv as drv
+    cfg = drv.default_cfg()
+    tb, b = drv.compile_pulses([dict(t=0, freq=5, gain=Slot(0), env=0, dur=16),
+                                dict(t=2, freq=7, gain=100, env=1, dur=32)], cfg, reps=3, length=8)
+    assert tb.blocks[b].len == 8 and tb.blocks[b].reps == 3 and len(tb.pulses) == 2
+    ops = drv.load_ops(tb)
+    commits = [o for o in ops if o[0] == "w" and o[1] == drv.COMMIT]
+    # 2 pulses, 2 entries, 1 block, 0 targets, 4 x 3 steps, depths
+    assert len(commits) == 2 + 2 + 1 + 12 + 1
+    w = drv.cmd_slot_at(0, 9000, 1000)
+    assert drv.decode(w, cfg) == ([Cmd.slot_at(0, 9000, 1000)], [])
+    assert drv.decode(drv.cmd_bits(0b101, 0b100), cfg) == ([], [(0, False), (2, True)])
+    assert drv.decode(drv.cmd_start_at(3, 1 << 40), cfg) == ([Cmd.start_at(3, 1 << 40)], [])
+    assert drv.decode(0x1234 << 120, cfg) == ([], [])          # a v6 wave word: passed through
+    assert drv.tproc_wave_regs(w)["conf"] >> 15 == 1
+    base, t0 = 30, 20
+    start = base + 1 + cfg.cnotice
+    for late, want in ((False, [20000, 20000, 9000]), (True, [20000, 20000, 20000])):
+        T3 = start + 16
+        sched = [(base, drv.cmd_slot(0, 20000)), (base + 1, drv.cmd_start(b)),
+                 (T3 - cfg.kE + (1 if late else 0), drv.cmd_slot_at(0, 9000, T3))]
+        res = Player(tb).run(120, drv.cmd_inputs(sched, cfg, t0))
+        assert [e.gain for e in res.pulses if e.addr == 0] == want
+        assert res.flags.late == late and any(r[0] == "slotLate" for r in res.log) == late

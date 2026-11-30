@@ -119,7 +119,7 @@ class Pulse:
     toff: Optional[int] = None  # slot holding a start-time offset in cycles
     frate: Src = 0          # frequency rate per sample, rf fractional bits, mod 2^(pw+rf)
     grate: Src = 0          # gain rate per sample, rf fractional bits, signed (gw+rf) bits
-    rampEnd: str = "coherent"  # 'coherent' | 'toFrame'
+    rampEnd: str = "coherent"  # 'coherent' | 'toFrame' (final freq) | 'toFrameStart' (start freq)
 
 
 @dataclass(frozen=True)
@@ -245,9 +245,10 @@ class Tables:
 
 @dataclass(frozen=True)
 class Cmd:
-    kind: str   # 'start' | 'startAt' | 'slot' | 'frame'
+    kind: str   # 'start' | 'startAt' | 'slot' | 'slotAt' | 'frame'
     a: int
     b: int = 0
+    c: int = 0
 
     @staticmethod
     def start(block: int) -> "Cmd":
@@ -263,6 +264,14 @@ class Cmd:
     def slot(s: int, v: int) -> "Cmd":
         """Write slot s's base."""
         return Cmd("slot", s, v)
+
+    @staticmethod
+    def slot_at(s: int, v: int, time: int) -> "Cmd":
+        """Write slot s's base for the iterations that start at or after ``time``
+        (rule 20): held and applied at ``time - kE``. Late (a slotLate record and the
+        late flag) if it arrives after ``time - kE`` (it is then applied at arrival) or
+        while an earlier timed write of the same slot is still held (it replaces it)."""
+        return Cmd("slotAt", s, v, time)
 
     @staticmethod
     def frame(f: int, v: int) -> "Cmd":
@@ -354,6 +363,9 @@ def rec_faults(cfg: Cfg, r: tuple) -> List[Fault]:
     if k in ("bound", "cmd"):
         _, b, s, t = r
         return [Fault("late", t, b, None)] if t + cfg.kE != s else []
+    if k == "slotLate":
+        _, i, t = r
+        return [Fault("late", t, i, None)]
     if k in ("queued", "short", "gap"):
         _, b, s, t = r
         return [Fault("late", t, b, None)]
@@ -435,6 +447,7 @@ class Player:
         self.pend: List[Tuple[int, int, int]] = []   # (time, block, cycle its word is read)
         self.ev: Optional[int] = None    # last cycle with a boundary or a command start
         self.base = [0] * c.nSlots
+        self.spend: Dict[int, Tuple[int, int]] = {}   # timed slot write held: slot -> (value, T)
         self.cnt: Dict[int, int] = {}
         self.acc: Dict[Tuple[int, int], int] = {}
         self.snap = [0] * c.nSlots
@@ -483,10 +496,40 @@ class Player:
                 self.pend.append((cm.b, cm.a, self.t + (c.cnotice - c.kE)))
             elif cm.kind == "slot":
                 self.base[cm.a % c.nSlots] = cm.b % c.smask
+            elif cm.kind == "slotAt":
+                j = cm.a % c.nSlots
+                if cm.c < self.t + c.kE:
+                    self.base[j] = cm.b % c.smask
+                    self.spend.pop(j, None)
+                else:
+                    self.spend[j] = (cm.b % c.smask, cm.c)
             elif cm.kind == "frame":
                 self.frames[cm.a % c.nFrames] = cm.b % c.mask
             else:
                 raise ValueError(cm.kind)
+
+    def _apply_slots(self):
+        c = self.cfg
+        for j in range(c.nSlots):
+            w = self.spend.get(j)
+            if w is not None and w[1] <= self.t + c.kE:
+                self.base[j] = w[0]
+                del self.spend[j]
+
+    def _slot_lates(self, inp: Optional[Inp]) -> List[tuple]:
+        c = self.cfg
+        held = {j for j in self.spend}
+        rs = []
+        for cm in (inp.cmds if inp else []):
+            if cm.kind == "slotAt":
+                j = cm.a % c.nSlots
+                if cm.c < self.t + c.kE or j in held:
+                    rs.append(("slotLate", j, self.t))
+                if cm.c >= self.t + c.kE:
+                    held.add(j)
+                else:
+                    held.discard(j)
+        return rs
 
     def _desc_seen(self) -> int:
         # outstanding iterations as the sequencer sees them (a finish two cycles late)
@@ -676,8 +719,11 @@ class Player:
         # toFrame: a later pulse at the chirp's final frequency freq(dur) = f0 + dF continues
         # its phase: the frame moves by floor(frate tri(dur) / R) - dF (tAbs + dur)
         dF = (frate * dur % c.emask) >> c.rf
-        q = (((frate * tri(dur) % c.emask) >> c.rf) - dF * (tAbs + dur)) % c.mask \
-            if p.rampEnd == "toFrame" else 0
+        # toFrameStart: a later pulse at the starting frequency f0 continues it: the frame
+        # moves by floor(frate tri(dur) / R)
+        qa = (frate * tri(dur) % c.emask) >> c.rf
+        q = ((qa - dF * (tAbs + dur)) % c.mask if p.rampEnd == "toFrame" else
+             qa % c.mask if p.rampEnd == "toFrameStart" else 0)
         fr = _get(snap, nS, p.freq) % c.mask
         ph0 = _get(snap, nS, p.phase)
         ev = Ev(self.t, tk.S, sub, tk.blk, tk.addr, e.pulse, fr, (fr * tAbs + fb + ph0) % c.mask,
@@ -708,7 +754,9 @@ class Player:
         """One clock cycle; returns its records."""
         rs = [("short", cm.a, cm.b, self.t) for cm in (inp.cmds if inp else [])
               if cm.kind == "startAt" and cm.b < self.t + self.cfg.cnotice]
+        rs += self._slot_lates(inp)
         self._apply(inp)
+        self._apply_slots()
         rs += self._phase_a()
         rs += self._phase_b()
         rs += self._phase_d()

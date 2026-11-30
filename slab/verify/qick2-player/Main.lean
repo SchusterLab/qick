@@ -1,5 +1,5 @@
 /-
-    lake exe player search [N]          -- random search of properties (b), (c), (d)
+    lake exe player search [N [SEED]]   -- random search of properties (b), (c), (d)
     lake exe player export N SEED FILE  -- N random runs with the model's results (JSON)
     lake exe player export N SEED FILE SPC PW F S OVERLAP_OK RF GW SW L KE PIPE FIFO DQ DLEAD LW LMIN CNOTICE
                                         -- the same with fixed build parameters and at most
@@ -21,13 +21,23 @@ def searchB (n : Nat) (fault : Bool) : IO Unit := do
   let mut maxEarly := 0
   let mut clean := 0
   let mut cleanFails := 0
+  let mut slotRuns := 0
+  let mut slotUnflagged := 0
+  let mut timedRuns := 0
   for _ in [0:n] do
     let k ← randCase fault
     let s := k.run
+    if k.inps.any (fun i => i.cmds.any (fun m => match m with | .slotAt _ _ _ => true | _ => false)) then
+      timedRuns := timedRuns + 1
+    -- rule 20: a late timed slot write always puts a slotLate record
+    if let some a := (Hist.mk k.inps).slotFault k.c then
+      slotRuns := slotRuns + 1
+      if !s.log.any (fun r => match r with | .slotLate _ t => t = a | _ => false) then
+        slotUnflagged := slotUnflagged + 1
     let ncyc := k.inps.length
     -- the converse: a run with no flag plays exactly the intended schedule
     if !s.flags.any then
-      match ideal k.c k.tables.view k.inps with
+      match idealS k.c k.tables.view k.inps with
       | .ok evs endT =>
         if endT + 2 ≤ ncyc then
           clean := clean + 1
@@ -38,7 +48,7 @@ def searchB (n : Nat) (fault : Bool) : IO Unit := do
           if cleanFails ≤ 3 then IO.println s!"  FAIL (flag-free run, intended fault {repr kd} at {at_})"
         else if (pulsesOf s).take evs.length != evs then cleanFails := cleanFails + 1
       | .long => pure ()
-    match ideal k.c k.tables.view k.inps with
+    match idealS k.c k.tables.view k.inps with
     | .ok evs endT =>
       if endT + 2 ≤ ncyc then
         okRuns := okRuns + 1
@@ -53,19 +63,21 @@ def searchB (n : Nat) (fault : Bool) : IO Unit := do
         if !s.flags.any || pre != evs then
           fails := fails + 1
           if fails ≤ 3 then IO.println s!"  FAIL (faulty schedule {repr kd} at {at_}): flags {repr s.flags}"
+          if fails ≤ 1 then IO.FS.writeFile "fail.json" (k.json "fail")
         if (s.first.map (·.kind)) == some kd then kindAgree := kindAgree + 1
         if let some f := s.first then
           maxDelay := max maxDelay (f.t - at_)
           maxEarly := max maxEarly (at_ - f.t)
       else skipped := skipped + 1
     | .long => skipped := skipped + 1
-  fails := fails + cleanFails
+  fails := fails + cleanFails + slotUnflagged
   IO.println s!"(b) {if fault then "fault-injecting" else "clean-biased"} tables: {n} draws; \
     {okRuns} fault-free schedules (no flag, pulses identical), {faultRuns} faulty schedules (flag set, \
     pulses identical up to the fault; first fault kind agrees in {kindAgree}; first flag at most \
     {maxDelay} cycles after and at most {maxEarly} before the intended fault's time), {skipped} skipped \
     (did not finish within the horizon); failures {fails}. Flag-free runs compared with the \
-    intended schedule: {clean}, differing {cleanFails}"
+    intended schedule: {clean}, differing {cleanFails}. Runs with timed slot writes: {timedRuns}; \
+    with a late one: {slotRuns}, without a slotLate record at its arrival: {slotUnflagged}"
 
 /-- Never early, one start per cycle, on every random run. -/
 def searchMisc (n : Nat) : IO Unit := do
@@ -149,7 +161,7 @@ no pulse on another frame changes. -/
 def perturb (p : Pulse) (c : Cfg) : IO Pulse := do
   let d ← rnd 1 (3 * c.spc)
   let fr ← rnd 0 (c.emask - 1)
-  let keep := p.rampEnd = .toFrame
+  let keep := p.rampEnd ≠ .coherent
   return { p with freq := .imm (← rnd 0 (c.mask - 1)), phase := .imm (← rnd 0 (c.mask - 1)),
                   gain := .imm (← rnd 0 1000), env := ← rnd 0 7,
                   dur := if keep then p.dur else .imm d,
@@ -190,7 +202,7 @@ def kinds (n : Nat) : IO Unit := do
   for i in [0:n] do
     let k ← randCase (i % 2 = 1)
     let s := k.run
-    match ideal k.c k.tables.view k.inps with
+    match idealS k.c k.tables.view k.inps with
     | .fault kd _ at_ =>
       if at_ + 50 ≤ k.inps.length && (s.first.map (·.kind)) != some kd && shown < 12 then
         shown := shown + 1
@@ -198,8 +210,8 @@ def kinds (n : Nat) : IO Unit := do
         if s.first.isNone then IO.println (k.json "x")
     | _ => pure ()
 
-def search (n : Nat) : IO Unit := do
-  IO.setRandSeed 20261129
+def search (n : Nat) (seed : Nat := 20261129) : IO Unit := do
+  IO.setRandSeed seed
   searchB n false
   searchB n true
   searchMisc n
@@ -222,6 +234,7 @@ def main (args : List String) : IO Unit := do
   match args with
   | ["search"] => search 2000
   | ["search", n] => search n.toNat!
+  | ["search", n, seed] => search n.toNat! seed.toNat!
   | ["kinds", n] => kinds n.toNat!
   | ["export", n, seed, file] => exportRuns n.toNat! seed.toNat! file
   | ["export", n, seed, file, spc, pw, nF, nS, ovl, rf, gw, sw, nL, ke, pp, ff, dq, dl, lw, lm, cn] =>

@@ -38,15 +38,43 @@ structure Hist where
 
 def Hist.cmdsAt (h : Hist) (t : Nat) : List Cmd := (h.inps.getD t default).cmds
 
-/-- Slot value at time T (last write at or before T). -/
-def Hist.slotAt (c : Cfg) (h : Hist) (T : Nat) : Nat → Nat := Id.run do
+/-- Timed slot writes in time: (cycle it takes effect T - kE, slot, value), for those
+sent in time (T >= arrival + kE), in arrival order. -/
+def Hist.timed (c : Cfg) (h : Hist) : List (Nat × Nat × Nat) :=
+  (List.range h.inps.length).flatMap fun a =>
+    (h.cmdsAt a).filterMap fun
+      | .slotAt i v T => if a + c.kE ≤ T then some (T - c.kE, i % c.nSlots, v % c.smask) else none
+      | _ => none
+
+/-- Slot value at time X (last write in effect at or before X): an untimed write takes
+effect at arrival, a timed one at T - kE (after the untimed writes of that cycle); a
+late timed write (a fault) at arrival. -/
+def Hist.slotAt (c : Cfg) (h : Hist) (X : Nat) : Nat → Nat := Id.run do
+  let tw := h.timed c
   let mut sl : Nat → Nat := fun _ => 0
-  for t in [0:T+1] do
+  for t in [0:X+1] do
     for cm in h.cmdsAt t do
       match cm with
       | .slot i v => sl := upd sl (i % c.nSlots) (v % c.smask)
+      | .slotAt i v T => if T < t + c.kE then sl := upd sl (i % c.nSlots) (v % c.smask)
       | _ => pure ()
+    for (e, i, v) in tw do
+      if e = t then sl := upd sl i v
   return sl
+
+/-- The first cycle with a late timed slot write (rule 20): it arrives after T - kE, or
+while an earlier timed write of the same slot is still held (not yet at its T - kE). -/
+def Hist.slotFault (c : Cfg) (h : Hist) : Option Nat := Id.run do
+  let mut held : List (Nat × Nat) := []   -- (slot, effect cycle)
+  for a in [0:h.inps.length] do
+    for cm in h.cmdsAt a do
+      match cm with
+      | .slotAt i _ T =>
+        let j := i % c.nSlots
+        if T < a + c.kE || held.any (fun x => x.1 = j && a ≤ x.2) then return some a
+        held := (j, T - c.kE) :: held
+      | _ => pure ()
+  return none
 
 /-- Latest write of a bus bit at or before D: (value, cycle). -/
 def Hist.busAt (h : Hist) (bit D : Nat) : Option (Bool × Nat) := Id.run do
@@ -132,7 +160,7 @@ def entries (c : Cfg) (v : View) (h : Hist) (b : Nat) (blk : Block) (B : Nat) :
         let frate := get p.frate % c.emask
         let sub := e.sub % c.spc
         let tAbs := S * c.spc + sub
-        let q := if p.rampEnd = .toFrame then rampQ c frate dur tAbs else 0
+        let q := rampEndQ c p.rampEnd frate dur tAbs
         if tAbs < s.busy ∧ c.overlapOK = false then .error (.overlap, S) else
         let fr := get p.freq % c.mask
         let ph0 := get p.phase
@@ -205,5 +233,19 @@ def ideal (c : Cfg) (v : View) (inps : List Inp) (fuel : Nat := 200) : Out := Id
     | .error (some (k, at_)) => return .fault k s.evs at_
     | .ok (s', e) => s := s'; free := e; prevEnd := some e
   return .ok s.evs free
+
+/-- The intended schedule with the timed slot writes' rule: the earlier of a chain fault
+and a late slot write (the pulses before it are those intended). -/
+def idealS (c : Cfg) (v : View) (inps : List Inp) (fuel : Nat := 200) : Out :=
+  let h : Hist := ⟨inps⟩
+  match h.slotFault c, ideal c v inps fuel with
+  | none, o => o
+  | some a, .ok evs _ => .fault .late (evs.filter (·.t < a)) a
+  -- the pulses intended up to the earlier fault; after a late slot write they need not be
+  -- the cycle model's (even if a chain fault comes first: `ideal` keeps the whole of an
+  -- earlier chain)
+  | some a, .fault k evs at_ => if at_ ≤ a then .fault k (evs.filter (·.t < a)) at_
+                                else .fault .late (evs.filter (·.t < a)) a
+  | some _, .long => .long
 
 end QickPlayer.Spec

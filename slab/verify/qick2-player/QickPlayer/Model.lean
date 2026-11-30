@@ -139,11 +139,11 @@ inductive IncWhen where
   | none | before | after
 deriving Repr, DecidableEq, Inhabited
 
-/-- End of a ramped pulse: the tone returns to freq x t_abs (coherent), or
-the ramp's accumulated phase floor(frate tri(dur) / R) is added to the
-pulse's frame (continuous). -/
+/-- End of a ramped pulse: the tone returns to freq x t_abs (coherent); or the pulse's
+frame moves so that a later pulse on it continues the chirp's phase, at the chirp's
+final frequency (toFrame) or at its starting frequency (toFrameStart). -/
 inductive RampEnd where
-  | coherent | toFrame
+  | coherent | toFrame | toFrameStart
 deriving Repr, DecidableEq, Inhabited
 
 structure Pulse where
@@ -240,6 +240,11 @@ inductive Cmd where
   | startAt (b T : Nat)
   /-- Write slot s's base from this cycle (seen by iterations entered from now on). -/
   | slot  (s v : Nat)
+  /-- Write slot s's base for the iterations that start at or after T (rule 20): held
+  and applied at cycle T - kE. Late (a *slotLate* record) if it arrives after T - kE
+  (then applied at arrival: the iterations entered before it miss it), or while an
+  earlier timed write of the same slot is still held (it replaces that one). -/
+  | slotAt (s v T : Nat)
   /-- Write frame register f at this cycle (before any pulse of the cycle). -/
   | frame (f v : Nat)
 deriving Repr, DecidableEq, Inhabited
@@ -309,6 +314,9 @@ inductive Rec where
   /-- At cycle t the FIFO had no record although one may have been due: the expander's
   horizon (the earliest start it could still emit, in block b) was `sched` <= t. -/
   | gap    (b sched t : Nat)
+  /-- A timed write of slot `slot` is late at t: it arrived after its time T - kE, or
+  while an earlier timed write of the slot was held (rule 20). -/
+  | slotLate (slot t : Nat)
 deriving Repr, DecidableEq, Inhabited
 
 inductive Kind where
@@ -337,6 +345,7 @@ def Rec.faults (c : Cfg) : Rec → List Fault
   | .miss w i t b => [⟨.underrun, t, b, if w = .entry then some i else none⟩]
   | .order b a _ t => [⟨.late, t, b, some a⟩]
   | .gap b _ t => [⟨.late, t, b, none⟩]
+  | .slotLate i t => [⟨.late, t, i, none⟩]
 
 structure Flags where
   late     : Bool := false
@@ -403,6 +412,8 @@ structure Core where
   /-- Slot bases (written by commands), loop counters, and the per-level
   accumulated steps acc slot level. -/
   base   : Nat → Nat
+  /-- Timed slot write held per slot: (value, T). -/
+  spend  : Nat → Option (Nat × Nat) := fun _ => none
   cnt    : Nat → Nat
   acc    : Nat → Nat → Nat
   /-- Slot values taken when the current block iteration was entered. -/
@@ -430,7 +441,7 @@ structure Core where
   hz     : List (Option (Nat × Nat)) := []
 
 def Core.init (c : Cfg) : Core :=
-  ⟨0, .idle, [], fun _ => 0, fun _ => 0, fun _ _ => 0, fun _ => 0, fun _ => 0, fun _ => none, 0, none, 0,
+  ⟨0, .idle, [], fun _ => 0, fun _ => none, fun _ => 0, fun _ _ => 0, fun _ => 0, fun _ => 0, fun _ => none, 0, none, 0,
    none, [], [], [], none, List.replicate c.pipe none⟩
 
 /-- No boundary or command start in the previous cycle: the player takes at most one
@@ -458,13 +469,26 @@ def applyCmd (c : Cfg) (s : Core) : Cmd → Core
   | .start b   => { s with pend := s.pend ++ [(s.t + c.cnotice, b, s.t + (c.cnotice - c.kE))] }
   | .startAt b T => { s with pend := s.pend ++ [(T, b, s.t + (c.cnotice - c.kE))] }
   | .slot i v  => { s with base := upd s.base (i % c.nSlots) (v % c.smask) }
+  | .slotAt i v T =>
+    if T < s.t + c.kE then { s with base := upd s.base (i % c.nSlots) (v % c.smask),
+                                    spend := upd s.spend (i % c.nSlots) none }
+    else { s with spend := upd s.spend (i % c.nSlots) (some (v % c.smask, T)) }
   | .frame f v => { s with frames := upd s.frames (f % c.nFrames) (v % c.mask) }
 
 def applyBus (s : Core) (w : Nat × Bool) : Core :=
   { s with bus := upd s.bus w.1 (some (w.2, s.t)) }
 
+/-- Timed slot writes held to T - kE are applied then, after the cycle's other writes. -/
+def applySlots (c : Cfg) (s : Core) : Core :=
+  (List.range c.nSlots).foldl (fun s i =>
+    match s.spend i with
+    | some (v, T) => if T ≤ s.t + c.kE then { s with base := upd s.base i v, spend := upd s.spend i none }
+                     else s
+    | none => s) s
+
 def applyInp (c : Cfg) (s : Core) (i : Inp) : Core :=
-  i.cmds.foldl (applyCmd c) (i.bus.foldl applyBus s)
+  applySlots c (i.cmds.foldl (applyCmd c) (i.bus.foldl applyBus s))
+
 
 /-! Slots and loop counters. -/
 
@@ -673,6 +697,16 @@ def rampQ (c : Cfg) (frate dur tAbs : Nat) : Nat :=
   let dF := (frate * dur % c.emask) / 2 ^ c.rf
   ((frate * tri dur % c.emask) / 2 ^ c.rf + c.mask - dF * (tAbs + dur) % c.mask) % c.mask
 
+/-- toFrameStart: a later pulse on the frame at the chirp's STARTING frequency f0
+continues the chirp's phase: the frame moves by floor(frate tri(dur) / R), mod 2^pw. -/
+def rampQ0 (c : Cfg) (frate dur : Nat) : Nat :=
+  (frate * tri dur % c.emask) / 2 ^ c.rf % c.mask
+
+def rampEndQ (c : Cfg) : RampEnd → Nat → Nat → Nat → Nat
+  | .coherent, _, _, _ => 0
+  | .toFrame, frate, dur, tAbs => rampQ c frate dur tAbs
+  | .toFrameStart, frate, dur, _ => rampQ0 c frate dur
+
 /-- Start record tk (entry e, pulse p) at the current cycle. All of a pulse's frame
 updates (increment, ramp end) are made at its start: pulses starting on later cycles
 see them. -/
@@ -687,7 +721,7 @@ def startPulse (c : Cfg) (s : Core) (tk : Tok) (e : Entry) (p : Pulse) : Core ×
   let frate := get p.frate % c.emask
   let sub := e.sub % c.spc
   let tAbs := s.t * c.spc + sub
-  let q := if p.rampEnd = .toFrame then rampQ c frate dur tAbs else 0
+  let q := rampEndQ c p.rampEnd frate dur tAbs
   let fr := get p.freq % c.mask
   let ph0 := get p.phase
   let ev : Ev := ⟨s.t, tk.S, sub, tk.blk, tk.addr, e.pulse, fr, (fr * tAbs + fb + ph0) % c.mask, get p.gain,
@@ -714,12 +748,22 @@ def phaseP (c : Cfg) (s : Core) : Core × List Rec :=
     else gap
   | [] => gap
 
-/-- One cycle of the core: the new core and the cycle's records. -/
-def shorts (c : Cfg) (t : Nat) (i : Inp) : List Rec :=
-  i.cmds.filterMap fun
-    | .startAt b T => if T < t + c.cnotice then some (Rec.short b T t) else none
-    | _ => none
+/-- Late timed slot writes of a cycle, given the writes held before it. -/
+def slotLates (c : Cfg) (t : Nat) (held : Nat → Bool) : List Cmd → List Rec
+  | [] => []
+  | .slotAt i _ T :: ms =>
+    let j := i % c.nSlots
+    (if T < t + c.kE || held j then [Rec.slotLate j t] else []) ++
+      slotLates c t (upd held j (decide (t + c.kE ≤ T))) ms
+  | _ :: ms => slotLates c t held ms
 
+def shorts (c : Cfg) (s : Core) (i : Inp) : List Rec :=
+  i.cmds.filterMap (fun
+    | .startAt b T => if T < s.t + c.cnotice then some (Rec.short b T s.t) else none
+    | _ => none) ++
+  slotLates c s.t (fun j => (s.spend j).isSome) i.cmds
+
+/-- One cycle of the core: the new core and the cycle's records. -/
 def cstep (c : Cfg) (v : View) (s : Core) (i : Inp) : Core × List Rec :=
   let s0 := applyInp c s i
   let a := phaseA c v s0
@@ -730,7 +774,7 @@ def cstep (c : Cfg) (v : View) (s : Core) (i : Inp) : Core × List Rec :=
   let t := p.1.t
   ({ p.1 with t := t + 1, hz := p.1.hz.tail ++ [horizon d.1],
               fins := p.1.fins.filter (fun f => t + 1 < f + 2) },
-   shorts c s.t i ++ a.2 ++ b.2 ++ e.2 ++ d.2 ++ p.2)
+   shorts c s i ++ a.2 ++ b.2 ++ e.2 ++ d.2 ++ p.2)
 
 /-- Record a cycle's records: log, flags, first fault. -/
 def note (c : Cfg) (s : St) (core : Core) (rs : List Rec) : St :=

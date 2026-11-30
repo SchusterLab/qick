@@ -1,6 +1,7 @@
 # QICK II tone player: rules model and emulator (proposal section 8, step 1)
 
-Status: 2026-11-29, sixth version (expander and dispatcher, rule 19). Model, proofs,
+Status: 2026-11-29, sixth version (expander and dispatcher, rule 19), with timed slot
+writes (rule 20) and a third ramp end (rule 12). Model, proofs,
 random search and emulator; the RTL replays it record for record (`qick2-player-rtl.md`).
 Implements `qick2-proposal.md` draft 2 sections 2 and 2a for ONE tone player, the
 player's view of the result bus, and its flags.
@@ -148,6 +149,13 @@ value used, pulse phase, t_abs, and where the previous pulses end. Sample n of a
     time (a frequency step at time T always needs a frame jump of -(f1 - f0) T), so the
     RTL forms two more products (frate dur, then dF (t_abs + dur)) in the datapath's
     existing 2 MP stages; no latency change.
+    `toFrameStart` (added 2026-11-29, the coordinator's request): the old rule kept as a
+    third choice, continuity at the *starting* frequency f0: q = floor((frate tri(dur)
+    mod 2^(pw+rf)) / R) mod 2^pw. A pulse at f0 starting at t_abs + dur continues the
+    chirp's phase (tested at rf = 16 with a sub-clock start). In the RTL the third mode
+    gates the dF (t_abs + dur) product that toFrame already forms: no DSP beyond the 21
+    of the two-way build (measured, `qick2-player-rtl.md`); the pulse word's ramp-end
+    field is 2 bits (0 coherent, 1 toFrame, 2 toFrameStart).
 13. **Flags** are sticky from reset (no clear command in the model). The first fault is
     the first in cycle order; within a cycle boundary, command, read; within one pulse,
     late before overlap. It latches kind, cycle, block and schedule address (for entry
@@ -201,14 +209,38 @@ value used, pulse phase, t_abs, and where the previous pulses end. Sample n of a
     command must arrive 24 cycles before its time, else a *short* record at arrival and
     its block word is read in cnotice - kE = 8 cycles, so it never starts early; a slot
     write is seen by the iterations entered after it, i.e. those that start 16 or more
-    cycles later. A later slot write is applied to the next iteration, not flagged: a
-    slot base is a value, not an event with a deadline, and the model cannot tell a
-    write meant for this iteration from one meant for the next (a conductor that needs
-    a write in a given iteration sends it kE ahead; recorded as an open point). lmin 6
+    cycles later (an untimed write; a write meant for a given iteration is a timed
+    write, rule 20, and is flagged if late). lmin 6
     (10.0 ns) for fixed and loop links. A lookup block must be at least dlead - kE = 8
     cycles long (the builder refuses shorter); with that, and the bits by the end - 24,
     the target starts at the block's end: **the minimum gap after a branch is 0**, as is
     the gap in a fixed chain (unlimited; searched, see (c)).
+20. **Timed slot writes; a late one is flagged** (the coordinator's rule, 2026-11-29,
+    asked for by the lab head's strictness; recorded for him, who can overrule it). The
+    lateness left unflagged in rule 19 was a slot write that arrives after the entry of
+    the iteration it was meant for and silently applies to the next pass. "Meant for" is
+    made explicit: a write `slotAt s v T` carries a deadline T, the start of the first
+    iteration that must see it (a conductor knows that time: it sent the start command
+    with its time). It is held and applied at cycle T - kE (the entry of an iteration
+    starting at T), after the cycle's untimed writes, so iterations entered before T - kE
+    keep the old value and those from T - kE on see the new one. **Late**, a *slotLate*
+    record (a late fault, sticky flag *slot late* in the RTL, first fault marked as a slot
+    write), if it arrives after T - kE (inside the last kE cycles before T): it is then
+    applied at arrival, so the iteration starting at T misses it and the following one has
+    it; or if it arrives while an earlier timed write of the same slot is still held (one
+    held write per slot: the new one replaces it, so the earlier value is lost, flagged).
+    The untimed `slot s v` stays (no deadline, no lateness: seen by the iterations entered
+    after it). The coordinator's first wording took the deadline as "the next iteration
+    start of the block using that slot"; that definition has two problems, so the explicit
+    deadline replaces it: (i) it flags a write sent early on purpose (for the iteration
+    after next, sent during the next one's last kE cycles), and (ii) "the block using that
+    slot" needs a per-block slot-use mask and still cannot tell which pass a write was
+    for. With T the conductor states the pass; the check is one compare at arrival.
+    Checkable: `slot_late_at_arrival` (proved: a timed write with T < arrival + kE puts a
+    slotLate record, a late fault, in its arrival cycle), `applySlots_due` (proved: a held
+    write is applied when T - kE comes); searched against the intended schedule
+    (`Spec.lean`: a timed write takes effect at T - kE; a late one is a fault at its
+    arrival).
 
 ## Table formats as modelled (widths are parameters)
 
@@ -361,6 +393,52 @@ since entry; rerun with the minimum block length).
   the final frequency (on a sub-clock offset) continue the phase exactly; also at rf = 16
   with a down-chirp, for two start offsets. With rf = 16 the phase is the floor
   of the continuous form and the gain ramp is linear.
+
+## Rule 20: timed slot writes (2026-11-29)
+
+The coordinator's rule (the lab head asked for strictness; overrulable): a slot write
+that arrives too late for the iteration it was meant for is flagged. The coordinator
+suggested defining "meant for" implicitly, as the next iteration start of the block
+using the slot. That definition has two problems. It flags writes sent early on
+purpose. It needs a per-block mask of slot uses, and even then the player cannot tell
+which pass the write was meant for (the block may repeat, or another block may use the
+slot first). So the deadline is carried explicitly:
+
+- `slotAt s v T`: v is the base of slot s for the iterations that start at or after T.
+  It is held and applied at T - kE, after that cycle's untimed writes. That is the last
+  cycle at which the iteration starting at T still sees it, because the expander
+  snapshots slots kE ahead.
+- **Late** (a `slotLate slot t` record, fault kind *late*, sticky *slot late* flag and
+  the first-fault latch with a "slot write" marker) when T < arrival + kE. It is then
+  applied at arrival, so it takes effect from the next iteration the expander enters.
+  It is also late when a timed write of the same slot is already held. The new one
+  replaces it, and the older one is lost, hence the flag. One held write per slot is
+  the hardware's cost: a register and a down-counter per slot.
+- The untimed `slot s v` stays. It has no deadline and is never late, for programs
+  that do not care which pass sees the value.
+
+Checked:
+
+- **Proved:** `late_fault_iff` gains the slot-late disjunct; `slot_late_at_arrival`: a
+  timed write with T < arrival + kE, or one over a held write, gives a late fault in its
+  arrival cycle; `applySlots_due`: a held write is applied exactly at T - kE.
+- **Searched:** `player search 5000 SEED` with SEED 1-6, both table kinds, 60,000 draws.
+  0 failures. Both kinds include timed writes. 11,108 fault-injecting runs had a late
+  timed write, and every one has a slotLate record at its arrival (0 unflagged). 0 runs
+  without a flag differ from the intended schedule under `Spec.idealS`, in which timed
+  writes take effect at T - kE and late ones at arrival. The search found one fault in
+  the spec, not in the model: after a chain fault, `idealS` compared pulses past the
+  fault. That is fixed (evs filtered to before the fault in both branches).
+- **Emulator:** the same rule. The traces were re-exported with 98 slotLate records, and
+  the emulator replays them identically. Tests: in time, one cycle late, over a held
+  write.
+- **RTL:** replay of 353 cases, identical, including slotLate records. Four new mutants:
+  a write one cycle late not flagged, a write over a held one not flagged, a held write
+  applied a cycle late, toFrameStart played as toFrame.
+
+The third ramp end (rule 12) is `toFrameStart`: continuous at the starting frequency.
+The phase after the ramp continues the frame as if the ramp had not moved it:
+q = floor((frate tri(dur) mod 2^(pw+rf)) / 2^rf) is subtracted.
 
 ## What the RTL player must match
 

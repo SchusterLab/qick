@@ -49,6 +49,8 @@ module qick2_player #(
    parameter int NS   = 4,      // parameter slots
    parameter int NL   = 3,      // loop levels
    parameter bit OVERLAP_OK = 1'b0,
+   parameter bit CHIRP = 1'b1,  // 0: no frequency or gain ramps: frate, grate and the ramp end
+                                // read as 0 (the table fields are ignored; no ramp multipliers)
    parameter int LW   = 4,      // lookup width: result bits per lookup, 0 (no lookups), 2 or 4
    parameter int KE   = 16,     // entry lead: the model's Cfg.kE
    parameter int D_LEAD = 24,   // decision lead: Cfg.dlead (>= KE + 6)
@@ -88,7 +90,7 @@ module qick2_player #(
    localparam int NBW  = (LW > 2) ? 3 : ((LW > 0) ? 2 : 1),   // lookup bit count 0..LW
    localparam int TLW  = LW + 1,                          // lookup target count 0..2^LW
    localparam int TAWX = (LW > 0) ? TAW : 1,
-   localparam int PWW  = 1+GRW + 1+EPW + 1+SIW + 2 + 1+PW + FIW + 1+DIMW + EW + 1+GIMW + 1+PW + 1+PW + 1,
+   localparam int PWW  = 1+GRW + 1+EPW + 1+SIW + 2 + 1+PW + FIW + 1+DIMW + EW + 1+GIMW + 1+PW + 1+PW + 2,
    localparam int SEW  = PAW + 1+SIW + DTW + SUBW,
    localparam int BWW  = TLW+TAWX+LWX*BIW+NBW + BAW+1+BAW+CNTW+LIW + BAW + 2 + 1+LIW + CNTW + LENW + SAW+1 + SAW,
    localparam int TGW  = 1 + BAW,
@@ -126,6 +128,10 @@ module qick2_player #(
    input  logic [TW-1:0]        cmd_time,
    input  logic [NS-1:0]        slot_we,      // slot base writes
    input  logic [NS*SW-1:0]     slot_wdata,
+   input  logic                 tslot_valid,  // timed slot write (rule 20): slot tslot_idx (mod NS)
+   input  logic [SIW-1:0]       tslot_idx,    // for the iterations starting at or after
+   input  logic [SW-1:0]        tslot_data,   // tslot_time, applied at tslot_time - KE
+   input  logic [TW-1:0]        tslot_time,   // (after this cycle's slot_we writes)
    input  logic [NF-1:0]        frame_we,     // frame register writes
    input  logic [NF*PW-1:0]     frame_wdata,
    input  logic [NBUS-1:0]      bus_we,       // result-bus writes (valid from this cycle)
@@ -155,17 +161,22 @@ module qick2_player #(
    output logic [TW-1:0]        fl_t,
    output logic                 fl_late, fl_overlap, fl_stale, fl_underrun,
    output logic                 fl_cmd_lost,  // start command dropped: queue full (not in the model)
+   output logic                 fl_slot_late, // a timed slot write was late (its faults are in fl_late
+                                              // and the first fault, with ff_blk = the slot)
    output logic                 ff_valid,
    output logic [1:0]           ff_kind,      // 0 late, 1 overlap, 2 stale, 3 underrun
    output logic [TW-1:0]        ff_t,
    output logic [BAW-1:0]       ff_blk,
    output logic                 ff_addr_valid,
+   output logic                 ff_slot,      // the first fault is a timed slot write (ff_blk: its slot)
    output logic [SAW+1:0]       ff_addr,
    // ---- readable state
    output logic                 st_run,
    output logic [BAW-1:0]       st_blk,
    output logic [QNW-1:0]       st_pending,
    // ---- every other record, each with its model cycle (for replay against the model)
+   output logic                 tr_l_valid,   // timed slot write late (slotLate), model cycle tr_seq_t
+   output logic [SIW-1:0]       tr_l_slot,
    output logic                 tr_s_valid,   // start command with short notice (late at arrival)
    output logic [BAW-1:0]       tr_s_blk,
    output logic [TW-1:0]        tr_s_sched,
@@ -203,7 +214,7 @@ module qick2_player #(
 // Packed words, most significant field first. A "source" field is an immediate or,
 // with its _s bit set, the slot whose index is the field's low SIW bits.
 typedef struct packed {
-   logic             ramp_end;            // 0 coherent, 1 toFrame
+   logic [1:0]       ramp_end;            // 0 coherent, 1 toFrame (final freq), 2 toFrameStart
    logic             grate_s;  logic [GRW-1:0]  grate;
    logic             frate_s;  logic [EPW-1:0]  frate;
    logic             toff_en;  logic [SIW-1:0]  toff;
@@ -321,6 +332,8 @@ typedef struct packed {
    logic signed [TW:0] dx;             // ct - t (t: the model cycle of this input)
    logic signed [TW:0] x1;             // ct - t - (KE + 1): the queue slot's x a cycle later
    logic [NS-1:0]    swe; logic [NS*SW-1:0] swd;
+   logic             tv;  logic [SIW-1:0] ti;  logic [SW-1:0] td;
+   logic signed [TW:0] xs;             // tslot_time - t - KE: cycles until it applies
    logic [NBUS-1:0]  bwe, bwd;
 } inp_t;
 inp_t i1, i2;
@@ -329,7 +342,10 @@ always_ff @(posedge clk) begin
    else i1 <= '{v: 1'b1, cv: cmd_valid, cb: cmd_blk, ct: cmd_time,
                 dx: $signed({1'b0, cmd_time}) - $signed({1'b0, t_now}),
                 x1: $signed({1'b0, cmd_time}) - $signed({1'b0, t_now}) - (KE + 1),
-                swe: slot_we, swd: slot_wdata, bwe: bus_we, bwd: bus_wdata};
+                swe: slot_we, swd: slot_wdata,
+                tv: tslot_valid, ti: tslot_idx % NS, td: tslot_data,
+                xs: $signed({1'b0, tslot_time}) - $signed({1'b0, t_now}) - KE,
+                bwe: bus_we, bwd: bus_wdata};
    i2 <= rst ? '0 : i1;
 end
 
@@ -408,6 +424,25 @@ logic [CNTW:0]    remS_r;
 logic [CNTW-1:0]  cnt_r [NL], cnt1_r [NL];
 logic [SW-1:0]    acc_r [NS][NL], accS_r [NS][NL];
 logic [SW-1:0]    sbase_r [NS];
+// timed slot writes held per slot (rule 20): value, cycles left, last cycle flag
+logic [NS-1:0]    th_v, th_z;
+logic [SW-1:0]    th_d [NS];
+logic [TW-1:0]    th_c [NS];
+logic             tl_arr;                // a timed write late at arrival (model cycle of i1)
+logic             sl_r;  logic [SIW-1:0] sl_j;  logic sll_r;
+assign tl_arr = i1.v && i1.tv && (i1.xs < 0 || th_v[i1.ti]);
+always_ff @(posedge clk) begin
+   for (int i = 0; i < NS; i++) begin
+      if (i1.tv && i1.ti == SIW'(i)) begin
+         th_v[i] <= i1.xs > 0;  th_d[i] <= i1.td;
+         th_c[i] <= TW'(i1.xs - 1);  th_z[i] <= i1.xs == 1;
+      end else if (th_v[i] && th_z[i]) th_v[i] <= 1'b0;
+      else if (th_v[i]) begin th_c[i] <= th_c[i] - 1'b1;  th_z[i] <= th_c[i] == TW'(1); end
+   end
+   sl_r <= tl_arr;  sl_j <= i1.ti;
+   if (sl_r) sll_r <= 1'b1;
+   if (rst_i) begin th_v <= '0; sl_r <= 1'b0; sll_r <= 1'b0; end
+end
 logic [NL-1:0]    rs_r, lb_r, lbs_r, lc_r;
 // lookup decision (handled a cycle later, in cycle t + 2)
 logic             dec_r, lr_r, dF_r, dOk_r, dlate_r;
@@ -649,7 +684,14 @@ always_ff @(posedge clk) begin
          else if (aLast && lc_r[j]) acc_r[i][j] <= '0;
       end
    end
-   for (int i = 0; i < NS; i++) if (i1.swe[i]) sbase_r[i] <= i1.swd[i*SW +: SW];
+   for (int i = 0; i < NS; i++) begin
+      if (i1.swe[i]) sbase_r[i] <= i1.swd[i*SW +: SW];
+      // timed writes (after the untimed ones): a new one applies now if due or late, or is
+      // held (replacing a held one); a held one applies when its count runs out
+      if (i1.tv && i1.ti == SIW'(i)) begin
+         if (i1.xs <= 0) sbase_r[i] <= i1.td;
+      end else if (th_v[i] && th_z[i]) sbase_r[i] <= th_d[i];
+   end
    // iterations outstanding (handed, minus finished two cycles or more ago)
    nseen_r <= nseen_r + hand - fin1_r;
    room_r  <= roomn;
@@ -784,7 +826,7 @@ typedef struct packed {
    logic [TW-1:0] S; logic [SUBW-1:0] sub; logic [BAW-1:0] blk; logic [SAW:0] a; logic [PAW-1:0] pulse;
    logic [PW-1:0] freq; logic [PHVW-1:0] ph0; logic [GVW-1:0] gain; logic [EW-1:0] env;
    logic [DVW-1:0] dur; logic [PW-1:0] inc; logic [EPW-1:0] frate; logic [GRW-1:0] grate;
-   logic [FXW-1:0] fi; logic [1:0] when_; logic ramp_end;
+   logic [FXW-1:0] fi; logic [1:0] when_; logic [1:0] ramp_end;
 } rec_t;
 // le, le1, le2: S <= t, t + 1, t + 2 at the record's arrival t
 typedef struct packed { logic v; logic good; logic [TW-1:0] t; logic le, le1, le2; rec_t r; } tok_t;
@@ -826,9 +868,10 @@ always_ff @(posedge clk) begin
       r.gain  = p.gain_s  ? GVW'(snap(ring_r, id, p.gain[SIW-1:0]))   : GVW'(p.gain);
       r.dur   = p.dur_s   ? DVW'(snap(ring_r, id, p.dur[SIW-1:0]))    : DVW'(p.dur);
       r.inc   = p.inc_s   ? PW'(snap(ring_r, id, p.inc[SIW-1:0]))     : p.inc;
-      r.frate = p.frate_s ? EPW'(snap(ring_r, id, p.frate[SIW-1:0]))  : p.frate;
-      r.grate = p.grate_s ? GRW'(snap(ring_r, id, p.grate[SIW-1:0]))  : p.grate;
-      r.env   = p.env;  r.fi = FXW'(p.frame % NF);  r.when_ = p.when_;  r.ramp_end = p.ramp_end;
+      r.frate = !CHIRP ? '0 : p.frate_s ? EPW'(snap(ring_r, id, p.frate[SIW-1:0]))  : p.frate;
+      r.grate = !CHIRP ? '0 : p.grate_s ? GRW'(snap(ring_r, id, p.grate[SIW-1:0]))  : p.grate;
+      r.env   = p.env;  r.fi = FXW'(p.frame % NF);  r.when_ = p.when_;
+      r.ramp_end = CHIRP ? p.ramp_end : 2'd0;
       ep[6] <= '{v: e5.v && !rst_i, good: good, t: e5.t, le: 1'b0, le1: 1'b0, le2: 1'b0, r: r};
       if (good) begin lstS_r <= e5.S; lstSv_r <= 1'b1; end
       c_kind <= !e5.v ? 2'd0 : e5.mE ? 2'd1 : e5.mP ? 2'd2 : bad ? 2'd3 : 2'd0;
@@ -934,7 +977,7 @@ typedef struct packed {
    logic [SAW:0] a; logic [PAW-1:0] pulse; logic [XW-1:0] tabs;
    logic [PW-1:0] freq; logic [PHVW-1:0] ph0; logic [GVW-1:0] gain; logic [EW-1:0] env;
    logic [DVW-1:0] dur; logic [PW-1:0] inc; logic [EPW-1:0] frate; logic [GRW-1:0] grate;
-   logic [FXW-1:0] fi; logic [1:0] when_; logic ramp_end;
+   logic [FXW-1:0] fi; logic [1:0] when_; logic [1:0] ramp_end;
 } res_t;
 res_t rs;
 res_t rp [2*MP];
@@ -958,18 +1001,19 @@ always_ff @(posedge clk) begin
    rs <= r;
    rp[0] <= rs;  rp[0].v <= rs.v && !rst_i;
    ftp[0] <= PW'(rs.freq * PW'(rs.tabs));
-   ddp[0] <= (EPW+1)'(rs.dur) * (EPW+1)'(rs.dur);   // dur^2 - dur: the product keeps its input register
+   ddp[0] <= CHIRP ? (EPW+1)'(rs.dur) * (EPW+1)'(rs.dur) : '0;   // dur^2 - dur: the product keeps its input register
    for (int i = 1; i < 2*MP; i++) begin rp[i] <= rp[i-1]; rp[i].v <= rp[i-1].v && !rst_i; ftp[i] <= ftp[i-1]; end
    for (int i = 1; i < MP - 1; i++) ddp[i] <= ddp[i-1];
    ddq <= ddp[MP-2] - (EPW+1)'(rp[MP-2].dur);
-   qm[0] <= EPW'(rp[MP-1].frate * EPW'(ddq >> 1));
+   qm[0] <= CHIRP ? EPW'(rp[MP-1].frate * EPW'(ddq >> 1)) : '0;
    for (int i = 1; i < MP - 1; i++) qm[i] <= qm[i-1];
-   fdp[0] <= EPW'(rs.frate * EPW'(rs.dur));
+   fdp[0] <= CHIRP ? EPW'(rs.frate * EPW'(rs.dur)) : '0;
    for (int i = 1; i < MP - 1; i++) fdp[i] <= fdp[i-1];
    dFr <= PW'(fdp[MP-2] >> RF);  tdr <= (XW+1)'(rp[MP-2].tabs) + (XW+1)'(rp[MP-2].dur);
-   pm[0] <= PW'(dFr * PW'(tdr));
+   pm[0] <= CHIRP ? PW'(dFr * PW'(tdr)) : '0;
    for (int i = 1; i < MP - 1; i++) pm[i] <= pm[i-1];
-   qf <= rp[2*MP-2].ramp_end ? PW'(qm[MP-2] >> RF) - pm[MP-2] : '0;
+   qf <= (!CHIRP || rp[2*MP-2].ramp_end == 2'd0) ? '0 :
+         PW'(qm[MP-2] >> RF) - (rp[2*MP-2].ramp_end[0] ? pm[MP-2] : '0);
 end
 
 // ===================================================================== faults
@@ -978,6 +1022,7 @@ end
 typedef struct packed {
    logic v; logic late, stale, under;               // flags set
    logic fv; logic [1:0] fk; logic [BAW-1:0] fb; logic fav; logic [SAW+1:0] fa;  // first
+   logic fsl;                                       // ... is a timed slot write (fb: the slot)
 } flt_t;
 flt_t fs_q [2:FSD], fd_q [4:FSD], fc_q [8:FSD], fg_q [2:FSD];
 logic [TW-1:0] ft_q [2:FSD];
@@ -998,7 +1043,8 @@ always_ff @(posedge clk) begin
    fs_q[2] <= s;  ft_q[2] <= tm_r;
    // ... the short-notice arrival (first in the cycle), cycle t + 2
    s = fs_q[2];
-   if (sh_r) begin s.late = 1'b1; s.fv = 1'b1; s.fk = 2'd0; s.fb = sh_b; end
+   if (sl_r) begin s.late = 1'b1; s.fv = 1'b1; s.fk = 2'd0; s.fb = BAW'(sl_j); s.fsl = 1'b1; end
+   if (sh_r) begin s.late = 1'b1; s.fv = 1'b1; s.fk = 2'd0; s.fb = sh_b; s.fsl = 1'b0; end
    fs_q[3] <= s;
    // ... and the queued records (last), cycle t + 3
    s = fs_q[3];
@@ -1104,9 +1150,9 @@ end
 
 // stage FSD + 1: flags and the first fault, in the order of the phases
 always_ff @(posedge clk) begin
-   logic fv; logic [1:0] fk; logic [BAW-1:0] fbk; logic fav; logic [SAW+1:0] fad;
-   fv = 1'b1;  fav = 1'b0;  fad = '0;  fk = '0;  fbk = '0;
-   if (lt_s.fv)      begin fk = lt_s.fk; fbk = lt_s.fb; end
+   logic fv; logic [1:0] fk; logic [BAW-1:0] fbk; logic fav; logic [SAW+1:0] fad; logic fsl;
+   fv = 1'b1;  fav = 1'b0;  fad = '0;  fk = '0;  fbk = '0;  fsl = 1'b0;
+   if (lt_s.fv)      begin fk = lt_s.fk; fbk = lt_s.fb; fsl = lt_s.fsl; end
    else if (lt_d.fv) begin fk = lt_d.fk; fbk = lt_d.fb; end
    else if (lt_c.fv) begin fk = lt_c.fk; fbk = lt_c.fb; fav = lt_c.fav; fad = lt_c.fa; end
    else if (lt_pl)   begin fk = 2'd0; fbk = lt_blk; fav = 1'b1; fad = lt_a; end
@@ -1114,8 +1160,8 @@ always_ff @(posedge clk) begin
    else if (lt_g.fv) begin fk = 2'd0; fbk = lt_g.fb; end
    else fv = 1'b0;
    if (rst_i) begin
-      fl_valid <= 0; fl_late <= 0; fl_overlap <= 0; fl_stale <= 0; fl_underrun <= 0; fl_cmd_lost <= 0;
-      ff_valid <= 0; ff_kind <= '0; ff_t <= '0; ff_blk <= '0; ff_addr_valid <= 0; ff_addr <= '0;
+      fl_valid <= 0; fl_late <= 0; fl_overlap <= 0; fl_stale <= 0; fl_underrun <= 0; fl_cmd_lost <= 0; fl_slot_late <= 0;
+      ff_valid <= 0; ff_kind <= '0; ff_t <= '0; ff_blk <= '0; ff_addr_valid <= 0; ff_addr <= '0; ff_slot <= 0;
    end else begin
       if (lt_v) begin
          fl_valid <= 1'b1;  fl_t <= lt_t;
@@ -1125,9 +1171,10 @@ always_ff @(posedge clk) begin
          fl_underrun <= fl_underrun | lt_s.under | lt_c.under;
          if (!ff_valid && fv) begin
             ff_valid <= 1'b1; ff_kind <= fk; ff_t <= lt_t; ff_blk <= fbk; ff_addr_valid <= fav; ff_addr <= fad;
+            ff_slot <= fsl;
          end
       end
-      fl_cmd_lost <= lost_r;
+      fl_cmd_lost <= lost_r;  fl_slot_late <= sll_r;
    end
 end
 
@@ -1135,6 +1182,7 @@ end
 always_ff @(posedge clk) begin
    tr_seq_t <= tm_r;
    tr_s_valid <= arr_short;  tr_s_blk <= i1.cb;  tr_s_sched <= i1.ct;
+   tr_l_valid <= tl_arr;  tr_l_slot <= i1.ti;
    tr_a_valid <= aF;  tr_a_blk <= cb_r;  tr_a_sched <= D_r;
    tr_am_kind <= !aLast ? 2'd0 : (lk_r == LK_MISSB) ? 2'd1 : (lk_r == LK_MISST) ? 2'd2 : 2'd0;
    tr_am_idx <= (lk_r == LK_MISSB) ? Si_r : cb_r;
@@ -1143,7 +1191,7 @@ always_ff @(posedge clk) begin
    tr_d_valid <= dF_r;  tr_d_t <= dt_r;  tr_d_blk <= dcb_r;  tr_d_sched <= dD_r;  tr_d_ok <= dOk_r;
    tr_c_kind <= c_kind;  tr_c_t <= c_t;  tr_c_blk <= c_b;  tr_c_idx <= c_idx;  tr_c_S <= c_S;
    tr_g_valid <= gap && i1.v;  tr_g_t <= tm_r;  tr_g_blk <= hz[PIPE-2].b;  tr_g_sched <= hz[PIPE-2].H;
-   if (rst_i) begin tr_s_valid <= 0; tr_a_valid <= 0; tr_am_kind <= 0; tr_b_valid <= 0; tr_bm_valid <= 0;
+   if (rst_i) begin tr_s_valid <= 0; tr_l_valid <= 0; tr_a_valid <= 0; tr_am_kind <= 0; tr_b_valid <= 0; tr_bm_valid <= 0;
                     tr_q_n <= 0; tr_d_valid <= 0; tr_c_kind <= 0; tr_g_valid <= 0; end
 end
 

@@ -88,7 +88,8 @@ theorem late_fault_iff (c : Cfg) (l : List Rec) :
       ∃ r ∈ l, (∃ e, r = .pulse e ∧ e.t ≠ e.sched) ∨ (∃ b s t, r = .bound b s t ∧ t + c.kE ≠ s) ∨
                (∃ b s t, r = .cmd b s t ∧ t + c.kE ≠ s) ∨ (∃ b a S t, r = .order b a S t) ∨
                (∃ b s t, r = .queued b s t) ∨ (∃ b s t, r = .short b s t) ∨
-               (∃ b s t ok, r = .decide b s t ok ∧ t + c.dlead ≠ s) ∨ (∃ b s t, r = .gap b s t) := by
+               (∃ b s t ok, r = .decide b s t ok ∧ t + c.dlead ≠ s) ∨ (∃ b s t, r = .gap b s t) ∨
+               (∃ i t, r = .slotLate i t) := by
   simp only [allFaults, List.mem_flatMap]
   constructor
   · rintro ⟨f, ⟨r, hr, hf⟩, hk⟩
@@ -96,7 +97,7 @@ theorem late_fault_iff (c : Cfg) (l : List Rec) :
     cases r <;> simp [Rec.faults] at hf <;> grind
   · rintro ⟨r, hr, h⟩
     rcases h with ⟨e, rfl, he⟩ | ⟨b, s, t, rfl, he⟩ | ⟨b, s, t, rfl, he⟩ | ⟨b, a, S, t, rfl⟩ |
-      ⟨b, s, t, rfl⟩ | ⟨b, s, t, rfl⟩ | ⟨b, s, t, ok, rfl, he⟩ | ⟨b, s, t, rfl⟩
+      ⟨b, s, t, rfl⟩ | ⟨b, s, t, rfl⟩ | ⟨b, s, t, ok, rfl, he⟩ | ⟨b, s, t, rfl⟩ | ⟨b, t, rfl⟩
     · exact ⟨⟨.late, e.t, e.blk, some e.addr⟩, ⟨_, hr, by simp [Rec.faults, he]⟩, rfl⟩
     · exact ⟨⟨.late, t, b, none⟩, ⟨_, hr, by simp [Rec.faults, he]⟩, rfl⟩
     · exact ⟨⟨.late, t, b, none⟩, ⟨_, hr, by simp [Rec.faults, he]⟩, rfl⟩
@@ -104,6 +105,7 @@ theorem late_fault_iff (c : Cfg) (l : List Rec) :
     · exact ⟨⟨.late, t, b, none⟩, ⟨_, hr, by simp [Rec.faults]⟩, rfl⟩
     · exact ⟨⟨.late, t, b, none⟩, ⟨_, hr, by simp [Rec.faults]⟩, rfl⟩
     · exact ⟨⟨.late, t, b, none⟩, ⟨_, hr, by simp [Rec.faults, he]⟩, rfl⟩
+    · exact ⟨⟨.late, t, b, none⟩, ⟨_, hr, by simp [Rec.faults]⟩, rfl⟩
     · exact ⟨⟨.late, t, b, none⟩, ⟨_, hr, by simp [Rec.faults]⟩, rfl⟩
 
 theorem stale_fault_iff (c : Cfg) (l : List Rec) :
@@ -177,7 +179,14 @@ theorem log_prefix (c : Cfg) (tb : Tables) (is js : List Inp) :
 /-! ## Cycle counter and the records of each phase -/
 
 theorem applyCmd_t (c : Cfg) (s : Core) (m : Cmd) : (applyCmd c s m).t = s.t := by
-  cases m <;> rfl
+  cases m <;> simp only [applyCmd] <;> (try split) <;> rfl
+
+theorem applySlots_t (c : Cfg) (s : Core) : (applySlots c s).t = s.t := by
+  simp only [applySlots]
+  generalize List.range c.nSlots = l
+  induction l generalizing s with
+  | nil => rfl
+  | cons i l ih => rw [List.foldl_cons, ih]; split <;> (try split) <;> rfl
 
 theorem applyInp_t (c : Cfg) (s : Core) (i : Inp) : (applyInp c s i).t = s.t := by
   simp only [applyInp]
@@ -189,7 +198,7 @@ theorem applyInp_t (c : Cfg) (s : Core) (i : Inp) : (applyInp c s i).t = s.t := 
     intro l; induction l with
     | nil => intro s; rfl
     | cons w l ih => intro s; rw [List.foldl_cons, ih, applyCmd_t]
-  rw [hc, hb]
+  rw [applySlots_t, hc, hb]
 
 @[simp] theorem bump_t (c : Cfg) (v : View) (s : Core) (l : Nat) : (bump c v s l).t = s.t := rfl
 @[simp] theorem clear_t (s : Core) (l : Nat) : (clear s l).t = s.t := rfl
@@ -366,8 +375,20 @@ theorem phaseP_recs (c : Cfg) (s : Core) :
     · split <;> (left; rfl)
     · left; rfl
 
-theorem shorts_recs (c : Cfg) (t : Nat) (i : Inp) : pulses (shorts c t i) = [] := by
-  unfold shorts pulses
+theorem slotLates_recs (c : Cfg) (t : Nat) (held : Nat → Bool) (ms : List Cmd) :
+    pulses (slotLates c t held ms) = [] := by
+  induction ms generalizing held with
+  | nil => rfl
+  | cons m ms ih =>
+    cases m <;> simp only [slotLates] <;> try exact ih _
+    rename_i i v T
+    unfold pulses at ih ⊢; rw [List.filterMap_append, ih]; split <;> rfl
+
+theorem shorts_recs (c : Cfg) (s : Core) (i : Inp) : pulses (shorts c s i) = [] := by
+  unfold shorts
+  have h2 := slotLates_recs c s.t (fun j => (s.spend j).isSome) i.cmds
+  unfold pulses at h2 ⊢
+  rw [List.filterMap_append, h2, List.append_nil]
   rw [List.filterMap_filterMap, List.filterMap_eq_nil_iff]
   intro m _
   cases m <;> simp only [Option.bind] <;> (try split) <;> (try rfl) <;>
@@ -379,7 +400,7 @@ theorem cstep_t (c : Cfg) (v : View) (s : Core) (i : Inp) : (cstep c v s i).1.t 
 
 theorem cstep_recs (c : Cfg) (v : View) (s : Core) (i : Inp) :
     pulses (cstep c v s i).2 = [] ∨ ∃ e, pulses (cstep c v s i).2 = [e] ∧ GoodPulse c s.t e := by
-  have hs := shorts_recs c s.t i
+  have hs := shorts_recs c s i
   simp only [pulses] at hs
   simp only [cstep, pulses, List.filterMap_append, hs, List.nil_append]
   have ha := phaseA_recs c v (applyInp c s i)
@@ -575,8 +596,14 @@ theorem accInv_applyInp (c : Cfg) (v : View) (s : Core) (i : Inp) (h : AccInv c 
   have hc : ∀ (l : List Cmd) (s : Core), AccInv c v s → AccInv c v (l.foldl (applyCmd c) s) := by
     intro l; induction l with
     | nil => intro s h; exact h
-    | cons w l ih => intro s h; rw [List.foldl_cons]; apply ih; cases w <;> exact h
-  exact hc _ _ (hb _ _ h)
+    | cons w l ih => intro s h; rw [List.foldl_cons]; apply ih; cases w <;> simp only [applyCmd] <;> (try split) <;> exact h
+  have hl : ∀ (s : Core), AccInv c v s → AccInv c v (applySlots c s) := by
+    intro s; simp only [applySlots]
+    generalize List.range c.nSlots = l
+    induction l generalizing s with
+    | nil => exact id
+    | cons j l ih => intro h; rw [List.foldl_cons]; apply ih; split <;> (try split) <;> exact h
+  exact hl _ (hc _ _ (hb _ _ h))
 
 theorem accInv_run (c : Cfg) (tb : Tables) (is : List Inp) : AccInv c tb.view (run c tb is).core := by
   simp only [run]
@@ -688,10 +715,75 @@ theorem startCmd_rdy (c : Cfg) (v : View) (s : Core) (T b rdy : Nat) (rest : Lis
 
 /-- Never a silent late start: a command arriving with less than cnotice cycles of
 notice puts a short record, a late fault, in its arrival cycle's records. -/
-theorem short_at_arrival (c : Cfg) (t : Nat) (i : Inp) (b T : Nat) (hm : Cmd.startAt b T ∈ i.cmds)
-    (hT : T < t + c.cnotice) : Rec.short b T t ∈ shorts c t i ∧ Rec.faults c (.short b T t) ≠ [] := by
+theorem short_at_arrival (c : Cfg) (s : Core) (i : Inp) (b T : Nat) (hm : Cmd.startAt b T ∈ i.cmds)
+    (hT : T < s.t + c.cnotice) : Rec.short b T s.t ∈ shorts c s i ∧ Rec.faults c (.short b T s.t) ≠ [] := by
   refine ⟨?_, by simp [Rec.faults]⟩
-  unfold shorts; rw [List.mem_filterMap]; exact ⟨_, hm, by simp [hT]⟩
+  unfold shorts; apply List.mem_append_left; rw [List.mem_filterMap]; exact ⟨_, hm, by simp [hT]⟩
+
+/-- Never a silent late slot write (rule 20): a timed slot write arriving after its
+time T - kE puts a slotLate record, a late fault, in its arrival cycle's records. -/
+theorem slotLates_mem (c : Cfg) (t : Nat) (held : Nat → Bool) (ms : List Cmd) (i v T : Nat)
+    (hm : Cmd.slotAt i v T ∈ ms) (hT : T < t + c.kE) :
+    Rec.slotLate (i % c.nSlots) t ∈ slotLates c t held ms := by
+  induction ms generalizing held with
+  | nil => simp at hm
+  | cons m ms ih =>
+    rcases List.mem_cons.mp hm with rfl | hm'
+    · simp [slotLates, hT]
+    · clear hm
+      cases m <;> simp only [slotLates] <;> (try exact ih _ hm')
+      exact List.mem_append_right _ (ih _ hm')
+
+theorem slot_late_at_arrival (c : Cfg) (s : Core) (inp : Inp) (i v T : Nat)
+    (hm : Cmd.slotAt i v T ∈ inp.cmds) (hT : T < s.t + c.kE) :
+    Rec.slotLate (i % c.nSlots) s.t ∈ shorts c s inp ∧ Rec.faults c (.slotLate (i % c.nSlots) s.t) ≠ [] := by
+  refine ⟨?_, by simp [Rec.faults]⟩
+  unfold shorts; exact List.mem_append_right _ (slotLates_mem c s.t _ _ i v T hm hT)
+
+/-- A timed slot write that is held is applied exactly at T - kE: once T - kE has come,
+applySlots writes the base and clears the hold. -/
+theorem applySlots_due (c : Cfg) (s : Core) (i v T : Nat) (hi : i < c.nSlots)
+    (hs : s.spend i = some (v, T)) (hT : T ≤ s.t + c.kE) :
+    (applySlots c s).base i = v ∧ (applySlots c s).spend i = none := by
+  simp only [applySlots]
+  have key : ∀ (l : List Nat) (s : Core), l.Nodup → (∀ j ∈ l, j < c.nSlots) →
+      (i ∈ l → s.spend i = some (v, T) ∧ T ≤ s.t + c.kE) → (i ∉ l → s.base i = v ∧ s.spend i = none) →
+      (l.foldl (fun s i =>
+        match s.spend i with
+        | some (v, T) => if T ≤ s.t + c.kE then { s with base := upd s.base i v, spend := upd s.spend i none } else s
+        | none => s) s).base i = v ∧
+      (l.foldl (fun s i =>
+        match s.spend i with
+        | some (v, T) => if T ≤ s.t + c.kE then { s with base := upd s.base i v, spend := upd s.spend i none } else s
+        | none => s) s).spend i = none := by
+    intro l; induction l with
+    | nil => intro s _ _ _ h2; exact h2 (by simp)
+    | cons j l ih =>
+      intro s hnd hl h1 h2
+      rw [List.foldl_cons]
+      have hnd' := (List.nodup_cons.mp hnd)
+      apply ih _ hnd'.2 (fun k hk => hl k (by simp [hk]))
+      · intro hil
+        have hij : i ≠ j := fun h => hnd'.1 (h ▸ hil)
+        have := h1 (by simp [hil])
+        split
+        · split
+          · simp only [upd]; simp [hij, this]
+          · exact this
+        · exact this
+      · intro hil
+        by_cases hij : i = j
+        · subst hij
+          have := h1 (by simp)
+          rw [this.1]; simp [this.2, upd]
+        · have := h2 (by simp [hij, hil])
+          split
+          · split
+            · simp only [upd]; simp [hij, this]
+            · exact this
+          · exact this
+  exact key _ s List.nodup_range (fun j hj => List.mem_range.mp hj) (fun _ => ⟨hs, hT⟩)
+    (fun h => absurd (List.mem_range.mpr hi) h)
 
 /-- ... and with enough notice the word is there in time: arrival + (cnotice - kE) is at
 most T - kE exactly when T is at least arrival + cnotice (cnotice >= kE). -/

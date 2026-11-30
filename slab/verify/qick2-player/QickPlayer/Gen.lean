@@ -45,6 +45,7 @@ def randPulse (c : Cfg) (fault : Bool) : IO Pulse := do
   let fr ← randSrc true (c.emask - 1)
   let gr ← randSrc true (2 ^ (c.gw + c.rf) - 1)
   let toF ← chance 50
+  let toF0 ← chance 50
   let dslot ← chance 10
   let dsl ← rnd 0 4
   return {
@@ -55,7 +56,7 @@ def randPulse (c : Cfg) (fault : Bool) : IO Pulse := do
     dur := if dslot then .slot dsl else .imm (if fault && longDur then d1 else d2)
     frate := if ramp then fr else .imm 0
     grate := if ramp then gr else .imm 0
-    rampEnd := if toF then .toFrame else .coherent
+    rampEnd := if toF then (if toF0 then .toFrameStart else .toFrame) else .coherent
     frame := ← rnd 0 2
     inc := ← randSrc true (c.mask - 1)
     when := if w = 0 then .none else if w = 1 then .before else .after
@@ -116,7 +117,8 @@ def randTables (c : Cfg) (fault : Bool) : IO (List Pulse × List Entry × List B
 
 /-- Inputs for `ncyc` cycles with activity in the first `act` cycles. -/
 def randInputs (nB : Nat) (fault : Bool) (act ncyc : Nat) (oneStart : Bool := false)
-    (useAt : Bool := false) (cnotice : Nat := 0) : IO (List Inp) := do
+    (useAt : Bool := false) (cnotice : Nat := 0) (kE : Nat := 0) (nSlots : Nat := 1) :
+    IO (List Inp) := do
   let mut out := #[]
   -- useAt: every start is a `startAt` sent at this cycle for a time up to cnotice + 3
   -- cycles ahead (less than cnotice in about a quarter: late at arrival), times
@@ -132,11 +134,24 @@ def randInputs (nB : Nat) (fault : Bool) (act ncyc : Nat) (oneStart : Bool := fa
   let t0 ← rnd cmdFrom (cmdFrom + 4)
   let t1 ← rnd 15 act
   let second ← chance 40
+  -- timed slot writes (at most one a cycle): in time and one held per slot unless
+  -- `fault`; held.j = the cycle slot j's held write takes effect
+  let timedOn ← chance 50
+  let mut held : Array Nat := Array.replicate (max nSlots 1) 0
+  let mut anyHeld : Array Bool := Array.replicate (max nSlots 1) false
   for t in [0:ncyc] do
     let mut cmds : List Cmd := []
     let mut bus : List (Nat × Bool) := []
     if t < act then
       if (← chance 6) then cmds := cmds ++ [.slot (← rnd 0 4) (← rnd 0 12)]
+      if timedOn && (← chance 8) then
+        let i ← rnd 0 4
+        let j := i % (max nSlots 1)
+        let lo := if fault && (← chance 25) then 0 else kE
+        let T := t + (← rnd lo (kE + 25))
+        if fault || !anyHeld[j]! || held[j]! < t then
+          cmds := cmds ++ [.slotAt i (← rnd 0 12) T]
+          held := held.set! j (T - kE); anyHeld := anyHeld.set! j true
       if (← chance 4) then cmds := cmds ++ [.frame (← rnd 0 2) (← rnd 0 255)]
       if t = t0 then
         let (m, l) ← mk 0 t lastT
@@ -183,7 +198,7 @@ def randCase (fault : Bool) (act := 60) (ncyc := 400) (cfg? : Option Cfg := none
   let c ← match cfg? with | some c => pure c | none => randCfg
   let (ps, es, bs, nP, nS, nB) ← randTables c fault
   let useAt ← chance 30
-  let inps ← randInputs bs.length fault act ncyc oneStart useAt c.cnotice
+  let inps ← randInputs bs.length fault act ncyc oneStart useAt c.cnotice c.kE c.nSlots
   return ⟨c, ps, es, bs, nP, nS, nB, inps, ← randSteps c⟩
 
 end QickPlayer.Gen
@@ -210,7 +225,8 @@ def Pulse.json (p : Pulse) : String :=
   jo [("freq", p.freq.json), ("phase", p.phase.json), ("gain", p.gain.json), ("env", jn p.env),
       ("dur", p.dur.json), ("frame", jn p.frame), ("inc", p.inc.json), ("when", p.when.json),
       ("toff", jopt p.toff), ("frate", p.frate.json), ("grate", p.grate.json),
-      ("rampEnd", if p.rampEnd = .toFrame then "\"toFrame\"" else "\"coherent\"")]
+      ("rampEnd", match p.rampEnd with
+        | .toFrame => "\"toFrame\"" | .toFrameStart => "\"toFrameStart\"" | .coherent => "\"coherent\"")]
 
 def Entry.json (e : Entry) : String := jo [("pulse", jn e.pulse), ("dt", jn e.dt), ("sub", jn e.sub)]
 
@@ -227,6 +243,7 @@ def Cmd.json : Cmd → String
   | .start b => jl ["\"start\"", jn b]
   | .startAt b T => jl ["\"startAt\"", jn b, jn T]
   | .slot s v => jl ["\"slot\"", jn s, jn v]
+  | .slotAt s v T => jl ["\"slotAt\"", jn s, jn v, jn T]
   | .frame f v => jl ["\"frame\"", jn f, jn v]
 
 def Ev.json (e : Ev) : String :=
@@ -245,6 +262,7 @@ def Rec.json : Rec → String
   | .cmd b s t => jl ["\"cmd\"", jn b, jn s, jn t]
   | .queued b s t => jl ["\"queued\"", jn b, jn s, jn t]
   | .short b s t => jl ["\"short\"", jn b, jn s, jn t]
+  | .slotLate i t => jl ["\"slotLate\"", jn i, jn t]
   | .decide b s t ok => jl ["\"decide\"", jn b, jn s, jn t, jb ok]
   | .miss w i t b => jl ["\"miss\"", w.json, jn i, jn t, jn b]
   | .order b a S t => jl ["\"order\"", jn b, jn a, jn S, jn t]

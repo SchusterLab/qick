@@ -31,6 +31,8 @@ logic [2:0] sp_slot; logic [1:0] sp_lvl; logic [SW-1:0] sp_data;
 logic [PAW:0] dp_np; logic [SAW:0] dp_ns; logic [BAW:0] dp_nb;
 logic cmd_valid = 0; logic [BAW-1:0] cmd_blk; logic [TW-1:0] cmd_time;
 logic [NS-1:0] slot_we = '0; logic [NS*SW-1:0] slot_wdata;
+logic tslot_valid = 0; logic [2:0] tslot_idx; logic [SW-1:0] tslot_data; logic [TW-1:0] tslot_time;
+wire tr_l_valid; wire [2:0] tr_l_slot;
 logic [NF-1:0] frame_we = '0; logic [NF*PW-1:0] frame_wdata;
 logic [NBUS-1:0] bus_we = '0, bus_wdata;
 
@@ -60,7 +62,9 @@ qick2_player #(.SPC(SPC), .PW(PW), .RF(RF), .GW(GW), .SW(SW), .NF(NF), .NS(NS), 
    .sp_we(sp_we), .sp_slot(sp_slot), .sp_lvl(sp_lvl), .sp_data(sp_data),
    .dp_we(dp_we), .dp_np(dp_np), .dp_ns(dp_ns), .dp_nb(dp_nb),
    .cmd_valid(cmd_valid), .cmd_blk(cmd_blk), .cmd_time(cmd_time),
-   .slot_we(slot_we), .slot_wdata(slot_wdata), .frame_we(frame_we), .frame_wdata(frame_wdata),
+   .slot_we(slot_we), .slot_wdata(slot_wdata),
+   .tslot_valid(tslot_valid), .tslot_idx(tslot_idx), .tslot_data(tslot_data), .tslot_time(tslot_time),
+   .tr_l_valid(tr_l_valid), .tr_l_slot(tr_l_slot), .frame_we(frame_we), .frame_wdata(frame_wdata),
    .bus_we(bus_we), .bus_wdata(bus_wdata),
    .ps_valid(ps_valid), .ps_t(ps_t), .ps_sub(ps_sub), .ps_tabs(ps_tabs), .ps_freq(ps_freq),
    .ps_phase(ps_phase), .ps_frame(ps_frame), .ps_ph0(ps_ph0), .ps_gain(ps_gain), .ps_env(ps_env),
@@ -120,6 +124,7 @@ always @(posedge clk) if (dump) $fdisplay(fg, "%0d %h", t_now, dout_g);
 // per-cycle inputs of the current case
 logic          i_cmd [MAXC];  logic [BAW-1:0] i_cb [MAXC];  logic [TW-1:0] i_ct [MAXC];
 logic [NS-1:0] i_swe [MAXC];  logic [SW-1:0]  i_swd [MAXC][NS];
+logic          i_tv [MAXC];   logic [2:0] i_ti [MAXC];  logic [SW-1:0] i_td [MAXC];  logic [TW-1:0] i_tt [MAXC];
 logic [NF-1:0] i_fwe [MAXC];  logic [PW-1:0]  i_fwd [MAXC][NF];
 logic [NBUS-1:0] i_bwe [MAXC], i_bwd [MAXC];
 
@@ -143,6 +148,7 @@ endtask
 
 task automatic collect();
    if (tr_s_valid) put(tr_seq_t, 0, $sformatf("[\"short\", %0d, %0d, %0d]", tr_s_blk, tr_s_sched, tr_seq_t));
+   if (tr_l_valid) put(tr_seq_t, 0, $sformatf("[\"slotLate\", %0d, %0d]", tr_l_slot, tr_seq_t));
    if (tr_a_valid) put(tr_seq_t, 1, $sformatf("[\"bound\", %0d, %0d, %0d]", tr_a_blk, tr_a_sched, tr_seq_t));
    if (tr_am_kind == 2'd1) put(tr_seq_t, 1, $sformatf("[\"miss\", \"block\", %0d, %0d, %0d]", tr_am_idx, tr_seq_t, tr_am_idx));
    if (tr_am_kind == 2'd2) put(tr_seq_t, 1, $sformatf("[\"miss\", \"target\", %0d, %0d, %0d]", tr_am_idx, tr_seq_t, tr_am_idx));
@@ -174,6 +180,8 @@ task automatic run_case();
       rst = 1'b0; t_now = c;
       cmd_valid = (c < ncyc) ? i_cmd[c] : 1'b0;  cmd_blk = i_cb[c % MAXC];  cmd_time = i_ct[c % MAXC];
       slot_we = (c < ncyc) ? i_swe[c] : '0;
+      tslot_valid = (c < ncyc) ? i_tv[c] : 1'b0;  tslot_idx = i_ti[c % MAXC];
+      tslot_data = i_td[c % MAXC];  tslot_time = i_tt[c % MAXC];
       for (int i = 0; i < NS; i++) slot_wdata[i*SW +: SW] = i_swd[c % MAXC][i];
       frame_we = (c < ncyc) ? i_fwe[c] : '0;
       for (int i = 0; i < NF; i++) frame_wdata[i*PW +: PW] = i_fwd[c % MAXC][i];
@@ -218,7 +226,7 @@ initial begin
          r = $fscanf(fd, "%s %d", name, ncyc);
          if (ncyc > MAXC) $fatal(1, "case too long");
          for (int c = 0; c < ncyc; c++) begin
-            i_cmd[c] = 0; i_swe[c] = '0; i_fwe[c] = '0; i_bwe[c] = '0; i_bwd[c] = '0;
+            i_cmd[c] = 0; i_swe[c] = '0; i_tv[c] = 0; i_fwe[c] = '0; i_bwe[c] = '0; i_bwd[c] = '0;
          end
          $fdisplay(fo, "[\"case\", \"%s\"]", name);
       end else if (tok == "p") begin
@@ -239,6 +247,8 @@ initial begin
          r = $fscanf(fd, "%d %d %d", a1, a2, a3); i_cmd[a1] = 1; i_cb[a1] = a2; i_ct[a1] = a3;
       end else if (tok == "w") begin
          r = $fscanf(fd, "%d %d %d", a1, a2, v64); i_swe[a1][a2] = 1; i_swd[a1][a2] = v64;
+      end else if (tok == "W") begin
+         r = $fscanf(fd, "%d %d %d %d", a1, a2, v64, a3); i_tv[a1] = 1; i_ti[a1] = a2; i_td[a1] = v64; i_tt[a1] = a3;
       end else if (tok == "f") begin
          r = $fscanf(fd, "%d %d %d", a1, a2, v64); i_fwe[a1][a2] = 1; i_fwd[a1][a2] = v64;
       end else if (tok == "r") begin

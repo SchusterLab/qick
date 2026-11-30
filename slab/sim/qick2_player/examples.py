@@ -49,7 +49,7 @@ def to_case(name, tb, inputs, ncyc):
     for t in sorted(inputs):
         i = inputs[t]
         if i.cmds or i.bus:
-            ins.append([t, [[m.kind, m.a] if m.kind == "start" else [m.kind, m.a, m.b] for m in i.cmds],
+            ins.append([t, [[m.kind, m.a] if m.kind == "start" else [m.kind, m.a, m.b, m.c] if m.kind == "slotAt" else [m.kind, m.a, m.b] for m in i.cmds],
                         [[b, bool(v)] for b, v in i.bus]])
     return {
         "name": name, "cfg": cfg_dict(c),
@@ -285,14 +285,50 @@ def cmd_clears_counters():
                    {0: Inp(cmds=[Cmd.start(b)]), 60: Inp(cmds=[Cmd.start(b)])}, C + 100)
 
 
+def chirp_start_freq():
+    """toFrameStart at rf = 16 with a sub-clock start: the next pulse at f0 continues."""
+    cfg = Cfg()
+    tb = Tables(cfg)
+    f0, r, dur = 987654321, 123457, 333
+    ch = tb.pulse(freq=f0, frate=r, dur=dur, phase=77, rampEnd="toFrameStart")
+    flat = tb.pulse(freq=f0, dur=16, phase=77)
+    nclk, sub = divmod(5 + dur, cfg.spc)
+    b = tb.block([(ch, 0, 5), (flat, nclk, sub)], length=nclk + 1)
+    return to_case("ex_chirp_start", tb, {3: Inp(cmds=[Cmd.start(b)])}, C + nclk + 22)
+
+
+def slot_at():
+    """Timed slot writes (rule 20) on a 4-iteration block whose pulse gain is slot 0, for
+    iteration 2 (T = C + 80): sent in time (kE ahead, and long before), one cycle late,
+    and over a held write; plus a late one on slot 1 in the same cycle as an untimed
+    write of slot 1."""
+    out = []
+    cfg = Cfg()
+    T = C + 80
+    for name, cmds in (("ex_slot_at_kE", {T - cfg.kE: [Cmd.slot_at(0, 7, T)]}),
+                       ("ex_slot_at_early", {2: [Cmd.slot_at(0, 7, T)]}),
+                       ("ex_slot_at_late1", {T - cfg.kE + 1: [Cmd.slot_at(0, 7, T)]}),
+                       ("ex_slot_at_held", {2: [Cmd.slot_at(0, 7, T)], 3: [Cmd.slot_at(0, 9, T + 40)]}),
+                       ("ex_slot_at_mixed", {30: [Cmd.slot(1, 5), Cmd.slot_at(1, 6, 31)],
+                                             T - cfg.kE: [Cmd.slot(0, 3), Cmd.slot_at(0, 4, T)]})):
+        tb = Tables(cfg)
+        x = tb.pulse(freq=1, gain=Slot(0), phase=Slot(1), dur=16)
+        b = tb.block([(x, 0)], length=40, reps=4)
+        inputs = {0: Inp(cmds=[Cmd.start(b)])}
+        for t, cm in cmds.items():
+            inputs.setdefault(t, Inp()).cmds.extend(cm)
+        out.append(to_case(name, tb, inputs, C + 4 * 40 + 20))
+    return out
+
+
 def all_cases():
     # the result at the decision cycle (MEAS block start + 36) counts; one cycle later it
     # is stale; one written 15 cycles before the start (after the entry) counts
     edge = [active_reset(1, lat=36, name="ex_reset_edge36"), active_reset(1, lat=37, name="ex_reset_edge37"),
             active_reset(1, lat=-15, name="ex_reset_early15")]
     out = edge + [short_lookup(), rb(), active_reset(0), active_reset(1), active_reset(1, late_result=True), sweep(),
-           sweep_late(), cmd_clears_counters(), chirp_exact(), chirp_frac(), late_by_256(), stream_wait(), short_fixed()] + \
-        late_when_due() + pair_rule() + notice()
+           sweep_late(), cmd_clears_counters(), chirp_exact(), chirp_frac(), chirp_start_freq(), late_by_256(), stream_wait(), short_fixed()] + \
+        slot_at() + late_when_due() + pair_rule() + notice()
     for c in out:
         c["cfg"] = cfg_dict(Cfg(**c["cfg"]))
     return out

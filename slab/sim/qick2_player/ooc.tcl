@@ -1,11 +1,14 @@
 # Out-of-context implementation of qick2_player alone at 599.04 MHz.
-#   vivado -mode batch -source ooc.tcl -tclargs WORKDIR [synth]   (synth: stop after synthesis)
+#   vivado -mode batch -source ooc.tcl -tclargs WORKDIR [synth|full] [NAME=VALUE ...]
+#   (synth: stop after synthesis; NAME=VALUE: generics, e.g. CHIRP=0)
 #   (on the lab machine: through /opt/xilinx/vivado-shell, niced, WORKDIR holding qick2_player.sv)
 set W [lindex $argv 0]
 cd $W
 set_param general.maxThreads 1
 read_verilog -sv qick2_player.sv
-synth_design -top qick2_player -part xczu49dr-ffvf1760-2-e -mode out_of_context
+set gen {}
+foreach g [lrange $argv 2 end] { lappend gen -generic $g }
+synth_design -top qick2_player -part xczu49dr-ffvf1760-2-e -mode out_of_context {*}$gen
 # One clock: the generator clock, 599.04 MHz. Inputs as if from registers next to the
 # player; outputs are registered.
 create_clock -name clk -period 1.669 [get_ports clk]
