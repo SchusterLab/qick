@@ -116,6 +116,45 @@ cand_gen_core #(.L(L), .NE(NE), .ENV_LAT(3), .COMPAT_HALF(0)) gen (
    .clk(clk), .act(act_g), .tcnt(tcnt_g), .eaddr(eaddr_g), .pinc(pinc_g), .phase(phase_g),
    .gain(gain_g), .dc(16'd0), .outsel(2'd0), .stdy_last(1'b0),
    .env_raddr(env_raddr), .env_rdata(env_q3), .dout(dout_g), .dvalid());
+`endif
+`ifdef GENR
+// ---- the player's start records drive the generator branch's core with sample-resolution
+// starts and ramps (cand_gen_core SR = 1, RAMPS = 1, from lab/qick2-generator): a record
+// maps field for field (phase input = frame + pulse phase; the core adds f x t_abs).
+localparam int L = 16, NE = 8, ELAT = 6;
+logic [31:0]     t_g;
+logic            ev_v = 1'b0;
+logic [3:0]      ev_sub_g;   logic [20:0] ev_dur_g;
+logic [31:0]     ev_pinc_g, ev_phase_g, ev_grate_g;
+logic [47:0]     ev_frate_g; logic [15:0] ev_gain_g;  logic [NE-1:0] ev_addr_g;
+always @(posedge clk) begin
+   t_g <= 32'((t_now - dut.P_OUT) * L);              // player time of the record now at ps_*
+   ev_v <= ps_valid && !rst;
+   ev_sub_g <= 4'(ps_sub);  ev_dur_g <= 21'(ps_dur);  ev_pinc_g <= ps_freq;
+   ev_phase_g <= ps_frame + 32'(ps_ph0);  ev_gain_g <= 16'(ps_gain);
+   ev_grate_g <= 32'(ps_grate);  ev_frate_g <= 48'(ps_frate);  ev_addr_g <= NE'(ps_env);
+end
+logic [L*32-1:0] envm [1<<NE];
+string envf;
+initial begin if (!$value$plusargs("ENV=%s", envf)) envf = "env.hex"; $readmemh(envf, envm); end
+wire  [L*NE-1:0] ra_c, ra_n;
+logic [L*32-1:0] rc [ELAT], rn [ELAT];
+always @(posedge clk) begin                          // bank b holds sample b of every word
+   for (int b = 0; b < L; b++) begin
+      rc[0][32*b +: 32] <= envm[ra_c[b*NE +: NE]][32*b +: 32];
+      rn[0][32*b +: 32] <= envm[ra_n[b*NE +: NE]][32*b +: 32];
+   end
+   for (int k = 1; k < ELAT; k++) begin rc[k] <= rc[k-1]; rn[k] <= rn[k-1]; end
+end
+wire [L*16-1:0] dout_g;
+cand_gen_core #(.L(L), .NE(NE), .ENV_LAT(ELAT), .COMPAT_HALF(0), .SR(1), .RAMPS(1), .BB(0)) gen (
+   .clk(clk), .t(t_g), .ev_valid(ev_v), .ev_sub(ev_sub_g), .ev_dur(ev_dur_g),
+   .ev_pinc(ev_pinc_g), .ev_phase(ev_phase_g), .ev_gain(ev_gain_g), .ev_grate(ev_grate_g),
+   .ev_frate(ev_frate_g), .ev_dc(16'd0), .ev_addr(ev_addr_g), .ev_outsel(2'd0), .ev_hold(1'b0),
+   .ev_toframe(1'b0), .env_raddr_c(ra_c), .env_rdata_c(rc[ELAT-1]), .env_raddr_n(ra_n),
+   .env_rdata_n(rn[ELAT-1]), .dout(dout_g), .dvalid(), .q_valid(), .q());
+`endif
+`ifdef GEN_ANY
 int fg = 0;
 logic dump = 1'b0;
 always @(posedge clk) if (dump) $fdisplay(fg, "%0d %h", t_now, dout_g);
@@ -171,7 +210,7 @@ task automatic run_case();
    int c; longint k;
    buck.delete();
    rst = 1'b1; t_now = '0; tick(); tick();
-`ifdef GEN
+`ifdef GEN_ANY
    dump = 1'b1;
 `endif
    c = 0;
@@ -204,7 +243,7 @@ task automatic run_case();
          $fdisplay(fo, "[\"first\", \"%s\", %0d, %0d, null]", kind_s(ff_kind), ff_t, ff_blk);
    end else $fdisplay(fo, "[\"first\", null]");
    $fdisplay(fo, "[\"end\"]");
-`ifdef GEN
+`ifdef GEN_ANY
    repeat (40) begin t_now = t_now + 1; tick(); end   // let the generator's pipeline drain
    dump = 1'b0;
 `endif
@@ -214,7 +253,7 @@ initial begin
    if (!$value$plusargs("VEC=%s", vec)) vec = "vec.txt";
    if (!$value$plusargs("OUT=%s", out)) out = "out.txt";
    fd = $fopen(vec, "r"); fo = $fopen(out, "w");
-`ifdef GEN
+`ifdef GEN_ANY
    begin string dacf; if (!$value$plusargs("DAC=%s", dacf)) dacf = "dac.txt"; fg = $fopen(dacf, "w"); end
 `endif
    if (fd == 0) $fatal(1, "cannot open %s", vec);

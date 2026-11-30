@@ -790,4 +790,25 @@ most T - kE exactly when T is at least arrival + cnotice (cnotice >= kE). -/
 theorem notice_enough (c : Cfg) (a T : Nat) (hk : c.kE ≤ c.cnotice) :
     a + (c.cnotice - c.kE) + c.kE ≤ T ↔ a + c.cnotice ≤ T := by omega
 
+/-- The lab head's rule for the phase after a chirp ("what the phase would have been if the
+starting frequency had been running the whole time"), the frame half: a pulse with the
+coherent ramp end and no frame increment leaves its frame as it was, whatever its ramp,
+so a later pulse's start phase (`pulse_rules`: f t_abs + frame + phase) is the one an
+uninterrupted tone on that frame would have at t_abs. The other ramp ends move the frame
+by the ramp-end report q. -/
+theorem coherent_keeps_frame (c : Cfg) (s : Core) (tk : Tok) (e : Entry) (p : Pulse)
+    (hr : p.rampEnd = .coherent) (hw : p.when = .none) :
+    (startPulse c s tk e p).1.frames (p.frame % c.nFrames) = s.frames (p.frame % c.nFrames) % c.mask := by
+  simp [startPulse, rampEndQ, hr, hw, upd]
+
+/-- The chirp's own start phase is the coherent one: the start record's phase0 is
+f t_abs + frame + phase, with no term from the ramp (the ramp's phase starts at 0 and
+grows as frate tri(n) / R, n samples in). -/
+theorem chirp_start_phase (c : Cfg) (s : Core) (tk : Tok) (e : Entry) (p : Pulse) (ev : Ev)
+    (h : (startPulse c s tk e p).2 = [.pulse ev]) :
+    ev.phase = (ev.freq * ev.tAbs + ev.frame + ev.ph0) % c.mask := by
+  simp [startPulse] at h
+  subst h
+  rfl
+
 end QickPlayer

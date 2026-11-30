@@ -99,7 +99,7 @@ def main():
                os.path.join(GEN_SRC, "cand_gen_core.sv")):
         shutil.copy(fn, work)
     script = (f"set -e; cd {work}; "
-              "xvlog -sv -d GEN cand_gen_pkg.sv cand_gen_core.sv qick2_player.sv tb_replay.sv > xvlog.log 2>&1 "
+              "xvlog -sv -d GEN -d GEN_ANY cand_gen_pkg.sv cand_gen_core.sv qick2_player.sv tb_replay.sv > xvlog.log 2>&1 "
               "|| { grep ERROR xvlog.log; exit 1; }; "
               "xelab -debug off tb_replay -s gen > xelab.log 2>&1 || { grep ERROR xelab.log; exit 1; }; "
               "xsim gen -R -testplusarg VEC=vec.txt -testplusarg OUT=out.txt -testplusarg DAC=dac.txt "

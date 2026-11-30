@@ -31,6 +31,16 @@ and builds run one at a time.
     a directed example now catches it.
 - Third ramp end (continuous at the starting frequency) on the existing products;
   CHIRP parameter.
+- The lab head's rule for the phase after a chirp: "what the phase would have been if
+  the starting frequency had been running the whole time, i.e. sin(w0 (t - t0))".
+  - It is the coherent ramp end, which is the default everywhere (the driver now
+    forwards `frate`/`grate`/`rampEnd`).
+  - Proved: `coherent_keeps_frame`, `chirp_start_phase`. Emulator test.
+  - `chirp_check.py`, through the player RTL and the generator branch's core with
+    ramps: a later w0 pulse equals an uninterrupted w0 tone in 64/64 samples. The DAC
+    matches the bit model in 70/70 words for all settings. The two frame-moving ends
+    differ in 64/64 samples.
+  - The chirp starts at the coherent w0 phase in every setting.
 - Integration:
   - `qick2_player_axi`: AXI-Lite tables and flags; the tProc's wave port 0 as its
     command port, conf bit 15 marking player commands, today's words passed through;
