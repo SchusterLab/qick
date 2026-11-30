@@ -314,7 +314,8 @@ clock:
     thr = I for a third of the threshold windows and thr = I + 1 for another third. The
     bench prints how many windows sit on the threshold.
 - After both fixes all five configurations are still bit-exact (measured). Rerun of the
-  13 mutants: running at the time of this commit.
+  13 mutants on A and B: **13 of 13 caught** (measured). In A and B the bench
+  has 14 windows with thr = I and 13 with thr = I + 1.
 
 **Out-of-context** (Vivado 2024.1, xczu49dr-ffvf1760-2-e, one clock at 3.255 ns =
 307.2 MHz, inputs and outputs 0.2 ns from registers, niced, one thread; `ooc.tcl`):

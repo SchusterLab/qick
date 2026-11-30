@@ -20,7 +20,7 @@ baseline, with the generator study's method. Details in `notes/qick2-readout.md`
 - xsim: bit-exact against `ro_model.py` in configurations A, A0, B, B0, B2 (measured).
   Mutants: first campaign 11 of 13 caught. One miss was a harness defect (X values
   crashed the checker instead of failing it; fixed). The other needed a threshold exactly
-  at I (added). Rerun pending.
+  at I (added). Rerun: 13 of 13 caught.
 - Out of context at 307.2 MHz, synthesis (measured): A WNS +1.191 ns, 4876 LUT, 23 DSP;
   B with 8 tones WNS +1.223 ns, 10408 LUT, 88 DSP. Place and route queued, not yet run.
 - Latency, last input word to result bit: 12 clocks (39.1 ns) for A, 10 (32.6 ns) for B
