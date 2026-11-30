@@ -26,6 +26,9 @@ is marked *estimated* or is in the section "RISC-Q's own numbers". Part: xczu49d
   `syn/ooc.tcl`, `syn/queue.sh`), one job at a time. "core" = the core alone with its
   ports as OOC ports; "sys" = core + 16 KB block RAM + register block + helper block with
   registered I/O (`rtl/cond_top.sv`). fmax = 1 / (period − WNS) at the routed result.
+- **Harness variants** (suffix): `_rr` registers the data request before anything decodes
+  it; `_rrr` also registers the read data after the memory/register mux. Each costs one
+  clock per load or store and is in the clocks below where named.
 
 ## Configurations
 
@@ -38,6 +41,7 @@ is marked *estimated* or is in the section "RISC-Q's own numbers". Part: xczu49d
 | rq_np_nofwd(_mulreg) | RISC-Q (their `aluNoFastForward`) | | " | MIT | no distance-1 forward |
 | rq_np_short | RISC-Q + patch 0002 | | " | MIT | 5 stages (register read merged into decode) |
 | rq_np_zicond / zbs / zbb / ext | RISC-Q + patch 0003 | | " | MIT | lab plugin; ext = all three |
+| rq_np_zicond_mulreg, rq_np_ext_mulreg | RISC-Q + 0002 + 0003 | | " | MIT | the two combined |
 | ibex_small | Ibex | fc139e93 | SystemVerilog | Apache-2.0 | RV32IMC, fast multiplier, no WB stage |
 | ibex_maxperf | Ibex | fc139e93 | SystemVerilog | Apache-2.0 | single-cycle multiplier, branch target ALU, WB stage |
 | ibex_small_zbb | Ibex | fc139e93 | SystemVerilog | Apache-2.0 | + RV32B balanced |
@@ -61,6 +65,10 @@ First command; for (b) first and last command. `*` = history dependent.
 | rq_np_nofwd_mulreg | 15-26 / 26-34 | 28,35 / 31,35 | 21-24 / 21-24 |
 | rq_np_short (5 stages) | 14-23 / 23-29 | 28,35 / 30,34 | 17-20 / 18-21 |
 | rq_np_ext | 15-24 / 24-31 | 28,35 / 30,34 | 19 / 19 |
+| rq_np_zicond_mulreg | 15-24 / 24-31 | 28,35 / 30,34 | 20 / 20 |
+| rq_np_mulreg_rr | 16-26 / 26-33 | 30,39 / 32,38 | 19-23 / 20-24 |
+| rq_np_mulreg_rrr | 18-29 / 29-36 | 33,44 / 35,43 | 21-25 / 22-26 |
+| **rq_np_zicond_mulreg_rrr** | 18-29 / 29-36 | 33,44 / 35,43 | 23 / 23 |
 | ibex_small | 10-16 / 17-21 | 24,30 / 27,31 | 14-15 / 14-15 |
 | ibex_maxperf | 8-15 / 15-19 | 21,25 / 25,27 | 10 / 11 |
 | pico_barrel | 33-60 / 60-76 | 93,115 / 105,119 | 47-48 / 47-48 |
@@ -71,7 +79,9 @@ With the **helper registers** (below) the same decisions take, GCC / clang:
 
 | Config | (a) | (b) |
 |---|---|---|
-| RISC-Q (every variant but nofwd) | 6-10 / 5 | 14,21 / 14,18 |
+| RISC-Q (every variant but nofwd and _rr/_rrr) | 6-10 / 5 | 14,21 / 14,18 |
+| RISC-Q `_rr` | 7-11 / 6 | 16,25 / 16,22 |
+| RISC-Q `_rrr` | 9-13 / 8 | 19,30 / 19,27 |
 | rq_np_nofwd(_mulreg) | 6-11 / 5 | 14,21 / 14,18 |
 | ibex_small | 6-10 / 5 | 11,17 / 13,17 |
 | ibex_maxperf | 4-8 / 4 | 10,14 / 12,14 |
@@ -107,8 +117,8 @@ without predictors included, gives identical clocks for every trial in all three
   clock agrees with the RTL on 40 random programs per variant (mixes of every class,
   back-to-back dependences, loops, jal/jalr, the extensions) and on the 30 benchmark runs
   per variant (plain, delayed, disturbed, polled, helper). The rules:
-  1 clock per instruction; load/store + (response clock − request clock); multiply +3
-  (+4 with mulreg); taken branch/jal/jalr +5 (+4 on rq_np_short); +1 when the previous
+  1 clock per instruction; load/store + (response clock − request clock: 1, 2 with `_rr`,
+  3 with `_rrr`); multiply +3 (+4 with mulreg); taken branch/jal/jalr +5 (+4 on rq_np_short); +1 when the previous
   instruction is a load, shift, slt*, xor/or/and(i), multiply, CSR or extension op and its
   rd equals the **rs1 or rs2 field** of this one (fields compared even when they hold
   immediate bits; with nofwd, add/sub/lui/auipc too); none after jal/jalr. Five numbers
@@ -124,31 +134,57 @@ without predictors included, gives identical clocks for every trial in all three
 - **PicoRV32**: fixed cycles per instruction class (documented in its README); simplest,
   but 2-4 × slower per decision.
 
-## FPGA results
+## FPGA results (measured, OOC routed; `results/fpga.txt`)
 
-**Pending.** The OOC jobs (24: core-only RISC-Q variants at 1.669 ns, rq_np_short at 1.669
-and 3.338 ns, Ibex and PicoRV32 systems at both periods, the helper block alone) are
-queued with `syn/queue.sh` (job list `syn/jobs2.txt`) behind another agent's full-design
-implementation; Vivado runs one job at a time. `syn/collect.py` turns their reports into
-`results/fpga.txt`.
+| Job | Target | fmax MHz | Met | LUT | FF | BRAM | DSP | Limiting path |
+|---|---|---|---|---|---|---|---|---|
+| core rq_pred_mul (as shipped) | 599.04 | 554 | no | 1592 | 1645 | 0 | 4 | ALU result |
+| core rq_nopred_mul | 599.04 | 550 | no | 1811 | 1306 | 0 | 4 | forwarded operand into the multiplier DSP |
+| core rq_nopred_nomul | 599.04 | 631 | yes | 1643 | 1055 | 0 | 0 | |
+| core rq_np_nofwd | 599.04 | 544 | no | 1801 | 1393 | 0 | 4 | multiplier DSP |
+| **core rq_np_mulreg** | 599.04 | **624** | yes (+67 ps) | 1811 | 1296 | 0 | 4 | ALU adder → result |
+| core rq_np_nofwd_mulreg | 599.04 | 625 | yes (+68 ps) | 1761 | 1298 | 0 | 4 | ALU adder (no gain from dropping the forward) |
+| **core rq_np_zicond_mulreg** | 599.04 | **610** | yes (+29 ps) | 1501 | 1288 | 0 | 4 | write-back → operand |
+| core rq_np_ext / ext_mulreg | 599.04 | 540 / 541 | no | 2323 / 2293 | | 0 | 4 | Zbb clz/cpop/min-max result |
+| core rq_np_short (5 stages) | 299.52 | 337 | yes | 1470 | 1095 | 0 | 4 | (not pushed) |
+| helper block alone | 599.04 | 688 | yes | 173 | 110 | 0.5 | 0 | |
+| sys rq_np_mulreg, direct harness | 599.04 | 449 | no | 2082 | 1663 | 4.5 | 4 | core address adder → harness decode → BRAM WE / helper |
+| sys rq_np_mulreg_rr | 599.04 | 523 | no | 2024 | 1711 | 4.5 | 4 | BRAM clock-to-out → core load alignment |
+| sys rq_np_zicond_mulreg_rr | 599.04 | 479 | no | 1824 | 1736 | 4.5 | 4 | same |
+| **sys rq_np_mulreg_rrr** | 599.04 | **618** | yes (+51 ps) | 2152 | 1747 | 4.5 | 4 | write-back → operand |
+| **sys rq_np_zicond_mulreg_rrr** | 599.04 | **604** | yes (+12 ps) | 1777 | 1736 | 4.5 | 4 | operand path |
+| sys ibex_maxperf | 599.04 / 299.52 | 184 / 188 | no / no | 2874-2934 | ~1290 | 4.5 | 4 | decode → address → BRAM address (20 levels) |
+| sys ibex_small | 299.52 | 211 | no | 2994 | 1234 | 4.5 | 1 | decode (16 levels) |
+| sys pico_barrel | 299.52 | 369 | yes | 1649 | 1122 | 4.5 | 4 | multiplier input |
 
-ns per decision if each configuration meets its clock (*clocks measured, clock rate not
-yet verified*), GCC, (a) / (b) last command / (c):
+Findings:
+- RISC-Q as shipped does not reach 599.04 MHz: the multiplier takes forwarded operands
+  straight into its DSPs. Registering them (patch 0002, +1 clock per multiply) gives
+  624 MHz core-only. Dropping the forward network or the predictors gains nothing more;
+  the ALU adder is then the limit.
+- In a system the core's data port must be registered on both sides: its address comes
+  straight from the execute adder and its load data goes straight into alignment logic.
+  With request and response registered in the harness (`_rrr`), the whole system routes at
+  618 MHz (604 with Zicond): +2 clocks per load or store.
+- The margins are thin (12-67 ps OOC); a full design may need floorplanning or one more
+  register at the bus. *Estimated*, not built in the full design.
+- Zicond costs nothing measurable; full Zbb does (541 MHz): its count/min-max results
+  would need a second cycle to run at 599.04.
+- Ibex does not reach 299.52 MHz in this harness (184-211 MHz; long decode-to-address
+  paths), so it would run at 149.76 MHz. PicoRV32 reaches 299.52.
 
-| Config @ clock | (a) | (b) | (c) |
-|---|---|---|---|
-| rq_nopred_mul @ 599.04 | 25-40 | 58 | 28-35 |
-| rq_np_mulreg @ 599.04 | 25-40 | 58 | 30-37 |
-| rq_np_ext @ 599.04 | 25-40 | 58 | 32 |
-| rq_np_mulreg + helper @ 599.04 | 10-17 | 35 | 30-37 |
-| rq_np_short @ 299.52 | 47-77 | 117 | 57-67 |
-| ibex_maxperf @ 299.52 | 27-50 | 83 | 33 |
-| ibex_maxperf + helper @ 299.52 | 13-27 | 47 | 33 |
-| ibex_small @ 299.52 | 33-53 | 100 | 47-50 |
-| pico_barrel @ 299.52 | 110-200 | 384 | 157-160 |
+ns per decision at the clock each configuration meets (clocks measured × period), GCC:
 
-At half rate the crossing is a registered handoff: + 1 core clock (3.3 ns) each way
-(*estimated*, not built).
+| Config @ clock | (a) | (b) last | (c) | (a) with helper | (b) last with helper |
+|---|---|---|---|---|---|
+| rq_np_zicond_mulreg_rrr @ 599.04 | 30-48 | 73 | 38 | 15-22 | 50 |
+| rq_np_mulreg_rrr @ 599.04 | 30-48 | 73 | 35-42 | 15-22 | 50 |
+| rq_np_short @ 299.52 (core-only met; system *estimated*) | 47-77 | 117 | 57-67 | 20-33 | 70 |
+| ibex_maxperf @ 149.76 | 53-100 | 167 | 67 | 27-53 | 93 |
+| pico_barrel @ 299.52 | 110-200 | 384 | 157-160 | 63-117 | 200 |
+
+At half rate the handoff to the 599.04 MHz side is a registered crossing: about + 1 core
+clock each way (*estimated*, not built).
 
 ## Verification of RISC-Q (reproduced and independent)
 
@@ -192,22 +228,18 @@ RV32I loads, and needs nothing from the compiler.
 
 ## Recommendation
 
-*Provisional until the FPGA numbers land.* On the measured clocks and verification:
-
-1. **RISC-Q without predictors** (`pluginsNoPredict`). With predictors the decision time
-   depends on history (up to 5 clocks, measured); without them it does not, and a small
-   model reproduces every clock exactly (checked). Predictors gain at most a few clocks
-   on loops the conductor does not need.
-2. **Zicond on** (plugin, lock-step and arch tests pass): makes conditional updates
-   branch-free and data-independent ((c): 19 clocks every trial). Zbb optional (`cpop`
-   helps parity/majority written with builtins); Zbs gives nothing measurable.
-3. **Helper registers** on any core: halve (a) and (b), and need no compiler support.
-4. **Clock ratio 1 at 599.04 MHz** if a RISC-Q variant routes there with margin
-   (multiply operands registered is the candidate; it costs 1 clock per multiply). If
-   none does, Ibex maxperf at 299.52 MHz with the helper block (13-27 ns for (a)) is close to
-   RISC-Q at full rate (25-40 ns plain, 10-17 ns with the helper) and is SystemVerilog with a stronger verification
-   record (*estimated from measured clocks*); the 5-stage RISC-Q at 299.52 is slower than
-   both.
+1. **RISC-Q without predictors, multiplier operands registered, Zicond, at 599.04 MHz
+   (ratio 1)**, with the data port registered on both sides and the helper registers.
+   Measured: the system routes at 604 MHz OOC; decisions take 15-22 ns for (a) and
+   38 ns for (c) with no dependence on history or data; a five-number model reproduces
+   every clock; lock-step and arch tests pass. Risk: 12 ps of OOC margin (51 ps without
+   Zicond) — the first thing to check in the full design.
+2. Predictors off: they make timing history dependent (up to 5 clocks) and gain no fmax.
+3. Zicond on (free); Zbs and full Zbb off (Zbs gains nothing measurable; Zbb costs about
+   70 MHz unless split over two cycles). Use the helper block for parity/popcount/table
+   decoding instead: it halves (a) and (b) on any core and needs no compiler support.
+4. Half rate is not better: the 5-stage RISC-Q at 299.52 MHz is 1.6× slower per decision,
+   Ibex does not reach 299.52 in this harness, PicoRV32 is 4× slower.
 
 ## Not measured
 
@@ -215,6 +247,8 @@ RV32I loads, and needs nothing from the compiler.
 - Ibex and PicoRV32 timing models not written or checked (only RISC-Q's).
 - riscv-formal not run (plan above).
 - In-design timing (beside the generator and tProc), only OOC.
+- Systems not built: RISC-Q 5-stage at 299.52, any `_rrr` variant of Ibex/PicoRV32, and
+  the zicond/zbb-only cores at 599.04 without mulreg.
 - RISC-Q's own `PathAnalysis` tool not run; Vivado's path reports used instead.
 
 ## RISC-Q's own numbers (theirs, not reproduced in this form)

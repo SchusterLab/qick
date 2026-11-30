@@ -2,8 +2,12 @@
 # synthesis queue). Sets CORE_FILES (list), CORE_DEFS (list of NAME or NAME=VALUE),
 # CORE_INC (include dirs). EXT is the directory holding the clones (ext/ of the worktree).
 core_setup() {
-  local cfg=$1
+  local cfg=$1 rr=0
   CORE_FILES=(); CORE_DEFS=(); CORE_INC=()
+  # suffix _rr: the harness registers every data request before decoding it (COND_REQ_REG);
+  # _rrr: and registers the read data after its mux too (COND_RSP_REG)
+  if [[ $cfg == *_rrr ]]; then cfg=${cfg%_rrr}; rr=2;
+  elif [[ $cfg == *_rr ]]; then cfg=${cfg%_rr}; rr=1; fi
   local H="$HERE/rtl"
   case $cfg in
     helper)
@@ -38,4 +42,6 @@ core_setup() {
       esac ;;
     *) echo "unknown $cfg"; return 1 ;;
   esac
+  if [ $rr -ge 1 ]; then CORE_DEFS+=(COND_REQ_REG); fi
+  if [ $rr = 2 ]; then CORE_DEFS+=(COND_RSP_REG); fi
 }

@@ -1,0 +1,23 @@
+# OOC place-and-route, xczu49dr-ffvf1760-2-e, Vivado 2024.1 (syn/ooc.tcl), fmax = 1/(period - WNS)
+# core_*: core alone; sys_*: core + 16 KB BRAM + register block + helper (cond_top.sv); _rr/_rrr: harness request / request+response registered
+job                           period     WNS    fmax    LUT     FF  BRAM  DSP
+core_rq_nopred_mul             1.669  -0.149   550.1   1811   1306     0    4
+core_rq_nopred_nomul           1.669   0.083   630.5   1643   1055     0    0
+core_rq_np_ext                 1.669  -0.184   539.7   2323   1436     0    4
+core_rq_np_ext_mulreg          1.669  -0.180   540.8   2293   1323     0    4
+core_rq_np_mulreg              1.669   0.067   624.2   1811   1296     0    4
+core_rq_np_nofwd               1.669  -0.168   544.4   1801   1393     0    4
+core_rq_np_nofwd_mulreg        1.669   0.068   624.6   1761   1298     0    4
+core_rq_np_short_300           3.338   0.367   336.6   1470   1095     0    4
+core_rq_np_zicond_mulreg       1.669   0.029   609.8   1501   1288     0    4
+core_rq_pred_mul               1.669  -0.137   553.7   1592   1645     0    4
+helper_600                     1.669   0.216   688.2    173    110   0.5    0
+sys_ibex_maxperf               1.669  -3.760   184.2   2934   1282   4.5    4
+sys_ibex_maxperf_300           3.338  -1.971   188.4   2874   1303   4.5    4
+sys_ibex_small_300             3.338  -1.398   211.1   2994   1234   4.5    1
+sys_pico_barrel_300            3.338   0.629   369.1   1649   1122   4.5    4
+sys_rq_np_mulreg               1.669  -0.556   449.4   2082   1663   4.5    4
+sys_rq_np_mulreg_rr            1.669  -0.244   522.7   2024   1711   4.5    4
+sys_rq_np_mulreg_rrr           1.669   0.051   618.0   2152   1747   4.5    4
+sys_rq_np_zicond_mulreg_rr     1.669  -0.421   478.5   1824   1736   4.5    4
+sys_rq_np_zicond_mulreg_rrr    1.669   0.012   603.5   1777   1736   4.5    4

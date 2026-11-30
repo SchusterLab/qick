@@ -3,6 +3,22 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-11-30: conductor study: FPGA results (branch `lab/qick2-conductor`)
+
+OOC place-and-route on the ZCU216 part (`slab/sim/qick2_conductor/results/fpga.txt`).
+
+- RISC-Q as shipped: 554 MHz core-only; the multiplier takes forwarded operands straight
+  into its DSPs. With the operands registered (+1 clock per multiply): 624 MHz; with
+  Zicond as well: 610. Removing the forward network gains nothing; full Zbb drops to 541.
+- In a system the data port must be registered both ways (address from the execute
+  adder, load data into alignment): 449 MHz direct, 523 with the request registered, 618
+  (604 with Zicond) with request and response registered, at +2 clocks per load/store.
+  Margins 12-67 ps OOC.
+- Ibex reaches only 184-211 MHz in the same harness (fails 299.52); PicoRV32 369 MHz.
+- Recommendation in the note: RISC-Q without predictors, multiply operands registered,
+  Zicond, ratio 1 at 599.04 MHz, registered data port, helper registers: 15-22 ns for
+  routine (a), 38 ns for (c), timing reproduced exactly by the model.
+
 ## 2026-11-30: conductor study: RISC-Q variants, extensions, helper registers (branch `lab/qick2-conductor`)
 
 Note `slab/notes/qick2-conductor-cores.md`. All measured in Verilator; FPGA jobs queued.

@@ -37,7 +37,7 @@ def march(cfg):
     if cfg.startswith("rq_"):
         m = "rv32i" if cfg.endswith("nomul") else "rv32i_zmmul"
         for e in ("zicond", "zbs", "zbb"):
-            if e in cfg or cfg.endswith("_ext"):
+            if e in cfg or "_ext" in cfg:
                 m += "_" + e
         return m
     if cfg.endswith("_zbb"):

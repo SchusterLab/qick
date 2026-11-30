@@ -1,0 +1,3 @@
+sys_rq_np_mulreg_rr rq_np_mulreg_rr cond_top 1.669
+core_rq_np_zicond_mulreg rq_np_zicond_mulreg rq_np_zicond_mulreg 1.669
+sys_rq_np_zicond_mulreg_rr rq_np_zicond_mulreg_rr cond_top 1.669

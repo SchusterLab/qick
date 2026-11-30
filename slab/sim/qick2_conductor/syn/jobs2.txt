@@ -22,3 +22,6 @@ sys_pico_2cyc pico_2cyc cond_top 1.669
 sys_ibex_small_zbb ibex_small_zbb cond_top 1.669
 sys_rq_nopred_mul rq_nopred_mul cond_top 1.669
 core_rq_pred_nomul rq_pred_nomul rq_pred_nomul 1.669
+core_rq_np_ext_mulreg rq_np_ext_mulreg rq_np_ext_mulreg 1.669
+sys_rq_np_mulreg_rr rq_np_mulreg_rr cond_top 1.669
+sys_rq_np_ext_mulreg_rr rq_np_ext_mulreg_rr cond_top 1.669

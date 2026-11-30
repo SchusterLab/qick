@@ -1,9 +1,9 @@
 diff --git a/src/riscq/conductor/ConductorGen.scala b/src/riscq/conductor/ConductorGen.scala
 new file mode 100644
-index 0000000..74bce1d
+index 0000000..dd2aa86
 --- /dev/null
 +++ b/src/riscq/conductor/ConductorGen.scala
-@@ -0,0 +1,33 @@
+@@ -0,0 +1,35 @@
 +package riscq.conductor
 +
 +import spinal.core._
@@ -36,4 +36,6 @@ index 0000000..74bce1d
 +  gen("rq_np_zbs",     RiscqParam(withZbs = true), predict = false)
 +  gen("rq_np_zbb",     RiscqParam(withZbb = true), predict = false)
 +  gen("rq_np_ext",     RiscqParam(withZicond = true, withZbs = true, withZbb = true), predict = false)
++  gen("rq_np_zicond_mulreg", RiscqParam(withZicond = true, mulRegOperands = true), predict = false)
++  gen("rq_np_ext_mulreg", RiscqParam(withZicond = true, withZbs = true, withZbb = true, mulRegOperands = true), predict = false)
 +}

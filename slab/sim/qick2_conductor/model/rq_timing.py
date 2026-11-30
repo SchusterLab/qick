@@ -40,6 +40,8 @@ class Model:
     EXPENSIVE_BUBBLE = 1
 
     FIRST_EXEC = FIRST_EXEC
+    RSP_DELAY = 0          # clocks added after the response (RSP_REG: 1)
+    IO_DELAY = 0           # clocks between the request and the register block seeing it (REQ_REG: 1)
     FWD_ADD = True         # add-class results forwarded at distance 1 (aluFastAddOnly)
     EXT = False            # Zicond/Zbs/Zbb (BitExtPlugin): results not forwarded at distance 1
 
@@ -215,7 +217,8 @@ class Model:
                 addr = (a + sx(ins >> 20, 12)) & MASK
                 self.trace.append((E, 0, addr & ~3, 0))
                 if addr >> 28 == 0x1:
-                    w, rsp = self.io_read(addr, E)
+                    w, rsp = self.io_read(addr, E + self.IO_DELAY)
+                    rsp += self.RSP_DELAY
                 else:
                     w, rsp = self.rd32(addr), E + self.MEM_EXTRA
                 sh = (addr & 3) * 8
@@ -231,7 +234,7 @@ class Model:
                 data = (b << (8 * (addr & 3))) & MASK
                 self.trace.append((E, 1, addr & ~3, data))
                 if addr >> 28 == 0x1:
-                    self.io_write(addr, b, E)
+                    self.io_write(addr, b, E + self.IO_DELAY)
                 elif addr >> 28 == 0x8:
                     self.wr(addr, data, be)
                 cost += self.MEM_EXTRA
@@ -380,6 +383,15 @@ VARIANTS = {
     "rq_np_nofwd_mulreg": {"FWD_ADD": False, "MUL_EXTRA": 4},
     "rq_np_short": {"FIRST_EXEC": 8, "TAKEN_EXTRA": 4},   # executeAt 3: one stage less to refetch
     "rq_np_ext": {"EXT": True},
+    "rq_np_ext_mulreg": {"EXT": True, "MUL_EXTRA": 4},
+    "rq_np_zicond_mulreg": {"EXT": True, "MUL_EXTRA": 4},
+    "rq_np_zicond_mulreg_rr": {"EXT": True, "MUL_EXTRA": 4, "MEM_EXTRA": 2, "IO_DELAY": 1},
+    # _rrr: request and read data both registered in the harness: every access + 2
+    "rq_np_mulreg_rrr": {"MUL_EXTRA": 4, "MEM_EXTRA": 3, "IO_DELAY": 1, "RSP_DELAY": 1},
+    "rq_np_zicond_mulreg_rrr": {"EXT": True, "MUL_EXTRA": 4, "MEM_EXTRA": 3, "IO_DELAY": 1, "RSP_DELAY": 1},
+    # _rr: the harness registers the data request (cond_sys REQ_REG): every access + 1
+    "rq_np_mulreg_rr": {"MUL_EXTRA": 4, "MEM_EXTRA": 2, "IO_DELAY": 1},
+    "rq_np_ext_mulreg_rr": {"EXT": True, "MUL_EXTRA": 4, "MEM_EXTRA": 2, "IO_DELAY": 1},
     "rq_np_zicond": {"EXT": True},
     "rq_np_zbs": {"EXT": True},
     "rq_np_zbb": {"EXT": True},

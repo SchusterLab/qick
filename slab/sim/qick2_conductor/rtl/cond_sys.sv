@@ -19,9 +19,27 @@
 //     0x1C DONE      W  end of program (bench)
 //   0x1000_0100  q2_helper (decoders and stalling waits on the same result; RES_ACK
 //                above also clears its valid)
+//
+// REQ_REG (define COND_REQ_REG): the data request is registered before anything decodes
+// it, and the data grant is a register (one access outstanding). Nothing then follows a
+// core's address adder but a flip-flop, at the price of one more clock per load or
+// store (responses two clocks after the request).
+// RSP_REG (define COND_RSP_REG): the read data and its valid are registered once more
+// after the memory/register mux (block RAM clock-to-out then feeds only a flip-flop);
+// one more clock per load or store.
 module cond_sys #(
   parameter int AW = 14,            // RAM bytes = 2**AW
-  parameter string INIT = ""        // $readmemh image, one 32-bit word per line
+  parameter string INIT = "",       // $readmemh image, one 32-bit word per line
+`ifdef COND_REQ_REG
+  parameter bit REQ_REG = 1'b1,
+`else
+  parameter bit REQ_REG = 1'b0,
+`endif
+`ifdef COND_RSP_REG
+  parameter bit RSP_REG = 1'b1
+`else
+  parameter bit RSP_REG = 1'b0
+`endif
 ) (
   input  logic        clk,
   input  logic        rst,
@@ -67,9 +85,31 @@ module cond_sys #(
   end
 
   // ---------------- data port
+  // r_*: the request as the memory and registers see it (the port itself, or registered)
+  logic        r_req, r_we, r_gnt;
+  logic [3:0]  r_be;
+  logic [31:0] r_addr, r_wdata;
+  generate if (REQ_REG) begin : g_rr
+    logic busy;
+    always_ff @(posedge clk) begin
+      if (rst) begin busy <= 1'b0; r_req <= 1'b0; end
+      else begin
+        r_req <= d_req & d_gnt;
+        if (d_req && d_gnt) busy <= 1'b1;
+        else if (d_rvalid) busy <= 1'b0;
+      end
+      if (d_req && d_gnt) begin r_we <= d_we; r_be <= d_be; r_addr <= d_addr; r_wdata <= d_wdata; end
+    end
+    assign d_gnt = ~busy | d_rvalid;     // registers only
+  end else begin : g_direct
+    assign r_req = d_req; assign r_we = d_we; assign r_be = d_be;
+    assign r_addr = d_addr; assign r_wdata = d_wdata;
+    assign d_gnt = r_gnt;
+  end endgenerate
+
   logic is_ram, is_io;
-  assign is_ram = d_addr[31:28] == 4'h8;
-  assign is_io  = d_addr[31:28] == 4'h1;
+  assign is_ram = r_addr[31:28] == 4'h8;
+  assign is_io  = r_addr[31:28] == 4'h1;
 
   logic        res_v;
   logic [15:0] res_b;
@@ -82,30 +122,30 @@ module cond_sys #(
 
   // helper block at 0x1000_0100
   logic is_hlp;
-  assign is_hlp = is_io & d_addr[8];
+  assign is_hlp = is_io & r_addr[8];
   logic h_gnt, h_rvalid, h_pend; logic [31:0] h_rdata;
   logic ack_w;
-  assign ack_w = d_req & d_gnt & is_io & ~d_addr[8] & d_we & (d_addr[4:2] == 3'd5);
+  assign ack_w = r_req & r_gnt & is_io & ~r_addr[8] & r_we & (r_addr[4:2] == 3'd5);
   q2_helper hlp (
-    .clk, .rst, .req(d_req & is_hlp & ~wait_pend & ~h_pend), .we(d_we), .addr(d_addr[5:0]),
-    .wdata(d_wdata), .gnt(h_gnt), .rvalid(h_rvalid), .rdata(h_rdata),
+    .clk, .rst, .req(r_req & is_hlp & ~wait_pend & ~h_pend), .we(r_we), .addr(r_addr[5:0]),
+    .wdata(r_wdata), .gnt(h_gnt), .rvalid(h_rvalid), .rdata(h_rdata),
     .res_set, .res_bits(res_bits[7:0]), .res_clear(ack_w), .time_now(tcount));
   // h_pend: a helper access is outstanding (the bus is single-outstanding for every core)
   always_ff @(posedge clk)
     if (rst) h_pend <= 1'b0;
     else if (h_rvalid) h_pend <= 1'b0;
-    else if (d_req && is_hlp && h_gnt && !wait_pend && !h_pend) h_pend <= 1'b1;
+    else if (r_req && is_hlp && h_gnt && !wait_pend && !h_pend) h_pend <= 1'b1;
 
   // While a stalling read is outstanding no new request is granted.
-  assign d_gnt = ~wait_pend & ~h_pend & (~is_hlp | h_gnt);
+  assign r_gnt = ~wait_pend & ~h_pend & (~is_hlp | h_gnt);
   logic acc;
-  assign acc = d_req & d_gnt & ~is_hlp;
+  assign acc = r_req & r_gnt & ~is_hlp;
 
   logic [AW-3:0] d_idx;
-  assign d_idx = d_addr[AW-1:2];
+  assign d_idx = r_addr[AW-1:2];
   always_ff @(posedge clk) begin
-    if (acc && is_ram && d_we) begin
-      for (int b = 0; b < 4; b++) if (d_be[b]) ram[d_idx][8*b +: 8] <= d_wdata[8*b +: 8];
+    if (acc && is_ram && r_we) begin
+      for (int b = 0; b < 4; b++) if (r_be[b]) ram[d_idx][8*b +: 8] <= r_wdata[8*b +: 8];
     end
     ram_rd <= ram[d_idx];
   end
@@ -127,8 +167,8 @@ module cond_sys #(
         wait_pend <= 1'b0; io_rv <= 1'b1; io_rd <= {16'b0, res_b};
       end
       if (acc && is_io) begin
-        if (!d_we) begin
-          unique case (d_addr[4:2])
+        if (!r_we) begin
+          unique case (r_addr[4:2])
             3'd0: begin io_rv <= 1'b1; io_rd <= {res_v, 15'b0, res_b}; end
             3'd1: if (res_v) begin io_rv <= 1'b1; io_rd <= {16'b0, res_b}; end
                   else wait_pend <= 1'b1;
@@ -138,11 +178,11 @@ module cond_sys #(
           endcase
         end else begin
           io_rv <= 1'b1;   // write acknowledge
-          unique case (d_addr[4:2])
-            3'd3: cmd_t <= d_wdata;
-            3'd4: begin cmd_valid <= 1'b1; cmd_word <= d_wdata; cmd_time <= cmd_t; end
+          unique case (r_addr[4:2])
+            3'd3: cmd_t <= r_wdata;
+            3'd4: begin cmd_valid <= 1'b1; cmd_word <= r_wdata; cmd_time <= cmd_t; end
             3'd5: res_v <= 1'b0;
-            3'd6: begin mark_valid <= 1'b1; mark_word <= d_wdata; end
+            3'd6: begin mark_valid <= 1'b1; mark_word <= r_wdata; end
             3'd7: done <= 1'b1;
             default: ;
           endcase
@@ -153,8 +193,23 @@ module cond_sys #(
     end
   end
 
-  assign d_rvalid  = ram_rv | io_rv | h_rvalid;
-  assign d_rdata   = ram_rv ? ram_rd : h_rvalid ? h_rdata : io_rd;
+  logic        m_rvalid;
+  logic [31:0] m_rdata;
+  assign m_rvalid = ram_rv | io_rv | h_rvalid;
+  assign m_rdata  = ram_rv ? ram_rd : h_rvalid ? h_rdata : io_rd;
+  generate if (RSP_REG) begin : g_rsp
+    logic        q_rvalid;
+    logic [31:0] q_rdata;
+    always_ff @(posedge clk) begin
+      q_rvalid <= rst ? 1'b0 : m_rvalid;
+      q_rdata  <= m_rdata;
+    end
+    assign d_rvalid = q_rvalid;
+    assign d_rdata  = q_rdata;
+  end else begin : g_rsp_direct
+    assign d_rvalid = m_rvalid;
+    assign d_rdata  = m_rdata;
+  end endgenerate
   assign res_valid = res_v;
   assign time_now  = tcount;
 endmodule
