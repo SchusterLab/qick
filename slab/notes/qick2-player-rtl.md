@@ -429,7 +429,7 @@ mutants (short notice not flagged; short-notice command started at its time) are
 | Replay of 320 model runs (4 configurations; 93 runs with time-stamped commands, 106 short records; 268 events two cycles apart) and 25 examples (new: pair rule, notice 0/3/5/6/9 at both parities, dense 2-cycle blocks) | 345 cases, 20,842 records, 17,170 starts: identical, commands 6 and 9 cycles ahead |
 | Candidate B driven by the player | gen_seq bit-exact; gen_sub 48 samples differ (sub-clock start, as before) |
 | Emulator tests | 15 pass |
-| Mutants | see the notebook entry for the final count |
+| Mutants | 25 of 26 caught; the 26th (odd-cycle decision's ready count set one lower) is equivalent: a decision always lies 8 cycles before its block end (late ones extend the end), so the end has the decision's parity and only the same-parity readiness is ever read, which the change leaves at the same pair |
 
 **Synthesis only** (measured, post-synthesis, xczu49dr-2; WNS of `clk2` against 3.338 ns):
 

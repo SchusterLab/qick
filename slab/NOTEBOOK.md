@@ -26,7 +26,10 @@ close the uncaught notice mutant; up to three synthesis-only runs, one full run 
   h3 22,207 LUT, 13,023 FF, 13 DSP, 26 BRAM tiles, serialiser +0.330 ns, fast clock
   -0.061 ns (a ramp DSP path). Gate not met, so no full run. Dead end noted: the
   pair's event decision is 15 LUT levels; next would be to decide it a pair ahead.
-- Mutants: 26 written for the new RTL; result in the commit after the run finishes.
+- Mutants: 25 of 26 caught (about 1.5 h, niced). Not caught: "odd-cycle decision's lead
+  counted from the even cycle" (`dlc` D_LEAD - 2 instead of - 1). Equivalent, by
+  argument not proof: the end is always decision + 8, so of the same parity, and for an
+  odd decision the odd readiness (dlc <= 1) is reached in the same pair either way.
 
 ## 2026-11-29: tone player, one-port tables and fixed notice; three synthesis-only runs (branch `lab/qick2-player`)
 
