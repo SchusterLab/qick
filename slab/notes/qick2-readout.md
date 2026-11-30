@@ -22,7 +22,7 @@ multiplexed tones take 88 DSP against the polyphase readout's 221. The result bi
 **12 clocks (39 ns)** after the window's last input word. Today the result reaches the
 tProc about 0.3 us after the window (estimate). One RTL block covers both kinds. It is
 bit-exact to the model in xsim and meets timing out of context at 307.2 MHz (synthesis
-+1.19 ns; routed: see section 6). The cost is that a boxcar window rejects far-off
++1.19 ns; routed +0.95 ns). The cost is that a boxcar window rejects far-off
 interferers less than today's FIR (-40 to -67 dB against -70 to -100 dB). Tapered
 weights recover that (section 7).
 
@@ -317,15 +317,14 @@ clock:
   13 mutants on A and B: **13 of 13 caught** (measured). In A and B the bench
   has 14 windows with thr = I and 13 with thr = I + 1.
 
-**Out-of-context** (Vivado 2024.1, xczu49dr-ffvf1760-2-e, one clock at 3.255 ns =
+**Out-of-context** (measured; Vivado 2024.1, xczu49dr-ffvf1760-2-e, one clock at 3.255 ns =
 307.2 MHz, inputs and outputs 0.2 ns from registers, niced, one thread; `ooc.tcl`):
 
 | Run | LUT | FF | DSP | BRAM tiles | WNS | Worst path |
 |---|---|---|---|---|---|---|
 | A (K = 1, L = 8 real, W = 1), synthesis | 4876 | 5444 | 23 | 5 (8 RAMB18 + 1 RAMB36) | **+1.191 ns** | record queue write enable from the decision (7 levels, 3 CARRY8) |
 | B (K = 8, L = 1 complex, W = 1), synthesis | 10408 | 12112 | 88 | 12 (8 RAMB18 + 8 RAMB36) | **+1.223 ns** | the same path in tone 0 |
-
-Place and route of A at 3.255 ns: queued behind other Vivado jobs at the time of this commit (one Vivado job at a time on the machine). Not yet run.
+| A (K = 1, L = 8 real, W = 1), placed and routed (phys_opt before and after routing) | 4750 | 5445 | 23 | 5 | **+0.954 ns**, WHS +0.025 ns | the same queue path, 6 levels (3 CARRY8), 2.10 ns, 68 % routing |
 
 - DSPs are as estimated: 16 products, 3 for the phase, 4 for the weights per tone (A).
   B uses 4 + 3 + 4 per tone.

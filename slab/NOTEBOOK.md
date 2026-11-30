@@ -22,7 +22,9 @@ baseline, with the generator study's method. Details in `notes/qick2-readout.md`
   crashed the checker instead of failing it; fixed). The other needed a threshold exactly
   at I (added). Rerun: 13 of 13 caught.
 - Out of context at 307.2 MHz, synthesis (measured): A WNS +1.191 ns, 4876 LUT, 23 DSP;
-  B with 8 tones WNS +1.223 ns, 10408 LUT, 88 DSP. Place and route queued, not yet run.
+  B with 8 tones WNS +1.223 ns, 10408 LUT, 88 DSP.
+  A placed and routed (measured): WNS +0.954 ns, WHS +0.025 ns, 4750 LUT, 5445 FF,
+  23 DSP, 5 BRAM tiles. 299.52 MHz follows (period 84 ps longer; not run).
 - Latency, last input word to result bit: 12 clocks (39.1 ns) for A, 10 (32.6 ns) for B
   (pipeline, checked in the bench). Today about 0.3 us (estimate).
 - Numerics (model): gain error below 1 ppm, phase offset 3 urad (shared with the
