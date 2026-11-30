@@ -3,6 +3,26 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-11-30: conductor study: RISC-Q variants, extensions, helper registers (branch `lab/qick2-conductor`)
+
+Note `slab/notes/qick2-conductor-cores.md`. All measured in Verilator; FPGA jobs queued.
+
+- RISC-Q variants generated from patches (`slab/conductor/riscq-patches/`): multiply
+  operands registered (multiply +4 instead of +3), no distance-1 forward, 5 stages
+  (register read in decode), and a Zicond/Zbs/Zbb plugin. Each passes RISC-Q's RVLS
+  lock-step (43/43 riscv-tests + 7/7 of our ELFs) and riscv-arch-test 3.10.0 (43/43 I+M;
+  Zbb+Zbs 26/26, Zicond 2/2 on the extension build). Directed-random extension programs
+  pass lock-step after adding Zicond to SpinalHDL's Spike fork (patch kept).
+- Clocks per decision: the speed variants cost 0-3 clocks; the 5-stage one saves 1 (taken
+  branch +4 instead of +5). Zicond makes routine (c) branch-free and constant (19).
+- Helper registers (`rtl/q2_helper.sv`, `sw/qick2_helper.h`): masked extract, popcount,
+  parity, majority, 256-entry table, stalling reads and wait-until-time on a plain
+  request/grant bus. Halve (a) and (b) on every core (RISC-Q (a) 15-24 -> 6-10 clocks).
+  Self-checking bench passes (Verilator; xsim queued with the Vivado jobs).
+- Timing model extended (variant table, extensions, helper block): exact on 40 random
+  programs and 30 benchmark runs for each of five variants.
+- RISC-Q misaligned loads/stores neither trap nor work (silent wrong data).
+
 ## 2026-11-29: conductor core candidates measured in simulation (branch `lab/qick2-conductor`)
 
 Bench `slab/sim/qick2_conductor/` (Verilator 5.054): one core on one-cycle block RAM and a
