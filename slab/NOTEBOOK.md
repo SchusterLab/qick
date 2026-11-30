@@ -3,6 +3,41 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-11-29: conductor core candidates measured in simulation (branch `lab/qick2-conductor`)
+
+Bench `slab/sim/qick2_conductor/` (Verilator 5.054): one core on one-cycle block RAM and a
+register block (result bits, a stalling RES_WAIT read, command word with a time). Routines
+in C (`sw/bench.c`): (a) 3 bits, 8-way switch, one command; (b) 8 bits, table, parity,
+majority, two commands; (c) loop with a multiply, one command per pass. Clocks from
+result valid to the command store, measured. Each binary is run three ways on the same
+result values (results 20..60 or 100..300 clocks after the acknowledge, or 6000 with a
+pseudo-random branchy loop between trials); a trial whose clocks differ between the runs
+is history dependent.
+
+- History dependent: only RISC-Q with its predictors (BTB + GShare): up to 5 clocks, in 3
+  of 64 trials of (a) with GCC and 27 to 39 of 64 of (c). RISC-Q without predictors,
+  Ibex (no icache, no predictor) and PicoRV32: none, in every routine and compiler.
+- Clocks (GCC; clang mostly 2 to 9 more on (a)): RISC-Q 15-24 / 28 and 35 / 17-21; Ibex
+  maxperf 8-15 / 21 and 25 / 10; Ibex small 10-16 / 24 and 30 / 14-15; PicoRV32 33-62 /
+  93-102 and 115-124 / 47-50. RISC-Q without Zmmul pays libgcc's `__mulsi3` in (c): 118-122.
+- RISC-Q verification reproduced here: their `RvTestSim` passes 43/43 (rv32ui + the four
+  rv32um multiplies) with RVLS/Spike lock-step on, after building Spike (SpinalHDL fork)
+  and RVLS without root. The lock-step catches a mutated SRL (made arithmetic) at once
+  but not an OR made XOR, because no program ran OR on overlapping bits: it checks only
+  what the programs execute.
+- riscv-arch-test 3.10.0 on the generated Verilog in this bench (no Scala), against Spike's
+  signatures: 43/43 (I + mul) for the four RISC-Q configurations (39/39 without M). The
+  suite's macros pad with `c.nop` under `.option rvc`; on a core without C that misaligns
+  the code, so the runner uses a copy with `norvc`.
+- Soft division (libgcc, both compilers, `-march=rv32i_zmmul`; GCC picks the rv32i multilib
+  and clang links the same libgcc): 48 signed/unsigned cases correct, 39 to 780 clocks
+  depending on the operands. Ibex's divider: 7 or 42; PicoRV32's: 58 (measured here).
+- Timing model `model/rq_timing.py` (RISC-Q, no predictors): every data-bus request clock
+  agrees with the RTL on 40 random programs and the 24 benchmark runs. Found on the way: the
+  interlock compares the rs1/rs2 fields of every instruction, so an I/U/J-type whose
+  immediate bits equal the previous rd stalls one clock (performance only).
+- Synthesis queued (one Vivado job at a time, after the other agents' builds).
+
 ## 2026-11-29: tone player: slot-late flag, third ramp end, CHIRP option, beside the tProc (branch `lab/qick2-player`)
 
 The coordinator's direction (his rule choices; the lab head can overrule them): flag a

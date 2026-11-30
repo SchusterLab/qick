@@ -1,0 +1,142 @@
+// QICK II conductor measurement harness: memory and register block shared by every
+// candidate core. Each core sits behind a thin wrapper that speaks the two simple
+// request/grant/response ports below (OBI-like: a request is accepted in a cycle with
+// req && gnt; its response comes with rvalid exactly one cycle later, except a read of
+// RES_WAIT, which answers one cycle after the result is valid).
+//
+// Memory map
+//   0x8000_0000  RAM, 2**AW bytes, instruction and data, one-cycle synchronous read
+//                (block RAM), read-first, byte-write enables.
+//   0x1000_0000  register block standing in for the QICK II interface:
+//     0x00 RES_POLL  R  {valid, 15'b0, bits[15:0]}: result bits, returns at once
+//     0x04 RES_WAIT  R  bits[15:0]: holds the response until the result is valid
+//     0x08 TIME      R  free-running time counter (clocks since reset)
+//     0x0C CMD_T     W  time for the next command
+//     0x10 CMD       W  command word; issues {CMD_T, word} on cmd_valid
+//     0x14 RES_ACK   W  clears result valid (the result has been consumed)
+//     0x18 MARK      W  marker for the bench (no effect on the hardware)
+//                    R  the `mode` input (the bench's run options; 0 in hardware)
+//     0x1C DONE      W  end of program (bench)
+module cond_sys #(
+  parameter int AW = 14,            // RAM bytes = 2**AW
+  parameter string INIT = ""        // $readmemh image, one 32-bit word per line
+) (
+  input  logic        clk,
+  input  logic        rst,
+  // instruction port (read only)
+  input  logic        i_req,
+  input  logic [31:0] i_addr,
+  output logic        i_gnt,
+  output logic        i_rvalid,
+  output logic [31:0] i_rdata,
+  // data port
+  input  logic        d_req,
+  input  logic        d_we,
+  input  logic [3:0]  d_be,
+  input  logic [31:0] d_addr,
+  input  logic [31:0] d_wdata,
+  output logic        d_gnt,
+  output logic        d_rvalid,
+  output logic [31:0] d_rdata,
+  // QICK II side
+  input  logic        res_set,      // pulse: result bits valid from now
+  input  logic [15:0] res_bits,
+  input  logic [31:0] mode,
+  output logic        res_valid,
+  output logic        cmd_valid,    // one clock per command write
+  output logic [31:0] cmd_word,
+  output logic [31:0] cmd_time,
+  output logic        mark_valid,
+  output logic [31:0] mark_word,
+  output logic        done,
+  output logic [31:0] time_now
+);
+  localparam int WORDS = 2 ** (AW - 2);
+  (* ram_style = "block" *) logic [31:0] ram [WORDS];
+  initial if (INIT != "") $readmemh(INIT, ram);
+
+  // ---------------- instruction port: always granted, one-cycle read
+  assign i_gnt = 1'b1;
+  logic [AW-3:0] i_idx;
+  assign i_idx = i_addr[AW-1:2];
+  always_ff @(posedge clk) begin
+    i_rdata  <= ram[i_idx];
+    i_rvalid <= rst ? 1'b0 : i_req;
+  end
+
+  // ---------------- data port
+  logic is_ram, is_io;
+  assign is_ram = d_addr[31:28] == 4'h8;
+  assign is_io  = d_addr[31:28] == 4'h1;
+
+  logic        res_v;
+  logic [15:0] res_b;
+  logic        wait_pend;       // a RES_WAIT read is outstanding
+  logic        io_rv;           // registered I/O read response
+  logic [31:0] io_rd;
+  logic        ram_rv;
+  logic [31:0] ram_rd;
+  logic [31:0] tcount, cmd_t;
+
+  // While a RES_WAIT read is outstanding no new request is granted.
+  assign d_gnt = ~wait_pend;
+  logic acc;
+  assign acc = d_req & d_gnt;
+
+  logic [AW-3:0] d_idx;
+  assign d_idx = d_addr[AW-1:2];
+  always_ff @(posedge clk) begin
+    if (acc && is_ram && d_we) begin
+      for (int b = 0; b < 4; b++) if (d_be[b]) ram[d_idx][8*b +: 8] <= d_wdata[8*b +: 8];
+    end
+    ram_rd <= ram[d_idx];
+  end
+
+  always_ff @(posedge clk) begin
+    if (rst) begin
+      res_v <= 1'b0; res_b <= '0; wait_pend <= 1'b0; io_rv <= 1'b0; ram_rv <= 1'b0;
+      tcount <= '0; cmd_t <= '0; cmd_valid <= 1'b0; mark_valid <= 1'b0; done <= 1'b0;
+      io_rd <= '0; cmd_word <= '0; cmd_time <= '0; mark_word <= '0;
+    end else begin
+      tcount     <= tcount + 1;
+      cmd_valid  <= 1'b0;
+      mark_valid <= 1'b0;
+      io_rv      <= 1'b0;
+      ram_rv     <= acc & is_ram;
+      if (res_set) begin res_v <= 1'b1; res_b <= res_bits; end
+      // outstanding RES_WAIT: answer one cycle after the result is valid
+      if (wait_pend && res_v) begin
+        wait_pend <= 1'b0; io_rv <= 1'b1; io_rd <= {16'b0, res_b};
+      end
+      if (acc && is_io) begin
+        if (!d_we) begin
+          unique case (d_addr[4:2])
+            3'd0: begin io_rv <= 1'b1; io_rd <= {res_v, 15'b0, res_b}; end
+            3'd1: if (res_v) begin io_rv <= 1'b1; io_rd <= {16'b0, res_b}; end
+                  else wait_pend <= 1'b1;
+            3'd2: begin io_rv <= 1'b1; io_rd <= tcount; end
+            3'd6: begin io_rv <= 1'b1; io_rd <= mode; end
+            default: begin io_rv <= 1'b1; io_rd <= '0; end
+          endcase
+        end else begin
+          io_rv <= 1'b1;   // write acknowledge
+          unique case (d_addr[4:2])
+            3'd3: cmd_t <= d_wdata;
+            3'd4: begin cmd_valid <= 1'b1; cmd_word <= d_wdata; cmd_time <= cmd_t; end
+            3'd5: res_v <= 1'b0;
+            3'd6: begin mark_valid <= 1'b1; mark_word <= d_wdata; end
+            3'd7: done <= 1'b1;
+            default: ;
+          endcase
+        end
+      end
+      // an access outside RAM and I/O still answers (reads zero)
+      if (acc && !is_ram && !is_io) begin io_rv <= 1'b1; io_rd <= '0; end
+    end
+  end
+
+  assign d_rvalid  = ram_rv | io_rv;
+  assign d_rdata   = ram_rv ? ram_rd : io_rd;
+  assign res_valid = res_v;
+  assign time_now  = tcount;
+endmodule

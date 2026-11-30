@@ -1,0 +1,26 @@
+diff --git a/src/riscq/conductor/ConductorGen.scala b/src/riscq/conductor/ConductorGen.scala
+new file mode 100644
+index 0000000..7e41805
+--- /dev/null
++++ b/src/riscq/conductor/ConductorGen.scala
+@@ -0,0 +1,20 @@
++package riscq.conductor
++
++import spinal.core._
++import riscq.riscv._
++
++/** Lab measurement: emit the four configurations compared for the QICK II conductor. */
++object ConductorGen extends App {
++  val out = sys.env.getOrElse("CONDUCTOR_OUT", "conductor_rtl")
++  def gen(name: String, p: RiscqParam, predict: Boolean): Unit = {
++    SpinalConfig(targetDirectory = out).generateVerilog {
++      val r = Riscq(if (predict) p.plugins() else p.pluginsNoPredict())
++      r.setDefinitionName(name)
++      r
++    }
++  }
++  gen("rq_pred_mul",   RiscqParam(withMul = true),  predict = true)
++  gen("rq_pred_nomul", RiscqParam(withMul = false), predict = true)
++  gen("rq_nopred_mul", RiscqParam(withMul = true),  predict = false)
++  gen("rq_nopred_nomul", RiscqParam(withMul = false), predict = false)
++}
