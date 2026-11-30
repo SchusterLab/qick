@@ -1,12 +1,12 @@
 # QICK II tone player in SystemVerilog (proposal section 8, step 2)
 
-Status: 2026-11-29, fifth version: the control runs on a phase-locked half-rate clock
-and handles two model cycles (two schedule entries) per slow cycle; model rule 18 (one
-boundary per two cycles, command notice 6). Simulated in xsim 2024.1: all replays
-identical. **Three synthesis-only runs; the best misses the slow clock's 3.338 ns by
-0.96 ns (15 LUT levels), so no out-of-context implementation was run** (the
-coordinator's gate: positive slack with 0.3 ns to spare). The serialiser meets 599.04
-MHz by 0.33 ns. Section "Fifth version"; earlier versions below. Branch `lab/qick2-player`, from `lab/qick2-design`, with `lab/qick2-generator` merged in.
+Status: 2026-11-29, sixth version: an expander that runs K cycles ahead of time and
+a dispatcher that starts its records on time, all on the one generator clock (model rule
+19). Simulated in xsim 2024.1: all replays identical. **Three synthesis-only runs; the
+best misses 1.669 ns by 0.237 ns (8 LUT levels), so no out-of-context implementation was
+run** (the coordinator's gate: +0.2 ns to spare and at most 6 levels). Section "Sixth
+version"; earlier versions below. Branch `lab/qick2-player`, from `lab/qick2-design`,
+with `lab/qick2-generator` merged in.
 
 | What | Where |
 |---|---|
@@ -345,6 +345,111 @@ What I would change next, in order:
 3. Then one more out-of-context run. The next deepest items, by estimate: the 16:1
    bus-bit selects, the queue's 48-bit due compares from `t_now + 1`, and the frame
    stage's 32-bit adds.
+
+## Sixth version: expander and dispatcher (2026-11-29)
+
+The coordinator's direction after the fifth version (his rule choices, recorded as such;
+the lab head can overrule them): stop deciding everything in step with absolute time.
+Two stages: an EXPANDER with no absolute time in its decisions, running ahead as far as
+a FIFO allows, and a trivial DISPATCHER at the full clock; every notice becomes "K cycles
+before the affected block's start"; synthesis-only passes (up to three), one full run
+only with +0.2 ns and at most 6 levels.
+
+**Structure** (one clock, `clk` = 599.04 MHz; model cycle t handled in clock cycle t+1):
+
+- *Sequencer* (expander, phases A and B): enters the iteration whose scheduled start is
+  B at cycle B - kE. Its only view of time is rA = end - kE - t, a 28-bit saturating
+  down-counter with "due" and "zero" registered a cycle ahead; each candidate next
+  iteration (repeat, successor, queue head) has its rA, end and last flag prepared a cycle
+  ahead, so entering is a choice between registers. Recurrences closed in one cycle:
+  rA (decrement), the running end D (one add, prepared ahead), loop counters and slot
+  accumulators (increment / add, prepared ahead), the next block address.
+- *Command queue* (8 slots): each slot keeps x = T - kE - t exactly (49 bits, decrement)
+  and a saturated copy for the head's candidate; the arrival's x = cmd_time - t_now is
+  formed at the input register, so short-notice and due tests are compares with
+  constants.
+- *Phase D* (lookup decision), one cycle later: reads the result bits when rA = DK - 1,
+  then the target table (LUT RAM), then the target's block word.
+- *Emitter*: a queue of 4 iteration descriptors; one record per cycle; 12-stage
+  pipeline (schedule read 2, pulse read 2, time offset and start time 2, sources
+  resolved from an 8-iteration slot snapshot ring, arrival compares) into the FIFO;
+  emits while fewer than FIFO = 32 records are outstanding (credit).
+- *Dispatcher*: 4 register slots, each with "S <= t" and "S <= t + 1" prepared ahead,
+  behind them a 32-deep LUT-RAM FIFO; pops the head when S <= t (late if S < t).
+  Underrun: the expander's *horizon* (the earliest start it could still emit: the head
+  descriptor's base, the iteration just handed over, the running block's end, or the
+  queue head's time) travels PIPE cycles behind it; no record at the head while the
+  horizon says one was due is a *gap*, late at that cycle. Choice of "horizon" over
+  explicit gap records: it needs no extra records (the FIFO holds pulses only) and it
+  covers the case where nothing is emitted at all (a command not yet started, a long
+  block with no entries), which a "next due" field on records cannot.
+- *Faults*: each source's faults of model cycle t delayed to stage 14, then the
+  first-fault latch one stage later (flags and first fault at t + 16; start records at
+  t + 15, unchanged for the generator).
+
+**Leads** (model `Cfg`; cycles, ns at 599.04 MHz):
+
+| Item | Cycles | ns |
+|---|---|---|
+| Entry lead kE (expander ahead of the start) | 16 | 26.7 |
+| **Lookahead K** = decision lead dlead = command notice cnotice | **24** | **40.1** |
+| Command word read (cnotice - kE) | 8 | 13.3 |
+| Pipeline (emission to FIFO) | 12 | 20.0 |
+| Minimum block length for fixed / loop links (lmin) | 6 | 10.0 |
+| Minimum lookup block length (dlead - kE) | 8 | 13.3 |
+| Slot write seen by iterations starting | >= 16 later | 26.7 |
+
+A result bit, command or slot write later than its lead: a late bit is a stale fault at
+the decision; a short-notice command a *short* record (late) at arrival, never started
+early; a late slot write goes to the next iteration, not flagged (rule 19's documented
+deviation: a slot base is a value, not an event with a deadline). **Minimum gap after a
+branch: 0** (a lookup block of at least 8 cycles with its bits by end - 24); fixed chains
+are gapless and unlimited (searched, model note (c)). **Feedback cost** result bit to
+the first conditional DAC word: 24 + 40 = 64 cycles, 106.8 ns (gen_check offset 40,
+model cycle to DAC word).
+
+**Checks** (on the final RTL):
+
+| Check | Outcome |
+|---|---|
+| Lean: `lake build`; `player search 3000` incl. the new "no flag-free run differs from the intended schedule" | 0 failures (model note) |
+| Replay: 320 model runs (4 configurations, K = 20..30, FIFO 8..32, LW 0/2/4) and 26 examples | 346 cases, 22,381 records, 16,742 starts: identical; again with every untimed command 9 cycles early: identical |
+| Candidate B driven by the player | gen_seq bit-exact (offset 40); gen_sub 48 samples differ (sub-clock start, as before) |
+| Emulator tests | 15 pass |
+| Mutants | 32 (all new for this structure); result in the NOTEBOOK entry |
+
+**Synthesis only** (measured, post-synthesis, xczu49dr-ffvf1760-2-e, one clock at
+1.669 ns, default parameters):
+
+| Run | LUT | FF | DSP | BRAM tiles | WNS (ns) | Failing endpoints | Worst path |
+|---|---|---|---|---|---|---|---|
+| s1 | 9,610 | 11,074 | 13 | 13 | -1.445 | 3414 | 11: command-queue "queued now" priority loop -> first fault |
+| s2 | 9,861 | 11,438 | 13 | 13 | **-0.237** | 79 | 8: queue slot x -> head candidate (8:1 mux + saturation) |
+| s3 | 10,028 | 10,578 | 14 | 12.5 | -0.556 | 139 | 8: ramp product input (dur - 1 before the multiplier) |
+
+s1 -> s2: the queued-command check registered and counted a cycle later; loop-condition
+fetch from its registered copy (successor word a cycle later, still inside lmin 6);
+first-fault latch one stage after the overlap compare; head candidate in two stages;
+dispatcher flags two cycles ahead with one-hot occupancy; credit compares from the
+register; descriptor "last entry" registered; phase D's record a cycle later.
+s2 -> s3: arrival x at the input register; per-slot saturated x; word facts per slot;
+target table in LUT RAM; phase A readiness registered; head-valid and descriptor
+counts in flip-flops. Two of these regressed (s3's two worst groups): dur(dur - 1)
+before the ramp multiplier (the fifth version's lesson, repeated: the product loses its
+input register) and the per-slot word facts written straight from the block RAM's
+output into LUT RAM. **Both were undone after s3** (the ramp as dur^2 - dur again; word
+facts a cycle later from a register) and the replays rerun (identical); that RTL is
+not synthesized: the three passes are used. The other s3 groups: -0.034 (7 levels:
+arrival x -> short-notice compare -> first fault), +0.02 to +0.06 (4 levels, fanout of
+the entry decision into the iteration registers), +0.08 (FIFO register slots). So the
+committed RTL is expected near 0 ns post-synthesis, not +0.2: **the gate is not met
+and no full run was made.** 0 URAM.
+
+**What would close it** (not built): the entry decision fans out to ~400 flip-flops
+(rA, D, base, counters, the descriptor push); replicate it or move the enables a cycle
+earlier (the decision is known a cycle ahead except for "room"). The short-notice
+compare can be registered and merged a stage later like the queued check. None of the
+remaining paths is a recurrence of the expander; they are fanout and the fault muxes.
 
 ## Fifth version: half-rate control (2026-11-29)
 

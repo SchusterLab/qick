@@ -1,6 +1,7 @@
 # QICK II tone player: rules model and emulator (proposal section 8, step 1)
 
-Status: 2026-11-29. Model, proofs, random search and emulator. No hardware, no Vivado.
+Status: 2026-11-29, sixth version (expander and dispatcher, rule 19). Model, proofs,
+random search and emulator; the RTL replays it record for record (`qick2-player-rtl.md`).
 Implements `qick2-proposal.md` draft 2 sections 2 and 2a for ONE tone player, the
 player's view of the result bus, and its flags.
 
@@ -21,28 +22,47 @@ uses the toolchain's own generator, not Plausible.
 ## The machine
 
 Time is counted in clock cycles t from reset; a clock has SPC DAC samples; a start's
-absolute sample index is t_abs = t * SPC + sub. One cycle, in this order:
+absolute sample index is t_abs = t * SPC + sub.
+
+**Sixth version (2026-11-29): an expander and a dispatcher** (the coordinator's
+direction, recorded for the lab head, who can overrule it; rule 19). The player is two
+stages. The **expander** runs `kE` cycles ahead of time: its sequencer enters the
+iteration whose scheduled start is B at cycle B - kE (never earlier; later is late),
+takes the slot snapshot, steps the counters, decides lookups and hands each iteration
+with entries to its emitter, which turns the entries into fully resolved records
+(start time S = B + dt + time offset, every field from the snapshot), one per cycle,
+without looking at the time. The **dispatcher** keeps the records in a FIFO and starts
+the head when S has come; frames, the start phase and overlap are its business. One
+cycle, in this order:
 
 0. **Inputs** of the cycle: result-bus writes (valid from t), slot-base writes, frame
-   writes, start commands (queued with time t).
-1. **Boundary.** If the current block iteration has read all its entries and
-   t >= base + len (for a lookup also t >= decision + dlead; for a fixed or loop
-   next also t >= entered + lmin, rule 17; and no boundary or command start in cycle
-   t - 1, rule 18): the next iteration
-   (base + len), or the block's next (stop, fixed, the looked-up target, counted loop),
-   scheduled at base + len.
-2. **Command.** If idle and a start is queued, its time and its earliest start
-   (arrival + cnotice for a time-stamped command, rule 18) have come and no boundary or
-   command start was in cycle t - 1: start its block at the command's time.
-2a. **Decision.** In the last iteration of a block whose next is a lookup, at
-   t = base + len - dlead (or at once if that is past): read the result bits (rule 5).
-3. **Read.** If entries remain: look at the next schedule entry; start it when t >= its
-   scheduled time S = base + dt + time offset and, if its time offset is a slot, when at
-   least tlead cycles have passed since the iteration was entered (rule 16). One entry
-   per cycle at most.
+   writes, start commands (queued with their time T and the cycle their block word is
+   read, t + cnotice - kE).
+A. **Boundary.** If t + kE >= base + len of the current iteration (for a lookup, also
+   dlead - kE cycles after its decision; for a fixed or loop next, lmin cycles after the
+   iteration was entered; no boundary or command start in cycle t - 1, rule 18; fewer
+   than dq iterations outstanding at the emitter, as seen two cycles late): the next
+   iteration, or the block's next (stop, fixed, the looked-up target, counted loop),
+   scheduled at base + len. A *bound* record; late iff t + kE != base + len.
+B. **Command.** If idle and a command is queued, its block word has been read and
+   t + kE >= T: start its block at T (a *cmd* record, late iff t + kE != T). Every
+   queued command due now (T = t + kE) and not started is a *queued* record (late).
+D. **Decision.** In the last iteration of a block whose next is a lookup, at
+   t = base + len - dlead (or at once, late, if that is past): read the result bits valid
+   by t (written in [entered, t]); stale if any is not.
+C. **Emit.** The oldest iteration handed over at least 2 cycles ago with entries left
+   emits its next entry, if fewer than `fifo` records are outstanding: missing entry or
+   pulse (underrun, the record is dropped when it reaches the FIFO); a start not after
+   the previous record's, or at or after its iteration's end, is an *order* record
+   (late, flagged at emission, ahead of time).
+P. **Dispatch.** The FIFO head (records reach it `pipe` cycles after emission) starts at
+   t if S <= t (late if S < t). With no record there, if the expander's horizon from
+   `pipe` cycles earlier (the earliest start it could still emit) is at or before t: a
+   *gap* record (late, the underrun of the dispatcher).
 
-At most one block is entered per cycle (in 1 or in 2), and entering a block and starting
-its first entry happen in the same cycle, so blocks chain with no gap.
+At most one block is entered per cycle (in A or in B). Nothing in A, B, D or C compares
+an entry's time with the clock; the clock enters only through t + kE >= end, which the
+RTL keeps as a count of cycles.
 
 The generator is abstracted to one record per start (`Ev`): cycle, scheduled cycle,
 sub-clock offset, block, schedule address, pulse index, resolved frequency, start phase,
@@ -163,6 +183,26 @@ value used, pulse phase, t_abs, and where the previous pulses end. Sample n of a
     t. Leads in fast cycles: dlead 8 (13.4 ns), tlead 6 (10.0 ns), lmin 6 (10.0 ns).
     Why the numbers: `qick2-player-rtl.md`, "Fifth version". (Added 2026-11-29.)
 
+19. **Expander and dispatcher; every notice is "kE or K ahead"** (the coordinator's
+    direction, 2026-11-29, recorded for the lab head, who can overrule it). Replaces the
+    time-offset lead (rule 16, gone: offsets are summed in the expander's pipeline) and
+    the overrun record (rule 3's "flag when due" is now the order record at emission,
+    ahead of time, and the dispatcher's gap record at the due cycle). Numbers (the RTL's,
+    599.04 MHz, 1.669 ns per cycle): entry lead kE = 16 (26.7 ns); pipeline 12; FIFO 32
+    records; dq 4 iterations; lookahead K = dlead = 24 (40.1 ns): a result bit must be
+    written by the block's end - 24; command notice cnotice = 24 (40.1 ns): a start
+    command must arrive 24 cycles before its time, else a *short* record at arrival and
+    its block word is read in cnotice - kE = 8 cycles, so it never starts early; a slot
+    write is seen by the iterations entered after it, i.e. those that start 16 or more
+    cycles later. A later slot write is applied to the next iteration, not flagged: a
+    slot base is a value, not an event with a deadline, and the model cannot tell a
+    write meant for this iteration from one meant for the next (a conductor that needs
+    a write in a given iteration sends it kE ahead; recorded as an open point). lmin 6
+    (10.0 ns) for fixed and loop links. A lookup block must be at least dlead - kE = 8
+    cycles long (the builder refuses shorter); with that, and the bits by the end - 24,
+    the target starts at the block's end: **the minimum gap after a branch is 0**, as is
+    the gap in a fixed chain (unlimited; searched, see (c)).
+
 ## Table formats as modelled (widths are parameters)
 
 | Table | Fields | Width parameter |
@@ -194,7 +234,8 @@ comparator that fires at the deadline, not only a check when the event happens.
 ## What is proved, searched, tested
 
 **Proved** (Lean, no `sorry`, no `native_decide`; axioms propext, Quot.sound,
-Classical.choice):
+Classical.choice). The list below is the fifth version's; for the sixth see "Sixth
+version" after it ((c) is searched there, not proved):
 
 - (a) **Determinism.** `run_view`, `view_eq`: the run depends on the tables only through
   their loaded part and the slot steps; contents past the loaded depth cannot matter.
@@ -237,7 +278,37 @@ Classical.choice):
   pulse at the block's end, no gap; underrun (schedule, block); overrun flagged at the block's end while the entry still
   waits; a command behind an endless chain flagged in its own cycle.
 
-**Searched** (`lake exe player search 20000`, seed 20261129; numbers below):
+**Sixth version (2026-11-29).** The proofs were rebuilt on the new machine (`lake build`,
+no `sorry`): (a) `run_view`, `view_eq`, `log_prefix`; (b) `flags_iff` and the four
+`*_fault_iff` with the new records (order, gap; no overrun); `pulse_rules` (never early,
+start cycles strictly increasing, t_abs, start phase), now about the dispatcher;
+`slot_value`; (d) `lane_phaseAt`, `lane_freqAt`; the notice lemmas `applyCmd_start`,
+`applyCmd_startAt`, `startCmd_rdy` (a command never starts before its time - kE or
+before its block word is read), `short_at_arrival`, `notice_enough`. **(c) is no
+longer proved**: `every_cycle` was a proof about the old machine's read phase and was
+removed; for the new machine it is searched (dense chains below). 27 kernel-checked
+examples (`Break.lean`): on time, order faults, a command behind an endless chain,
+overlap, stale and valid bits, a lookup target on time and a late one (a gap), lmin,
+rule 18, short notice, slot writes seen and not seen, underruns.
+
+`lake exe player search 3000` (sixth version), 0 failures in every line:
+
+| Property | Draws | Outcome |
+|---|---|---|
+| (b) clean-biased tables | 3000 | 1666 fault-free (no flag, starts identical in every field), 1267 faulty (flag set, starts identical up to the fault; the first flag at most 0 cycles after the intended fault and up to 286 before it: order faults are flagged at emission, ahead of time), 67 skipped |
+| (b) fault-injecting tables | 3000 | 374 fault-free, 2580 faulty (first flag at most 2 cycles after), 46 skipped |
+| **new: no flag-free run differs from the intended schedule** (every run without a flag: `Spec.ideal` has no fault and the starts are identical) | 2000 + 2000 | 1115 + 231 flag-free runs, 0 differing |
+| never early, one start per cycle, starts in order | 3000 | 0 failures |
+| (c) dense chains: a pulse due every cycle, blocks linked by fixed links and lookups (bits written every cycle), lookup blocks >= dlead - kE, fixed blocks >= lmin, slot and frame writes | 300 runs x 1000 cycles | a start on every cycle, no flag, in all |
+| (d) phase: change one pulse; no other pulse's start, frame or phase changes | 3000 runs, 39828 pulses | 0 failures |
+
+Random configurations: kE = pipe + 2..4 (pipe 1..6), fifo = pipe + 2..8, dq 3..5,
+dlead = kE + 1..6, cnotice = kE + 0..6, lw 0..4, lmin 0..5. Argued, not proved:
+kE >= pipe + 2 gives on-time arrival in the FIFO and no false gap; a FIFO deeper than
+the pipeline keeps credit stalls harmless; dq >= 3 suffices (dq = 2 was found by the
+dense search to stall 2-cycle iterations; the RTL has 4).
+
+**Earlier versions** (kept for the record). **Searched** (`lake exe player search 20000`, seed 20261129; numbers below):
 
 | Property | Draws | Outcome |
 |---|---|---|

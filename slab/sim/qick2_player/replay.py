@@ -9,8 +9,8 @@ parameters; each group is elaborated once (generics of tb_replay) and run in one
 session. Every record the RTL prints is compared with the expected log, then the flags
 and the first fault. Vivado's xsim runs through /opt/xilinx/vivado-shell, niced; WORKDIR
 must be visible inside the container (/tmp or /home/slab). With --early=E every start
-command reaches the player up to E cycles before its time (time-stamped, as a conductor
-sends them); the records must not change.
+command (time-stamped) reaches the player up to E cycles before the model's arrival; the
+records must not change.
 """
 import json
 import os
@@ -29,13 +29,18 @@ RTL = os.environ.get("QICK2_PLAYER_RTL",            # another copy, e.g. a mutan
                      os.path.join(REPO, "firmware", "ip", "qick2_player_v1", "src", "qick2_player.sv"))
 
 
+KEYS = ("spc", "pw", "rf", "gw", "sw", "nFrames", "nSlots", "nLevels", "overlapOK", "kE", "dlead",
+        "cnotice", "fifo", "lw")
+NAMES = ("SPC", "PW", "RF", "GW", "SW", "NF", "NS", "NL", "OVERLAP_OK", "KE", "D_LEAD", "CNOTICE",
+         "FIFO", "LW")
+
+
 def cfg_key(c):
-    return (c["spc"], c["pw"], c["rf"], c["gw"], c["sw"], c["nFrames"], c["nSlots"],
-            c["nLevels"], int(c["overlapOK"]), c.get("dlead", 3), c.get("lw", 4))
+    return tuple(int(c[k]) for k in KEYS)
 
 
 def generics(k):
-    names = ("SPC", "PW", "RF", "GW", "SW", "NF", "NS", "NL", "OVERLAP_OK", "D_LEAD", "LW")
+    names = NAMES
     return " ".join(f"-generic_top {n}={v}" for n, v in zip(names, k))
 
 
@@ -99,7 +104,7 @@ def compare(case, got):
 
 def main():
     args = sys.argv[1:]
-    early = 6                    # the RTL's command notice: commands at least 6 cycles ahead
+    early = 0
     if args[0].startswith("--early="):
         early = int(args.pop(0).split("=")[1])
     work = os.path.abspath(args[0])
@@ -113,9 +118,9 @@ def main():
     keys = sorted(groups)
     for i, k in enumerate(keys):
         cfg = groups[k][0]["cfg"]
-        if cfg.get("tlead", 6) != 6 or cfg.get("lmin", 6) != 6 or cfg.get("cnotice", 6) != 6:
-            raise SystemExit("the RTL's time-offset lead, minimum block length and command "
-                             "notice are 6 cycles")
+        if cfg["pipe"] != 12 or cfg["lmin"] != 6 or cfg["dq"] != 4:
+            raise SystemExit("the RTL's pipeline, minimum block length and descriptor queue "
+                             "are 12, 6 and 4 cycles/iterations")
         W = Widths(spc=cfg["spc"], pw=cfg["pw"], rf=cfg["rf"], gw=cfg["gw"], sw=cfg["sw"], LW=cfg.get("lw", 4))
         with open(os.path.join(work, f"vec{i}.txt"), "w") as f:
             for c in groups[k]:
@@ -135,7 +140,7 @@ def main():
             npulse += sum(1 for r in c["expect"]["log"] if r[0] == "pulse")
             nrec += len(c["expect"]["log"])
             nflag += any(c["expect"]["flags"].values())
-        print(f"config SPC,PW,RF,GW,SW,F,S,L,overlapOK,D_LEAD,LW = {k}: {len(groups[k])} cases, {gf} failures")
+        print(f"config {','.join(NAMES)} = {k}: {len(groups[k])} cases, {gf} failures")
     print(f"total: {len(cases)} cases, {nrec} records ({npulse} pulse starts), "
           f"{nflag} with a flag set; failures {nfail}")
     return 1 if nfail else 0

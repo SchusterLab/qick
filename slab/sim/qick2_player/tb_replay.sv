@@ -1,14 +1,15 @@
 // Replay bench for qick2_player: reads table images and per-cycle inputs from a vector
 // file written by replay.py, runs the player from reset for each case, and prints every
-// record of every model cycle in the model's JSON form, then the flags and first fault.
-// replay.py compares the output with the Lean model's log (or the emulator's).
+// record in the model's JSON form, in the model's order (by cycle, then by phase), then
+// the flags and first fault as of the case's last cycle. replay.py compares the output
+// with the Lean model's log (or the emulator's).
 //
 //   xsim SNAPSHOT -R -testplusarg VEC=vec.txt -testplusarg OUT=out.txt
 `timescale 1ns/1ps
 module tb_replay;
 parameter int SPC = 16, PW = 32, RF = 16, GW = 16, SW = 32, NF = 2, NS = 4, NL = 3;
 parameter bit OVERLAP_OK = 1'b0;
-parameter int D_LEAD = 8;
+parameter int KE = 16, D_LEAD = 24, CNOTICE = 24, FIFO = 32;
 parameter int LW = 4;
 localparam int TW = 48, PAW = 8, SAW = 12, BAW = 8, TAW = 8, BIW = 4;
 localparam int SUBW = (SPC > 1) ? $clog2(SPC) : 1, NBUS = 1 << BIW;
@@ -16,11 +17,10 @@ localparam int MAXC = 16384;
 localparam int XW = TW + SUBW, EPW = PW + RF;
 localparam int PHVW = (PW > SW) ? PW : SW, GVW = (16 > SW) ? 16 : SW, DVW = (16 > SW) ? 16 : SW;
 localparam int BUW = ((XW > DVW) ? XW : DVW) + 1;
+localparam int QNW = 4;
 
-// clk2: half rate, rising with every other rising edge of clk (both from time, no race)
-logic clk = 1'b0, clk2 = 1'b0;
+logic clk = 1'b0;
 always #1 clk = ~clk;
-initial begin #1 clk2 = 1'b1; forever #2 clk2 = ~clk2; end
 
 logic rst = 1'b1;
 logic [TW-1:0] t_now = '0;
@@ -40,18 +40,19 @@ wire [BUW-1:0] ps_prev_end; wire [EPW-1:0] ps_frate;
 wire [PW-1:0] ps_freq, ps_phase, ps_frame, ps_q;
 wire [15:0] ps_env; wire signed [GW+RF-1:0] ps_grate;
 wire [BAW-1:0] ps_blk; wire [SAW+1:0] ps_addr; wire [PAW-1:0] ps_pulse;
-wire fl_late, fl_overlap, fl_stale, fl_underrun, fl_cmd_lost, ff_valid, ff_addr_valid;
+wire fl_valid, fl_late, fl_overlap, fl_stale, fl_underrun, fl_cmd_lost, ff_valid, ff_addr_valid;
+wire [TW-1:0] fl_t;
 wire [1:0] ff_kind; wire [TW-1:0] ff_t; wire [BAW-1:0] ff_blk; wire [SAW+1:0] ff_addr;
-wire tr_s_valid; wire [BAW-1:0] tr_s_blk; wire [TW-1:0] tr_s_sched;
-wire tr_valid; wire [TW-1:0] tr_t, tr_a_sched, tr_b_sched, tr_q_sched, tr_d_sched;
-wire [1:0] tr_a_kind, tr_c_kind; wire [BAW-1:0] tr_a_blk, tr_d_blk, tr_am_idx, tr_b_blk, tr_bm_idx, tr_q_blk, tr_c_blk;
-wire tr_d_valid, tr_d_ok, tr_am_valid, tr_am_target, tr_b_valid, tr_bm_valid;
-wire [3:0] tr_q_n; wire [SAW+1:0] tr_c_idx;
+wire tr_s_valid, tr_a_valid, tr_b_valid, tr_bm_valid, tr_d_valid, tr_d_ok, tr_g_valid;
+wire [BAW-1:0] tr_s_blk, tr_a_blk, tr_am_idx, tr_b_blk, tr_q_blk, tr_d_blk, tr_c_blk, tr_g_blk;
+wire [TW-1:0] tr_s_sched, tr_seq_t, tr_q_t, tr_a_sched, tr_b_sched, tr_q_sched, tr_d_t, tr_d_sched, tr_c_t, tr_c_S,
+              tr_g_t, tr_g_sched;
+wire [1:0] tr_am_kind, tr_c_kind; wire [QNW-1:0] tr_q_n; wire [SAW+1:0] tr_c_idx;
 
 qick2_player #(.SPC(SPC), .PW(PW), .RF(RF), .GW(GW), .SW(SW), .NF(NF), .NS(NS), .NL(NL),
-               .OVERLAP_OK(OVERLAP_OK), .TW(TW), .PAW(PAW), .SAW(SAW), .BAW(BAW), .TAW(TAW),
-               .BIW(BIW), .D_LEAD(D_LEAD), .LW(LW)) dut (
-   .clk(clk), .clk2(clk2), .rst(rst), .t_now(t_now),
+               .OVERLAP_OK(OVERLAP_OK), .LW(LW), .KE(KE), .D_LEAD(D_LEAD), .CNOTICE(CNOTICE), .FIFO(FIFO),
+               .TW(TW), .PAW(PAW), .SAW(SAW), .BAW(BAW), .TAW(TAW), .BIW(BIW)) dut (
+   .clk(clk), .rst(rst), .t_now(t_now),
    .pt_we(pt_we), .pt_addr(pt_addr), .pt_data(wdata),
    .st_we(st_we), .st_addr(st_addr), .st_data(wdata),
    .bt_we(bt_we), .bt_addr(bt_addr), .bt_data(wdata),
@@ -65,18 +66,19 @@ qick2_player #(.SPC(SPC), .PW(PW), .RF(RF), .GW(GW), .SW(SW), .NF(NF), .NS(NS), 
    .ps_phase(ps_phase), .ps_frame(ps_frame), .ps_ph0(ps_ph0), .ps_gain(ps_gain), .ps_env(ps_env),
    .ps_dur(ps_dur), .ps_frate(ps_frate), .ps_grate(ps_grate), .ps_q(ps_q), .ps_sched(ps_sched),
    .ps_blk(ps_blk), .ps_addr(ps_addr), .ps_pulse(ps_pulse), .ps_prev_end(ps_prev_end),
+   .fl_valid(fl_valid), .fl_t(fl_t),
    .fl_late(fl_late), .fl_overlap(fl_overlap), .fl_stale(fl_stale), .fl_underrun(fl_underrun),
    .fl_cmd_lost(fl_cmd_lost), .ff_valid(ff_valid), .ff_kind(ff_kind), .ff_t(ff_t), .ff_blk(ff_blk),
    .ff_addr_valid(ff_addr_valid), .ff_addr(ff_addr),
-   .st_run(), .st_blk(), .st_iter(), .st_k(), .st_base(), .st_pending(),
-   .tr_valid(tr_valid), .tr_t(tr_t),
-   .tr_s_valid(tr_s_valid), .tr_s_blk(tr_s_blk), .tr_s_sched(tr_s_sched), .tr_a_kind(tr_a_kind), .tr_a_blk(tr_a_blk), .tr_a_sched(tr_a_sched),
-   .tr_d_valid(tr_d_valid), .tr_d_blk(tr_d_blk), .tr_d_sched(tr_d_sched), .tr_d_ok(tr_d_ok),
-   .tr_am_valid(tr_am_valid), .tr_am_target(tr_am_target), .tr_am_idx(tr_am_idx),
-   .tr_b_valid(tr_b_valid), .tr_b_blk(tr_b_blk), .tr_b_sched(tr_b_sched),
-   .tr_bm_valid(tr_bm_valid), .tr_bm_idx(tr_bm_idx),
-   .tr_q_n(tr_q_n), .tr_q_blk(tr_q_blk), .tr_q_sched(tr_q_sched),
-   .tr_c_kind(tr_c_kind), .tr_c_idx(tr_c_idx), .tr_c_blk(tr_c_blk));
+   .st_run(), .st_blk(), .st_pending(),
+   .tr_s_valid(tr_s_valid), .tr_s_blk(tr_s_blk), .tr_s_sched(tr_s_sched), .tr_seq_t(tr_seq_t),
+   .tr_a_valid(tr_a_valid), .tr_a_blk(tr_a_blk), .tr_a_sched(tr_a_sched),
+   .tr_am_kind(tr_am_kind), .tr_am_idx(tr_am_idx),
+   .tr_b_valid(tr_b_valid), .tr_b_blk(tr_b_blk), .tr_b_sched(tr_b_sched), .tr_bm_valid(tr_bm_valid),
+   .tr_q_n(tr_q_n), .tr_q_blk(tr_q_blk), .tr_q_sched(tr_q_sched), .tr_q_t(tr_q_t),
+   .tr_d_valid(tr_d_valid), .tr_d_t(tr_d_t), .tr_d_blk(tr_d_blk), .tr_d_sched(tr_d_sched), .tr_d_ok(tr_d_ok),
+   .tr_c_kind(tr_c_kind), .tr_c_t(tr_c_t), .tr_c_blk(tr_c_blk), .tr_c_idx(tr_c_idx), .tr_c_S(tr_c_S),
+   .tr_g_valid(tr_g_valid), .tr_g_t(tr_g_t), .tr_g_blk(tr_g_blk), .tr_g_sched(tr_g_sched));
 
 `ifdef GEN
 // ---- step 3: the player's start records drive candidate B's datapath (cand_gen_core).
@@ -132,29 +134,36 @@ function automatic string kind_s(logic [1:0] k);
    return k == 0 ? "late" : k == 1 ? "overlap" : k == 2 ? "stale" : "underrun";
 endfunction
 
-task automatic print_cycle();
-   if (tr_s_valid) $fdisplay(fo, "[\"short\", %0d, %0d, %0d]", tr_s_blk, tr_s_sched, tr_t);
-   if (tr_a_kind == 2'd1) $fdisplay(fo, "[\"bound\", %0d, %0d, %0d]", tr_a_blk, tr_a_sched, tr_t);
-   if (tr_a_kind == 2'd2) $fdisplay(fo, "[\"overrun\", %0d, %0d, %0d]", tr_a_blk, tr_a_sched, tr_t);
-   if (tr_am_valid && tr_am_target) $fdisplay(fo, "[\"miss\", \"target\", %0d, %0d, %0d]", tr_am_idx, tr_t, tr_am_idx);
-   if (tr_am_valid && !tr_am_target) $fdisplay(fo, "[\"miss\", \"block\", %0d, %0d, %0d]", tr_am_idx, tr_t, tr_am_idx);
-   if (tr_b_valid) $fdisplay(fo, "[\"cmd\", %0d, %0d, %0d]", tr_b_blk, tr_b_sched, tr_t);
-   if (tr_bm_valid) $fdisplay(fo, "[\"miss\", \"block\", %0d, %0d, %0d]", tr_bm_idx, tr_t, tr_bm_idx);
-   if (tr_q_n != 0) $fdisplay(fo, "[\"queued\", %0d, %0d, %0d]", tr_q_blk, tr_q_sched, tr_t);
-   if (tr_q_n > 1) $fdisplay(fo, "[\"MORE_QUEUED\", %0d]", tr_q_n);
-   if (tr_d_valid) $fdisplay(fo, "[\"decide\", %0d, %0d, %0d, %s]", tr_d_blk, tr_d_sched, tr_t, b2s(tr_d_ok));
-   if (tr_c_kind == 2'd1) begin
-      if (!ps_valid || ps_t != tr_t) $fdisplay(fo, "[\"PULSE_MISALIGNED\", %0d]", tr_t);
-      $fdisplay(fo, "[\"pulse\", {\"t\": %0d, \"sched\": %0d, \"sub\": %0d, \"blk\": %0d, \"addr\": %0d, \"pulse\": %0d, \"freq\": %0d, \"phase\": %0d, \"gain\": %0d, \"env\": %0d, \"dur\": %0d, \"frate\": %0d, \"grate\": %0d, \"q\": %0d, \"frame\": %0d, \"ph0\": %0d, \"tAbs\": %0d, \"prevEnd\": %0d}]",
+// records by model cycle and phase (0 short, 1 A, 2 B, 3 D, 4 C, 5 P)
+string buck [longint];
+task automatic put(longint t, int ph, string l);
+   longint k; k = t * 8 + ph;
+   if (buck.exists(k)) buck[k] = {buck[k], "\n", l}; else buck[k] = l;
+endtask
+
+task automatic collect();
+   if (tr_s_valid) put(tr_seq_t, 0, $sformatf("[\"short\", %0d, %0d, %0d]", tr_s_blk, tr_s_sched, tr_seq_t));
+   if (tr_a_valid) put(tr_seq_t, 1, $sformatf("[\"bound\", %0d, %0d, %0d]", tr_a_blk, tr_a_sched, tr_seq_t));
+   if (tr_am_kind == 2'd1) put(tr_seq_t, 1, $sformatf("[\"miss\", \"block\", %0d, %0d, %0d]", tr_am_idx, tr_seq_t, tr_am_idx));
+   if (tr_am_kind == 2'd2) put(tr_seq_t, 1, $sformatf("[\"miss\", \"target\", %0d, %0d, %0d]", tr_am_idx, tr_seq_t, tr_am_idx));
+   if (tr_b_valid) put(tr_seq_t, 2, $sformatf("[\"cmd\", %0d, %0d, %0d]", tr_b_blk, tr_b_sched, tr_seq_t));
+   if (tr_bm_valid) put(tr_seq_t, 2, $sformatf("[\"miss\", \"block\", %0d, %0d, %0d]", tr_b_blk, tr_seq_t, tr_b_blk));
+   if (tr_q_n != 0) put(tr_q_t, 2, $sformatf("[\"queued\", %0d, %0d, %0d]", tr_q_blk, tr_q_sched, tr_q_t));
+   if (tr_q_n > 1) put(tr_q_t, 2, $sformatf("[\"MORE_QUEUED\", %0d]", tr_q_n));
+   if (tr_d_valid) put(tr_d_t, 3, $sformatf("[\"decide\", %0d, %0d, %0d, %s]", tr_d_blk, tr_d_sched, tr_d_t, b2s(tr_d_ok)));
+   if (tr_c_kind == 2'd1) put(tr_c_t, 4, $sformatf("[\"miss\", \"entry\", %0d, %0d, %0d]", tr_c_idx, tr_c_t, tr_c_blk));
+   if (tr_c_kind == 2'd2) put(tr_c_t, 4, $sformatf("[\"miss\", \"pulse\", %0d, %0d, %0d]", tr_c_idx, tr_c_t, tr_c_blk));
+   if (tr_c_kind == 2'd3) put(tr_c_t, 4, $sformatf("[\"order\", %0d, %0d, %0d, %0d]", tr_c_blk, tr_c_idx, tr_c_S, tr_c_t));
+   if (tr_g_valid) put(tr_g_t, 5, $sformatf("[\"gap\", %0d, %0d, %0d]", tr_g_blk, tr_g_sched, tr_g_t));
+   if (ps_valid)
+      put(ps_t, 5, $sformatf("[\"pulse\", {\"t\": %0d, \"sched\": %0d, \"sub\": %0d, \"blk\": %0d, \"addr\": %0d, \"pulse\": %0d, \"freq\": %0d, \"phase\": %0d, \"gain\": %0d, \"env\": %0d, \"dur\": %0d, \"frate\": %0d, \"grate\": %0d, \"q\": %0d, \"frame\": %0d, \"ph0\": %0d, \"tAbs\": %0d, \"prevEnd\": %0d}]",
                 ps_t, ps_sched, ps_sub, ps_blk, ps_addr, ps_pulse, ps_freq, ps_phase, ps_gain, ps_env,
-                ps_dur, ps_frate, ps_grate, ps_q, ps_frame, ps_ph0, ps_tabs, ps_prev_end);
-   end else if (ps_valid) $fdisplay(fo, "[\"PULSE_WITHOUT_RECORD\", %0d]", tr_t);
-   if (tr_c_kind == 2'd2) $fdisplay(fo, "[\"miss\", \"entry\", %0d, %0d, %0d]", tr_c_idx, tr_t, tr_c_blk);
-   if (tr_c_kind == 2'd3) $fdisplay(fo, "[\"miss\", \"pulse\", %0d, %0d, %0d]", tr_c_idx, tr_t, tr_c_blk);
+                ps_dur, ps_frate, ps_grate, ps_q, ps_frame, ps_ph0, ps_tabs, ps_prev_end));
 endtask
 
 task automatic run_case();
-   int c;
+   int c; longint k;
+   buck.delete();
    rst = 1'b1; t_now = '0; tick(); tick();
 `ifdef GEN
    dump = 1'b1;
@@ -171,9 +180,13 @@ task automatic run_case();
       bus_we = (c < ncyc) ? i_bwe[c] : '0;  bus_wdata = i_bwd[c % MAXC];
       tick();
       c = c + 1;
-      if (tr_valid && tr_t < ncyc) print_cycle();
-      if (tr_valid && tr_t == ncyc - 1) break;
+      collect();
+      if (fl_valid && fl_t == ncyc - 1) break;
+      if (c > ncyc + 200) begin $fdisplay(fo, "[\"NO_END\"]"); break; end
    end
+   if (buck.first(k)) do begin
+      if (k / 8 < ncyc) $fdisplay(fo, "%s", buck[k]);
+   end while (buck.next(k));
    if (fl_cmd_lost) $fdisplay(fo, "[\"CMD_LOST\"]");
    $fdisplay(fo, "[\"flags\", %s, %s, %s, %s]", b2s(fl_late), b2s(fl_overlap), b2s(fl_stale), b2s(fl_underrun));
    if (ff_valid) begin

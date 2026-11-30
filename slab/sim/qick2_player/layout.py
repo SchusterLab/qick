@@ -30,7 +30,6 @@ class Widths:
     FIW: int = 2
     LIW: int = 2
     LW: int = 4          # lookup width (0, 2 or 4 result bits)
-    HN: int = 8          # schedule entries copied into a block word
 
     @property
     def LWX(self):
@@ -103,8 +102,7 @@ def entry_word(e, W, pulses):
     return pack(entry_fields(e, W, pulses))[0]
 
 
-def block_word(b, heads, tbase, W, pulses):
-    """heads: copies of the block's first HN schedule entries."""
+def block_word(b, tbase, W):
     nx = b["next"]
     kind, fixed, loop, look = 0, 0, (0, 0, 0, 1, 0), (0, 0, 0, 0)
     if "fixed" in nx:
@@ -127,8 +125,6 @@ def block_word(b, heads, tbase, W, pulses):
          (kind, 2), (fixed, W.BAW),
          (loop[0], W.LIW), (loop[1], W.CNTW), (loop[2], W.BAW), (loop[3], 1), (loop[4], W.BAW),
          (look[0], W.NBW), (look[1], W.LWX * W.BIW), (look[2], W.TAWX), (look[3], W.LW + 1)]
-    for h in heads[:W.HN]:
-        f += entry_fields(h, W, pulses)
     return pack(f)[0]
 
 
@@ -136,12 +132,13 @@ def target_word(t, W):
     return pack([(0 if t is None else t, W.BAW), (1 if t is None else 0, 1)])[0]
 
 
-def case_vectors(case, W, nslots, nlevels, nframes, early=6):
-    """Lines of the bench's vector file for one case. ``early``: present each start
-    command (the model's ``start``: its time, notice assumed) up to this many cycles
-    before its time (in time order, one per cycle), as a conductor would; the run must
-    not change. A ``startAt`` command (time given, arriving now) is presented in its own
-    cycle with its time."""
+def case_vectors(case, W, nslots, nlevels, nframes, early=0):
+    """Lines of the bench's vector file for one case. A start command carries its time:
+    the model's ``start`` at cycle t has time t + cnotice and is presented up to ``early``
+    cycles before t (in time order, one per cycle), as a conductor may send it; the run
+    must not change. A ``startAt`` command (time given, arriving now) is presented in its
+    own cycle with its time."""
+    cn = case["cfg"]["cnotice"]
     out = [f"case {case['name']} {case['ncycles']}"]
     for i, p in enumerate(case["pulses"]):
         out.append(f"p {i} {pulse_word(p, W):x}")
@@ -152,11 +149,8 @@ def case_vectors(case, W, nslots, nlevels, nframes, early=6):
         tbase.append(len(tg))
         if "bits" in b["next"]:
             tg.extend(b["next"]["tgt"])
-    zero = {"pulse": 0, "dt": 0, "sub": 0}
     for i, b in enumerate(case["blocks"]):
-        heads = [case["sched"][a] if a < len(case["sched"]) else zero
-                 for a in range(b["start"], b["start"] + W.HN)]
-        out.append(f"b {i} {block_word(b, heads, tbase[i], W, case['pulses']):x}")
+        out.append(f"b {i} {block_word(b, tbase[i], W):x}")
     for i, t in enumerate(tg):
         out.append(f"g {i} {target_word(t, W):x}")
     steps = case.get("steps", [])
@@ -177,7 +171,7 @@ def case_vectors(case, W, nslots, nlevels, nframes, early=6):
                     raise ValueError("more than one start command in a cycle")
                 p = max(prev + 1, t - early)
                 prev = p
-                out.append(f"c {p} {c[1]} {t}")
+                out.append(f"c {p} {c[1]} {t + cn}")
             elif c[0] == "startAt":
                 starts += 1
                 if starts > 1 or t <= prev:
