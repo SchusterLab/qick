@@ -299,13 +299,15 @@ def chirp_start_freq():
 
 def slot_at():
     """Timed slot writes (rule 20) on a 4-iteration block whose pulse gain is slot 0, for
-    iteration 2 (T = C + 80): sent in time (kE ahead, and long before), one cycle late,
+    iteration 2 (T = C + 80): sent in time (kE, kE + 1 and kE + 2 ahead, and long before), one cycle late,
     and over a held write; plus a late one on slot 1 in the same cycle as an untimed
     write of slot 1."""
     out = []
     cfg = Cfg()
     T = C + 80
     for name, cmds in (("ex_slot_at_kE", {T - cfg.kE: [Cmd.slot_at(0, 7, T)]}),
+                       ("ex_slot_at_kE1", {T - cfg.kE - 1: [Cmd.slot_at(0, 7, T)]}),   # held one cycle
+                       ("ex_slot_at_kE2", {T - cfg.kE - 2: [Cmd.slot_at(0, 7, T)]}),
                        ("ex_slot_at_early", {2: [Cmd.slot_at(0, 7, T)]}),
                        ("ex_slot_at_late1", {T - cfg.kE + 1: [Cmd.slot_at(0, 7, T)]}),
                        ("ex_slot_at_held", {2: [Cmd.slot_at(0, 7, T)], 3: [Cmd.slot_at(0, 9, T + 40)]}),

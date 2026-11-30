@@ -408,6 +408,9 @@ logic             ent_r;                // an iteration was entered in the previ
 logic             push_r;               // ... and handed to the emitter
 // successor / lookup target word
 block_t           S_r;
+// the successor's length in fabric (S_r may become the block RAM's output register; the
+// 48-bit adds that use the length then start at the RAM: routing)
+(* dont_touch = "true" *) logic [LENW-1:0] Slen_r;
 logic [BAW-1:0]   Si_r;
 logic             Sm_r, Sstop_r, Stm_r;
 logic [1:0]       lk_r;
@@ -424,7 +427,8 @@ logic [CNTW:0]    remS_r;
 logic [CNTW-1:0]  cnt_r [NL], cnt1_r [NL];
 logic [SW-1:0]    acc_r [NS][NL], accS_r [NS][NL];
 logic [SW-1:0]    sbase_r [NS];
-// timed slot writes held per slot (rule 20): value, cycles left, last cycle flag
+// timed slot writes held per slot (rule 20): value, cycles left + 1 (no subtract after the
+// arrival's xs: routing), last cycle flag
 logic [NS-1:0]    th_v, th_z;
 logic [SW-1:0]    th_d [NS];
 logic [TW-1:0]    th_c [NS];
@@ -435,9 +439,9 @@ always_ff @(posedge clk) begin
    for (int i = 0; i < NS; i++) begin
       if (i1.tv && i1.ti == SIW'(i)) begin
          th_v[i] <= i1.xs > 0;  th_d[i] <= i1.td;
-         th_c[i] <= TW'(i1.xs - 1);  th_z[i] <= i1.xs == 1;
+         th_c[i] <= TW'(i1.xs);  th_z[i] <= i1.xs == 1;
       end else if (th_v[i] && th_z[i]) th_v[i] <= 1'b0;
-      else if (th_v[i]) begin th_c[i] <= th_c[i] - 1'b1;  th_z[i] <= th_c[i] == TW'(1); end
+      else if (th_v[i]) begin th_c[i] <= th_c[i] - 1'b1;  th_z[i] <= th_c[i] == TW'(2); end
    end
    sl_r <= tl_arr;  sl_j <= i1.ti;
    if (sl_r) sll_r <= 1'b1;
@@ -628,6 +632,8 @@ end
 // ---- running iteration, counters, slots
 always_ff @(posedge clk) begin
    logic [LIW-1:0] li, ll;
+   block_t bq_w;
+   bq_w = block_t'(b_q);
    li = LIW'(cd_r.lvl % NL);  ll = LIW'(cd_r.l_lvl % NL);
    // defaults: the iteration's end comes a cycle closer
    rA_r   <= (rA_r[RW-1] && !rA_r[RW-2]) ? rA_r : rA_r - 1'b1;
@@ -640,9 +646,9 @@ always_ff @(posedge clk) begin
    push_r <= hand;
    // candidates for the next cycle
    c_rep_r  <= rA_r - 2 + $signed({4'b0, cd_r.len});
-   c_succ_r <= rA_r - 2 + $signed({4'b0, S_r.len});
+   c_succ_r <= rA_r - 2 + $signed({4'b0, Slen_r});
    D_rep_r  <= D_r + TW'(cd_r.len);
-   D_succ_r <= D_r + TW'(S_r.len);
+   D_succ_r <= D_r + TW'(Slen_r);
    lastR_r  <= rem_r <= 1;
    lastS_r  <= reps1(S_r) <= 1;
    remS_r   <= reps1(S_r) - 1'b1;
@@ -698,7 +704,7 @@ always_ff @(posedge clk) begin
    // successor / target word
    b_q <= bmem[baddr];  bsrc_r <= bsrc_n;  bix_r <= baddr;  bstop_r <= bstop_n;  btm_r <= btm_n;
    if (bsrc_r != 2'd0) begin
-      S_r <= block_t'(b_q);  Si_r <= bix_r;  Sm_r <= {1'b0, bix_r} >= nb_r;  Sstop_r <= bstop_r;  Stm_r <= btm_r;
+      S_r <= block_t'(b_q);  Slen_r <= bq_w.len;  Si_r <= bix_r;  Sm_r <= {1'b0, bix_r} >= nb_r;  Sstop_r <= bstop_r;  Stm_r <= btm_r;
    end
    if (rst_i) begin
       run_r <= 1'b0;  evp_r <= 1'b0;  ent_r <= 1'b0;  push_r <= 1'b0;  nseen_r <= '0;  room_r <= 1'b1;
@@ -821,7 +827,8 @@ typedef struct packed {
    logic v; logic mE; logic mP; logic [TW-1:0] t; logic [BAW-1:0] b; logic [SAW:0] a;
    logic [TW-1:0] dend; logic [SIDW-1:0] sid; entry_t e; logic [TW-1:0] S; logic [SW-1:0] tof;
 } e4_t;
-e4_t e4, e5;
+e4_t e4;
+(* max_fanout = 24 *) e4_t e5;            // its slot index selects every slot-sourced field
 typedef struct packed {
    logic [TW-1:0] S; logic [SUBW-1:0] sub; logic [BAW-1:0] blk; logic [SAW:0] a; logic [PAW-1:0] pulse;
    logic [PW-1:0] freq; logic [PHVW-1:0] ph0; logic [GVW-1:0] gain; logic [EW-1:0] env;
@@ -912,7 +919,7 @@ end
 // only while R is full). An arrival (ep[PIPE], in the FIFO from this cycle) joins the
 // tail, or starts at once if R is empty; a missing entry or pulse is dropped.
 rec_t           R [4];
-logic [3:0]     Rv;
+(* max_fanout = 32 *) logic [3:0] Rv;   // valid bits: replicated (fan-out to the record enables)
 logic [2:0]     le_r;
 logic [3:0]     le1_r;
 logic [4:0]     nr_r;                      // one-hot count of R
