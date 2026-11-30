@@ -3,6 +3,18 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-11-30: parametric envelopes from the gain ramps; segment order 1/2/3 (branch `lab/qick2-generator`)
+
+Chains of SR + RAMPS pulse starts with outsel 1 play piecewise-linear envelopes with no
+envelope memory: gapless, phase-coherent, exact on every knot. Bit-exact in the model
+(19 chains, 161 knots) and in xsim (`full` and `bb`, 403/403 words, random envelope memory).
+Linear segments: error peak about −12 dB per doubling of N (−36 dBc at N = 8). Quadratic
+segments need 4-6 times fewer segments than linear, cubic 1.3-1.8 times fewer than
+quadratic (model). Recommendation: segment order as a build parameter, 2 by default. The
+hardware numbers are estimates. Scripts `param_env.py` and `param_order.py`; details in
+notes/qick2-generator.md §11. The full image with the fixed generator met timing on
+`lab/box-firmware` (2026-11-30_standard-sgb).
+
 ## 2026-11-29: axis_sg_b_v1 in-design timing fix (branch `lab/qick2-generator`)
 
 The first full image with the block (`lab/box-firmware`, `2026-11-29_standard-sgb`) missed

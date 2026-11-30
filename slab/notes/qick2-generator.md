@@ -1048,7 +1048,7 @@ boundaries, negative and full-scale knots.
   carrier and the baseband build. So the chain is gapless, phase-coherent across segments
   (the carrier is that of a single long pulse), and lands on all 161 knots exactly. The
   output is the same with a random and with an all-zero envelope memory: nothing is read.
-- RTL: see 11.5 (xsim, `full` and `bb` builds, envelope memory loaded with random data).
+- RTL (measured, xsim, 11.5): bit-exact for the `full` and `bb` builds with random envelope memory.
 
 **Limits.**
 - One start per clock: consecutive segment starts must fall in different clocks. A segment
@@ -1305,7 +1305,12 @@ with **2 as the default**:
 
 ### 11.5 RTL check
 
-(Pending: run after the full-design build, which holds the machine's one Vivado slot.)
+`param_env.py rtl WORK` (xsim, `cand_gen.sv` with the 2026-11-30 core, SR = 1, RAMPS = 1,
+envelope memory filled with random words, the 19 chains of 11.1). Measured: `full` 403/403
+output words equal the model run with an all-zero envelope (283 non-zero), latency 37;
+`bb` (BB = 1) 403/403 (283 non-zero), latency 37. So the RTL plays the chains bit-exactly
+and reads nothing from the envelope memory for outsel 1. (In `bb` the carrier is constant,
+so the time-offset search matches at every offset.)
 
 ## Open questions
 
