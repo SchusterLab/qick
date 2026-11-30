@@ -214,6 +214,9 @@ def main_shots(n, seed0, nshots=12):
             if ref is None:
                 ref = r
                 continue
+            if len(r.windows) != len(ref.windows):
+                err = f"run_shots {be} batch {B}: {len(r.windows)} windows, want {len(ref.windows)} (seed {seed})"
+                break
             if not ((r.windows == ref.windows).all() and (r.bits == ref.bits).all()
                     and (r.npulses == ref.npulses).all() and (r.flags == ref.flags).all()
                     and r.first == ref.first):

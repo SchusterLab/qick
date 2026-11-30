@@ -137,6 +137,8 @@ def _load():
     lib.emu_new.restype = P
     lib.sys_wslots.restype = pI
     lib.sys_wslots.argtypes = [P, I]
+    lib.sys_wnum.restype = I
+    lib.sys_wnum.argtypes = [P, I]
     lib.bat_new.restype = P
     lib.bat_new.argtypes = [C.c_int, C.c_int]
     lib.bat_set.argtypes = [P, C.c_int, C.c_int, P, pI, I, C.c_int, I]

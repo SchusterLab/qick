@@ -606,7 +606,7 @@ class System:
                 for i, ch in enumerate(chans):
                     lib.bat_set(bat, k, i, protos[i].new_handle(), EC._p(rows[i][0]), rows[i][1],
                                 1 if ch.kind == "readout" else 0, ch.kw.get("latency", 0))
-            BW = 5 + 18 + 16
+            BW = 6 + 18 + 16
             buf = np.zeros((B, BW), dtype=np.int64)
             for k0 in range(0, nshots, B):
                 shots = np.arange(k0, min(nshots, k0 + B))
@@ -623,14 +623,10 @@ class System:
                     W["shot"] = shots[r[:, 0]]
                     W["round"] = rnd
                     W["ch"], W["last"], W["valid_at"], W["bit"] = r[:, 1], r[:, 2], r[:, 3], r[:, 4]
+                    W["n"] = r[:, 5]
                     for j, f in enumerate(EV_FIELDS):
-                        W[f] = r[:, 5 + j]
-                    W["slots"] = r[:, 23:23 + nsl]
-                    for ci in range(n):
-                        sel = W["ch"] == ci
-                        if sel.any():
-                            W["n"][sel] = ctx.nwin[ci][r[sel, 0]]
-                            ctx.nwin[ci][r[sel, 0]] += 1
+                        W[f] = r[:, 6 + j]
+                    W["slots"] = r[:, 24:24 + nsl]
                     ctx._local = r[:, 0]
                     ctx._round(W, bat, lib, chans)
                     I, Q, bits = _split(self.model.measure_round(W, ctx), nr)
@@ -836,6 +832,15 @@ class System:
         for ch in chans:
             if ch.engine.t < until:
                 ch.engine.skip_to(until)
+        # windows started before until but ending at or after it are still measured (as in
+        # runs without feedback); their bits arrive after the run
+        while meas:
+            _, _, w = heapq.heappop(meas)
+            self._measure(w)
+            if not self.keep:
+                for ch in chans:
+                    ch.buf.new_generation()
+        for ch in chans:
             if not self.keep:
                 del ch.engine.log[:]
 
@@ -884,7 +889,7 @@ class System:
                 ev = tuple(r[1:19])
                 nS = ch.tables.cfg.nSlots
                 sl = tuple(np.ctypeslib.as_array(lib.sys_wslots(s, k), shape=(nS,)).tolist())
-                w = Window(ch.name, ch.nwin, ev[0], ev[16], ev[10], last, ch.kw["bit_of"](ev),
+                w = Window(ch.name, lib.sys_wnum(s, k), ev[0], ev[16], ev[10], last, ch.kw["bit_of"](ev),
                            ev[6], ev[7], ev[5], valid, sl, ev)
                 ch.nwin += 1
                 res = self._measure(w)
@@ -903,7 +908,7 @@ class System:
                         ev = wins[k, 1:19].tolist()
                         nS = ch.tables.cfg.nSlots
                         sl = tuple(np.ctypeslib.as_array(lib.sys_wslots(s, k), shape=(nS,)).tolist())
-                        w = Window(ch.name, ch.nwin, ev[0], ev[16], ev[10], last, ev[9],
+                        w = Window(ch.name, lib.sys_wnum(s, k), ev[0], ev[16], ev[10], last, ev[9],
                                    ev[6], ev[7], ev[5], valid, sl, tuple(ev))
                         ch.nwin += 1
                         self.results.append(Measurement(w, None, None, bool(b)))

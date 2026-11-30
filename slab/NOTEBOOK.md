@@ -3,6 +3,29 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-11-30: emulator: vectorised measurement and batched feedback shots (branch `lab/qick2-emulator`)
+
+The coordinator's follow-on: sweeps of 10^6 windows in seconds, and feedback runs not
+dominated by the Python callback. Note: `slab/notes/qick2-emulator.md`.
+
+- `measure_all(W, ctx)`: every window of a run without feedback as one structured array
+  (record fields, last cycle, bit, valid-from, slot snapshot). Loop indices come from
+  index slots (a slot stepped by 1 at a level). 10^6 windows: 5 s (measured, load
+  about 150; per window in Python: 31 s).
+- `run_shots(n, until)`: independent shots, up to 1024 at once in C, one model call per
+  round. Seeding rule: shot k of seed S draws from the stream of seed (S, k), a
+  counter-based hash stream (or `default_rng((S, k))`), so a shot is identical to its
+  one-shot run. 10^5 RB shots with active reset: 14 s (measured, load about 150),
+  about the bit-stream speed; the callback is no longer the cost.
+- Differential: batched vs one-shot on random feedback systems (`diff.py shots`), and
+  `measure_all` vs per window, all backends: 0 differing (counts in the note).
+- Bugs found by the shots differential: the one-shot C lockstep path numbered windows in
+  measurement order, the Python one in creation order (C now numbers at creation); and
+  feedback (lockstep) runs did not measure a window started before `until` that ends at
+  or after it, while runs without feedback did (both lockstep loops now measure it).
+- Dead ends: a numpy Generator per shot cost 0.6 s per 10^4 shots and fresh C engines
+  per shot 0.5 s; replaced by counter-based streams and engines reset in place.
+
 ## 2026-11-29: fast emulator of the QICK II sequencer (branch `lab/qick2-emulator`)
 
 The lab head's requirement: a fast emulator that simulates the processor faithfully and

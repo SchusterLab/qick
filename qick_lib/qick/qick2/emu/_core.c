@@ -847,6 +847,7 @@ typedef struct {
     i64 *dv; i64 ndv, cdv;  /* bus writes for the cycle being stepped (bit, val) */
     i64 *win; i64 nwin, cwin;   /* window records (RW wide), in order of appearance */
     i64 *wsl;                   /* their slot snapshots, SMAX wide (zero padded) */
+    i64 *wnum, *wcount;         /* window number on its readout (creation order); per engine */
     const i64 *bits; i64 nbits, bpos, bdef; int use_bits;   /* bit-stream measurement */
     i64 *res; i64 nres, cres;   /* bit stream: (window, engine, last, valid, bit) per result */
 } Sys;
@@ -860,6 +861,7 @@ API Sys *sys_new(int n) {
     s->pos = (i64 *)calloc((size_t)n, sizeof(i64));
     s->ro = (int *)calloc((size_t)n, sizeof(int));
     s->lat = (i64 *)calloc((size_t)n, sizeof(i64));
+    s->wcount = (i64 *)calloc((size_t)n, sizeof(i64));
     return s;
 }
 
@@ -870,7 +872,7 @@ API void sys_set(Sys *s, int i, E *e, const i64 *ins, i64 nins, int readout, i64
 API void sys_free(Sys *s) {
     if (!s) return;
     free(s->e); free(s->ins); free(s->nins); free(s->pos); free(s->ro); free(s->lat);
-    free(s->meas.a); free(s->deliv.a); free(s->dv); free(s->win); free(s->wsl); free(s->res); free(s);
+    free(s->meas.a); free(s->deliv.a); free(s->dv); free(s->win); free(s->wsl); free(s->wnum); free(s->wcount); free(s->res); free(s);
 }
 
 API void sys_deliver(Sys *s, i64 valid_at, i64 bit, i64 v) {
@@ -880,6 +882,7 @@ API void sys_deliver(Sys *s, i64 valid_at, i64 bit, i64 v) {
 
 API i64 *sys_window(Sys *s, i64 k) { return s->win + RW * k; }
 API i64 *sys_wslots(Sys *s, i64 k) { return s->wsl + SMAX * k; }
+API i64 sys_wnum(Sys *s, i64 k) { return s->wnum[k]; }
 API void sys_drop_windows(Sys *s) { if (!s->meas.n) s->nwin = 0; }   /* when none is pending */
 
 /* measure from a fixed bit stream (in window order, then dflt) without returning */
@@ -919,6 +922,9 @@ API int sys_run(Sys *s, i64 until, i64 *out) {
         if (s->deliv.n) tn = MIN(tn, s->deliv.a[0].key);
         if (tn >= until) {
             for (int i = 0; i < s->n; i++) if (s->e[i]->t < until) emu_skip_to(s->e[i], until);
+            /* windows started before until but ending at or after it are still measured
+             * (as in runs without feedback); their bits arrive after the run */
+            if (s->meas.n) { s->phase = 1; s->tn = INF; continue; }
             return 0;
         }
         s->ndv = 0;
@@ -951,7 +957,9 @@ API int sys_run(Sys *s, i64 until, i64 *out) {
                         s->cwin = s->cwin ? 2 * s->cwin : 256;
                         s->win = (i64 *)realloc(s->win, sizeof(i64) * RW * s->cwin);
                         s->wsl = (i64 *)realloc(s->wsl, sizeof(i64) * SMAX * s->cwin);
+                        s->wnum = (i64 *)realloc(s->wnum, sizeof(i64) * s->cwin);
                     }
+                    s->wnum[s->nwin] = s->wcount[i]++;
                     memcpy(s->win + RW * s->nwin, r, sizeof(i64) * RW);
                     i64 *sl = s->wsl + SMAX * s->nwin;
                     memset(sl, 0, sizeof(i64) * SMAX);
@@ -1007,7 +1015,7 @@ API void emu_reset_to(E *e, const E *proto) {
 }
 
 static void sys_reset(Sys *s) {
-    for (int i = 0; i < s->n; i++) s->pos[i] = 0;
+    for (int i = 0; i < s->n; i++) { s->pos[i] = 0; s->wcount[i] = 0; }
     s->meas.n = s->deliv.n = 0; s->seq = s->dseq = 0; s->tn = 0; s->phase = 0;
     s->ndv = 0; s->nwin = 0; s->nres = 0; s->bpos = 0;
 }
@@ -1016,9 +1024,9 @@ static void sys_reset(Sys *s) {
  * B independent copies of one system (each its own engines from reset), advanced together
  * one measurement round at a time: bat_run brings every running shot to its next window
  * (or to the end) and writes one row per shot that has one: shot, engine, last, valid,
- * bus bit, the 18 pulse fields, SMAX slots (BW = 5 + 18 + SMAX). bat_deliver gives each
+ * bus bit, window number, the 18 pulse fields, SMAX slots (BW = 6 + 18 + SMAX). bat_deliver gives each
  * of those shots its result bit, in the same row order. */
-#define BW (5 + 18 + SMAX)
+#define BW (6 + 18 + SMAX)
 typedef struct { int B, n, cap; Sys **s; int *done; int *waiting; i64 *wrow; } Bat;
 
 API Bat *bat_new(int B, int n) {
@@ -1069,9 +1077,9 @@ API i64 bat_run(Bat *b, i64 until, i64 *out) {
         b->waiting[i] = 1;
         i64 *o = out + BW * n++;
         const i64 *r = s->win + RW * w[1];
-        o[0] = i; o[1] = w[0]; o[2] = w[2]; o[3] = w[3]; o[4] = r[10];
-        memcpy(o + 5, r + 1, sizeof(i64) * 18);
-        memcpy(o + 23, s->wsl + SMAX * w[1], sizeof(i64) * SMAX);
+        o[0] = i; o[1] = w[0]; o[2] = w[2]; o[3] = w[3]; o[4] = r[10]; o[5] = s->wnum[w[1]];
+        memcpy(o + 6, r + 1, sizeof(i64) * 18);
+        memcpy(o + 24, s->wsl + SMAX * w[1], sizeof(i64) * SMAX);
     }
     return n;
 }

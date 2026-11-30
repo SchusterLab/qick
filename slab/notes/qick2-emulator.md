@@ -22,11 +22,17 @@ s.send(0, "q", Cmd.start(0)); s.send(0, "r", Cmd.start(0))
 res = s.run(n_cycles)               # keep=False: drop records as it goes (long feedback runs)
 res["q"].flags, res["q"].first, res["q"].pulses(), res["q"].samples(env, t0, t1)
 res.measurements                    # windows with I, Q, bit, in window order
+res.windows, res.bits, res.I        # the same as arrays
+
+s.measure_with(model_with_measure_all)        # no feedback: every window at once
+s.measure_with(model_with_measure_round)      # feedback, batched:
+shots = s.run_shots(100_000, cycles_per_shot) # one model call per round over all shots
 ```
 
 `slab/sim/qick2_emulator/example.py` shows all of it: a program built with the driver,
 its flags, an overlapping program and its first fault, the samples of a chirped pulse,
-and 1000 shots of active reset against a toy qubit.
+1000 shots of active reset against a toy qubit, a 10^5-window sweep measured at once,
+and 10^4 batched feedback shots.
 
 * **Event level (default).** Every pulse start with all 18 fields of `player_emu.Ev`
   (start cycle, scheduled cycle, sample offset, block, address, pulse, frequency, phase,
@@ -47,6 +53,34 @@ and 1000 shots of active reset against a toy qubit.
   t0, t1)`, the pulses a channel started so far, as a structured array). The bit is on
   the result bus from `last + latency`. `BitStream(bits)` supplies fixed bits; with the C
   core it is applied inside the C loop. Runs are deterministic given the seed (tested).
+* **Vectorised measurement, no feedback.** A model with `measure_all(W, ctx)` gets every
+  window of the run as one structured array (`emu.system.window_dtype`): channel index,
+  window number, last cycle, result-bus bit, valid-from cycle, the 18 fields of the
+  window's pulse record (start, sample start, length, frequency, phase, gain, pulse,
+  block, address, ...) and `slots`, the slot snapshot the window was resolved with. It
+  returns bits or (I, Q, bits) arrays. Loop indices: a slot stepped by 1 at loop level
+  l (and not written) is that level's loop counter, so a readout with index slots
+  (`ro.step(l, l, 1)`) gives every window its sweep coordinates (tested, also across
+  closed-form chunks, where the slots follow in closed form too). `ctx.random(size)` and
+  `ctx.normal(size)` draw from the run's counter-based stream. The windows are in the
+  order the per-window path measures them (last cycle, start, channel, number).
+* **Batched feedback shots.** `System.run_shots(nshots, until, batch=1024)` runs
+  independent shots of the whole system (each from reset, same tables and inputs), up
+  to `batch` at once in C. A *round* advances every running shot to its next window
+  (lockstep within the shot, exactly as `run`); the model's `measure_round(W, ctx)`
+  gets one row per such shot (`shot` and `round` fields added) and returns arrays; each
+  bit goes back to its shot at `last + latency`. `ctx.pulses(name)` gives the records of
+  every shot since its previous window (with a `shot` field), `ctx.pulse_counts(name)`
+  how often each row's shot started each pulse since then (counted in C).
+  **Seeding rule:** shot k of `System(seed=S)` draws only from its own stream, the
+  stream of `System(seed=(S, k))`: `ctx.random(where)` / `ctx.normal(where)` give one
+  number per row from a counter-based stream (draw i of shot k is a fixed hash, the
+  splitmix64 finaliser, of (S, k, i): vectorised, no generator objects), and
+  `ctx.rng_of(k)` is `numpy.random.default_rng((S, k))`, the `ctx.rng` of that one-shot
+  run. So shot k's windows, bits, I/Q, flags, first fault and pulse count equal those of
+  `System(seed=(S, k)).run(until)` with the equivalent per-window model, whatever the
+  batch size or shot count (tested). Records are not kept (flags, first faults, counts
+  and every window are). Without the C core each shot runs through `run` (same results).
 * **Readout stand-in.** A player whose pulses are windows; the result bit's bus index is
   `bit_of(window)` (default: the pulse's `env` field); the latency is fixed
   (`readout_standin.result_latency_cycles` = 24, an estimate from the readout design
@@ -101,7 +135,14 @@ Three layers, each exact.
    window's result is computed when its last cycle is reached and delivered to every
    engine's bus at `last + latency`. The lockstep loop runs in C (`sys_run`) and returns
    to Python once per window, or never with a `BitStream`. Closed-form loops are off in
-   lockstep (results are inputs).
+   lockstep (results are inputs). Batched shots (`bat_*` in `_core.c`) hold one such
+   lockstep system per shot; engines are reset from a never-run prototype between
+   batches (buffers kept), and a round is one C call that brings every shot to its next
+   window and returns the rows, one call that delivers the bits.
+4. **Window slots.** Readout engines keep the slot snapshot of every pulse start (C and
+   Python); closed-form chunks give theirs as template + m Delta, the same rule as their
+   slot-sourced fields. Kept in order with the records, so `pulse_slots()` lines up with
+   `pulses()`.
 
 The C core is a straight transcription of the Python engine (same state, same names),
 with the FIFO as a ring buffer and slot snapshots inline. The macro layer works on both
@@ -173,72 +214,93 @@ fault, record for record.
 | worked examples replayed through the RTL (`slab/sim/qick2_player/examples.py`) | 36 | 0 differing |
 | after the last change to the C state sampling (c+macro, py+macro): random long seeds 7000..7399, Lean seed 300 x 5000 | 800 + 5000 | 0 differing (measured) |
 | random short and long (quick test subset) | 420 | 0 differing |
+| vectorised path: `measure_all` against the per-window path, all four backends and the reference (every window field, bits, I, `Measurement` objects); index slots equal the loop indices with closed forms on | sweeps | 0 differing |
+| batched shots: random feedback systems (tone and readout from `randprog` long programs, a third of the block links turned into lookups, random readout latency), 12 shots each, `run_shots` in C with batches of 64, 5 and 1 and the per-shot fallback, against `System(seed=(S, k)).run` per shot on the C and Python engines: windows, bits, I, flags, first faults, pulse counts (`diff.py shots 200 100`) | 200 systems x 12 shots, 874,425 windows, each checked 6 ways | 0 differing (989 s) |
+| batched RB shots against one-shot runs (`programs.RoundToyQubit` and its per-window twin) and a faulting batch (late command, stale lookup) | 25 + 6 shots | 0 differing |
 | directed: every fault record kind (late pulse, overlap, late boundary/command, slot late, queued, short, gap, order, late decision, stale, underrun block/target/entry/pulse) | | all occur, 0 differing |
 
 The RTL agrees with the Lean model on the traces and examples (player branch), so the
 fast emulator agrees with the RTL on them. One shortcut bug was found by the long random
 set while building (the closed-form bound on the iteration index was one too large:
 phase D reads the index in the cycle after the closing boundary); fixed, and the case is
-in the long set.
+in the long set. The batched-shots test found a second bug, in the one-shot C lockstep
+path: it numbered windows in measurement order where the Python lockstep path numbers
+them in creation order (they differ when a later window ends first); the C side now
+numbers them at creation. And a third: the lockstep loops (feedback runs) stopped
+measuring at `until`, so a window started before `until` but ending at or after it was
+measured by a run without feedback and not by a feedback run; both lockstep loops now
+measure every window started before `until` (its bit arrives after the run). Rule for
+all paths: every window that starts before `until` is measured.
 
 pytest: quick subset by default (about a minute); `-m long` or `QICK_EMU_LONG=1` runs the
 100,000 Lean programs and the 10,000 long random ones.
 
 ## Speeds
 
-Measured on the build machine while it was heavily loaded (load average about 100 on
-64 cores), one core, niced: wall times are pessimistic and vary by up to 2x between
-runs. Reference rates are for short programs (its cost per cycle does not depend on the
-length); every fast run was checked identical to the reference on the short program.
-Real time at 599.04 MHz. All numbers measured (`bench.py`, second full run after the
-last code change) except the reference's full-size times, which are its measured rate
-times the full length (estimated).
+Measured with `bench.py` on the build machine while it was heavily loaded (load average
+126 to 184 on 64 cores during the run, one core, niced): wall times are pessimistic, and
+between runs they vary by up to 2x (fast backends) and 7x (reference). The table is one
+run, after the last change to the code. Reference rates are for short programs (its cost
+per cycle does not depend on the length); every fast run was checked identical to the
+reference on the short program. The reference's full-size times are its measured rate
+times the full length (estimated); everything else is measured. Real time at 599.04 MHz.
 
 Programs (`slab/sim/qick2_emulator/programs.py`):
 
 * **dense**: a 16-pulse block, one pulse every clock, repeated; 10^7 cycles, 10^7 pulses.
-* **rb_reset**: RB-like with active reset: per shot, a measurement window, a lookup on
-  its result bit (pi pulse and measure again while 1), 100 random gates on consecutive
-  clocks, final measurement; toy qubit in Python (30 % thermal, 2 % readout error);
+* **rb_reset**: RB-like with active reset in one long program: per shot, a measurement
+  window, a lookup on its result bit (pi pulse and measure again while 1), 100 random
+  gates on consecutive clocks, final measurement; toy qubit in Python, called per window;
   10^5 shots = 44.4 M cycles, about 10^7 pulses, 2.4 x 10^5 measurements.
-  **rb_bits**: the same with a fixed bit stream as the measurement (no Python per window).
+  **rb_bits**: the same with a fixed bit stream (measured inside the C loop).
+  **rb_shots**: 10^5 independent shots of the same shot program through `run_shots`
+  (batches of 1024, `RoundToyQubit`, one call per round): 23.5 M cycles of shot time,
+  1.0 x 10^7 pulses, 2.1 x 10^5 windows.
 * **sweep2d**: gain (slot 0, level 0) x frequency (slot 1, level 1) x 100 averages, a
-  pulse and a readout window per 1000-cycle repetition; 10^6 repetitions = 10^9 cycles,
-  2 x 10^6 pulses, 10^6 measurements (post hoc).
+  pulse and a readout window per 1000-cycle repetition, index slots on the readout;
+  10^6 repetitions = 10^9 cycles, 2 x 10^6 pulses, 10^6 windows measured per window in
+  Python. **sweep_all**: the same measured by `measure_all` (`SweepModel`, arrays).
 * **ramsey2d**: two pulses, the second's time offset stepped (a control slot, so no
   closed form across repetitions), x frequency x averages; 10^9 cycles, 2 x 10^6 pulses.
 * **idle**: 10 pulses each followed by a 1 s wait; 6 x 10^9 cycles.
 
 | program | reference rate (cyc/s) | reference, full size | py | py+macro | c | c+macro |
 |---|---|---|---|---|---|---|
-| dense 10^7 cyc | 72,600 | 140 s (est.) | 95,000 cyc/s (10.5 s for 10^6) | < 0.01 s | 3.1 s (3.2 M pulses/s) | < 0.01 s |
-| rb_reset 10^5 shots | 38,000 | 20 min (est.) | 120,000 cyc/s (7.4 s for 2000 shots) | same (loops off in feedback) | 19.5 s (0.52 M pulses/s) | 20.7 s |
-| rb_bits 10^5 shots | 60,000 | 12 min (est.) | 130,000 cyc/s | same | 10.8 s (0.95 M pulses/s) | 9.1 s |
-| sweep2d 10^6 reps | 226,000 | 74 min (est.) | 87 s | 23 s | 18.4 s | 24 s |
-| ramsey2d 10^6 reps | 445,000 | 37 min (est.) | 44 s | 2.0 s | 1.1 s | 1.7 s |
-| idle 10 x 1 s | 473,000 | 3.5 h (est.) | < 1 ms | < 1 ms | < 1 ms | < 1 ms |
+| dense 10^7 cyc | 56,000 | 3 min (est.) | 83,000 cyc/s (12 s for 10^6) | < 0.01 s | 3.3 s (3.0 M pulses/s) | < 0.01 s |
+| rb_reset 10^5 shots | 38,000 | 20 min (est.) | 104,000 cyc/s (8.5 s for 2000 shots) | same (no closed form in feedback) | 24.1 s (0.42 M pulses/s) | 23.6 s |
+| rb_bits 10^5 shots | 71,000 | 10 min (est.) | 99,000 cyc/s | same | 19.5 s (0.53 M pulses/s) | 16.1 s |
+| rb_shots 10^5 shots | 28,000 | 14 min (est.) | 50,000 cyc/s (9.4 s for 2000 shots, shot by shot) | | **14.4 s (0.71 M pulses/s)** | |
+| sweep2d 10^6 windows | 77,000 | 3.6 h (est.) | 140 s | 44 s | 31 s | 39 s |
+| sweep_all 10^6 windows | 129,000 | 2.2 h (est.) | 92 s | 19 s | 5.7 s | **5.0 s** |
+| ramsey2d 10^6 reps | 220,000 | 76 min (est.) | 71 s | 4.9 s | 1.7 s | 2.0 s |
+| idle 10 x 1 s | 278,000 | 6 h (est.) | < 1 ms | < 1 ms | < 1 ms | < 1 ms |
 
-Ratio to real time (simulated time / wall time), fastest backend: dense x10 (closed
-form; x0.005 cycle by cycle in C), rb_reset x0.0038 (toy qubit) and x0.008 (bit stream),
-sweep2d x0.09, ramsey2d x1.5, idle x5 x 10^4 (and growing with the wait: idle costs one
-step per wait). The reference runs at x0.00006 to x0.0008.
+Ratio to real time (simulated time / wall time), fastest backend: dense x8 (closed
+form; x0.005 cycle by cycle in C), rb x0.0027 (batched shots) to x0.0046, sweep2d x0.34
+with `measure_all` (x0.05 per window), ramsey2d x1.0, idle x5 x 10^4 (growing with the
+wait: idle costs one step per wait). The reference runs at x0.00005 to x0.0005.
 
-Where the time goes (measured with cProfile):
+Where the time goes (cProfile and timers around the C calls):
 
-* rb: the C engine costs about 0.8 us per pulse in lockstep (no closed form: the next
-  bit may change the path); a Python measurement model adds about 40 us per window.
-  The goal "10^5 RB shots with active reset in seconds" is met at 10 to 20 s for
-  100-gate sequences (10^7 pulses) on this loaded machine; shorter sequences scale with
-  the pulse count.
-* sweep2d: the engines take 0.2 s for 10^9 cycles; the rest is one Python measurement
-  call and `Window`/`Measurement` object per window (about 15 us each). A vectorised
-  measurement interface (the model gets all windows of a run as arrays) would remove
-  it; not built.
+* Batched feedback shots: 10^4 RB shots take about 1.2 s at this load, of which the C
+  rounds (engines, about 1 us per pulse in lockstep) are about 1.0 s, resets 0.1 s and the
+  model's calls (13 rounds, arrays of up to 1024 rows) under 0.2 s. The Python callback no
+  longer dominates: 10^5 shots run at about the speed of the bit-stream run (no callback
+  at all) and faster than the per-window path (24 s; the per-window model calls cost it 5 to 8 s).
+  What is left is the C engine's per-pulse cost; closed forms cannot apply in feedback.
+  Before the counter-based streams and engine reuse, the same batch spent 0.6 s per 10^4
+  shots creating numpy generators and 0.5 s creating engines; both are gone.
+* `measure_all`: for 10^6 windows, the C engine 1.9 s, assembling the window array
+  (records to columns, slot snapshots, ordering) about 2 s, the model 0.3 s. The
+  per-window path spends about 25 us per window in Python (the `Window` and
+  `Measurement` objects and the call).
+* c+macro on short loops: closed forms of a few hundred records cost more than the C
+  engine running them; after 16 chunks averaging under 2000 records each, the macro layer
+  samples the C state only every 4096 boundaries (exactness does not depend on the
+  sampling). On sweep2d this took c+macro from 17.6 s to 4.7 s (measured outside the
+  bench at load 120).
 * ramsey2d: the closed form cannot apply across repetitions (the stepped slot is a time
-  offset); the event-driven C engine alone gives x1.5 real time. With closed forms on,
-  the C state samples cost 0.5 s here (sampling backs off to every 1024th boundary).
-* Reference rates vary by up to 7x between runs on this machine (rb_reset reference:
-  5,800 to 42,000 cycles/s); the fast backends by up to 2x.
+  offset); the event-driven C engine alone gives about real time.
 
 ## Limits
 
@@ -264,6 +326,9 @@ Where the time goes (measured with cProfile):
   without closed-form loops.
 * In feedback runs loops are not taken in closed form (the next result may change the
   path); cost is per pulse there.
+* Batched shots are independent runs from reset (a shot's time base starts at 0); a
+  program whose shots share state (frames, slots, time) runs as one program through
+  `run` instead (per window, or with a bit stream).
 * `keep=False` keeps flags, the first fault, counts and measurements; the model sees
   pulses since the previous measurement interval only.
 
@@ -277,3 +342,5 @@ Where the time goes (measured with cProfile):
   the `Ev` formulas.
 * Timing description equal to every consumer's defaults.
 * Idle cost: a run's work is proportional to events, not cycles (bench `idle`).
+* `measure_all` gives the per-window path's windows and results; batched shots give
+  each shot what its one-shot run gives (`diff.py shots`).
