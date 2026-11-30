@@ -280,6 +280,57 @@ Write-up: `slab/notes/qick2-player-model.md`. No hardware.
   record; worked examples: 10000-cycle RB-like sequence with a pulse every clock, active
   reset by lookup with no conductor, nested delay x frequency sweep with no commands, chirp
   against the closed form.
+## 2026-11-29: bias player built and simulated (branch `lab/qick2-bias`)
+
+Dave approved the bias player for current and future hardware. Built for today's box in
+simulation only (xsim 2024.1; no synthesis, no board): `firmware/ip/qick2_bias_player_v1/`,
+model `qick.qick2.bias_emu`, bench `slab/sim/bias_player/`. Note section 7.
+
+- Grid: 8 DAC slots of 1.339 us plus a readback slot that carries both frames of a read at
+  13.44 MHz (FSDO = 0 allows 15 MHz on read): **16.07 us, 62.2 kHz per DAC**, not the 12.05 us
+  of the design. Without readback 10.71 us. One bus per DAC is a parameter change (2.08 us
+  with a 56-T slot, kept under the DAC's default 0.5 MHz update rate).
+- 17 cases pass; DAC updates (496), registers, flags and first faults agree exactly with the
+  model. Measured at the DAC models: SYNC high 111.6 ns between slots, every SPI minimum met
+  (tightest: read-out SCLK high/low 37.2 ns against 33 ns). Two deliberate RTL bugs and one model bug are caught.
+- Rules I had to choose: a DAC is driven only after adoption (readback or supervisor
+  declaration), so reset sends nothing; reset waits for a frame in flight; stop freezes,
+  program end lets ramps finish; handing the bus to Linux invalidates every DAC; grid counted
+  from the player's reset, with its absolute phase readable.
+- Estimated 7.3k FF, 3k LUT, 1 BRAM36 from the code (FFs dominated by per-DAC registers;
+  LUTRAM would cut it). Timing at 430 MHz not tried; the 44/48-bit stages will want splitting.
+- Library, three separate commits, unit-tested against a fake SPI, not run on a board:
+  CONFIG1 = 0x000E00; `send_m` waits for `IPISR.DTR_Empty`; bias start-up holds the present
+  code of a configured DAC (`bias_init='zero'` restores 0 V).
+- Dead end: `slab/sim/bias_player/numbers.py` shadows the standard `numbers` module for any
+  script run from that directory (numpy fails to import); `cases.py` drops its own directory
+  from `sys.path`.
+
+## 2026-11-29: real-time control of the 20-bit bias DACs (branch `lab/qick2-bias`)
+
+Dave (IDEAS A21): the bias DACs are used only as DC sources set from software; they should be
+rampable in real time. Desk study, no board: `slab/notes/qick2-bias-realtime.md`, arithmetic
+in `slab/sim/bias_player/numbers.py`. Sources: the TI DAC11001A data sheet (SLASEL0B, read in
+full), sheet 4 of the public main-board schematic (900 dpi), the public `qick_rf216_v2.hwh`,
+the rfbv2 block design, and the library.
+
+- Today: Linux drives `axi_quad_spi`, with SCLK 100 MHz / 16 = 6.25 MHz (from the hwh) and 32-bit
+  frames of 5.12 us. All eight DACs share one bus through 8:1 bus switches (S0-S2); LDAC is
+  grounded and CLR is a constant 1. Python latency was not measured.
+- The output stage is the real limit: 49.9 ohm plus the DG469 into 1.0 uF at each SMA, a 3 kHz
+  filter with tau = 53.5 us. The slope is limited by the amplifier current into 1 uF (about
+  10-30 V/ms; the current was not found). Switch off, or SWEN undriven (4.7 k pull-down), grounds
+  each output through about 100 ohm.
+- Proposed: a bias player on the tProc timing clock. 26.88 MHz SCLK, 36-SCLK slots, 8 DAC slots
+  plus 1 service slot, giving 83 kHz per DAC on a 12.05 us grid (747 kHz if one DAC gets every
+  slot); ramps by addition; clip and slew limits that only Linux can set; hold on stop; a frame
+  only when the code changes. Estimated cost: about 1.5k LUT, 2.5k FF, 2-4 BRAM.
+- Covered: flux sweeps, slow ramps, modulation to about 300 Hz (1 kHz with calibration),
+  drift feedback. Not covered: kHz-100 kHz raster lines and simultaneous updates. Those
+  became ten hardware requests.
+- Found: the library sets LDACMODE = 1 although LDAC is grounded (the data sheet asks for 0);
+  `spi.send_m` does not wait for the frame before raising chip select. Both are in
+  UPSTREAM-LOG as B22 and B23.
 
 ## 2026-11-29: QICK II proposal, draft 2 (branch `lab/qick2-design`)
 
