@@ -371,12 +371,13 @@ xs = T - t_now - KE.
 
 Cost: per slot, a 32-bit value, a TW-bit counter and two bits; one TW-bit subtract on
 arrival. Estimate, from the code: about 4 x (32 + 48 + 2) FF, about 250 LUT. The
-synthesis numbers are below if they were measured.
+measured at synthesis: see the table below (+745 LUT and +418 FF against last round's RTL, including the third ramp end).
 
 **Ramp end, three ways.** `ramp_end` is 2 bits in the pulse word (PWW + 1): 0 coherent,
 1 continuous at the final frequency, 2 continuous at the starting frequency. The
 existing products serve all three, q = (frate tri(dur) >> RF) - (bit 0 ? f-shift
-product : 0). So the estimate is no extra DSP; the mux sits after the multiplier.
+product : 0), with the mux after the multiplier. **Measured at synthesis: 21 DSP, as
+before.**
 
 **The lab head's phase rule after a chirp** (2026-11-29): "the phase should be what the
 phase would have been if the starting frequency had been running the whole time, i.e.
@@ -408,7 +409,43 @@ setting changes only the frame left for later pulses, never the chirp.
 **CHIRP build parameter.** `CHIRP = 0` ties frate, grate and ramp_end to 0 at the
 table read and forces the ramp products' inputs to 0, so synthesis removes the
 frequency and gain ramp multipliers, the ramp-end products and their pipeline
-registers. Pulse table words keep their width: the fields are ignored.
+registers. Pulse table words keep their width: the fields are ignored (synthesis trims
+the unused table bits, one RAMB18 fewer).
+
+**Out-of-context synthesis** (xczu49dr-2, 599.04 MHz, synthesis only, no place and route;
+measured 2026-11-30, niced, one run at a time):
+
+| Build | WNS (synthesis) | LUT | FF | DSP48E2 | BRAM tiles |
+|---|---|---|---|---|---|
+| Last round's RTL (reference, `c4a394fa`) | +0.071 ns | 9,777 | 10,835 | 21 | 12.5 |
+| This round, CHIRP = 1 (slot-late, three ramp ends) | +0.046 ns | 10,522 | 11,253 | **21** | 12.5 |
+| This round, CHIRP = 0 | +0.071 ns | 9,528 | 10,248 | **3** | 11.5 |
+| This round, CHIRP = 1, KE = 14 | +0.013 ns | 10,401 | 11,261 | 21 | 12.5 |
+
+What the numbers show:
+
+- **Three-way ramp end: no extra DSP** (21 = 21).
+- **The slot-late logic and the 2-bit ramp end** cost 745 LUT and 418 FF, and 25 ps of
+  synthesis slack. The worst path is the dispatcher's record-valid fan-out
+  (Rv -> R[0].S clock enable, 4 levels), not the new logic.
+- **Chirp off** drops 18 DSP, 994 LUT, 1,005 FF and one RAMB18. That is more than the
+  estimated "about 13 DSP": the 13 of the fifth and sixth versions already included the
+  ramp products of the old two-way ramp end. The 3 DSP left are the start-phase product
+  f x t_abs. What falls away: the frequency and gain ramp products (frate x sub,
+  tri(sub+1), sub x grate), the ramp-end products (frate x tri(dur), frate x dur,
+  dF x (t_abs + dur)), their pipeline registers, and the pulse-table bits of frate,
+  grate and ramp end.
+- **Not yet simulated:** CHIRP = 0 has not been replayed in xsim in this round. No
+  simulation was started while another place-and-route used the machine.
+- **kE = 14 is not adopted.** It holds timing at synthesis only by +0.013 ns. The worst
+  path is the sequencer's rA -> bF decision (7 levels, two CARRY8), which kE moves.
+  Last round, routing cost 41 ps against synthesis (+0.071 -> +0.030), so 14 would
+  most likely fail after routing. **kE stays 16** (26.7 ns of slot-write and entry
+  lead). This is a synthesis-level judgement; kE = 14 was not placed and routed.
+- **This round's RTL has not been placed and routed.** Last round's routed +0.030 ns
+  came from +0.071 ns at synthesis. This round's CHIRP = 1 build has 25 ps less
+  synthesis slack. With the same 41 ps routing loss it would land near +0.005 ns: an
+  estimate, too close to call. One out-of-context place and route settles it.
 
 **Integration.** `qick2-player-integration.md`: the wrapper `qick2_player_axi`, the
 block-design option, the driver, and the bench of tProc port, player and generator

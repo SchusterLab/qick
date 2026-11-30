@@ -163,8 +163,8 @@ value used, pulse phase, t_abs, and where the previous pulses end. Sample n of a
     third choice, continuity at the *starting* frequency f0: q = floor((frate tri(dur)
     mod 2^(pw+rf)) / R) mod 2^pw. A pulse at f0 starting at t_abs + dur continues the
     chirp's phase (tested at rf = 16 with a sub-clock start). In the RTL the third mode
-    gates the dF (t_abs + dur) product that toFrame already forms: estimated no DSP
-    beyond the 21 of the two-way build (synthesis check in `qick2-player-rtl.md`); the pulse word's ramp-end
+    gates the dF (t_abs + dur) product that toFrame already forms: no DSP beyond the 21
+    of the two-way build (measured at synthesis, `qick2-player-rtl.md`); the pulse word's ramp-end
     field is 2 bits (0 coherent, 1 toFrame, 2 toFrameStart).
 13. **Flags** are sticky from reset (no clear command in the model). The first fault is
     the first in cycle order; within a cycle boundary, command, read; within one pulse,

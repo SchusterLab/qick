@@ -41,6 +41,20 @@ and builds run one at a time.
     matches the bit model in 70/70 words for all settings. The two frame-moving ends
     differ in 64/64 samples.
   - The chirp starts at the coherent w0 phase in every setting.
+- Out-of-context synthesis (synthesis only, measured):
+
+  | Build | WNS | LUT | FF | DSP |
+  |---|---|---|---|---|
+  | CHIRP = 1 | +0.046 ns | 10,522 | 11,253 | 21 |
+  | CHIRP = 0 | +0.071 ns | 9,528 | 10,248 | 3 |
+  | KE = 14 | +0.013 ns | 10,401 | 11,261 | 21 |
+
+  Against last round's +0.071 ns / 9,777 / 10,835 / 21:
+  - The three-way ramp end costs no DSP.
+  - Chirp off goes to 3 DSP, not the estimated 13: the 13 already held ramp products.
+  - kE stays 16. At 14 the synthesis margin of 13 ps would not survive routing (41 ps
+    lost last round).
+  - Not placed and routed yet. CHIRP = 0 not replayed in xsim.
 - Integration:
   - `qick2_player_axi`: AXI-Lite tables and flags; the tProc's wave port 0 as its
     command port, conf bit 15 marking player commands, today's words passed through;
