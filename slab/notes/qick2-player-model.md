@@ -27,10 +27,13 @@ absolute sample index is t_abs = t * SPC + sub. One cycle, in this order:
    writes, start commands (queued with time t).
 1. **Boundary.** If the current block iteration has read all its entries and
    t >= base + len (for a lookup also t >= decision + dlead; for a fixed or loop
-   next also t >= entered + lmin, rule 17): the next iteration
+   next also t >= entered + lmin, rule 17; and no boundary or command start in cycle
+   t - 1, rule 18): the next iteration
    (base + len), or the block's next (stop, fixed, the looked-up target, counted loop),
    scheduled at base + len.
-2. **Command.** If idle and a start is queued: start its block at the command's time.
+2. **Command.** If idle and a start is queued, its time and its earliest start
+   (arrival + cnotice for a time-stamped command, rule 18) have come and no boundary or
+   command start was in cycle t - 1: start its block at the command's time.
 2a. **Decision.** In the last iteration of a block whose next is a lookup, at
    t = base + len - dlead (or at once if that is past): read the result bits (rule 5).
 3. **Read.** If entries remain: look at the next schedule entry; start it when t >= its
@@ -144,6 +147,21 @@ value used, pulse phase, t_abs, and where the previous pulses end. Sample n of a
     7 cycles (11.7 ns at 599 MHz; 6 for the reads, 1 because a decision due in the
     cycle an iteration is entered is taken in the RTL one cycle later, from the bits of
     that cycle). Stop links and repeats are not affected.
+    (Superseded in the RTL numbers by rule 18: lmin 6, dlead 8.)
+18. **One boundary per two cycles, and the command notice** (a rule choice of the
+    coordinator, 2026-11-29, for a control running at half the generator clock with two
+    schedule entries per slow cycle; the lab head can overrule it). No block boundary
+    and no command start in the cycle after another (`evOk`): so every block iteration
+    is at least 2 cycles long (a 1-cycle iteration, or a start in the cycle after a
+    chain's end, waits a cycle and is late; the table builder refuses blocks shorter
+    than 2), and a pair of cycles has at most one event. A pulse may still start on
+    any cycle, sustained. A start command carries its time T (`Cmd.startAt b T`) and
+    must arrive at least `cnotice` cycles ahead (6, 10.0 ns): with less, a **short**
+    record (a late fault) is made in its arrival cycle and it starts no earlier than
+    arrival + cnotice; never a silent early or late start (`startCmd_rdy`,
+    `short_at_arrival`). `Cmd.start b` is a command sent with enough notice for cycle
+    t. Leads in fast cycles: dlead 8 (13.4 ns), tlead 6 (10.0 ns), lmin 6 (10.0 ns).
+    Why the numbers: `qick2-player-rtl.md`, "Fifth version". (Added 2026-11-29.)
 
 ## Table formats as modelled (widths are parameters)
 
@@ -190,11 +208,15 @@ Classical.choice):
   scheduled one, or some iteration overran its end, or some command could not start in
   its own cycle; stale iff some lookup had an invalid bit; underrun iff some read was past
   loaded data; overlap iff (option off and) some start was before the end of earlier
-  pulses. `pulse_rules`: no start is ever early, start cycles strictly increase (at most
+  pulses. `startCmd_rdy`: a command never starts before its time or its earliest start;
+  `short_at_arrival`: a command with less than cnotice of notice is a late fault in its
+  arrival cycle; `pair_notice`: in the half-rate RTL's timing a notice of 6 always
+  covers the block-word read (5 does not). `pulse_rules`: no start is ever early, start cycles strictly increase (at most
   one per cycle), t_abs = t SPC + sub, and phase0 = (f t_abs + frame + phase) mod 2^pw.
 - (c) **A pulse on every cycle, indefinitely.** `every_cycle`: for any block whose L
   entries are at dt = 0..L-1, length L, next = itself (any repeat count, any loop level),
-  pulses without a time-offset slot and short enough not to reach the next clock, a start
+  pulses without a time-offset slot and short enough not to reach the next clock, L >= 2
+  (rule 18) and L >= lmin, a start
   at cycle 0 and any inputs after it without a start command (slot, frame and bus
   writes): after n+1 cycles a pulse has started on every cycle 0..n and no flag is set.
 - (d) **Phase.** `pulse_rules` (start phase) and `lane_phaseAt`, `lane_freqAt`: lane j of
@@ -219,11 +241,11 @@ Classical.choice):
 
 | Property | Draws | Outcome |
 |---|---|---|
-| (b) clean-biased tables | 20000 | 11109 fault-free schedules: no flag and starts identical in every field; 8395 faulty: flag set and starts identical up to the fault, first flag at most 9 cycles after the intended fault's time (first-fault kind the same in 8250; it differs when the model sees a later-scheduled fault first, e.g. an overrun before an entry's underrun); 496 skipped (chain did not finish within 200 blocks or the horizon); 0 failures |
-| (b) fault-injecting tables | 20000 | 2661 fault-free, 17057 faulty (first flag at most 12 cycles after; kind the same in 15988), 282 skipped; 0 failures |
+| (b) clean-biased tables | 20000 | 11140 fault-free schedules: no flag and starts identical in every field; 8353 faulty: flag set and starts identical up to the fault, first flag at most 9 cycles after the intended fault's time (first-fault kind the same in 8205; it differs when the model sees a later-scheduled fault first, e.g. an overrun before an entry's underrun); 507 skipped (chain did not finish within 200 blocks or the horizon); 0 failures (rules 17 and 18, 2026-11-29) |
+| (b) fault-injecting tables | 20000 | 2386 fault-free, 17351 faulty (first flag at most 12 cycles after; kind the same in 16264), 263 skipped; 0 failures |
 | never early, one start per cycle, starts in order | 20000 runs | 0 failures |
 | (c) dense chains (blocks packed dt = 0..L-1, linked by fixed links and lookups whose bits are written every cycle, lookup blocks at least dlead long, fixed blocks at least lmin long, slot and frame writes) | 2000 runs x 1000 cycles | a start on every cycle and no flag in all |
-| (d) change everything about one pulse except what reaches a frame: no other pulse's start, frame value or phase at any sample changes; change one pulse's frame increment: no pulse on another frame changes | 20000 runs, 267015 pulses | 0 failures |
+| (d) change everything about one pulse except what reaches a frame: no other pulse's start, frame value or phase at any sample changes; change one pulse's frame increment: no pulse on another frame changes | 20000 runs, 265973 pulses | 0 failures |
 
 Random configurations draw dlead from 1 to 7, tlead from 0 to 5, lw from 0 to 4 and
 lmin from 0 to 5; fixed blocks in the dense chains are at least lmin long. Run

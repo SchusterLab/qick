@@ -54,11 +54,11 @@ def build():
     p5 = tb.pulse(freq=fd, phase=0x40000000, gain=12000, env=5, dur=48)
     tb.block([(p0, 0), (p1, 1), (p2, 2), (p3, 4), (p4, 5), (p5, 8)], length=12, reps=2)
     from qick.qick2.player_emu import Inp, Cmd
-    seq = to_case("gen_seq", tb, {5: Inp(cmds=[Cmd.start(0)])}, 43)
+    seq = to_case("gen_seq", tb, {6: Inp(cmds=[Cmd.start(0)])}, 44)
     tb2 = Tables(cfg)
     p6 = tb2.pulse(freq=fb, gain=20000, env=8, dur=40)
     tb2.block([(p6, 0, 5)], length=4)
-    sub = to_case("gen_sub", tb2, {5: Inp(cmds=[Cmd.start(0)])}, 23)
+    sub = to_case("gen_sub", tb2, {6: Inp(cmds=[Cmd.start(0)])}, 24)
     for c in (seq, sub):
         c["cfg"] = cfg_dict(cfg)
     return cfg, [seq, sub]

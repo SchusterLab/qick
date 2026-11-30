@@ -30,7 +30,7 @@ class Widths:
     FIW: int = 2
     LIW: int = 2
     LW: int = 4          # lookup width (0, 2 or 4 result bits)
-    HN: int = 4          # schedule entries copied into a block word
+    HN: int = 8          # schedule entries copied into a block word
 
     @property
     def LWX(self):
@@ -136,10 +136,12 @@ def target_word(t, W):
     return pack([(0 if t is None else t, W.BAW), (1 if t is None else 0, 1)])[0]
 
 
-def case_vectors(case, W, nslots, nlevels, nframes, early=5):
+def case_vectors(case, W, nslots, nlevels, nframes, early=6):
     """Lines of the bench's vector file for one case. ``early``: present each start
-    command up to this many cycles before its time (with its time; in time order, one
-    per cycle), as a conductor would; the run must not change."""
+    command (the model's ``start``: its time, notice assumed) up to this many cycles
+    before its time (in time order, one per cycle), as a conductor would; the run must
+    not change. A ``startAt`` command (time given, arriving now) is presented in its own
+    cycle with its time."""
     out = [f"case {case['name']} {case['ncycles']}"]
     for i, p in enumerate(case["pulses"]):
         out.append(f"p {i} {pulse_word(p, W):x}")
@@ -176,6 +178,12 @@ def case_vectors(case, W, nslots, nlevels, nframes, early=5):
                 p = max(prev + 1, t - early)
                 prev = p
                 out.append(f"c {p} {c[1]} {t}")
+            elif c[0] == "startAt":
+                starts += 1
+                if starts > 1 or t <= prev:
+                    raise ValueError("more than one start command in a cycle")
+                prev = t
+                out.append(f"c {t} {c[1]} {c[2]}")
             elif c[0] == "slot":
                 sl[c[1] % nslots] = c[2] & sw_mask
             elif c[0] == "frame":

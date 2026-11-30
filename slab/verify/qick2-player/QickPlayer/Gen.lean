@@ -121,10 +121,15 @@ def randInputs (nB : Nat) (fault : Bool) (act ncyc : Nat) (oneStart : Bool := fa
   -- oneStart (export for the RTL): no start command before cycle 6, the RTL's command
   -- notice (a command reaches the player at least 6 cycles before its time).
   -- useAt: every start is a `startAt` sent at this cycle for a time 0..9 cycles ahead
-  -- (less than cnotice = 6 in about 40%: late at arrival)
+  -- (less than cnotice = 6 in about 40%: late at arrival), times increasing as a
+  -- conductor sends them
   let cmdFrom := if oneStart then 6 else 0
-  let mk (b : Nat) (t : Nat) : IO Cmd := do
-    if useAt then return .startAt b (t + (← rnd 0 9)) else return .start b
+  let mk (b t last : Nat) : IO (Cmd × Nat) := do
+    if useAt then
+      let T := max (last + 1) (t + (← rnd 0 9))
+      return (.startAt b T, T)
+    else return (.start b, last)
+  let mut lastT := 0
   let t0 ← rnd cmdFrom (cmdFrom + 4)
   let t1 ← rnd 15 act
   let second ← chance 40
@@ -134,14 +139,19 @@ def randInputs (nB : Nat) (fault : Bool) (act ncyc : Nat) (oneStart : Bool := fa
     if t < act then
       if (← chance 6) then cmds := cmds ++ [.slot (← rnd 0 4) (← rnd 0 12)]
       if (← chance 4) then cmds := cmds ++ [.frame (← rnd 0 2) (← rnd 0 255)]
-      if t = t0 then cmds := cmds ++ [← mk 0 t]
-      if second && t = t1 then cmds := cmds ++ [← mk (← rnd 0 (nB - 1)) t]
+      if t = t0 then
+        let (m, l) ← mk 0 t lastT
+        cmds := cmds ++ [m]; lastT := l
+      if second && t = t1 then
+        let (m, l) ← mk (← rnd 0 (nB - 1)) t lastT
+        cmds := cmds ++ [m]; lastT := l
       if fault && t ≥ cmdFrom && (← chance 2) then
         let b ← rnd 0 nB
         -- oneStart (export for the RTL, which takes one start command per cycle):
         -- a second start in the same cycle is dropped
         if !(oneStart && cmds.any (fun c => match c with | .start _ | .startAt _ _ => true | _ => false)) then
-          cmds := cmds ++ [← mk b t]
+          let (m, l) ← mk b t lastT
+          cmds := cmds ++ [m]; lastT := l
       for j in [0:4] do
         if (← chance (if fault then 15 else 35)) then bus := bus ++ [(j, ← chance 50)]
     out := out.push ({ cmds, bus } : Inp)

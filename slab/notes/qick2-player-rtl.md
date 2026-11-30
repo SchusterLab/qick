@@ -1,11 +1,12 @@
 # QICK II tone player in SystemVerilog (proposal section 8, step 2)
 
-Status: 2026-11-29, fourth version: every table one registered read port, minimum
-block length L_MIN = 4, decision lead 7, command word store (section "Fourth version").
-Simulated in xsim 2024.1. **Three synthesis-only runs at 599.04 MHz; the best misses by
-0.86 ns with 12 logic levels on the worst path, so no placement was run** (the
-coordinator's gate: stop after synthesis while the worst path is over 7 levels). The
-third version's run is kept below ("Out-of-context run"). Branch `lab/qick2-player`, from `lab/qick2-design`, with `lab/qick2-generator` merged in.
+Status: 2026-11-29, fifth version: the control runs on a phase-locked half-rate clock
+and handles two model cycles (two schedule entries) per slow cycle; model rule 18 (one
+boundary per two cycles, command notice 6). Simulated in xsim 2024.1: all replays
+identical. **Three synthesis-only runs; the best misses the slow clock's 3.338 ns by
+0.96 ns (15 LUT levels), so no out-of-context implementation was run** (the
+coordinator's gate: positive slack with 0.3 ns to spare). The serialiser meets 599.04
+MHz by 0.33 ns. Section "Fifth version"; earlier versions below. Branch `lab/qick2-player`, from `lab/qick2-design`, with `lab/qick2-generator` merged in.
 
 | What | Where |
 |---|---|
@@ -345,6 +346,118 @@ What I would change next, in order:
    bus-bit selects, the queue's 48-bit due compares from `t_now + 1`, and the frame
    stage's 32-bit adds.
 
+## Fifth version: half-rate control (2026-11-29)
+
+The coordinator's direction after the fourth version (his rule choices, recorded as
+such; the lab head can overrule them): one clock domain or a phase-locked half-rate
+clock, no asynchronous crossing; the control handles two schedule entries per slow
+cycle; at most one block boundary per slow cycle; leads restated in fast cycles; model,
+emulator, proofs, replay and mutants change together; close the uncaught mutant.
+
+**Clock.** A phase-locked clock `clk2` at half the generator clock, rising with every
+other rising edge of `clk`, rather than a clock enable with multicycle constraints: a
+clock enable at 599 MHz would fan out to some 7,000 control flip-flops and the 2-cycle
+paths would have to be listed by hand (any path missed is either over-constrained or,
+worse, a real 1-cycle path relaxed by mistake). With two clocks Vivado times every
+`clk2 -> clk2` path at 3.338 ns and every crossing at one fast cycle, by itself.
+Constraints used in the out-of-context script (`slab/sim/qick2_player/ooc.tcl`):
+
+```
+create_clock -name clk  -period 1.669 [get_ports clk]
+create_clock -name clk2 -period 3.338 [get_ports clk2]
+set_input_delay -clock clk 0.2 [get_ports -filter {DIRECTION == IN && NAME != clk && NAME != clk2}]
+```
+
+In the system: both clocks from one MMCM (CLKOUT0 at 599.04 MHz, CLKOUT1 at 299.52 MHz,
+same phase), or `clk2` from a `BUFGCE_DIV` (BUFGCE_DIVIDE = 2) driven by the same MMCM
+output as `clk`'s `BUFGCE`. Vivado then derives both as generated clocks of the MMCM and
+times them as related: no `set_clock_groups`, no `set_false_path`, no multicycle between
+them. (`rst` must be held for at least 2 fast cycles.)
+
+**Pairs.** The pair (te, te + 1) is the two fast cycles that end at a `clk2` edge; its
+parity is not fixed. Inputs of te come from a register on `clk`, those of te + 1 straight
+from the ports; the pair is computed in the next slow cycle; its records and pulse
+tokens are serialised to the datapath in the slow cycle after that by a 2:1 choice
+between `clk2` registers into `clk` registers (`first` = a toggle on `clk2` against its
+copy on `clk`), so model cycle t enters the datapath at fast cycle t + 4 and the outputs
+come 4 cycles later than before (P_OUT = 20). Times are fast-cycle counts relative to te,
+stepped by 2 per pair (a slow count and a phase bit). With rule 18 a pair has at most one
+event; the pair's logic is: the even cycle's boundary, command and read from registers;
+the odd cycle's, from registers and the even cycle's read; and, for each candidate
+iteration (repeat, successor, queue head; entered at the even or at the odd cycle), its
+reads, decision, overrun and next window, in parallel; then one choice.
+
+**Memories.** All read on `clk2` with one port (block table three copies: control, even
+commands, odd commands; schedule two banks, even and odd addresses; target table), the
+pulse table on `clk`. A block word carries its first 8 schedule entries (HN = 8; was 4),
+so the stream (two entries per slow cycle from the pair after entry) is always ahead of
+the reads. Slot snapshots in two banks, chosen by an iteration-parity bit carried by
+each token: a new iteration's snapshot is summed in the pair after entry while the
+previous iteration's tokens are still in the datapath.
+
+**Leads** (model `Cfg`; fast cycles, ns at 599.04 MHz):
+
+| Lead | Fast cycles | ns | Why |
+|---|---|---|---|
+| Command notice CNOTICE | 6 | 10.0 | the command's word is read from its copy in its arrival pair, stored in the next, in the head register by the third pair after; arrival + 6 is in that pair or later for either parity (`pair_notice`; 5 is not) |
+| Decision lead D_LEAD | 8 | 13.4 | decision in pair p; target address p+1; target out p+2 and block-table read; word in the successor register for pair p+4 |
+| Minimum block length L_MIN (fixed / loop next) | 6 | 10.0 | successor read in the pair after entry, in its register two pairs later |
+| Time-offset lead TL | 6 | 10.0 | the iteration's snapshot is summed in the pair after entry; a time-offset slack needs it a pair before the entry is due |
+| Iteration length | >= 2 | 3.3 | rule 18 |
+
+**Feedback cost** (result bit to the chosen pulse's first DAC word): the bit must be
+written by D - 8, and the pulse's first DAC word leaves 45 fast cycles after its start
+cycle (measured by `gen_check.py`; 41 before, +4 for the serialiser): 53 cycles, 88.5 ns
+(fourth version 48 cycles, 80.1 ns).
+
+**Command notice: the uncaught mutant closed.** The fourth version's "command started
+before its word is read" is replaced by a rule and a structure that cannot miss: a
+command's word has its own block-table copy (one per half of the pair) read in its
+arrival pair at a fixed latency, so no other read can delay it. In the model a
+time-stamped command (`startAt`) is queued with its earliest start arrival + 6 and never
+starts before it (`startCmd_rdy`), and one that arrives with less notice makes a `short`
+record, a late fault, in its arrival cycle (`short_at_arrival`): never a silent early or
+late start. That 6 suffices for the RTL's word timing is `pair_notice` (proved, both
+parities). The RTL checks it on every start in simulation (`word_bad`, fatal), and two
+mutants (short notice not flagged; short-notice command started at its time) are caught.
+
+**Checks** (all on the final RTL):
+
+| Check | Outcome |
+|---|---|
+| Lean: `lake build` (rule 18 in Model, Spec, Proofs, Break, Gen, Main); `player search 20000` | 0 failures (numbers in the model note) |
+| Replay of 320 model runs (4 configurations; 93 runs with time-stamped commands, 106 short records; 268 events two cycles apart) and 25 examples (new: pair rule, notice 0/3/5/6/9 at both parities, dense 2-cycle blocks) | 345 cases, 20,842 records, 17,170 starts: identical, commands 6 and 9 cycles ahead |
+| Candidate B driven by the player | gen_seq bit-exact; gen_sub 48 samples differ (sub-clock start, as before) |
+| Emulator tests | 15 pass |
+| Mutants | see the notebook entry for the final count |
+
+**Synthesis only** (measured, post-synthesis, xczu49dr-2; WNS of `clk2` against 3.338 ns):
+
+| Run | LUT | FF | DSP | BRAM tiles | WNS clk2 | WNS clk | clk2 -> clk (serialiser) | Worst path |
+|---|---|---|---|---|---|---|---|---|
+| h1 | 18,076 | 12,953 | 14 | 26 | -1.515 | -0.288 | -0.153 | 17-18 levels: the even/odd event decision into the command-queue shift |
+| h2 | 22,211 | 13,056 | 14 | 26 | -1.198 | -0.206 | +0.365 | 16: lookup-ready compare -> events -> choice |
+| h3 | 22,207 | 13,023 | 13 | 26 | **-0.964** | -0.061 | **+0.330** | 15: the block's next-link type -> even and odd events -> candidate choice -> lookup decision |
+
+h1 -> h2: the next queue built for "no start" and "start" and chosen last; per-candidate
+windows, entries and addresses (no indexing of the chosen word); due flags registered a
+pair ahead; the serialiser's slot-value path fixed by moving dur - 1. h2 -> h3: the odd
+cycle's event computed as if the even had none and gated last; lookup readiness
+registered; dur(dur - 1) as dur^2 - dur so the second ramp product keeps its input
+register. The gate (positive slack with 0.3 ns to spare) is not met after three
+iterations, so no out-of-context implementation was run. 0 URAM.
+
+**Where the 0.96 ns is.** About 9 levels decide the pair's event (end due, next-link
+type, stop or miss, queue head, the odd cycle's event, its stop) and about 6 choose among
+six candidates and finish the fields that depend on the choice (the decision's target
+address and miss flag, the odd token). Per level the estimate is ~0.28 ns with routing,
+so 15 levels is ~4.3 ns. To close: register the event decision itself (the pair's event
+known one slow cycle early: the block's end and the queue head's time are known ahead,
+so "event at the even / at the odd / none" can be precomputed a pair before from the
+same registered relative times, leaving only the schedule-read dependency (more entries
+left) in the pair), and precompute the per-candidate decision fields. That removes
+roughly the first 6 levels.
+
 ## Fourth version: one-port tables and fixed notice (2026-11-29)
 
 The coordinator's direction after the third version's miss (a rule choice of the
@@ -484,9 +597,10 @@ For comparison, candidate B is 51 DSP, 7.2k LUT, 10 RAMB36, 8 URAM per channel.
 
 ## Open points
 
-- (fourth version) The command notice of 5 assumes the block-table port is free for a
-  queued command's read in time; successor and lookup-target reads take it first. No
-  bound is proved and the matching mutant is not caught (section "Fourth version").
+- (fourth version, closed in the fifth) The command notice now has dedicated table
+  copies and a proved timing (section "Fifth version").
+- (fifth version) Slow-clock timing: -0.96 ns after synthesis; the fix proposed above
+  (event decided a pair ahead) is not built.
 
 - **Clock rate.** Measured once: -2.32 ns after synthesis, from the serial A -> B -> C
   decision chain, with the block table mapped to flip-flops. See "Out-of-context run"

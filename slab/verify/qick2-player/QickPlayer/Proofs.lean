@@ -908,4 +908,40 @@ theorem lane_freqAt (c : Cfg) (e : Ev) (k j : Nat) :
   simp only [Ev.freqAt, Ev.fX, Nat.mul_add, ← Nat.add_assoc]
   simp [Nat.add_mod]
 
+/-! Command notice (rule 18's companion). A `startAt` command is queued with its
+earliest start, arrival + cnotice; it never starts before that (nor before its time),
+and one that arrives with less notice is a late fault in its arrival cycle. -/
+
+theorem applyCmd_startAt (c : Cfg) (s : Core) (b T : Nat) :
+    (applyCmd c s (.startAt b T)).pend = s.pend ++ [(T, b, s.t + c.cnotice)] := rfl
+
+/-- Never an early start: a start command starts only once its time and its earliest
+start have come. -/
+theorem startCmd_rdy (c : Cfg) (v : View) (s : Core) (T b rdy : Nat) (rest : List (Nat × Nat × Nat))
+    (hp : s.pend = (T, b, rdy) :: rest) (h : (startCmd c v s).2 ≠ []) : T ≤ s.t ∧ rdy ≤ s.t := by
+  cases hm : s.mode with
+  | idle =>
+    simp only [startCmd, hm, hp] at h
+    split at h
+    · rename_i hc; exact ⟨hc.1, hc.2.1⟩
+    · exact absurd rfl h
+  | run r => simp [startCmd, hm] at h
+
+/-- Never a silent late start: a command arriving with less than cnotice cycles of
+notice puts a short record, a late fault, in its arrival cycle's records. -/
+theorem short_at_arrival (c : Cfg) (t : Nat) (i : Inp) (b T : Nat) (hm : Cmd.startAt b T ∈ i.cmds)
+    (hT : T < t + c.cnotice) : Rec.short b T t ∈ shorts c t i ∧ Rec.faults c (.short b T t) ≠ [] := by
+  refine ⟨?_, by simp [Rec.faults]⟩
+  unfold shorts; rw [List.mem_filterMap]; exact ⟨_, hm, by simp [hT]⟩
+
+/-- The RTL's half-rate timing: fast cycle t is in pair (t + φ) / 2 (φ the pairs' phase).
+A command's block word is read in its arrival pair, stored in the next, and in the head
+register from the third pair after its arrival; every start at or after arrival + 6 is
+in that pair or later, for either phase. Notice 6 suffices. -/
+theorem pair_notice (a t φ : Nat) (hφ : φ < 2) (ht : a + 6 ≤ t) : (a + φ) / 2 + 3 ≤ (t + φ) / 2 := by
+  omega
+
+/-- ... and 5 does not: with the even phase, arrival + 5 is in the second pair after. -/
+example : ¬ ((0 + 0) / 2 + 3 ≤ (0 + 5 + 0) / 2) := by decide
+
 end QickPlayer

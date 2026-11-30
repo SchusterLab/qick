@@ -37,7 +37,7 @@ def _rec(r):
     return ["pulse", dict(vars(r[1]))] if r[0] == "pulse" else list(r)
 
 
-CMD_LEAD = 5   # the RTL takes a start command at least 5 cycles before its time
+CMD_LEAD = 6   # the RTL takes a start command at least 6 cycles before its time
 
 
 def to_case(name, tb, inputs, ncyc):
@@ -56,7 +56,8 @@ def to_case(name, tb, inputs, ncyc):
     return {
         "name": name, "cfg": vars(c) if hasattr(c, "__dict__") else dict(
             spc=c.spc, pw=c.pw, nFrames=c.nFrames, nSlots=c.nSlots, overlapOK=c.overlapOK,
-            rf=c.rf, gw=c.gw, sw=c.sw, nLevels=c.nLevels, dlead=c.dlead, tlead=c.tlead, lw=c.lw),
+            rf=c.rf, gw=c.gw, sw=c.sw, nLevels=c.nLevels, dlead=c.dlead, tlead=c.tlead, lw=c.lw,
+            lmin=c.lmin, cnotice=c.cnotice),
         "pulses": [{"freq": _src(p.freq), "phase": _src(p.phase), "gain": _src(p.gain), "env": p.env,
                     "dur": _src(p.dur), "frame": p.frame, "inc": _src(p.inc), "when": p.when,
                     "toff": p.toff, "frate": _src(p.frate), "grate": _src(p.grate),
@@ -75,7 +76,8 @@ def to_case(name, tb, inputs, ncyc):
 
 def cfg_dict(c):
     return dict(spc=c.spc, pw=c.pw, nFrames=c.nFrames, nSlots=c.nSlots, overlapOK=c.overlapOK,
-                rf=c.rf, gw=c.gw, sw=c.sw, nLevels=c.nLevels, dlead=c.dlead, tlead=c.tlead, lw=c.lw)
+                rf=c.rf, gw=c.gw, sw=c.sw, nLevels=c.nLevels, dlead=c.dlead, tlead=c.tlead, lw=c.lw,
+                lmin=c.lmin, cnotice=c.cnotice)
 
 
 def rb():
@@ -97,7 +99,7 @@ def rb():
         zsum += g[1]
     seq.append(("X90", (-zsum) % 4))
     b = tb.block([(gates[g], k) for k, g in enumerate(seq)], length=2000, reps=5)
-    return to_case("ex_rb_10000", tb, {5: Inp(cmds=[Cmd.start(b)])}, 10005)
+    return to_case("ex_rb_10000", tb, {6: Inp(cmds=[Cmd.start(b)])}, 10006)
 
 
 def active_reset(start_state, late_result=False, lat=None, name=None):
@@ -116,7 +118,7 @@ def active_reset(start_state, late_result=False, lat=None, name=None):
         lat = 45 if late_result else 30
     meas_starts, seen, rec = [], 0, {}
     for t in range(400):
-        inp = Inp(cmds=[Cmd.start(MEAS)] if t == 5 else [])
+        inp = Inp(cmds=[Cmd.start(MEAS)] if t == 6 else [])
         if p.mode is not None and p.mode.b == MEAS and p.mode.base not in meas_starts:
             meas_starts.append(p.mode.base)
         for s0 in meas_starts:
@@ -138,7 +140,7 @@ def active_reset(start_state, late_result=False, lat=None, name=None):
 def sweep():
     cfg = Cfg()
     tb = Tables(cfg)
-    nd, nf, d0, dd = 7, 5, 3, 3
+    nd, nf, d0, dd = 7, 5, 5, 3
     f0, df = 10_000_000, 250_000
     x2a = tb.pulse(freq=Slot(1), gain=9000, dur=16)
     x2b = tb.pulse(freq=Slot(1), gain=9000, dur=16, toff=0)
@@ -147,7 +149,7 @@ def sweep():
     tb.blocks[b].next = Loop(lvl=1, count=nf, body=b, exit=None)
     tb.step(0, 0, dd)
     tb.step(1, 1, df)
-    inputs = {5: Inp(cmds=[Cmd.slot(0, d0), Cmd.slot(1, f0), Cmd.start(b)])}
+    inputs = {6: Inp(cmds=[Cmd.slot(0, d0), Cmd.slot(1, f0), Cmd.start(b)])}
     return to_case("ex_sweep", tb, inputs, nd * nf * length + 7)
 
 
@@ -156,7 +158,7 @@ def sweep_late():
     x = tb.pulse(freq=1, dur=16, toff=0)
     b = tb.block([(x, 0)], length=4, reps=4, lvl=0)
     tb.step(0, 0, 2)
-    return to_case("ex_sweep_late", tb, {5: Inp(cmds=[Cmd.start(b)])}, 42)
+    return to_case("ex_sweep_late", tb, {6: Inp(cmds=[Cmd.start(b)])}, 43)
 
 
 def chirp_exact():
@@ -178,7 +180,7 @@ def chirp_frac():
     ch = tb.pulse(freq=f0, frate=r, grate=gr % (1 << (cfg.gw + cfg.rf)), gain=g0, dur=dur)
     b = tb.block([(ch, 0)], length=dur // cfg.spc + 1)
     assert R
-    return to_case("ex_chirp_rf16", tb, {5: Inp(cmds=[Cmd.start(b)])}, dur // cfg.spc + 5)
+    return to_case("ex_chirp_rf16", tb, {6: Inp(cmds=[Cmd.start(b)])}, dur // cfg.spc + 6)
 
 
 def late_when_due():
@@ -186,11 +188,11 @@ def late_when_due():
     x = tb.pulse(dur=16)
     tb.sched = [Entry(x, 500)]
     tb.blocks = [Block(0, 1, 2)]
-    a = to_case("ex_overrun_due", tb, {5: Inp(cmds=[Cmd.start(0)])}, 12)
+    a = to_case("ex_overrun_due", tb, {6: Inp(cmds=[Cmd.start(0)])}, 13)
     tb2 = Tables(Cfg())
     y = tb2.pulse(dur=16)
-    b = tb2.block([(y, 0), (y, 1), (y, 2), (y, 3)], length=4, next=Fixed(0))
-    c = to_case("ex_queued_due", tb2, {5: Inp(cmds=[Cmd.start(b)]), 9: Inp(cmds=[Cmd.start(b)])}, 16)
+    b = tb2.block([(y, i) for i in range(6)], length=6, next=Fixed(0))
+    c = to_case("ex_queued_due", tb2, {6: Inp(cmds=[Cmd.start(b)]), 10: Inp(cmds=[Cmd.start(b)])}, 18)
     return [a, c]
 
 
@@ -203,7 +205,7 @@ def late_by_256():
     b = tb.pulse(freq=7, dur=16)
     tb.sched = [Entry(a, 0), Entry(b, 45)]
     tb.blocks = [Block(0, 2, 400)]
-    return to_case("ex_late_256", tb, {5: Inp(cmds=[Cmd.slot(0, 300), Cmd.start(0)])}, 422)
+    return to_case("ex_late_256", tb, {6: Inp(cmds=[Cmd.slot(0, 300), Cmd.start(0)])}, 423)
 
 
 def short_lookup():
@@ -212,37 +214,76 @@ def short_lookup():
     tb = Tables(Cfg())
     x = tb.pulse(freq=3, dur=16)
     tb.block([], length=2, next=Lookup((1,), (1, 1)))
-    tb.block([(x, 0)], length=1)
-    return to_case("ex_short_lookup", tb, {5: Inp(cmds=[Cmd.start(0)], bus=[(1, True)])}, 10)
+    tb.block([(x, 0)], length=2)
+    return to_case("ex_short_lookup", tb, {6: Inp(cmds=[Cmd.start(0)], bus=[(1, True)])}, 12)
 
 
 def stream_wait():
-    """Ten entries, the fifth (the first from the schedule stream) waiting 40 cycles: the
-    stream queue fills behind it and the entries after it come out of the queue in order,
-    each on its own pulse (distinct frequencies)."""
+    """Fourteen entries, the ninth (the first from the schedule stream) waiting 33
+    cycles: the stream queue fills behind it and the entries after it come out of the
+    queue in order, each on its own pulse (distinct frequencies)."""
     tb = Tables(Cfg())
-    ps = [tb.pulse(freq=10 + i, dur=16) for i in range(10)]
-    dts = [0, 1, 2, 3, 40, 41, 42, 50, 51, 52]
+    ps = [tb.pulse(freq=10 + i, dur=16) for i in range(14)]
+    dts = [0, 1, 2, 3, 4, 5, 6, 7, 40, 41, 42, 50, 51, 52]
     tb.block([(p, d) for p, d in zip(ps, dts)], length=60)
-    return to_case("ex_stream_wait", tb, {5: Inp(cmds=[Cmd.start(0)])}, 70)
+    return to_case("ex_stream_wait", tb, {6: Inp(cmds=[Cmd.start(0)])}, 70)
 
 
 def short_fixed():
     """Raw tables (the builder refuses this): a fixed link out of a 2-cycle block is taken
-    lmin (4) cycles after the block was entered, late; the successor still plays."""
+    lmin (6) cycles after the block was entered, late; the successor still plays."""
     tb = Tables(Cfg())
     x = tb.pulse(freq=9, dur=16)
     tb.sched = [Entry(x, 0)]
     tb.blocks = [Block(0, 1, 2, next=Fixed(1)), Block(0, 1, 4)]
-    return to_case("ex_short_fixed", tb, {5: Inp(cmds=[Cmd.start(0)])}, 16)
+    return to_case("ex_short_fixed", tb, {6: Inp(cmds=[Cmd.start(0)])}, 18)
+
+
+def pair_rule():
+    """Rule 18 (one boundary or start per two cycles). Raw tables: a 1-cycle block
+    repeated three times ends its iterations at 8 and 10, not 7 and 8 (late); a start
+    command due one cycle after a chain's end starts a cycle late, one due at the end's
+    own cycle on time; a 2-cycle block repeated 25 times, a pulse every cycle, on time."""
+    out = []
+    tb = Tables(Cfg())
+    x = tb.pulse(freq=4, dur=16)
+    tb.sched = [Entry(x, 0)]
+    tb.blocks = [Block(0, 1, 1, reps=3)]
+    out.append(to_case("ex_pair_rep1", tb, {6: Inp(cmds=[Cmd.start(0)])}, 16))
+    tb2 = Tables(Cfg())
+    y = tb2.pulse(freq=5, dur=16)
+    b = tb2.block([(y, 0)], length=6)
+    for t2 in (12, 13):
+        out.append(to_case(f"ex_pair_after_stop_{t2 - 12}", tb2,
+                           {6: Inp(cmds=[Cmd.start(b)]), t2: Inp(cmds=[Cmd.start(b)])}, 24))
+    tb3 = Tables(Cfg())
+    zs = [tb3.pulse(freq=20 + i, dur=16) for i in range(2)]
+    tb3.block([(zs[0], 0), (zs[1], 1)], length=2, reps=25)
+    out.append(to_case("ex_pair_dense2", tb3, {6: Inp(cmds=[Cmd.start(0)])}, 60))
+    return out
+
+
+def notice():
+    """Start commands with a time (startAt) arriving 0, 3, 5 cycles ahead: late at their
+    arrival (a short record) and started 6 cycles after it; 6 and 9 ahead: on time. The
+    notice of 6 always suffices: the command's block word is read in the pair it arrives
+    and is in the head register by the third pair after."""
+    out = []
+    tb = Tables(Cfg())
+    x = tb.pulse(freq=6, dur=16)
+    b = tb.block([(x, 0), (x, 1)], length=4)
+    for a, n in ((10, 0), (11, 3), (10, 5), (11, 6), (10, 9)):
+        out.append(to_case(f"ex_notice_{n}_{a % 2}", tb, {a: Inp(cmds=[Cmd.start_at(b, a + n)])}, 30))
+    return out
 
 
 def all_cases():
-    # the result at the decision cycle (MEAS block start + 33) counts; one cycle later it
+    # the result at the decision cycle (MEAS block start + 32) counts; one cycle later it
     # is stale
-    edge = [active_reset(1, lat=33, name="ex_reset_edge33"), active_reset(1, lat=34, name="ex_reset_edge34")]
+    edge = [active_reset(1, lat=32, name="ex_reset_edge32"), active_reset(1, lat=33, name="ex_reset_edge33")]
     out = edge + [short_lookup(), rb(), active_reset(0), active_reset(1), active_reset(1, late_result=True), sweep(),
-           sweep_late(), chirp_exact(), chirp_frac(), late_by_256(), stream_wait(), short_fixed()] + late_when_due()
+           sweep_late(), chirp_exact(), chirp_frac(), late_by_256(), stream_wait(), short_fixed()] + \
+        late_when_due() + pair_rule() + notice()
     for c in out:
         c["cfg"] = cfg_dict(Cfg(**c["cfg"]))
     return out

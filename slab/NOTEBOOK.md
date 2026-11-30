@@ -3,6 +3,31 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-11-29: tone player, half-rate control; three synthesis-only runs (branch `lab/qick2-player`)
+
+The coordinator's direction (his rule choices; the lab head can overrule them): the
+control at half rate, two schedule entries per slow cycle, one clock domain or a
+phase-locked half clock, at most one block boundary per slow cycle, leads in fast cycles,
+close the uncaught notice mutant; up to three synthesis-only runs, one full run only with
+0.3 ns to spare.
+
+- Built: model rule 18 and time-stamped commands (`startAt`, notice 6, `short` record at
+  arrival when less) in Lean (Model, Spec, Proofs, Break, Gen, Main) and the emulator;
+  RTL rewritten on `clk2` (phase-locked half clock; argued over a clock enable in the RTL
+  note) with a fast-clock serialiser. New Lean theorems `startCmd_rdy`,
+  `short_at_arrival`, `pair_notice` (6 suffices for either parity; 5 does not).
+- Leads (fast cycles / ns): decision 8 / 13.4, notice 6 / 10.0, minimum block (fixed,
+  loop) 6 / 10.0, time-offset 6 / 10.0, iteration >= 2 / 3.3. Feedback: bit to DAC 53
+  cycles / 88.5 ns (was 48 / 80.1); gen_check offset 45 (was 41).
+- Replay: 345 cases identical (93 runs with `startAt`, 106 short records, 268 events two
+  cycles apart); gen_seq bit-exact; 15 emulator tests pass; `player search 20000` 0
+  failures.
+- Synthesis only (xczu49dr-2, measured): h1 -1.515 / h2 -1.198 / h3 -0.964 ns on clk2;
+  h3 22,207 LUT, 13,023 FF, 13 DSP, 26 BRAM tiles, serialiser +0.330 ns, fast clock
+  -0.061 ns (a ramp DSP path). Gate not met, so no full run. Dead end noted: the
+  pair's event decision is 15 LUT levels; next would be to decide it a pair ahead.
+- Mutants: 26 written for the new RTL; result in the commit after the run finishes.
+
 ## 2026-11-29: tone player, one-port tables and fixed notice; three synthesis-only runs (branch `lab/qick2-player`)
 
 The coordinator's direction after the 2.3 ns miss (his rule choice; the lab head can
