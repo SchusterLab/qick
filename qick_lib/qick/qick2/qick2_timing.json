@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "about": "QICK II timing description: build parameters, leads and minimum lengths of the tone player, generator and readout latencies, bias player grid. One source for the RTL parameters (qick2_timing_pkg.sv is generated from it), the reference model's and the emulators' Cfg (qick.qick2.timing), and the driver's word widths. Units: player cycles (the generator clock) unless stated. Edit here, then run slab/sim/qick2_emulator/gen_timing.py; slab/tests/test_qick2_timing.py checks every consumer.",
+  "clock": {
+    "player_mhz": 599.04,
+    "samples_per_cycle": 16,
+    "source": "ZCU216 build, qick2-player-rtl.md (routed at 599.04 MHz)"
+  },
+  "player": {
+    "build": {
+      "spc": 16, "pw": 32, "rf": 16, "gw": 16, "sw": 32,
+      "nFrames": 2, "nSlots": 4, "nLevels": 3, "overlapOK": false, "lw": 4, "chirp": true
+    },
+    "leads": {
+      "kE": 16,
+      "pipe": 12,
+      "fifo": 32,
+      "dq": 4,
+      "dlead": 24,
+      "cnotice": 24,
+      "lmin": 6
+    },
+    "derived": {
+      "min_block_len": 2,
+      "min_fixed_or_loop_block_len": "lmin",
+      "min_lookup_block_len": "dlead - kE",
+      "command_word_read": "cnotice - kE",
+      "slot_write_seen_by_iterations_starting_after": "kE",
+      "flags_after_start_record": 1
+    },
+    "widths": {
+      "TW": 48, "PAW": 8, "SAW": 12, "BAW": 8, "TAW": 8, "BIW": 4, "DTW": 16, "LENW": 24,
+      "CNTW": 16, "GIMW": 16, "DIMW": 16, "EW": 16, "SIW": 3, "FIW": 2, "LIW": 2, "CMDQ": 8
+    },
+    "rtl_names": {
+      "spc": "SPC", "pw": "PW", "rf": "RF", "gw": "GW", "sw": "SW", "nFrames": "NF",
+      "nSlots": "NS", "nLevels": "NL", "overlapOK": "OVERLAP_OK", "lw": "LW", "chirp": "CHIRP",
+      "kE": "KE", "pipe": "PIPE", "fifo": "FIFO", "dq": "DQ", "dlead": "D_LEAD",
+      "cnotice": "CNOTICE", "lmin": "L_MIN"
+    }
+  },
+  "integration": {
+    "t_off": 20,
+    "generator_issue_delay": 4,
+    "p_out": 15,
+    "source": "qick2-player-integration.md, measured on the bench (T_OFF = P_OUT + 1 + D)"
+  },
+  "generator": {
+    "latency_cycles": {"base": 32, "half": 32, "sr": 35, "ramps": 34, "full": 37, "bb": 37},
+    "lat_vs_v6": 2,
+    "source": "slab/sim/qick2_generator/gen_model.py LATENCY (lab/qick2-generator)"
+  },
+  "readout_standin": {
+    "result_latency_cycles": 24,
+    "source": "estimate: qick2-readout.md 5.3, last input word to result bit 12 readout clocks at 307.2 MHz (39.1 ns) = 23.4 player cycles, rounded up; converter latency not included"
+  },
+  "bias": {
+    "n_dac": 8, "n_bus": 1, "clk_div": 16, "slot_t": 36, "rb_en": true, "rb_div": 2,
+    "lead": 24, "cpd": 6, "pin_lag": 2,
+    "source": "qick.qick2.bias_emu.Cfg defaults (bias player clock = tProc timing clock)"
+  }
+}
