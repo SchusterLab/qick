@@ -140,6 +140,19 @@
       "uid": "0x81B0CE30",
       "summary": "As 2026-11-28_standard-intclk (integer clock plan, N = 39, B = 299.52 MHz, TIME_SYNC_PERIOD 3, PMOD0 triggers) with tProc revision 31: lost-push flags, held-push fix, late-dispatch flags and the double-dispatch fix.",
       "status": "not run on a board; experimental clocks"
+    },
+    {
+      "name": "slab_tprocv2_216rfb_2026-11-29_standard-sgb",
+      "board": "ZCU216 (QICK box RF board v2, or bare)",
+      "release": "unreleased (after 0.2.450.1); the library must enable rfb_gate_gpio before using the RF board",
+      "source": "branch lab/box-firmware, commit f2c4991b, make_bd.py --variant standard --sg-b",
+      "vivado": "2024.1",
+      "timing": "NOT MET: WNS -0.165 ns (RFDAC0 generator clock, 1198 endpoints; RFDAC2 -0.055), TNS -75.9 ns, WHS +0.006 ns",
+      "bit_sha256": "67b66521046e20d30e0d1486abf4d061d01b3144e63a1f7e3b02708944ff4fe2",
+      "hwh_sha256": "05eb3ed09d24258c4d5ab4bd9e95c2a256609ea02da4ac9be6be56aabd21c4e7",
+      "uid": "0xDDD62A3B",
+      "summary": "As 2026-11-29_standard-r31 with the candidate-B generator axis_sg_b_v1 on generator channel 0 (make_bd.py option sg_b, lab/qick2-generator).",
+      "status": "timing not met; record only, do not load on a board"
     }
   ]
 }

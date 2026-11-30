@@ -50,6 +50,40 @@ twice, both times without a wrong bitstream:
    `sg_b_top` with an unconnected input). `add_sg_b` now sets
    `CONFIG.OUT_TIME {1}`. A full build had to be run to find either.
 
+The image (commit f2c4991b, UID 0xDDD62A3B, `standard-sgb`: the revision 31
+standard image with `axis_sg_b_v1` on generator 0) does not meet timing:
+
+| Clock | without (`2026-11-29_standard-r31`) | with sg_b, routed |
+|---|---|---|
+| RFDAC0 (full-speed generators) | met (+3 ps on the earlier standard builds) | -0.165 ns, 1198 failing endpoints, TNS -75.9 |
+| RFDAC2 | met | -0.055 ns, 12 endpoints |
+| RFADC2 | met | +0.052 |
+| others | met | met |
+
+Post-place estimate -0.695 (RFADC2, readout input from the RF data
+converter: congestion), post-place phys_opt -0.199, routed -0.172,
+post-route phys_opt -0.165; WHS +0.006. The failing DAC0 paths are inside
+the new block (lane-to-lane: `G_lane[10].th_reg` -> `G_lane[10].ib_reg`
+RAM address; at placement `G_lane[9].ib_reg` RAM output -> `G_lane[12]`
+SRL, no logic, 1.3 ns of route) and also in the stock `axis_signal_gen_v6_3`
+on the same clock, so the whole DAC0 region is crowded. Alone (out of
+context) the block closed at +169 ps; in a design at 94 % Block RAM its RAMs
+land away from the logic that reads them.
+
+Resources, whole routed design (with / without): LUT 161805 / 159866 (+1939),
+FF 272180 / 271904 (+276), Block RAM 1012.5 / 1036.5 tiles (-24), DSP 2218 /
+2250 (-32). Per block: `axis_sg_b_v1_0` LUT 7967, FF 10508, 72 Block RAM
+tiles, 51 DSP against `axis_signal_gen_v6_0` LUT 6428, FF 10874, 96 tiles,
+83 DSP.
+
+One polish round (`polish.tcl`: post-place re-place, phys_opt, re-route) was
+stopped during its re-route at -0.26: with about 1200 failing endpoints in one
+region, further rounds of the same kind are unlikely to close. Kept as a
+record image, `2026-11-29_standard-sgb` (bit sha256 in the manifest), marked
+timing not met (1203 failing setup endpoints): not for use on a board. Closing it needs the block itself
+changed (registered RAM outputs, or pblocks keeping each lane's RAMs with
+its logic), or Block RAM freed elsewhere.
+
 ## 2026-11-29: standard image with the held-push fix, revision 30 (branch `lab/box-firmware`)
 
 Started before the late-flag merge and delivered as is (commit 2a51eb7e,

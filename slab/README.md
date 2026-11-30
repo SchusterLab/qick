@@ -110,6 +110,9 @@ the `pmod_led_gpio` bits that the RF-board design puts there), and on the
 gated SPARE0-4 lines of the RF board. `standard-intclk` is the same image on
 the integer clock plan (`clocks = "integer"`, see `slab/notes/clock-plan.md`
 on `lab/clock-plan`); it is experimental until it has run on a board.
+`--sg-b` (any variant) puts the candidate-B generator `axis_sg_b_v1` on
+generator channel 0 (`lab/qick2-generator`); the one full image built with it
+misses timing on the generator clock (NOTEBOOK 2026-11-29).
 
     cd firmware/projects/slab_tprocv2_216
     python3 make_bd.py --variant standard --info <out>/build.json
@@ -121,7 +124,10 @@ on `lab/clock-plan`); it is experimental until it has run on a board.
 `make_bd.py` must run in the git checkout (it records the commit); commit
 first so the build description names a clean commit. Machine load has
 crashed Vivado runs here ("library is corrupt", segfaults); reopen the
-project and relaunch the failed run, the libraries are fine. On the lab machine Vivado runs in a container that cannot
+project and relaunch the failed run. One failure was a single flipped bit in a
+generated IP source (NOTEBOOK 2026-11-29): if an out-of-context run fails on
+an encrypted file it cannot decrypt, compare that file with the Vivado
+install before relaunching. On the lab machine Vivado runs in a container that cannot
 see `/home/projects`, so copy `firmware/` (without the other projects) to a
 directory under `/tmp` or `/home/slab` and run
 `/opt/xilinx/vivado-shell vivado ...` there.
