@@ -90,8 +90,9 @@ class _Ctx:
         self.rng = sysm.rng
 
     def pulses(self, name: str, t0: int = 0, t1: int = INF) -> List[tuple]:
-        """Pulse records (18-field tuples, ``player_emu.Ev`` order) of channel ``name``
-        started in [t0, t1), as far as the emulation has reached."""
+        """Pulse records of channel ``name`` started in [t0, t1), as far as the emulation
+        has reached: a numpy structured array, one int64 field per ``player_emu.Ev``
+        field (``t``, ``pulse``, ``freq``, ...), in start order."""
         return self.sys._pulses_between(name, t0, t1)
 
 
@@ -181,7 +182,7 @@ class System:
         if latency < 1:
             raise ValueError("a result needs at least one cycle after its window")
         self.chans[name] = _Chan(name, tables, "readout", latency=latency,
-                                 bit_of=bit_of or (lambda ev: ev[9]))
+                                 bit_of=bit_of or (lambda ev: ev[9]), bit_of_default=bit_of is None)
         return name
 
     def measure_with(self, model):
@@ -355,6 +356,12 @@ class System:
                         ch.kw.get("latency", 0))
         out = np.zeros(8, dtype=np.int64)
         pout = EC._p(out)
+        fast_bits = (isinstance(self.model, BitStream) and
+                     all(c.kw.get("bit_of_default", True) for c in chans))
+        if fast_bits:          # measured inside the C loop, no call back per window
+            bits = np.array(self.model.bits[self.model.i:], dtype=np.int64)
+            keep_rows.append(bits)
+            lib.sys_bits(s, EC._p(bits), len(bits), int(self.model.default))
         # the measurement model's view of the drive (ctx.pulses), fetched only when asked:
         # keep=True: every pulse so far (fetched incrementally into the channel's buffer);
         # keep=False: the C logs hold the records of the last two measurement intervals
@@ -387,6 +394,19 @@ class System:
                     for j, cj in enumerate(chans):
                         lib.emu_log_drop(cj.engine.h, bound[j])
                         bound[j] = cj.engine.nlog()
+            if fast_bits:
+                nres = lib.sys_nres(s)
+                if nres:
+                    res = np.ctypeslib.as_array(lib.sys_res(s), shape=(nres, 5)).copy()
+                    wins = np.ctypeslib.as_array(lib.sys_window(s, 0), shape=(lib_nwin(res), EC.RW))
+                    for k, i, last, valid, b in res.tolist():
+                        ch = chans[i]
+                        ev = wins[k, 1:19].tolist()
+                        w = Window(ch.name, ch.nwin, ev[0], ev[16], ev[10], last, ev[9],
+                                   ev[6], ev[7], ev[5], valid)
+                        ch.nwin += 1
+                        self.results.append(Measurement(w, None, None, bool(b)))
+                    self.model.i += nres
             for j, cj in enumerate(chans):
                 cj.engine._check()
                 if not self.keep:
@@ -406,6 +426,10 @@ class System:
         a = ch._all
         lo, hi = np.searchsorted(a["t"], [t0, t1])
         return a[lo:hi]
+
+
+def lib_nwin(res):
+    return int(res[:, 0].max()) + 1
 
 
 class _PulseBuf:

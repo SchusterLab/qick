@@ -151,6 +151,11 @@ def _load():
     lib.sys_deliver.argtypes = [P, I, I, I]
     lib.sys_window.restype = pI
     lib.sys_window.argtypes = [P, I]
+    lib.sys_bits.argtypes = [P, pI, I, I]
+    lib.sys_nres.restype = I
+    lib.sys_nres.argtypes = [P]
+    lib.sys_res.restype = pI
+    lib.sys_res.argtypes = [P]
     lib.sys_run.restype = C.c_int
     lib.sys_run.argtypes = [P, I, pI]
     lib.emu_set_state.argtypes = [P, pI]

@@ -831,6 +831,8 @@ typedef struct {
     i64 tn; int phase;      /* phase 1: handing out the windows of cycle tn */
     i64 *dv; i64 ndv, cdv;  /* bus writes for the cycle being stepped (bit, val) */
     i64 *win; i64 nwin, cwin;   /* window records (RW wide), in order of appearance */
+    const i64 *bits; i64 nbits, bpos, bdef; int use_bits;   /* bit-stream measurement */
+    i64 *res; i64 nres, cres;   /* bit stream: (window, engine, last, valid, bit) per result */
 } Sys;
 
 API Sys *sys_new(int n) {
@@ -852,7 +854,7 @@ API void sys_set(Sys *s, int i, E *e, const i64 *ins, i64 nins, int readout, i64
 API void sys_free(Sys *s) {
     if (!s) return;
     free(s->e); free(s->ins); free(s->nins); free(s->pos); free(s->ro); free(s->lat);
-    free(s->meas.a); free(s->deliv.a); free(s->dv); free(s->win); free(s);
+    free(s->meas.a); free(s->deliv.a); free(s->dv); free(s->win); free(s->res); free(s);
 }
 
 API void sys_deliver(Sys *s, i64 valid_at, i64 bit, i64 v) {
@@ -862,12 +864,28 @@ API void sys_deliver(Sys *s, i64 valid_at, i64 bit, i64 v) {
 
 API i64 *sys_window(Sys *s, i64 k) { return s->win + RW * k; }
 
+/* measure from a fixed bit stream (in window order, then dflt) without returning */
+API void sys_bits(Sys *s, const i64 *bits, i64 n, i64 dflt) { s->bits = bits; s->nbits = n; s->bdef = dflt; s->use_bits = 1; }
+API i64 sys_nres(Sys *s) { return s->nres; }
+API i64 *sys_res(Sys *s) { return s->res; }
+
 API int sys_run(Sys *s, i64 until, i64 *out) {
     for (;;) {
         if (s->phase) {
             if (s->meas.n && s->meas.a[0].key <= s->tn) {
                 HItem w = hpop(&s->meas);
-                out[0] = w.eng; out[1] = w.row; out[2] = w.last; out[3] = w.last + s->lat[w.eng];
+                i64 valid = w.last + s->lat[w.eng];
+                if (s->use_bits) {
+                    i64 b = s->bpos < s->nbits ? s->bits[s->bpos] : s->bdef;
+                    s->bpos++;
+                    i64 tag = s->win[RW * w.row + 10];      /* the window's env field: bus bit */
+                    sys_deliver(s, valid, tag, b ? 1 : 0);
+                    if (s->nres == s->cres) { s->cres = s->cres ? 2 * s->cres : 1024; s->res = (i64 *)realloc(s->res, sizeof(i64) * 5 * s->cres); }
+                    i64 *r = s->res + 5 * s->nres++;
+                    r[0] = w.row; r[1] = w.eng; r[2] = w.last; r[3] = valid; r[4] = b ? 1 : 0;
+                    continue;
+                }
+                out[0] = w.eng; out[1] = w.row; out[2] = w.last; out[3] = valid;
                 return 1;
             }
             s->phase = 0;

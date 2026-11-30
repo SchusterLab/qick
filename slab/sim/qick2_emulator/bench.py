@@ -23,10 +23,15 @@ import programs as P  # noqa: E402
 FCLK = 599.04e6
 
 
-def run(builder, kw, backend, macro=True, check=None):
+def run(builder, kw, backend, macro=True, keep=True):
+    kw = dict(kw)
+    if kw.pop("bits", False):
+        import numpy as np
+        from qick.qick2.emu.system import BitStream
+        kw["model"] = BitStream(np.random.default_rng(0).random(4 * kw["shots"]) < 0.3)
     s, ncyc = builder(backend=backend, macro=macro, **kw)
     t0 = time.perf_counter()
-    res = s.run(ncyc)
+    res = s.run(ncyc, keep=keep)
     dt = time.perf_counter() - t0
     npulse = sum(res[n].npulses for n in res.chans)
     return dict(cycles=ncyc, wall=dt, pulses=npulse, cyc_per_s=ncyc / dt, pulses_per_s=npulse / dt,
@@ -48,10 +53,18 @@ CASES = {
     # name: (builder, short kwargs for the reference and the check, full kwargs)
     "dense": (P.dense, dict(ncyc=20_000), dict(ncyc=10_000_000)),
     "rb_reset": (P.rb_reset, dict(shots=100, n_gates=100), dict(shots=100_000, n_gates=100)),
+    "rb_bits": (P.rb_reset, dict(shots=100, n_gates=100, bits=True),
+                dict(shots=100_000, n_gates=100, bits=True)),
     "sweep2d": (P.sweep2d, dict(nd=10, nf=10, navg=1), dict(nd=100, nf=100, navg=100)),
     "ramsey2d": (P.ramsey2d, dict(nd=10, nf=10, navg=1), dict(nd=100, nf=100, navg=100)),
     "idle": (P.idle, dict(n=3, wait=20_000), dict(n=10, wait=599_040_000)),
 }
+
+
+# the pure-Python engine where the full size would take many minutes (its rate does not
+# depend on the length either; the size used is printed)
+PY_FULL = {"dense": dict(ncyc=1_000_000), "rb_reset": dict(shots=2_000, n_gates=100),
+           "rb_bits": dict(shots=2_000, n_gates=100, bits=True)}
 
 
 def main():
@@ -83,7 +96,10 @@ def main():
                     print(f"{name:9s} {tag:10s} short {r['cycles']:>12,d} cyc {r['wall']:8.3f} s "
                           f"{r['cyc_per_s']:12,.0f} cyc/s identical={ok}", flush=True)
                     continue
-                r, _ = run(b, full, be, macro)
+                # full runs keep only what the measurement model needs (flags, counts and
+                # every measurement are kept): 10^7 pulse records would not fit in memory
+                fk = PY_FULL.get(name, full) if be == "py" and not (macro and name == "dense") else full
+                r, _ = run(b, fk, be, macro, keep=not name.startswith("rb"))
                 out[(name, tag, "full")] = r
                 print(f"{name:9s} {tag:10s} full  {r['cycles']:>12,d} cyc {r['wall']:8.2f} s "
                       f"{r['cyc_per_s']:12,.0f} cyc/s {r['pulses_per_s']:10,.0f} pulses/s "

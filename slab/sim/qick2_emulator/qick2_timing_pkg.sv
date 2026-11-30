@@ -1,0 +1,39 @@
+// Generated from qick_lib/qick/qick2/qick2_timing.json by
+// slab/sim/qick2_emulator/gen_timing.py. Do not edit.
+package qick2_timing_pkg;
+   localparam int SPC = 16;
+   localparam int PW = 32;
+   localparam int RF = 16;
+   localparam int GW = 16;
+   localparam int SW = 32;
+   localparam int NF = 2;
+   localparam int NS = 4;
+   localparam int NL = 3;
+   localparam bit OVERLAP_OK = 1'b0;
+   localparam int LW = 4;
+   localparam bit CHIRP = 1'b1;
+   localparam int KE = 16;
+   localparam int PIPE = 12;
+   localparam int FIFO = 32;
+   localparam int DQ = 4;
+   localparam int D_LEAD = 24;
+   localparam int CNOTICE = 24;
+   localparam int L_MIN = 6;
+   localparam int TW = 48;
+   localparam int PAW = 8;
+   localparam int SAW = 12;
+   localparam int BAW = 8;
+   localparam int TAW = 8;
+   localparam int BIW = 4;
+   localparam int DTW = 16;
+   localparam int LENW = 24;
+   localparam int CNTW = 16;
+   localparam int GIMW = 16;
+   localparam int DIMW = 16;
+   localparam int EW = 16;
+   localparam int SIW = 3;
+   localparam int FIW = 2;
+   localparam int LIW = 2;
+   localparam int CMDQ = 8;
+   localparam int T_OFF = 20;
+endpackage

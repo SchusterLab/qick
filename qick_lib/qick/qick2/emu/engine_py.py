@@ -16,7 +16,7 @@ records and faults. Two things differ, neither observable:
   ``player_emu.Ev`` in order; :func:`to_ref_log` converts a log to the reference form.
 
 Loop iterations that repeat exactly are handled by :mod:`qick.qick2.emu.macro`, which
-reads and writes the state through :meth:`Engine.get_state` / :meth:`Engine.set_state`.
+reads and writes the state through :meth:`Engine.state` / :meth:`Engine.load`.
 """
 from __future__ import annotations
 

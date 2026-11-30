@@ -91,10 +91,13 @@ class ChannelResult:
             parts = [p.astype(_dtype(object)) for p in parts]
         return np.concatenate(parts)
 
-    def samples(self, t0: int, t1: int, **kw) -> np.ndarray:
-        """DAC samples of this channel for cycles [t0, t1): see :func:`qick.qick2.emu.samples.render`."""
+    def samples(self, env, t0: int, t1: int, **kw) -> np.ndarray:
+        """int16 DAC samples of this channel for clock cycles [t0, t1) (16 t0 ... 16 t1 - 1
+        in player sample time), bit-exact to the generator model; ``env`` (words, 16, 2)
+        I/Q envelope memory. Keywords: see :func:`qick.qick2.emu.samples.render`."""
         from .samples import render
-        return render(self.pulses(0, t1), self.cfg, t0, t1, **kw)
+        spc = self.cfg.spc
+        return render(self.pulses(0, t1), env, spc * t0, spc * t1, rf=self.cfg.rf, pw=self.cfg.pw, **kw)
 
 
 _DT = {}
