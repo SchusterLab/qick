@@ -135,11 +135,9 @@ class MacroEngine:
             import ctypes
             rows, n = e.input_rows(inputs)
             pos = ctypes.c_int64(0)
-            while e.run_part(until, rows, n, pos):
-                self.nb += 1
-                if self.nb % self.stride == 0:
-                    nxt = int(rows[pos.value, 0]) if pos.value < n else INF
-                    self._key_point(min(nxt, until))
+            while e.run_part(until, rows, n, pos, self.stride):
+                nxt = int(rows[pos.value, 0]) if pos.value < n else INF
+                self._key_point(min(nxt, until))
             e._check()
             return
         inputs = inputs or {}

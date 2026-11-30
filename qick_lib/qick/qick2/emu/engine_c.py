@@ -361,10 +361,10 @@ class Engine:
         self.lib.emu_run(self.h, until, _p(rows), n, C.byref(pos), 0)
         self._check()
 
-    def run_part(self, until, rows, n, pos):
-        """Run until a boundary record (returns True) or ``until`` (False); ``pos`` is a
-        ctypes int64 cursor into the input rows."""
-        r = self.lib.emu_run(self.h, until, _p(rows), n, C.byref(pos), 1)
+    def run_part(self, until, rows, n, pos, nbound=1):
+        """Run until the nbound-th boundary record (returns True) or ``until`` (False);
+        ``pos`` is a ctypes int64 cursor into the input rows."""
+        r = self.lib.emu_run(self.h, until, _p(rows), n, C.byref(pos), nbound)
         return bool(r)
 
     def _check(self):

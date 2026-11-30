@@ -228,6 +228,7 @@ class System:
             # closed-form loops only without feedback (results arrive as inputs)
             ch.engine = make_engine(ch.tables, self.backend, self.macro and not self.lockstep)
             ch.buf = _PulseBuf()
+            ch._all = None
             ch.nwin = 0
             ch.npulse_dropped = 0
         if self.lockstep:
@@ -250,17 +251,34 @@ class System:
     def _run_independent(self, until):
         for ch in self.chans.values():
             ch.engine.run_until(until, self._inputs_for(ch))
-        # measurement afterwards, in the lockstep order: last cycle, start, channel
-        wins = []
-        order = list(self.chans)
-        for ch in self.chans.values():
+        # measurement afterwards, in the lockstep order: last cycle, start, channel, number
+        parts = []
+        for ci, ch in enumerate(self.chans.values()):
             if ch.kind != "readout":
                 continue
-            for n, ev in enumerate(_iter_pulses(ch.engine)):
-                wins.append(self._window(ch, n, ev))
-        wins.sort(key=lambda w: (w.last, w.t, order.index(w.ch), w.n))
-        for w in wins:
-            self._measure(w)
+            a = ChannelResult(ch.name, ch.tables.cfg, ch.engine).pulses()
+            ch._all = a
+            if not len(a):
+                continue
+            spc = ch.tables.cfg.spc
+            last = (a["tAbs"] + np.maximum(a["dur"], 1) - 1) // spc
+            parts.append((ci, ch, a, last))
+        if not parts:
+            return
+        ci_all = np.concatenate([np.full(len(a), ci) for ci, _, a, _ in parts])
+        n_all = np.concatenate([np.arange(len(a)) for _, _, a, _ in parts])
+        last_all = np.concatenate([l for _, _, _, l in parts])
+        t_all = np.concatenate([a["t"] for _, _, a, _ in parts])
+        order = np.lexsort((n_all, ci_all, t_all, last_all))
+        byci = {ci: (ch, a, last) for ci, ch, a, last in parts}
+        rows = {ci: a.view(np.int64).reshape(len(a), -1) if a.dtype.fields and
+                all(a.dtype[f] == np.int64 for f in a.dtype.names) else None
+                for ci, _, a, _ in parts}
+        for ci, n in zip(ci_all[order].tolist(), n_all[order].tolist()):
+            ch, a, last = byci[ci]
+            r = rows[ci]
+            ev = tuple(r[n].tolist()) if r is not None else tuple(int(a[f][n]) for f in EV_FIELDS)
+            self._measure(self._window(ch, n, ev))
 
     def _window(self, ch, n, ev) -> Window:
         spc = ch.tables.cfg.spc
@@ -421,7 +439,7 @@ class System:
             if getattr(self, "_fetch", None):
                 self._fetch(name)
             return ch.buf.query(t0, t1)
-        if not hasattr(ch, "_all"):
+        if getattr(ch, "_all", None) is None:
             ch._all = ChannelResult(name, ch.tables.cfg, ch.engine).pulses()
         a = ch._all
         lo, hi = np.searchsorted(a["t"], [t0, t1])

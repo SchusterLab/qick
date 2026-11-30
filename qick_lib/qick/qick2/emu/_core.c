@@ -573,10 +573,11 @@ API void emu_add_input(E *e, i64 kind, i64 a, i64 b, i64 c) {
 API int emu_step(E *e) { return step(e); }
 
 /* Run to `until` (exclusive) with inputs rows (t, kind, a, b, c) sorted by t, starting at
- * row *pos. stop_bound: return 1 after a step that made a boundary record (state at the
+ * row *pos. stop_bound > 0: return 1 after the stop_bound-th step that made a boundary record (state at the
  * start of the next cycle), with *pos at the next input row. Returns 0 at `until`. */
 API int emu_run(E *e, i64 until, const i64 *ins, i64 nins, i64 *pos, int stop_bound) {
     i64 p = *pos;
+    int nb = 0;
     for (;;) {
         while (p < nins && ins[5 * p] < e->t) p++;   /* inputs in the past are ignored */
         i64 ti = p < nins ? ins[5 * p] : INF;
@@ -590,7 +591,7 @@ API int emu_run(E *e, i64 until, const i64 *ins, i64 nins, i64 *pos, int stop_bo
             p++;
         }
         int b = step(e);
-        if (b && stop_bound) { *pos = p; return 1; }
+        if (b && stop_bound && ++nb >= stop_bound) { *pos = p; return 1; }
     }
 }
 
