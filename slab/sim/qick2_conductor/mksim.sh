@@ -13,6 +13,6 @@ D=(); for d in "${CORE_DEFS[@]}"; do D+=("+define+$d"); done
 I=(); for i in "${CORE_INC[@]}"; do I+=("-I$i"); done
 nice -n 10 verilator --binary -j 4 --timing -Wno-fatal -Wno-lint -Wno-style -Wno-MULTIDRIVEN \
   --top-module tb_cond -Mdir $O/obj "${D[@]}" "${I[@]}" \
-  "${CORE_FILES[@]}" "$HERE/rtl/cond_sys.sv" "$HERE/tb/tb_cond.sv" -o tb > $O/build.log 2>&1 \
+  "${CORE_FILES[@]}" "$HERE/rtl/q2_helper.sv" "$HERE/rtl/cond_sys.sv" "$HERE/tb/tb_cond.sv" -o tb > $O/build.log 2>&1 \
   || { tail -30 $O/build.log; exit 1; }
 cp $O/obj/tb $O/tb

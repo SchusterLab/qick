@@ -8,15 +8,18 @@ RISC-Q's licence; files they add carry the same MIT terms.
 
 | Patch | What |
 |---|---|
-| 0001 | `RvTestSim`: `RISCQ_PREDICT=none|btb|full` selects the predictor set; an argument containing `/` is run as an ELF path; a store to 0x1000001C (the bench's DONE) ends a run; `RISCQ_MAXCYC` |
-| 0002 | `riscq.conductor.ConductorGen`: writes the measured configurations (`rq_{pred,nopred}_{mul,nomul}.v`) |
+| 0001 | `RvTestSim`: `RISCQ_PREDICT=none\|btb\|full` selects the predictor set; an argument containing `/` is run as an ELF path; a store to 0x1000001C (the bench's DONE) ends a run; `RISCQ_MAXCYC`; the parameters below from `RISCQ_MUL_REG`, `RISCQ_EXECUTE_AT`, `RISCQ_ZICOND`, `RISCQ_ZBS`, `RISCQ_ZBB` (RISC-Q's own `RISCQ_ALU_NO_FASTFWD` already exists) |
+| 0002 | `RiscqParam.mulRegOperands`: `MulPlugin` registers its operands before the DSP multiplies (latency 4 instead of 3), taking the forward network out of the multiplier's first stage. `RiscqParam.allowMergedRegRead`: lets `executeAt` be `decodeAt + 1` (register read merged into decode; a 5-stage pipeline) |
+| 0003 | `execute/BitExtPlugin`: Zicond, Zbs and Zbb (RV32) behind `withZicond`, `withZbs`, `withZbb`; one extra write-back source, nothing in the forward or PC loops. `RiscqProbe` adds the extensions to the ISA string given to Spike |
+| 0004 | `riscq.conductor.ConductorGen`: writes the measured configurations (`rq_{pred,nopred}_{mul,nomul}`, `rq_np_{mulreg,nofwd,nofwd_mulreg,short,zicond,zbs,zbb,ext}`) |
+| spike/0001 | For RVLS lock-step of Zicond: `czero.eqz`/`czero.nez` added to SpinalHDL's Spike fork (`SpinalHDL/riscv-isa-sim` at `924941a37ba7e591a1e87542cc0466262f476a4e`, BSD licence), which has Zbb and Zbs but not Zicond. Rebuild Spike and RVLS after applying |
 
 Use (on a machine with the RISC-Q toolchain: JDK 21, mill 1.1.0, Verilator):
 
 ```bash
 git clone https://github.com/Wu-Quantum-Application-System-Group/RISC-Q.git ext/riscq
 cd ext/riscq && git checkout 243d814dc2bdb323dbca891f6c6a263d18ab853f && git submodule update --init
-git apply ../../slab/conductor/riscq-patches/*.patch
+git apply ../../slab/conductor/riscq-patches/*.patch     # not spike/
 CONDUCTOR_OUT=conductor_rtl mill runMain riscq.conductor.ConductorGen
 ```
 

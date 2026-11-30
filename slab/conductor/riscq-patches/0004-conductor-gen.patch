@@ -1,0 +1,39 @@
+diff --git a/src/riscq/conductor/ConductorGen.scala b/src/riscq/conductor/ConductorGen.scala
+new file mode 100644
+index 0000000..74bce1d
+--- /dev/null
++++ b/src/riscq/conductor/ConductorGen.scala
+@@ -0,0 +1,33 @@
++package riscq.conductor
++
++import spinal.core._
++import riscq.riscv._
++
++/** Lab measurement: emit the configurations compared for the QICK II conductor.
++ *  CONDUCTOR_ONLY=name restricts to one. */
++object ConductorGen extends App {
++  val out = sys.env.getOrElse("CONDUCTOR_OUT", "conductor_rtl")
++  val only = sys.env.get("CONDUCTOR_ONLY")
++  def gen(name: String, p: RiscqParam, predict: Boolean): Unit = if (only.forall(_ == name)) {
++    SpinalConfig(targetDirectory = out).generateVerilog {
++      val r = Riscq(if (predict) p.plugins() else p.pluginsNoPredict())
++      r.setDefinitionName(name)
++      r
++    }
++  }
++  gen("rq_pred_mul",   RiscqParam(withMul = true),  predict = true)
++  gen("rq_pred_nomul", RiscqParam(withMul = false), predict = true)
++  gen("rq_nopred_mul", RiscqParam(withMul = true),  predict = false)
++  gen("rq_nopred_nomul", RiscqParam(withMul = false), predict = false)
++  // speed variants (all without predictors, with Zmmul)
++  gen("rq_np_mulreg",  RiscqParam(mulRegOperands = true), predict = false)
++  gen("rq_np_nofwd",   RiscqParam(aluNoFastForward = true), predict = false)
++  gen("rq_np_nofwd_mulreg", RiscqParam(aluNoFastForward = true, mulRegOperands = true), predict = false)
++  // short pipeline: register read in the decode stage (5 stages), for the half-rate point
++  gen("rq_np_short",   RiscqParam(allowMergedRegRead = true, executeAtOverride = Some(3)), predict = false)
++  // extensions
++  gen("rq_np_zicond",  RiscqParam(withZicond = true), predict = false)
++  gen("rq_np_zbs",     RiscqParam(withZbs = true), predict = false)
++  gen("rq_np_zbb",     RiscqParam(withZbb = true), predict = false)
++  gen("rq_np_ext",     RiscqParam(withZicond = true, withZbs = true, withZbb = true), predict = false)
++}

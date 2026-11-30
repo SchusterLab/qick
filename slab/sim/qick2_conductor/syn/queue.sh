@@ -13,14 +13,18 @@ while read -r name cfg top per; do
   [ -f $OUT/$name/timing.txt ] && { echo "skip $name"; continue; }
   W=$OUT/$name; mkdir -p $W
   core_setup $cfg
-  printf '%s\n' "${CORE_FILES[@]}" "$HERE/rtl/cond_sys.sv" "$HERE/rtl/cond_top.sv" > $W/files.f
+  printf '%s\n' "${CORE_FILES[@]}" "$HERE/rtl/q2_helper.sv" "$HERE/rtl/cond_sys.sv" "$HERE/rtl/cond_top.sv" > $W/files.f
   [ "$top" != cond_top ] && printf '%s\n' "${CORE_FILES[@]}" > $W/files.f
   printf '%s\n' "${CORE_DEFS[@]}" > $W/defines.f
   printf '%s\n' "${CORE_INC[@]}" > $W/incdirs.f
   cp $EXT/riscq/conductor_rtl/*.bin $W/ 2>/dev/null || true
   for f in $(cat $W/files.f); do d=$(dirname $f); cp $d/*.bin $W/ 2>/dev/null || true; done
   waited=0
-  while pgrep -f 'unwrapped/lnx64.o/vivado' > /dev/null; do sleep 60; waited=$((waited+1)); done
+  # wait while any Vivado that is doing work runs (a resident set over 1 GB: synthesis,
+  # placement or routing); idle shells left behind by other jobs do not block the queue
+  busy() { for p in $(pgrep -f 'unwrapped/lnx64.o/vivado'); do
+             r=$(awk '/VmRSS/{print $2}' /proc/$p/status 2>/dev/null); [ "${r:-0}" -gt 1000000 ] && return 0; done; return 1; }
+  while busy; do sleep 60; waited=$((waited+1)); done
   echo "$(date +%T) start $name (waited ${waited} min)"
   ( cd $W && nice -n 15 /opt/xilinx/vivado-shell bash -c \
       "cd $W && vivado -mode batch -nojournal -nolog -source $HERE/syn/ooc.tcl -tclargs $W $top $per" > run.out 2>&1 )

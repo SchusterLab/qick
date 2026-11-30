@@ -1,0 +1,78 @@
+diff --git a/riscv/encoding.h b/riscv/encoding.h
+index 6d155742..17ebe154 100644
+--- a/riscv/encoding.h
++++ b/riscv/encoding.h
+@@ -755,6 +755,10 @@
+ #define MASK_BSETI  0xfc00707f
+ #define MATCH_BINVI 0x68001013
+ #define MASK_BINVI  0xfc00707f
++#define MATCH_CZERO_EQZ 0xe005033
++#define MASK_CZERO_EQZ 0xfe00707f
++#define MATCH_CZERO_NEZ 0xe007033
++#define MASK_CZERO_NEZ 0xfe00707f
+ #define MATCH_BEXTI 0x48005013
+ #define MASK_BEXTI  0xfc00707f
+ #define MATCH_GORCI 0x28005013
+@@ -3322,6 +3326,8 @@ DECLARE_INSN(bclri, MATCH_BCLRI, MASK_BCLRI)
+ DECLARE_INSN(bseti, MATCH_BSETI, MASK_BSETI)
+ DECLARE_INSN(binvi, MATCH_BINVI, MASK_BINVI)
+ DECLARE_INSN(bexti, MATCH_BEXTI, MASK_BEXTI)
++DECLARE_INSN(czero_eqz, MATCH_CZERO_EQZ, MASK_CZERO_EQZ)
++DECLARE_INSN(czero_nez, MATCH_CZERO_NEZ, MASK_CZERO_NEZ)
+ DECLARE_INSN(gorci, MATCH_GORCI, MASK_GORCI)
+ DECLARE_INSN(grevi, MATCH_GREVI, MASK_GREVI)
+ DECLARE_INSN(cmix, MATCH_CMIX, MASK_CMIX)
+diff --git a/riscv/insns/czero_eqz.h b/riscv/insns/czero_eqz.h
+new file mode 100644
+index 00000000..24062af9
+--- /dev/null
++++ b/riscv/insns/czero_eqz.h
+@@ -0,0 +1,2 @@
++require_extension(EXT_ZICOND);
++WRITE_RD(RS2 == 0 ? 0 : RS1);
+diff --git a/riscv/insns/czero_nez.h b/riscv/insns/czero_nez.h
+new file mode 100644
+index 00000000..cd6c8af7
+--- /dev/null
++++ b/riscv/insns/czero_nez.h
+@@ -0,0 +1,2 @@
++require_extension(EXT_ZICOND);
++WRITE_RD(RS2 != 0 ? 0 : RS1);
+diff --git a/riscv/processor.cc b/riscv/processor.cc
+index f37d0fa1..4fa9d0cc 100644
+--- a/riscv/processor.cc
++++ b/riscv/processor.cc
+@@ -261,6 +261,8 @@ void processor_t::parse_isa_string(const char* str)
+       // Zicsr is implied by the privileged architecture
+     } else if (ext_str == "zmmul") {
+       extension_table[EXT_ZMMUL] = true;
++    } else if (ext_str == "zicond") {
++      extension_table[EXT_ZICOND] = true;
+     } else if (ext_str == "zba") {
+       extension_table[EXT_ZBA] = true;
+     } else if (ext_str == "zbb") {
+diff --git a/riscv/processor.h b/riscv/processor.h
+index 5910a66e..045d248d 100644
+--- a/riscv/processor.h
++++ b/riscv/processor.h
+@@ -250,6 +250,7 @@ typedef enum {
+   EXT_ZKSH,
+   EXT_ZKR,
+   EXT_ZMMUL,
++  EXT_ZICOND,
+   EXT_ZBPBO,
+   EXT_ZPN,
+   EXT_ZPSFOPERAND,
+diff --git a/riscv/riscv.mk.in b/riscv/riscv.mk.in
+index a990c2d8..9b423156 100644
+--- a/riscv/riscv.mk.in
++++ b/riscv/riscv.mk.in
+@@ -404,6 +404,8 @@ riscv_insn_ext_b = \
+ 	bclri \
+ 	bext \
+ 	bexti \
++	czero_eqz \
++	czero_nez \
+ 	binv \
+ 	binvi \
+ 	bset \

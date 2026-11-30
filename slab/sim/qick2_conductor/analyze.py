@@ -9,6 +9,8 @@ late, and the trial is excluded from the decision-time statistics).
 import sys
 
 CMD, WAIT, POLL = 0x10000010, 0x10000004, 0x10000000
+# helper block stalling reads (q2_helper.sv): W_BITS, W_PEXT, W_DECODE, W_LUT
+HWAIT = {0x10000104, 0x1000010C, 0x10000110, 0x10000114}
 
 
 def parse(path):
@@ -45,7 +47,7 @@ def trials(path):
             last_read = None
         elif e[0] == "D":
             _, c, we, a, d = e
-            if not we and a in (WAIT, POLL):
+            if not we and (a in (WAIT, POLL) or a in HWAIT):
                 if cur is None or cur["cmds"]:
                     last_read = c if last_read is None else last_read
             if we and a == CMD and cur is not None:

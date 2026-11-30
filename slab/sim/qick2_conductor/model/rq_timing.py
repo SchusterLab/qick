@@ -39,7 +39,18 @@ class Model:
     TAKEN_EXTRA = 5
     EXPENSIVE_BUBBLE = 1
 
+    FIRST_EXEC = FIRST_EXEC
+    FWD_ADD = True         # add-class results forwarded at distance 1 (aluFastAddOnly)
+    EXT = False            # Zicond/Zbs/Zbb (BitExtPlugin): results not forwarded at distance 1
+
+    @classmethod
+    def for_config(cls, cfg):
+        """A model class for one generated configuration (conductor/ConductorGen.scala)."""
+        attrs = dict(VARIANTS.get(cfg, {}))
+        return type("Model_" + cfg, (cls,), attrs)
+
     def __init__(self, image_words, base=0x80000000, results=None, mode=0):
+        self.helper_mask, self.helper_lut, self.helper_lut_a = 0, [0] * 256, 0
         self.mem = {}
         for i, w in enumerate(image_words):
             self.mem[base + 4 * i] = w
@@ -66,8 +77,51 @@ class Model:
                 w = (w & ~(0xff << 8 * b)) | (v & (0xff << 8 * b))
         self.mem[a & ~3] = w & MASK
 
+    def helper_read(self, off, clk):
+        """q2_helper.sv (at 0x1000_0100): the decoders see the bits and the mask at arrival"""
+        vf = self.res_valid_from
+        valid = vf is not None and clk >= vf
+        bits, m = self.res_val & 0xff, self.helper_mask
+        px, k = 0, 0
+        for i in range(8):
+            if m >> i & 1:
+                px |= (bits >> i & 1) << k
+                k += 1
+        pc, pm = bin(bits & m).count("1"), bin(m).count("1")
+        if off == 0x00:
+            return ((1 << 31) | bits) if valid else 0, clk + 1
+        if off == 0x08:
+            return m, clk + 1
+        if off == 0x28:
+            return clk & MASK, clk + 1
+        if off in (0x04, 0x0C, 0x10, 0x14):
+            if vf is None:
+                raise RuntimeError("helper wait with no result pending")
+            ready = vf + (1 if off == 0x14 else 0)
+            rsp = max(clk, ready) + 1
+            v = {0x04: bits, 0x0C: px,
+                 0x10: (int(pc > pm // 2) << 31) | ((pc & 1) << 30) | (pc << 24) | px,
+                 0x14: self.helper_lut[px]}[off]
+            return v, rsp
+        return 0, clk + 1
+
+    def helper_write(self, off, v, clk):
+        if off == 0x08:
+            self.helper_mask = v & 0xff
+        elif off == 0x18:
+            self.helper_lut_a = v & 0xff
+        elif off == 0x1C:
+            self.helper_lut[self.helper_lut_a] = v & MASK
+            self.helper_lut_a = (self.helper_lut_a + 1) & 0xff
+        elif off == 0x20:
+            self.res_valid_from = None
+        elif off == 0x24:
+            raise RuntimeError("WAIT_UNTIL not modelled")
+
     def io_read(self, a, clk):
         """returns (value, response clock)"""
+        if a & 0x100:
+            return self.helper_read(a & 0x3f, clk)
         off = a & 0x1f
         valid = self.res_valid_from is not None and clk >= self.res_valid_from
         if off == 0x00:
@@ -85,6 +139,8 @@ class Model:
         return 0, clk + 1
 
     def io_write(self, a, v, clk):
+        if a & 0x100:
+            return self.helper_write(a & 0x3f, v, clk)
         off = a & 0x1f
         if off == 0x0c:
             self.cmd_t = v
@@ -128,10 +184,13 @@ class Model:
             wr = None
             exp = False
             taken = False
+            ext = self.bitext(ins, op, f3, f7, a, b) if self.EXT and op in (0x13, 0x33) else None
             if op == 0x37:                                   # lui
                 wr = ins & 0xfffff000
+                exp = not self.FWD_ADD
             elif op == 0x17:                                 # auipc
                 wr = (pc + (ins & 0xfffff000)) & MASK
+                exp = not self.FWD_ADD
             elif op == 0x6f:                                 # jal
                 imm = sx(((ins >> 31) << 20) | (((ins >> 12) & 0xff) << 12) |
                          (((ins >> 20) & 1) << 11) | (((ins >> 21) & 0x3ff) << 1), 21)
@@ -176,6 +235,9 @@ class Model:
                 elif addr >> 28 == 0x8:
                     self.wr(addr, data, be)
                 cost += self.MEM_EXTRA
+            elif ext is not None:                            # Zicond/Zbs/Zbb
+                wr = ext
+                exp = True
             elif op == 0x13 or op == 0x33:                   # ALU
                 if op == 0x13:
                     bb = sx(ins >> 20, 12) & MASK
@@ -200,6 +262,7 @@ class Model:
                     exp = True
                 elif f3 == 0:
                     wr = (a - bb if sub else a + bb) & MASK
+                    exp = not self.FWD_ADD
                 elif f3 == 1:
                     wr = (a << sh) & MASK
                     exp = True
@@ -237,6 +300,90 @@ class Model:
             self.pc = npc
             E += cost
         return E
+
+
+def _clz(v):
+    return 32 - v.bit_length()
+
+
+def _bitext(ins, op, f3, f7, a, b):
+    """Zicond, Zbs and Zbb (RV32) result, or None when ins is none of them."""
+    rs2f = (ins >> 20) & 31
+    sh_i, sh_r = rs2f, b & 31
+    if op == 0x33:
+        if f7 == 0x07 and f3 == 5:
+            return 0 if b == 0 else a
+        if f7 == 0x07 and f3 == 7:
+            return 0 if b != 0 else a
+        if f7 == 0x24 and f3 == 1:
+            return a & ~(1 << sh_r) & MASK
+        if f7 == 0x14 and f3 == 1:
+            return a | (1 << sh_r)
+        if f7 == 0x34 and f3 == 1:
+            return a ^ (1 << sh_r)
+        if f7 == 0x24 and f3 == 5:
+            return (a >> sh_r) & 1
+        if f7 == 0x20 and f3 == 7:
+            return a & ~b & MASK
+        if f7 == 0x20 and f3 == 6:
+            return (a | ~b) & MASK
+        if f7 == 0x20 and f3 == 4:
+            return ~(a ^ b) & MASK
+        if f7 == 0x05:
+            sa, sb = sx(a, 32), sx(b, 32)
+            return {6: a if sa >= sb else b, 7: a if a >= b else b,
+                    4: a if sa < sb else b, 5: a if a < b else b}.get(f3)
+        if f7 == 0x04 and f3 == 4 and rs2f == 0:
+            return a & 0xffff
+        if f7 == 0x30 and f3 == 1:
+            return ((a << sh_r) | (a >> (32 - sh_r))) & MASK if sh_r else a
+        if f7 == 0x30 and f3 == 5:
+            return ((a >> sh_r) | (a << (32 - sh_r))) & MASK if sh_r else a
+        return None
+    # OP-IMM
+    if f3 == 1 and f7 == 0x24:
+        return a & ~(1 << sh_i) & MASK
+    if f3 == 1 and f7 == 0x14:
+        return a | (1 << sh_i)
+    if f3 == 1 and f7 == 0x34:
+        return a ^ (1 << sh_i)
+    if f3 == 5 and f7 == 0x24:
+        return (a >> sh_i) & 1
+    if f3 == 1 and f7 == 0x30:
+        if rs2f == 0:
+            return _clz(a)
+        if rs2f == 1:
+            return 32 if a == 0 else (a & -a).bit_length() - 1
+        if rs2f == 2:
+            return bin(a).count("1")
+        if rs2f == 4:
+            return sx(a, 8) & MASK
+        if rs2f == 5:
+            return sx(a, 16) & MASK
+    if f3 == 5 and f7 == 0x30:
+        return ((a >> sh_i) | (a << (32 - sh_i))) & MASK if sh_i else a
+    if f3 == 5 and (ins >> 20) == 0x287:
+        return sum((0xff if (a >> 8 * i) & 0xff else 0) << 8 * i for i in range(4))
+    if f3 == 5 and (ins >> 20) == 0x698:
+        return int.from_bytes(a.to_bytes(4, "little"), "big")
+    return None
+
+
+Model.bitext = staticmethod(_bitext)
+
+# Measured differences of the generated variants from rq_nopred_mul (all without predictors);
+# each checked against the RTL by check_rq.py.
+VARIANTS = {
+    "rq_nopred_mul": {},
+    "rq_np_mulreg": {"MUL_EXTRA": 4},
+    "rq_np_nofwd": {"FWD_ADD": False},
+    "rq_np_nofwd_mulreg": {"FWD_ADD": False, "MUL_EXTRA": 4},
+    "rq_np_short": {"FIRST_EXEC": 8, "TAKEN_EXTRA": 4},   # executeAt 3: one stage less to refetch
+    "rq_np_ext": {"EXT": True},
+    "rq_np_zicond": {"EXT": True},
+    "rq_np_zbs": {"EXT": True},
+    "rq_np_zbb": {"EXT": True},
+}
 
 
 def load_hex(path):

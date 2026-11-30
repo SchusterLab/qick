@@ -60,8 +60,13 @@ module tb_cond;
       if (itrace && i_req && i_gnt) $fwrite(fd_log, "I %0d %h\n", cyc, i_addr);
 `ifdef RQ_MOD
       // RISC-Q: an instruction leaving the execute stage (for the timing model check)
+`ifdef RQ_SHORT
+      if (itrace && dut.core.pipeline_ctrl3_down_isFiring)
+        $fwrite(fd_log, "X %0d %h\n", cyc, dut.core.pipeline_ctrl3_down_PC);
+`else
       if (itrace && dut.core.pipeline_ctrl4_down_isFiring)
         $fwrite(fd_log, "X %0d %h\n", cyc, dut.core.pipeline_ctrl4_down_PC);
+`endif
 `endif
       if (d_rvalid) $fwrite(fd_log, "R %0d %h\n", cyc, d_rdata);
       if (cmd_valid) $fwrite(fd_log, "C %0d %h %h\n", cyc, cmd_word, cmd_time);

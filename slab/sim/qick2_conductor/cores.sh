@@ -6,8 +6,11 @@ core_setup() {
   CORE_FILES=(); CORE_DEFS=(); CORE_INC=()
   local H="$HERE/rtl"
   case $cfg in
+    helper)
+      CORE_FILES=("$H/q2_helper.sv") ;;
     rq_*)
-      CORE_FILES=("$EXT/riscq/conductor_rtl/$cfg.v" "$H/wrap_riscq.sv"); CORE_DEFS=("RQ_MOD=$cfg") ;;
+      CORE_FILES=("$EXT/riscq/conductor_rtl/$cfg.v" "$H/wrap_riscq.sv"); CORE_DEFS=("RQ_MOD=$cfg")
+      if [ $cfg = rq_np_short ]; then CORE_DEFS+=(RQ_SHORT); fi ;;
     ibex_*)
       local I=$EXT/ibex P=$EXT/ibex/vendor/lowrisc_ip/ip/prim/rtl G=$EXT/ibex/vendor/lowrisc_ip/ip/prim_generic/rtl
       CORE_FILES=($I/rtl/ibex_pkg.sv $I/rtl/ibex_cheriot_pkg.sv $P/prim_util_pkg.sv $P/prim_mubi_pkg.sv

@@ -32,7 +32,17 @@ NT = 64
 
 
 def march(cfg):
-    return MARCH.get(cfg, "rv32im")
+    if cfg in MARCH:
+        return MARCH[cfg]
+    if cfg.startswith("rq_"):
+        m = "rv32i" if cfg.endswith("nomul") else "rv32i_zmmul"
+        for e in ("zicond", "zbs", "zbb"):
+            if e in cfg or cfg.endswith("_ext"):
+                m += "_" + e
+        return m
+    if cfg.endswith("_zbb"):
+        return "rv32im_zbb"
+    return "rv32im"
 
 
 def stim(path, seed, lo, hi):
@@ -86,6 +96,9 @@ def main():
                 for var, mode in (("plain", 0), ("delay2", 0), ("disturb", 1)):
                     log = os.path.join(w, f"{cfg}_{cc}_{r}_{var}.log")
                     runs[var] = run(simdir, cfg, img, os.path.join(w, f"st_{var}.txt"), log, w, mode)
+                img = build(w, f"{cc}_{ma}_{r}_h", cc, ma, r, ["-DHELPER"])
+                runs["helper"] = run(simdir, cfg, img, os.path.join(w, "st_plain.txt"),
+                                     os.path.join(w, f"{cfg}_{cc}_{r}_helper.log"), w)
                 img = build(w, f"{cc}_{ma}_{r}_p", cc, ma, r, ["-DQ2_POLL"])
                 runs["poll"] = run(simdir, cfg, img, os.path.join(w, "st_poll.txt"),
                                    os.path.join(w, f"{cfg}_{cc}_{r}_poll.log"), w)
@@ -110,10 +123,12 @@ def main():
                             "history_dependent": bool(diff), "history_examples": diff[:6],
                             "n_history_trials": len(diff), "n_trials": n - skipped,
                             "per_class": {str(k): sorted(list(x) for x in v) for k, v in classes.items()},
-                            "poll_first": poll, "skipped_not_waiting": skipped}
+                            "poll_first": poll, "skipped_not_waiting": skipped,
+                            "helper_first": sorted({t["cmds"][0] for t in runs["helper"] if t["cmds"] and t["waiting"]}),
+                            "helper_last": sorted({t["cmds"][-1] for t in runs["helper"] if t["cmds"] and t["waiting"]})}
                 hist = diff
                 print(key, "first", lat_first, "last", lat_last, "hist", bool(hist),
-                      "poll", poll[:1], "..", poll[-1:], flush=True)
+                      "poll", poll[:1], "..", poll[-1:], "helper", res[key]["helper_first"], res[key]["helper_last"], flush=True)
                 json.dump(res, open(rpath, "w"), indent=1)
 
 

@@ -17,6 +17,8 @@
 //     0x18 MARK      W  marker for the bench (no effect on the hardware)
 //                    R  the `mode` input (the bench's run options; 0 in hardware)
 //     0x1C DONE      W  end of program (bench)
+//   0x1000_0100  q2_helper (decoders and stalling waits on the same result; RES_ACK
+//                above also clears its valid)
 module cond_sys #(
   parameter int AW = 14,            // RAM bytes = 2**AW
   parameter string INIT = ""        // $readmemh image, one 32-bit word per line
@@ -78,10 +80,26 @@ module cond_sys #(
   logic [31:0] ram_rd;
   logic [31:0] tcount, cmd_t;
 
-  // While a RES_WAIT read is outstanding no new request is granted.
-  assign d_gnt = ~wait_pend;
+  // helper block at 0x1000_0100
+  logic is_hlp;
+  assign is_hlp = is_io & d_addr[8];
+  logic h_gnt, h_rvalid, h_pend; logic [31:0] h_rdata;
+  logic ack_w;
+  assign ack_w = d_req & d_gnt & is_io & ~d_addr[8] & d_we & (d_addr[4:2] == 3'd5);
+  q2_helper hlp (
+    .clk, .rst, .req(d_req & is_hlp & ~wait_pend & ~h_pend), .we(d_we), .addr(d_addr[5:0]),
+    .wdata(d_wdata), .gnt(h_gnt), .rvalid(h_rvalid), .rdata(h_rdata),
+    .res_set, .res_bits(res_bits[7:0]), .res_clear(ack_w), .time_now(tcount));
+  // h_pend: a helper access is outstanding (the bus is single-outstanding for every core)
+  always_ff @(posedge clk)
+    if (rst) h_pend <= 1'b0;
+    else if (h_rvalid) h_pend <= 1'b0;
+    else if (d_req && is_hlp && h_gnt && !wait_pend && !h_pend) h_pend <= 1'b1;
+
+  // While a stalling read is outstanding no new request is granted.
+  assign d_gnt = ~wait_pend & ~h_pend & (~is_hlp | h_gnt);
   logic acc;
-  assign acc = d_req & d_gnt;
+  assign acc = d_req & d_gnt & ~is_hlp;
 
   logic [AW-3:0] d_idx;
   assign d_idx = d_addr[AW-1:2];
@@ -135,8 +153,8 @@ module cond_sys #(
     end
   end
 
-  assign d_rvalid  = ram_rv | io_rv;
-  assign d_rdata   = ram_rv ? ram_rd : io_rd;
+  assign d_rvalid  = ram_rv | io_rv | h_rvalid;
+  assign d_rdata   = ram_rv ? ram_rd : h_rvalid ? h_rdata : io_rd;
   assign res_valid = res_v;
   assign time_now  = tcount;
 endmodule

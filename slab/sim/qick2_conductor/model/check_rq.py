@@ -5,7 +5,8 @@
 1. Random programs (gen_random): straight-line mixes of ALU, shift, compare, multiply,
    load, store, taken and not-taken forward branches, jal/jalr and short counted
    loops, with back-to-back dependences; every instruction class next to every
-   other. Each is run on the RTL (rq_nopred_mul) and in the model; the clock of every
+   other (with CFG an extension variant, Zicond/Zbs/Zbb too). Each is run on the RTL
+   (env CFG, default rq_nopred_mul) and in Model.for_config(CFG); the clock of every
    data-bus request must agree (and the stored values, which checks the ISS too).
 2. The benchmark logs from measure.py (WORK/../meas): the model is given the result
    arrival clocks from the RTL log and must reproduce every data-bus request clock.
@@ -19,12 +20,20 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import rq_timing  # noqa: E402
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import measure  # noqa: E402
 
 G = os.path.expanduser("~/.local/opt/xpack/xpack-riscv-none-elf-gcc-15.2.0-1/bin")
 REGS = ["t0", "t1", "t2", "a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7", "s2", "s3"]
 
 
-def gen_random(rnd, n=400):
+EXT_R = ["czero.eqz", "czero.nez", "bclr", "bset", "binv", "bext", "andn", "orn", "xnor",
+         "min", "max", "minu", "maxu", "rol", "ror"]
+EXT_I = ["bclri", "bseti", "binvi", "bexti", "rori"]
+EXT_U = ["clz", "ctz", "cpop", "sext.b", "sext.h", "zext.h", "orc.b", "rev8"]
+
+
+def gen_random(rnd, n=400, ext=False):
     L = ["  .section .text.init", "  .globl _reset", "_reset:",
          "  li s0, 0x10000000", "  li s1, 0x80008000"]
     for r in REGS:
@@ -37,7 +46,15 @@ def gen_random(rnd, n=400):
         d, s1_, s2_ = rnd.choice(REGS), rnd.choice(REGS + ["zero"]), rnd.choice(REGS + ["zero"])
         if rnd.random() < 0.4:          # make back-to-back dependences common
             s1_ = prev if "prev" in dir() else s1_
-        if k < 0.25:
+        if ext and rnd.random() < 0.15:
+            c = rnd.random()
+            if c < 0.5:
+                L.append(f"  {rnd.choice(EXT_R)} {d}, {s1_}, {s2_}")
+            elif c < 0.75:
+                L.append(f"  {rnd.choice(EXT_I)} {d}, {s1_}, {rnd.randint(0, 31)}")
+            else:
+                L.append(f"  {rnd.choice(EXT_U)} {d}, {s1_}")
+        elif k < 0.25:
             op = rnd.choice(["add", "sub", "xor", "or", "and", "sll", "srl", "sra", "slt", "sltu"])
             L.append(f"  {op} {d}, {s1_}, {s2_}")
         elif k < 0.42:
@@ -96,9 +113,9 @@ def gen_random(rnd, n=400):
     return "\n".join(L) + "\n"
 
 
-def build(src, out):
+def build(src, out, march="rv32i_zmmul"):
     open(out + ".S", "w").write(src)
-    subprocess.run([f"{G}/riscv-none-elf-gcc", "-march=rv32i_zmmul", "-mabi=ilp32", "-nostdlib",
+    subprocess.run([f"{G}/riscv-none-elf-gcc", f"-march={march}", "-mabi=ilp32", "-nostdlib",
                     "-Wl,-e,_reset", "-Ttext=0x80000000", "-o", out + ".elf", out + ".S"], check=True)
     subprocess.run([f"{G}/riscv-none-elf-objcopy", "-O", "binary", out + ".elf", out + ".bin"], check=True)
     b = open(out + ".bin", "rb").read()
@@ -119,11 +136,12 @@ def rtl_trace(log):
     return tr, res
 
 
-def compare(words, log, mode=0):
+def compare(words, log, mode=0, cfg="rq_nopred_mul"):
     tr, res = rtl_trace(log)
-    m = rq_timing.Model(words, results=res, mode=mode)
+    M = rq_timing.Model.for_config(cfg)
+    m = M(words, results=res, mode=mode)
     # the bench releases reset at clock 5; the first instruction is in execute at clock 9
-    m.run(rq_timing.FIRST_EXEC)
+    m.run(M.FIRST_EXEC)
     mt = m.trace
     if not tr or not mt:
         return False, "empty"
@@ -143,12 +161,14 @@ def main():
     os.makedirs(work, exist_ok=True)
     rnd = random.Random(12345)
     ok = 0
+    ext = rq_timing.Model.for_config(cfg).EXT
     for i in range(n):
         base = os.path.join(work, f"rand{i}")
-        words = build(gen_random(rnd), base)
+        words = build(gen_random(rnd, ext=ext), base,
+                      "rv32i_zmmul_zicond_zbs_zbb" if ext else "rv32i_zmmul")
         subprocess.run([os.path.join(simdir, cfg, "tb"), f"+img={base}.hex", f"+log={base}.log"],
                        check=True, cwd=work, stdout=subprocess.DEVNULL)
-        good, msg = compare(words, base + ".log")
+        good, msg = compare(words, base + ".log", cfg=cfg)
         ok += good
         if not good:
             print(f"rand{i}: MISMATCH {msg}")
@@ -159,10 +179,11 @@ def main():
         for log in sorted(glob.glob(os.path.join(meas, f"{cfg}_*_[ABC]_*.log"))):
             name = os.path.basename(log)
             cc, r, var = name[len(cfg) + 1:-4].split("_")
-            ma = "rv32i_zmmul" if cfg.endswith("_mul") else "rv32i"
-            hexf = os.path.join(meas, f"{cc}_{ma}_{r}{'_p' if var == 'poll' else ''}.hex")
+            ma = measure.march(cfg)
+            suf = {"poll": "_p", "helper": "_h"}.get(var, "")
+            hexf = os.path.join(meas, f"{cc}_{ma}_{r}{suf}.hex")
             words = rq_timing.load_hex(hexf)
-            good, msg = compare(words, log, mode=1 if var == "disturb" else 0)
+            good, msg = compare(words, log, mode=1 if var == "disturb" else 0, cfg=cfg)
             ok += good
             tot += 1
             print(f"{name}: {'ok' if good else 'MISMATCH'} {msg}")
