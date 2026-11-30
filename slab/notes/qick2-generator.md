@@ -515,7 +515,7 @@ more than today.
 | BRAM36, full-speed, excl. envelope | 32 | 32 | 8 + 2 table (+4 ROM) | same as B |
 | Envelope | BRAM | BRAM | URAM | URAM |
 | DSP, interpolated / 8-tone | 91 / 176 | 91 / 176 | 27 / 88 | ~16 / n.a. |
-| Slack at 599 MHz | +3 ps in system | +3 ps | +169 ps OOC (4th run); in system not yet | not built |
+| Slack at 599 MHz | +3 ps in system | +3 ps | +169 ps OOC (4th run); with sample resolution and ramps +90 ps OOC (5th run); in system not yet | not built |
 | Arbitrary pulse full scale | 0.5 | 1.0 | 1.0 | 1.0 |
 | Rounding bias (LSB16) | −0.5 to −1.0 | 0 | 0 | 0 |
 | Phase | local, reset grid | local | absolute | absolute |
@@ -685,9 +685,12 @@ every word, as today.
   could be either of two values from one power-up to the next. Check this on the board
   (a phase step of 16 × pinc between runs). If it happens, add a delay tap.
 
-**Latency.** EXTRA_LAT = 4 output registers make wave-push-to-DAC-word latency equal to
-v6's. Measured in xsim: first output word in the same cycle. The core alone is 4 cycles
-faster.
+**Latency.** With the event-driven core of §9 the block's wave-push-to-DAC-word latency
+equals v6's with no extra registers (EXTRA_LAT = 0; it was 4 with the earlier core).
+Since the timing fix of §10 it is 2 clocks later than v6, and the envelope is in UltraRAM
+(the resource and risk lines below are from before §10).
+Measured in xsim: first output word in the same cycle, and the same 169 pulse words
+within 2 LSB16 as before.
 
 **v6 against B, same commands (xsim, `slab/sim/qick2_generator/v6_vs_b/run_compare.py`).**
 - What was played:
@@ -714,7 +717,7 @@ faster.
      LSB16; B rounds. This is the +0.93 mean.
   3. **Carrier table.** B's quarter-wave table plus Taylor correction, against the DDS
      core: ≤ 1 LSB16 (§1.7).
-  4. **Latency.** Equal with EXTRA_LAT = 4.
+  4. **Latency.** Equal (EXTRA_LAT = 0).
   5. **Phase reference.** Identical with phrst. With TIME_ZERO, pulses without phrst take
      their phase from program start, not from the last phrst.
   6. **Idle last value.** v6 holds lane 15 of the second-to-last word of the pulse
@@ -754,6 +757,271 @@ yet implemented inside the build.
   - module-reference interface inference (AXI-Lite segment name `reg0`);
   - URAM is not used, so placement is like v6's;
   - in-system slack of the core at 599.04 MHz.
+
+## 9. Sample resolution, ramps and baseband (build options of candidate B)
+
+The lab head made sample-resolution start and length a requirement and asked for chirps
+(proposal §2a, §2b). The player already delivers what the generator needs: a start record
+with the sub-clock offset, the duration in samples, and the frequency and gain rates
+(`qick2-player-rtl.md`, "Generator"). All three options below are build parameters of
+`cand_gen_core.sv` and can be switched off, so the cost of each one shows.
+
+**What was built (simulation and model).**
+- `slab/sim/qick2_generator/gen_model.py` was written first. It is the sample-exact model
+  of all options.
+- `cand_gen_core.sv` was rewritten around it. It is now driven by events: at most one
+  pulse start per clock, with the lane-0 sample time of that clock.
+- Six build configurations are bit-exact in xsim (`check_rtl.py`).
+- Model-level tests are in `test_gen_model.py`.
+- The `axis_sg_b_v1` drop-in uses the new core with every option off. It still matches v6
+  as in §8 (measured again).
+
+### 9.1 The rules (gen_model.py)
+
+- **Sample resolution (SR).**
+  - A pulse starts at sample `sub` of its clock and lasts `dur` samples.
+  - A start ends whatever is playing from that sample on. One start per clock is allowed,
+    so one pulse can end and the next begin inside the same clock: back to back, no gap,
+    no overlap.
+  - With SR = 0, pulses start on lane 0 and play ceil(dur / 16) whole clocks, as before.
+- **Ramps (RAMPS).** These follow the player model's convention exactly (R = 2^16, so
+  rf = 16; phase 32 bits, frequency rate 48 bits mod 2^48, gain rate 32 bits signed):
+
+      phase(n) = floor(((phase0 R + f R n + frate tri(n)) mod 2^48) / R),  phase0 = f t_abs + phase
+      gain(n)  = sat16(floor((g R + grate n) / R)),                         tri(n) = n (n - 1) / 2
+
+  - The convention fits the hardware with no change. The per-clock form uses additions of
+    constants only, and is exact mod 2^48.
+  - The one choice the generator adds is the saturation of the gain to 16 bits, which the
+    player model leaves to the generator. The accumulator is 54 bits, enough for
+    |g R + grate n| with n < 2^21, so nothing wraps before saturation.
+  - "Return to f × t_abs" (coherent) needs nothing: the next pulse's phase is computed
+    from absolute time, as always.
+  - "Report accumulated phase" (toFrame): the generator outputs
+    q = floor((frate tri(dur) mod 2^48) / R) at a fixed latency after the start, for the
+    player to add to the pulse's frame. This is the model's q, with dur < 2^21.
+- **Baseband (BB).** This is a channel kind with no carrier hardware.
+  - x = I for outsel product and input; x = 1.0 for outsel dds, so the output is the gain,
+    exactly; x = 0 for zero.
+  - Idle samples hold the last sample. With SR this is the true last sample, in whichever
+    lane it fell, not lane 15 of the last word (§8 lists v6's bug).
+  - **Exact landing** is a rule for the compiler: with grate = ceil((g1 − g0) R / N), the
+    gain at sample N is g1 exactly, up- or down-ramp, for any N ≤ 2^16. The proof is one
+    line: g0 R + grate N lies in [g1 R, g1 R + N). Hardware rounding is not needed.
+
+### 9.2 How the hardware does it
+
+- **Phase with ramps.** For each pulse state, three 48-bit words in R units are kept at
+  lane 0 of the clock: Φ, F (frequency) and K (the per-clock step). Each clock:
+  Φ += K, K += 256·frate, F += 16·frate.
+
+  Lane j adds j·F + tri(j)·frate. These are constants, done as shift-adds in two adder
+  levels (at most four terms, arranged so that no pair needs a double negation).
+- **Start values.** In the start clock, lane 0 is sample n = −sub:
+  - Φ = R(f t + phase) + tri(sub+1)·frate;
+  - F = R f − sub·frate;
+  - G = g R − sub·grate.
+
+  These are prepared in a 7-cycle pipeline. The only multiply is f × t, the 3 DSPs it
+  always used.
+- **Two pulse states.** The second state is "the pulse that starts in this clock". Each
+  lane picks its state by ownership: lanes ≥ sub belong to the new pulse, the others to the
+  current one. The pick is a 2:1 select feeding the lane's first adder. After the clock,
+  the new state becomes the current one.
+- **Envelope aligned to the start sample, cheaper than two words and a rotate.**
+  - The envelope memory is split into 16 banks (bank b holds sample b of every word).
+  - For a pulse starting at sub, bank b is needed by lane (b + sub) mod 16, at word
+    w − [b ≥ 16 − sub]. Each bank therefore needs one read per pulse state at its own
+    address, not two words.
+  - The data then goes through a 16-lane rotate by sub (two 4:1 stages) per state, and a
+    select by owner.
+  - The two pulse states can need the same bank in one clock (the tail of one pulse and the
+    head of the next), so each bank is read on both ports of its UltraRAM: port A for the
+    current pulse (and the host write), port B for the new one. That is 16 URAM per channel
+    instead of 8.
+  - In the drop-in's BRAM layout (one memory per lane) the per-bank addresses cost
+    nothing, but the second read port would need a second copy of the envelope BRAM.
+- **Hold of the last sample.** A 16-lane prefix scan (two stages) fills every idle lane
+  with the last active sample before it in the clock, or with the value carried from
+  earlier clocks.
+
+### 9.3 Tests (measured)
+
+`check_rtl.py` runs one schedule of 960 clocks, in sections, through each configuration
+and compares every output word and every ramp-end report with the model:
+
+| Section | What |
+|---|---|
+| offsets | a pulse starting at each of the 16 lane offsets |
+| step10ns | 10 ns pulses (96 samples), start stepped by one sample (16 pulses), then duration stepped by one sample, 88 to 104 |
+| shared | six back-to-back chains of five pulses (each next pulse starts at the previous one's end sample, mostly inside a clock); six starts cutting a pulse short; six cases of a pulse ending at lane a and the next starting at lane b > a of the same clock |
+| dense | a command on every cycle for 100 cycles, random offsets, durations 1 to 40 |
+| chirp | eight pulses of 150-400 samples with random 48-bit frequency rates and gain ramps, all with ramp-end reports |
+| landing | ten ramps on outsel 1 from g0 to exactly g1, then hold |
+
+| Configuration | SR | RAMPS | BB | Words compared | Result | Latency, command to first word |
+|---|---|---|---|---|---|---|
+| base | 0 | 0 | 0 | 1050 | bit-exact | 30 cycles |
+| half (v6 scale) | 0 | 0 | 0 | 1050 | bit-exact | 30 |
+| sr | 1 | 0 | 0 | 1047 | bit-exact | 33 |
+| ramps | 0 | 1 | 0 | 1048 | bit-exact, 53/53 reports | 32 |
+| full | 1 | 1 | 0 | 1045 | bit-exact, 53/53 reports | 35 |
+| bb | 1 | 1 | 1 | 1045 | bit-exact; 10/10 ramps land on target and hold it | 35 |
+
+- Configurations without an option apply the model's rules for that build: whole clocks
+  without SR, and ramps ignored without RAMPS. That is why the same schedule runs through
+  all six.
+- **Added latency:**
+  - +2 cycles for the event-driven base, against 28 for the earlier stateless core;
+  - +3 for SR (rotate and select are hidden in the envelope path; the hold scan costs 3);
+  - +2 for RAMPS (one more prepare stage and one more lane stage);
+  - +5 for both, i.e. 35 cycles = 58 ns from command to DAC word.
+- Model tests (`test_gen_model.py`, measured):
+  - chirp phase against the closed form φ0 + f0 τ + (rate/2) τ² with f0 = f − rate/2:
+    within the floor (≤ 1 LSB of 2^-32 turn), equal to the running sum of per-sample
+    frequencies, and exact in integers when the rate has no fractional part;
+  - 3000 random ramps land exactly;
+  - placement at every offset and duration;
+  - back-to-back pulses in one clock.
+- Two RTL bugs were found by the check and fixed:
+  - the ramp term arrived one clock late at pulse boundaries;
+  - an unsigned concatenation made the half-scale shift logical.
+
+### 9.4 Resources and timing
+
+**One out-of-context run, with everything on (SR = 1, RAMPS = 1, carrier), measured.** Vivado
+2024.1, xczu49dr-2, 599.04 MHz, niced, one thread, load about 75 on 64 cores:
+
+| | LUT | FF | RAMB36 tiles | URAM | DSP | WNS | failing endpoints |
+|---|---|---|---|---|---|---|---|
+| post-synthesis | 21257 | 26047 | 76 | 0 | 59 | +0.190 ns | |
+| post-route (+ phys_opt) | **20001** | **26570** | **76** | **0** | **59** | **+0.090 ns** | 0 of 42259 |
+
+- Hold is met (+28 ps). The +100 ps target is **missed by 10 ps**. The worst paths:
+  - `s11 → pp1`: Vivado pulled the quadrant-fold registers (`cosv`, `ca`) into the DSP
+    input, so the fold's negation (3 CARRY8) now feeds the DSP A port directly. A
+    `dont_touch` or `keep` on `cosv` and `ca` should restore the earlier +169 ps on this
+    path.
+  - The envelope rotate: the per-state rotate amount fans out to 512 select bits (one
+    LUT, long route, +99 ps). Replicating the rotate amount per lane group would fix it.
+
+  Neither fix has been run: one run only.
+- **The envelope went to block RAM, not UltraRAM.** That is 64 RAMB36 tiles, against 16
+  URAM intended. The bank template read on the write port ("invalid write mode" for
+  UltraRAM). It is fixed in `cand_gen.sv` (no-change mode) and still bit-exact in xsim,
+  but not implemented. The 76 tiles are 64 envelope, 8 carrier tables (16 RAMB18) and 4
+  for the 256-bit pulse table. With the fix: about 12 RAMB36 and 16 URAM (estimate).
+- **DSP 59 = 51 + 8.** The 8 are the ramp-end report: 6 for frate × tri(dur) and 2 for
+  dur × (dur − 1). The ramps themselves use no DSP.
+
+**Per option (baseline measured earlier, increments estimated from the code and by
+difference from the one run; marked).**
+
+| Build | DSP | LUT | FF | Envelope memory | Slack at 599.04 MHz | Latency (command to DAC word) |
+|---|---|---|---|---|---|---|
+| B baseline (4th run, stateless core) | 51 | 7.2 k | 8.4 k | 8 URAM | +169 ps (measured) | 28 (measured) |
+| B, event-driven core, options off | 51 (est.) | ~7.5 k (est.) | ~9.5 k (est.) | 8 URAM | ~+170 ps (est.: nothing added on the old critical paths) | 30 (measured, xsim) |
+| + sample resolution | 51 (est.) | ~11.5 k (est.: second state selects ~1.2 k, two rotators ~2 k, per-bank addresses ~0.2 k, hold scan ~0.6 k) | ~15 k (est.) | 16 URAM, both ports (est.) | ~+100 ps (est., the rotate path seen in the run) | 33 (measured, xsim) |
+| + ramps (= everything on) | **59** | **20.0 k** | **26.6 k** | 64 RAMB36 in this run (16 URAM after the fix, est.) | **+90 ps** (measured) | 35 (measured, xsim) |
+| ramps alone, by difference | +8 | ~+8.5 k | ~+11.5 k | | | +2 |
+
+- **Where the ramp cost goes (estimate from the code):**
+  - 48-bit lane phase: 5 adders × 48 bits × 16 lanes, about 4 k LUT;
+  - 54-bit lane gain: 3 adders × 54 bits × 16 lanes, about 2.6 k LUT;
+  - their pipeline registers, about 9 k FF;
+  - the prepare pipeline, about 1 k LUT and 2 k FF.
+- **A cheaper ramp build:**
+  - bound the ramp duration to 2^16 samples, which gives a 49-bit gain accumulator;
+  - drop the ramp-end report and leave it to the player, which already computes it
+    (−8 DSP);
+  - use a 32-bit fractional phase ramp if 2^-16 of a phase step per sample² is enough.
+    That would be a model change, not proposed yet.
+- **Baseband (BB = 1)** removes the carrier: 32 of the 51 DSPs and the 8 carrier-table
+  tiles (estimate). The bit-exact run was in xsim only.
+
+### 9.5 For the next generation (generic)
+
+- Sample-resolution starts cost memory ports, not arithmetic. The envelope has to be
+  readable at two addresses per bank per clock. On parts with fewer UltraRAMs per
+  generator, an interpolated envelope (fewer samples per clock) makes this cheap again.
+- The ramp lanes are wide adders, 48-bit phase and 54-bit gain, on every lane. At 24-32
+  lanes per clock they grow linearly. Gain ramps could be narrowed by bounding the
+  duration of a ramp (for example 2^16 samples gives a 49-bit accumulator).
+- The ramp-end report duplicates a product the player already computes
+  (`qick2-player-rtl.md`: frate × tri(dur)). One of the two should go. The player is the
+  natural owner, because it adds q to the frame.
+
+## 10. In-design timing: the first full build, and the fix
+
+**The first full build** (`lab/box-firmware` image `2026-11-29_standard-sgb`, block
+from c6c10fe1, i.e. the stateless core of §5 with EXTRA_LAT = 4) missed timing on the
+generator clock: RFDAC0 WNS −0.165 ns over 1198 endpoints, against +3 ps without the block.
+Classified from its routed checkpoint (`get_timing_paths`, every failing endpoint, measured):
+
+| Endpoints | Where | Path | Worst |
+|---|---|---|---|
+| 509 | `axis_sg_b_v1_0` | | |
+| 224 | | outsel delay register → LUT (rounding-constant select) → DSP C port of `pp1` | −0.163 |
+| 89 | | `th` → carrier RAMB18 address (an inverter, `1023 − x`, then 1.3-1.4 ns of route; the address register was absorbed into the RAM) | −0.165 |
+| 44 | | lane phase add into `th` (`pj3`, `phi_g`) | −0.161 |
+| 60 | | lane offsets `pinc*j` (`p_pinc` → `pj1`, 5 levels) | −0.124 |
+| 37 | | carrier RAMB18 output → fabric (`s0`, `c0`, `c10`, no logic, 1.2 ns route) | −0.160 |
+| 23 | | `y` → `dout` (saturation and idle mux) | −0.112 |
+| 6 | | envelope RAMB36 output → `ia1` | −0.100 |
+| 26 | | smaller groups (≤ 6 endpoints each) | |
+| 662 | stock `axis_signal_gen_v6_1/2/3` | `ctrl_i` phase and `pinc` registers → per-lane phase registers, 0-5 levels, 1.2-1.5 ns of route in a ~1.6 ns path | −0.165 |
+| 27 | `axis_cdcsync_v1_0`, register slices | | |
+
+- **The v6 paths are victims.** They are v6's known near-critical paths (+3 to +21 ps
+  before, §1.6), now with longer routes. Nothing in them changed; the region got crowded.
+- **Why 72 RAM tiles, not 10 + 8 URAM.** The drop-in kept v6's envelope memory: 32
+  `bram_dp_xpm` (16 lanes × I, Q) of 4096 × 16 bits, dual clock, i.e. 64 RAMB36. With the
+  16 carrier RAMB18 (8 tiles) that is 72 (measured: `report_utilization -cells`). The
+  out-of-context runs of §5 were of `cand_gen.sv`, whose envelope is in UltraRAM; the
+  drop-in had never been run out of context. In a design at 94 % block RAM, those 72
+  tiles went where space was: the carrier tables of a few lanes landed 50 RAMB36 rows from
+  the others (RAMB18 rows 8-17 against 72 and 114-118).
+
+**What changed (this round):**
+- Envelope in UltraRAM (`sg_b_top.sv`): one `xpm_memory_sdpram` of 4096 × 512 bits
+  (8 URAM288), byte-write mask per lane. UltraRAM has one clock, so host writes cross from
+  the PS clock through a 16-deep asynchronous FIFO (`hdl/fifo_dc_axi_xpm.sv`, distributed
+  RAM); at about 6 aclk cycles per write it cannot fill. Read: two address registers, 3 URAM
+  stages, one fabric register (ENV_LAT = 6). The register map, load protocol and memory
+  layout are v6's; no driver change.
+- Carrier tables: an address register at the RAM (no logic in front of it) and a fabric
+  register after its output register: +2 lane stages (CA = TH + 12).
+- The DSP rounding constant is registered (`rk1`, maps to the C register).
+- Fold registers `cosv`/`sinv` kept in fabric (`dont_touch`), so the fold's negation no longer
+  feeds the DSP A port (the §9.4 path).
+- SR builds: the rotate amounts are held in one copy per lane (`keep`), not one copy for 512
+  select bits (the other §9.4 path; SR is off in the drop-in, so not timed here).
+- Latency: +2 clocks on every configuration. Command to first word (`gen_model.LATENCY`,
+  checked by `check_rtl.py`): base 32, half 32, sr 35, ramps 34, full 37, bb 37. The
+  drop-in is now 2 generator clocks (3.3 ns) later than v6 from wave push to DAC word
+  (`AxisSgB.LAT_VS_V6`, `cfg['latency_vs_v6']`).
+
+**Checks (measured):**
+- `check_rtl.py`, six configurations: all bit-exact against `gen_model.py` (1043-1048
+  words each, 53/53 ramp-end reports), latencies as above.
+- `v6_vs_b/run_compare.py` (drop-in against v6, envelope loaded through s0_axis into the
+  URAM): latency difference +2 cycles; the 169 pulse words within 2 LSB16 (COMPAT_HALF 1);
+  the remaining differences are the idle last-value hold (§8, item 6). The script no longer
+  uses `--override_timeunit`: with it the XPM asynchronous FIFO model never leaves reset
+  (`wr_rst_busy` stays high) and the envelope reads as zero.
+- Out of context, `axis_sg_b_v1` itself as built in the lab design (N 12, COMPAT_HALF 1,
+  TIME_ZERO 1), 599.04 MHz, niced, one thread:
+
+  | | LUT | FF | RAMB36 tiles | URAM | DSP | WNS | WHS |
+  |---|---|---|---|---|---|---|---|
+  | post-synthesis | 8429 | 11485 | 9 (18 RAMB18) | 8 | 51 | +0.476 | |
+  | post-place phys_opt | | | | | | +0.307 | |
+  | post-route (+ phys_opt) | **8175** | **11443** | **9** | **8** | **51** | **+0.117 ns** | +0.039 |
+
+  The 9 tiles are 16 carrier RAMB18 and 2 for the wave FIFO. Worst paths: the lane-offset
+  add (`zc_f` → `f1`, fan-out to four lanes, 2 levels) and the lane phase add into `th`
+  (4 levels). Worst path from or to a RAM: URAM out +0.279, URAM in +0.266, RAMB18 out
+  +0.316, RAMB18 address +0.598, into a DSP +0.252.
 
 ## Open questions
 

@@ -8,7 +8,7 @@ module axis_sg_b_v1 #(
    parameter COMPAT_HALF = 1,
    parameter TIME_ZERO   = 0,
    parameter TZ_LOAD     = 0,
-   parameter EXTRA_LAT   = 4
+   parameter EXTRA_LAT   = 0
 )(
    (* X_INTERFACE_INFO = "xilinx.com:signal:clock:1.0 s_axi_aclk CLK" *)
    (* X_INTERFACE_PARAMETER = "ASSOCIATED_BUSIF s_axi, ASSOCIATED_RESET s_axi_aresetn" *)

@@ -3,6 +3,24 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-11-29: axis_sg_b_v1 in-design timing fix (branch `lab/qick2-generator`)
+
+The first full image with the block (`lab/box-firmware`, `2026-11-29_standard-sgb`) missed
+the generator clock by 0.165 ns over 1198 endpoints. From its routed checkpoint: 509 in
+the block (rounding-constant LUT into a DSP C port 224, sine-table RAM address 89, RAM
+outputs 37, lane adds 104, output mux 23), 662 in the stock v6 generators 1-3 on the same
+clock (their known near-critical paths with longer routes: victims), 27 elsewhere. The
+block used 72 block-RAM tiles because the drop-in kept v6's envelope memory (64 RAMB36);
+the URAM envelope existed only in the feasibility top `cand_gen.sv`.
+
+Changed: envelope in UltraRAM (8 URAM, PS writes through an async FIFO), carrier-table
+address and output registers (+2 clocks), registered DSP constant, fold registers kept,
+rotate amounts per lane (SR). Bit-exact in all six configurations (`check_rtl.py`); drop-in
+against v6: +2 clocks, 169 pulse words within 2 LSB16. Out of context, the drop-in itself:
+8175 LUT, 11443 FF, 9 tiles (18 RAMB18), 8 URAM, 51 DSP, WNS +0.117 ns, WHS +0.039.
+`run_compare.py` lost `--override_timeunit` (it froze the XPM FIFO model in reset).
+Details: notes/qick2-generator.md §10. Also carried over from `lab/box-firmware`: the
+`proj.tcl` top fix and `OUT_TIME 1` in `add_sg_b`.
 ## 2026-11-29: revision 31 images (held-push fix + late-dispatch flags) (branch `lab/box-firmware`)
 
 Commit c9b24e08, tProc coreRevision 31 (LATE_FLAG 1, FIFO_GUARD 8, checked in
@@ -473,6 +491,24 @@ Taylor correction, 3 DSPs per lane, URAM envelope, pulse table)
 
 **Recommendation**: prototype B. Candidate A (today's datapath with a new issue stage)
 is the fallback.
+
+**Sample resolution, ramps and baseband (Dave: sample-resolution start and length required; chirps wanted)**
+- `gen_model.py` first, then `cand_gen_core` rewritten as event-driven, with three build
+  options:
+  - SR: sample-resolution start and duration, a second pulse state for two pulses in one
+    clock, a banked envelope with per-bank addresses and a rotate, and the true
+    last-sample hold;
+  - RAMPS: frequency and gain ramps in the player model's convention, exact, plus the
+    ramp-end report q;
+  - BB: baseband, gain-exact landing.
+- xsim: six configurations bit-exact over 960 clocks (lane offsets, 10 ns stepped by one
+  sample, shared clocks, dense, chirps, landing). Two RTL bugs were found and fixed.
+- One OOC run with SR + ramps: 59 DSP, 20.0 k LUT, 26.6 k FF, **+90 ps** (target 100,
+  measured).
+  - The envelope mapped to BRAM because of the write mode (fixed in source, not run).
+  - Worst paths: the quadrant fold pulled into the DSP, and the rotate select fan-out.
+- Latency 30 / 33 / 35 cycles (base / SR / SR + ramps) from command. The drop-in now
+  matches v6 with EXTRA_LAT = 0.
 
 **Drop-in block for the ZCU216 (Dave: build what can be tested now)**
 - Fourth OOC run, with the correction add split and `Phi` held in 4 copies: bit-exact,

@@ -1,208 +1,620 @@
-// QICK II generator, candidate B: the per-channel datapath behind the pulse state.
+// QICK II generator, candidate B: the per-channel datapath (16 samples per clock).
 //
-// Inputs are the pulse state of the current word (stage s): active, sample time of lane 0,
-// envelope address and the pulse parameters. Every output word is a pure function of
-// these and of the envelope word: lane j has phase pinc*(t + j) + phase (mod 2^32), with no
-// phase accumulator. The front end (cand_gen.sv: pulse table; axis_sg_b_v1.sv: today's
-// wave FIFO) decides what is active.
+// Input: at most one pulse start (event) per clock, with t = the absolute sample time of
+// lane 0 of that clock. The core holds the pulse being played ("current") and the one
+// starting in this clock ("new"). Every sample is a function of its own pulse's start
+// record and its absolute time (gen_model.py states the rules; the RTL is bit-exact to it):
+//   phase(n) = floor(((phase0 R + f R n + frate tri(n)) mod 2^48) / R),  R = 2^16,
+//   phase0   = f t_abs + phase,   gain(n) = sat16(floor((g R + grate n) / R)).
+// The per-clock form is additions of constants (as the player model proves):
+//   Phi48 += K, K += 256 frate, F48 += 16 frate (lane 0, per clock);
+//   lane j:  Phi48 + j F48 + tri(j) frate  (shift-adds, no multiplier).
+// Initial values at the start clock (lane 0 is sample n = -sub):
+//   Phi48 = R (f t + phase) + tri(sub+1) frate,  F48 = R f - sub frate,
+//   K = 16 F48 + 120 frate,  G = g R - sub grate.
 //
-// Carrier: quarter-wave sine table (1024 x 17 bits at bin midpoints), one RAMB18 per lane
-// read on both ports, first-order Taylor correction in LUTs (four 10x2 partial products,
-// two adder levels, rounding add, correction add: one stage each).
+// Build options (each can be switched off; off reproduces the earlier core):
+//   SR     sample-resolution start (ev_sub) and duration (ev_dur in samples), a second
+//          pulse state so that a pulse can end and the next begin inside one clock,
+//          envelope aligned to the start sample (per-bank read addresses, one read per
+//          bank and state, and a 16-lane rotate per state), hold of the last sample.
+//          Off: pulses start on lane 0 and play ceil(dur/16) whole clocks.
+//   RAMPS  frequency and gain ramps (above), ramp-end report q (toFrame pulses).
+//   BB     baseband: no carrier hardware; x = I, or 1.0 (outsel 1: output = gain), or 0;
+//          idle samples hold the last sample.
+// Carrier (BB = 0): quarter-wave sine table (1024 x 17 bits at bin midpoints), one RAMB18
+// per lane read on both ports, first-order Taylor correction in LUTs.
 // outsel 0 product: x = round(c*I - s*Q, 17)   (18 with COMPAT_HALF: today's half scale)
-//        1 dds:     x = round(c*32767, 17)      (full scale, as today)
-//        2 input:   x = I                       (envelope alone, as today)
+//        1 dds:     x = round(c*32767, 17)
+//        2 input:   x = I
 //        3 zero
-// y = round(x * g, 15) + dc, saturated. Idle output: zero, or the last active sample of
-// lane L-1 on every lane (stdy_last), as axis_signal_gen_v6.
-// Output word for state cycle s appears at s+24 (dout, dvalid).
+// y = round(x * gain, 15) + dc, saturated.
 `timescale 1ns/1ps
 module cand_gen_core
    import cand_gen_pkg::*;
 #(
-   parameter L           = 16,
+   parameter L           = 16,   // fixed at 16 (lane masks and rotate assume it)
    parameter NE          = 12,
-   parameter ENV_LAT     = 3,    // cycles from env_raddr to env_rdata
-   parameter COMPAT_HALF = 0
+   parameter ENV_LAT     = 3,    // cycles from env_raddr_* to env_rdata_*
+   parameter COMPAT_HALF = 0,
+   parameter SR          = 0,
+   parameter RAMPS       = 0,
+   parameter BB          = 0,
+   parameter DURW        = 21
 )(
    input  wire               clk,
-   // pulse state, stage s
-   input  wire               act,
-   input  wire [31:0]        tcnt,
-   input  wire [NE-1:0]      eaddr,
-   input  wire [31:0]        pinc,
-   input  wire [31:0]        phase,
-   input  wire [15:0]        gain,
-   input  wire [15:0]        dc,
-   input  wire [1:0]         outsel,
-   input  wire               stdy_last,
-   // envelope memory read port
-   output wire [NE-1:0]      env_raddr,
-   input  wire [L*32-1:0]    env_rdata,   // lane j: {Q16, I16} at [32j +: 32]
+   input  wire [31:0]        t,           // sample time of lane 0 of this clock
+   input  wire               ev_valid,
+   input  wire [3:0]         ev_sub,
+   input  wire [DURW-1:0]    ev_dur,      // samples, >= 1
+   input  wire [31:0]        ev_pinc,
+   input  wire [31:0]        ev_phase,
+   input  wire [15:0]        ev_gain,
+   input  wire [31:0]        ev_grate,
+   input  wire [47:0]        ev_frate,
+   input  wire [15:0]        ev_dc,
+   input  wire [NE-1:0]      ev_addr,     // envelope word
+   input  wire [1:0]         ev_outsel,
+   input  wire               ev_hold,     // idle after this pulse: last sample (1) or 0
+   input  wire               ev_toframe,
+   // envelope memory: bank b holds sample b of every word, {Q16, I16} at [32b +: 32]
+   output reg  [L*NE-1:0]    env_raddr_c,
+   input  wire [L*32-1:0]    env_rdata_c,
+   output reg  [L*NE-1:0]    env_raddr_n,  // second read port (SR only)
+   input  wire [L*32-1:0]    env_rdata_n,
    // output
    output reg  [L*16-1:0]    dout,
-   output reg                dvalid
+   output reg                dvalid,
+   output reg                q_valid,
+   output reg  [31:0]        q
 );
 
-localparam EA = 15 - ENV_LAT;   // envelope data must be valid at stage s+15
+localparam FW  = RAMPS ? 48 : 32;            // phase and frequency words (R units with ramps)
+localparam GA  = 54;                         // gain accumulator: |g R + grate n| < 2^53 for n < 2^21
+localparam PD  = RAMPS ? 7 : 6;              // prepared values valid in cycle PD after the event
+localparam TH  = RAMPS ? 4 : 3;              // lane stage of the lane phase
+localparam CA  = TH + 12;                    // lane stage of the carrier (10 + 2 table pipeline stages)
+localparam SC  = (SR != 0) || (BB != 0);     // hold scan at the output
+localparam RT  = (SR != 0) ? 3 : 0;          // envelope rotate and select stages
+localparam EA  = CA - 1 - ENV_LAT - RT;      // lane stage of the envelope address
 
-reg [31:0] p_pinc [1:3];  reg [31:0] p_ph [1:4];  reg [31:0] p_t;
-reg [15:0] p_gain [1:19]; reg [15:0] p_dc [1:22];
-reg        p_act  [1:23]; reg        p_sd [1:23];
-reg [1:0]  p_os   [1:19];
-reg [NE-1:0] p_ea [1:EA];
+// ------------------------------------------------------------------ helpers
+function automatic integer csd_d(input integer c, input integer pos);   // CSD digit
+   integer x, i, d;
+   begin
+      x = c; d = 0;
+      for (i = 0; i <= pos; i = i + 1) begin
+         if (x % 2 != 0) begin d = ((x % 4) == 1) ? 1 : -1; x = (x - d) / 2; end
+         else begin d = 0; x = x / 2; end
+      end
+      csd_d = d;
+   end
+endfunction
+function automatic integer csd_pos(input integer c, input integer k);  // k-th non-zero digit
+   integer p, n;
+   begin
+      csd_pos = -1; n = 0;
+      for (p = 0; p < 12; p = p + 1)
+         if (csd_d(c, p) != 0) begin if (n == k) csd_pos = p; n = n + 1; end
+   end
+endfunction
+function automatic integer csd_sgn(input integer c, input integer k);
+   integer p;
+   begin p = csd_pos(c, k); csd_sgn = (p < 0) ? 0 : csd_d(c, p); end
+endfunction
+
+// constant multiply by shift-adds in two levels without double negation: c = A + sB*B,
+// A = 2^top + sa 2^d0 (top is the highest CSD digit, always +), B = 2^b1 + sb 2^b2.
+function automatic integer csd_n(input integer c);
+   integer p; begin csd_n = 0; for (p = 0; p < 12; p = p + 1) if (csd_d(c, p) != 0) csd_n = csd_n + 1; end
+endfunction
+function automatic integer pa1(input integer c); begin pa1 = (csd_n(c) >= 1) ? csd_pos(c, csd_n(c) - 1) : -1; end endfunction
+function automatic integer pa2(input integer c); begin pa2 = (csd_n(c) >= 2) ? csd_pos(c, 0) : -1; end endfunction
+function automatic integer sa2(input integer c); begin sa2 = (csd_n(c) >= 2) ? csd_sgn(c, 0) : 1; end endfunction
+function automatic integer pb1(input integer c);
+   begin
+      if (csd_n(c) == 3) pb1 = csd_pos(c, 1);
+      else if (csd_n(c) == 4) pb1 = (csd_sgn(c, 1) == csd_sgn(c, 2) || csd_sgn(c, 1) > 0) ? csd_pos(c, 1) : csd_pos(c, 2);
+      else pb1 = -1;
+   end
+endfunction
+function automatic integer pb2(input integer c);
+   begin
+      if (csd_n(c) == 4) pb2 = (csd_sgn(c, 1) == csd_sgn(c, 2) || csd_sgn(c, 1) > 0) ? csd_pos(c, 2) : csd_pos(c, 1);
+      else pb2 = -1;
+   end
+endfunction
+function automatic integer sb2(input integer c);
+   begin sb2 = (csd_n(c) == 4 && csd_sgn(c, 1) != csd_sgn(c, 2)) ? -1 : 1; end
+endfunction
+function automatic integer sbb(input integer c);   // sign with which B is combined
+   begin
+      if (csd_n(c) == 3) sbb = csd_sgn(c, 1);
+      else if (csd_n(c) == 4) sbb = (csd_sgn(c, 1) == csd_sgn(c, 2)) ? csd_sgn(c, 1) : 1;
+      else sbb = 1;
+   end
+endfunction
+function automatic [GA-1:0] sh(input [GA-1:0] v, input integer p);   // v * 2^p, 0 if p < 0
+   sh = (p < 0) ? {GA{1'b0}} : (v << ((p < 0) ? 0 : p));
+endfunction
+
+// ------------------------------------------------------------------ prepare (event -> PD)
+// P1: inputs registered
+reg            p1_v; reg [3:0] p1_s; reg [DURW-1:0] p1_dur; reg [31:0] p1_pinc, p1_phase, p1_t;
+reg [15:0]     p1_g, p1_dc; reg [31:0] p1_gr; reg [47:0] p1_fr; reg [NE-1:0] p1_w;
+reg [1:0]      p1_os; reg p1_hold, p1_tf;
+always @(posedge clk) begin
+   p1_v <= ev_valid;  p1_s <= (SR != 0) ? ev_sub : 4'd0;  p1_dur <= ev_dur;
+   p1_pinc <= ev_pinc;  p1_phase <= ev_phase;  p1_t <= t;
+   p1_g <= ev_gain;  p1_dc <= ev_dc;  p1_gr <= (RAMPS != 0) ? ev_grate : 32'd0;
+   p1_fr <= (RAMPS != 0) ? ev_frate : 48'd0;  p1_w <= ev_addr;
+   p1_os <= ev_outsel;  p1_hold <= (BB != 0) ? 1'b1 : ev_hold;  p1_tf <= ev_toframe;
+end
+// pass-through fields, delayed P1 -> PD
+localparam PW = 1 + 4 + (DURW + 1) + 32 + 48 + 32 + 16 + 16 + NE + 2 + 1;
+wire [DURW:0] p1_end = {1'b0, p1_dur} + p1_s;
+wire [PW-1:0] p1_pack = {p1_v, p1_s, p1_end, p1_pinc, p1_fr, p1_gr, p1_g, p1_dc, p1_w, p1_os, p1_hold};
+reg  [PW-1:0] pk [2:PD];
 integer k;
 always @(posedge clk) begin
-   p_pinc[1] <= pinc;  p_ph[1] <= phase;  p_t <= tcnt;
-   p_gain[1] <= gain;  p_dc[1] <= dc;     p_act[1] <= act;  p_sd[1] <= stdy_last;
-   p_os[1] <= outsel;  p_ea[1] <= eaddr;
-   for (k=2;k<=3;k=k+1)  p_pinc[k] <= p_pinc[k-1];
-   for (k=2;k<=4;k=k+1)  p_ph[k]   <= p_ph[k-1];
-   for (k=2;k<=19;k=k+1) begin p_gain[k] <= p_gain[k-1]; p_os[k] <= p_os[k-1]; end
-   for (k=2;k<=22;k=k+1) p_dc[k] <= p_dc[k-1];
-   for (k=2;k<=23;k=k+1) begin p_act[k] <= p_act[k-1]; p_sd[k] <= p_sd[k-1]; end
-   for (k=2;k<=EA;k=k+1) p_ea[k] <= p_ea[k-1];
+   pk[2] <= p1_pack;
+   for (k = 3; k <= PD; k = k + 1) pk[k] <= pk[k-1];
 end
-assign env_raddr = p_ea[EA];
+wire           n_v; wire [3:0] n_s; wire [DURW:0] n_end; wire [31:0] n_pinc; wire [47:0] n_fr;
+wire [31:0]    n_gr; wire [15:0] n_g, n_dc; wire [NE-1:0] n_w; wire [1:0] n_os; wire n_hold;
+assign {n_v, n_s, n_end, n_pinc, n_fr, n_gr, n_g, n_dc, n_w, n_os, n_hold} = pk[PD];
 
-// ------------------------------------------------------------ Phi = pinc*t + phase (s+5)
-// 32x32 -> low 32 bits from three 17x17 partial products (as ctrl_sg_v6.sv:463-491).
-reg [33:0] m0; reg [29:0] m1, m2;
-reg [33:0] m0r; reg [29:0] m1r, m2r;
-reg [31:0] phi_lo;
-(* dont_touch = "true" *) reg [31:0] phi_g [0:(L+3)/4-1];   // one copy per 4 lanes
-integer gq;
+// f t + phase (32x32 -> low 32 bits from three 17x17 partial products), P2..P5
+reg [33:0] m0, m0r; reg [29:0] m1, m2, m1r, m2r; reg [31:0] phi_lo, phi_n5;
 always @(posedge clk) begin
-   m0 <= p_pinc[1][16:0]  * p_t[16:0];
-   m1 <= p_pinc[1][31:17] * p_t[16:0];
-   m2 <= p_pinc[1][16:0]  * p_t[31:17];
+   m0 <= p1_pinc[16:0]  * p1_t[16:0];
+   m1 <= p1_pinc[31:17] * p1_t[16:0];
+   m2 <= p1_pinc[16:0]  * p1_t[31:17];
    m0r <= m0; m1r <= m1; m2r <= m2;
    phi_lo <= m0r[31:0] + {m1r[14:0], 17'd0} + {m2r[14:0], 17'd0};
-   for (gq=0; gq<(L+3)/4; gq=gq+1) phi_g[gq] <= phi_lo + p_ph[4];
 end
+// phase delayed P1 -> P4
+reg [31:0] phd2, phd3, phd4;
+always @(posedge clk) begin phd2 <= p1_phase; phd3 <= phd2; phd4 <= phd3; phi_n5 <= phi_lo + phd4; end
 
-// lane offsets pinc*j, two adder stages, aligned with phi (s+5)
-reg [31:0] pj1 [0:L-1];
-reg [31:0] pj2 [0:L-1];
-reg [31:0] pj3 [0:L-1];
-genvar j;
-generate for (j=0;j<L;j=j+1) begin : G_pj
-   wire [31:0] p = p_pinc[2];
-   wire [31:0] a = (j==0)?0 : (j==1)?p : (j==2)?(p<<1) : (j==3)?(p+(p<<1)) : (j==4)?(p<<2) :
-                   (j==5)?(p+(p<<2)) : (j==6)?((p<<1)+(p<<2)) : (j==7)?((p<<3)-p) : (j==8)?(p<<3) :
-                   (j==9)?(p+(p<<3)) : (j==10)?((p<<1)+(p<<3)) : (j==11)?(p+(p<<1)) : (j==12)?((p<<2)+(p<<3)) :
-                   (j==13)?(p+(p<<2)) : (j==14)?((p<<4)-(p<<1)) : ((p<<4)-p);
-   wire [31:0] b = (j==11)?(p_pinc[3]<<3) : (j==13)?(p_pinc[3]<<3) : 0;
+reg [FW-1:0] n_phi0, n_phi1, n_f0, n_f1, n_k0, n_k1;
+reg [GA-1:0] n_g0, n_g1;
+generate if (RAMPS != 0) begin : G_prep_r
+   // P2: partial products of sub*frate, tri(sub+1), sub*grate, 120 frate
+   reg [47:0] sf_a, sf_b, f120; reg [GA-1:0] sg_a, sg_b; reg [7:0] c8;
+   wire [GA-1:0] gr_x = {{(GA-32){p1_gr[31]}}, p1_gr};
    always @(posedge clk) begin
-      pj1[j] <= a;
-      pj2[j] <= pj1[j] + b;
-      pj3[j] <= pj2[j];
+      sf_a <= (p1_s[0] ? p1_fr : 48'd0) + (p1_s[1] ? (p1_fr << 1) : 48'd0);
+      sf_b <= (p1_s[2] ? (p1_fr << 2) : 48'd0) + (p1_s[3] ? (p1_fr << 3) : 48'd0);
+      sg_a <= (p1_s[0] ? gr_x : {GA{1'b0}}) + (p1_s[1] ? (gr_x << 1) : {GA{1'b0}});
+      sg_b <= (p1_s[2] ? (gr_x << 2) : {GA{1'b0}}) + (p1_s[3] ? (gr_x << 3) : {GA{1'b0}});
+      c8   <= ({4'd0, p1_s} * ({4'd0, p1_s} + 8'd1)) >> 1;
+      f120 <= (p1_fr << 7) - (p1_fr << 3);
+   end
+   // P3
+   wire [47:0] fr2 = pk[2][PW-1-1-4-(DURW+1)-32 -: 48];
+   wire [31:0] gr2 = pk[2][PW-1-1-4-(DURW+1)-32-48 -: 32];
+   reg [47:0] sf, tp_a, tp_b, tp_c, tp_d, f120_3; reg [GA-1:0] sg;
+   always @(posedge clk) begin
+      sf <= sf_a + sf_b;  sg <= sg_a + sg_b;  f120_3 <= f120;
+      tp_a <= (c8[0] ? fr2 : 48'd0)        + (c8[1] ? (fr2 << 1) : 48'd0);
+      tp_b <= (c8[2] ? (fr2 << 2) : 48'd0) + (c8[3] ? (fr2 << 3) : 48'd0);
+      tp_c <= (c8[4] ? (fr2 << 4) : 48'd0) + (c8[5] ? (fr2 << 5) : 48'd0);
+      tp_d <= (c8[6] ? (fr2 << 6) : 48'd0) + (c8[7] ? (fr2 << 7) : 48'd0);
+   end
+   // P4
+   wire [31:0] pinc3 = pk[3][PW-1-1-4-(DURW+1) -: 32];
+   wire [15:0] g3    = pk[3][PW-1-1-4-(DURW+1)-32-48-32 -: 16];
+   reg [47:0] f0, tp_ab, tp_cd, f120_4; reg [GA-1:0] g0;
+   always @(posedge clk) begin
+      f0 <= {pinc3, 16'd0} - sf;
+      g0 <= ({{(GA-16){g3[15]}}, g3} << 16) - sg;
+      tp_ab <= tp_a + tp_b;  tp_cd <= tp_c + tp_d;  f120_4 <= f120_3;
+   end
+   // P5
+   wire [47:0] fr4 = pk[4][PW-1-1-4-(DURW+1)-32 -: 48];
+   wire [31:0] gr4 = pk[4][PW-1-1-4-(DURW+1)-32-48 -: 32];
+   reg [47:0] tt, k0, f1, f0_5; reg [GA-1:0] g0_5, g1;
+   always @(posedge clk) begin
+      tt <= tp_ab + tp_cd;
+      k0 <= (f0 << 4) + f120_4;
+      f1 <= f0 + (fr4 << 4);  f0_5 <= f0;
+      g1 <= g0 + ({{(GA-32){gr4[31]}}, gr4} << 4);  g0_5 <= g0;
+   end
+   // P6
+   wire [47:0] fr5 = pk[5][PW-1-1-4-(DURW+1)-32 -: 48];
+   reg [47:0] phi0, k1, k0_6, f1_6, f0_6; reg [GA-1:0] g0_6, g1_6;
+   always @(posedge clk) begin
+      phi0 <= {phi_n5, 16'd0} + tt;
+      k1 <= k0 + (fr5 << 8);  k0_6 <= k0;  f1_6 <= f1;  f0_6 <= f0_5;  g0_6 <= g0_5;  g1_6 <= g1;
+   end
+   // P7
+   always @(posedge clk) begin
+      n_phi1 <= phi0 + k0_6;  n_phi0 <= phi0;
+      n_k1 <= k1;  n_k0 <= k0_6;  n_f1 <= f1_6;  n_f0 <= f0_6;  n_g0 <= g0_6;  n_g1 <= g1_6;
+   end
+end else begin : G_prep_n
+   // P6
+   wire [31:0] pinc5 = pk[5][PW-1-1-4-(DURW+1) -: 32];
+   always @(posedge clk) begin
+      n_phi0 <= phi_n5;  n_phi1 <= phi_n5 + (pinc5 << 4);
+      n_f0 <= pinc5;  n_f1 <= pinc5;  n_k0 <= 0;  n_k1 <= 0;  n_g0 <= 0;  n_g1 <= 0;
    end
 end endgenerate
 
-// residual-phase constant: dk[d] = round(d * pi), d = -128..127, in LUTs (one copy per lane)
+// ramp-end report: q = floor((frate tri(dur) mod 2^48) / R), fixed latency after the event
+generate if (RAMPS != 0) begin : G_q
+   reg [DURW-1:0] dd, dmo; reg [41:0] dm, dm2, dm3; reg [40:0] tr; reg [47:0] fq [2:6]; reg [10:0] qv;
+   reg [33:0] p00, p00r, p00s; reg [33:0] p01, p10, p01r, p10r;
+   reg [33:0] p02, p11, p20, p02r, p11r, p20r;
+   reg [30:0] u1; reg [13:0] u2; reg [47:0] vv; reg [13:0] u2r;
+   integer kq;
+   always @(posedge clk) begin
+      dd <= p1_dur;  dmo <= p1_dur - 1'b1;                   // P2
+      dm <= dd * dmo;  dm2 <= dm;  dm3 <= dm2;                // P3..P5
+      tr <= dm3[41:1];                                        // P6
+      fq[2] <= p1_fr;  for (kq = 3; kq <= 6; kq = kq + 1) fq[kq] <= fq[kq-1];
+      qv  <= {qv[9:0], p1_v & p1_tf};                         // qv[k] valid in P(2+k)
+      p00 <= fq[6][16:0] * tr[16:0];          p01 <= fq[6][16:0] * tr[33:17];     // P7
+      p10 <= fq[6][33:17] * tr[16:0];         p02 <= fq[6][16:0] * {10'd0, tr[40:34]};
+      p11 <= fq[6][33:17] * tr[33:17];        p20 <= {3'd0, fq[6][47:34]} * tr[16:0];
+      p00r <= p00; p01r <= p01; p10r <= p10; p02r <= p02; p11r <= p11; p20r <= p20;   // P8
+      u1 <= p01r[30:0] + p10r[30:0];  u2 <= p02r[13:0] + p11r[13:0] + p20r[13:0];  p00s <= p00r;  // P9
+      vv <= {14'd0, p00s} + {u1, 17'd0};  u2r <= u2;          // P10
+      q  <= (vv + {u2r, 34'd0}) >> 16;                        // P11
+      q_valid <= qv[8];
+   end
+end else begin : G_noq
+   always @(posedge clk) begin q_valid <= 1'b0; q <= 32'd0; end
+end endgenerate
+
+// ------------------------------------------------------------------ pulse states (cycle PD)
+reg            c_act = 1'b0;
+reg signed [DURW+1:0] c_rem = 0;
+reg [FW-1:0]   c_phi, c_f, c_k; reg [47:0] c_fr; reg [GA-1:0] c_g; reg [31:0] c_gr;
+reg [15:0]     c_gn, c_dc; reg [NE-1:0] c_w; reg [3:0] c_s; reg [1:0] c_os; reg c_hold = 1'b0;
+
+// lane-stage 0 registers, one copy per group of four lanes (fan-out)
+localparam NG = 4;
+reg [FW-1:0]   zc_phi [0:NG-1], zc_f [0:NG-1], zn_phi [0:NG-1], zn_f [0:NG-1];
+reg [47:0]     zc_fr [0:NG-1], zn_fr [0:NG-1];
+reg [GA-1:0]   zc_g [0:NG-1], zn_g [0:NG-1];
+reg [31:0]     zc_gr [0:NG-1], zn_gr [0:NG-1];
+reg [15:0]     zc_gn [0:NG-1], zn_gn [0:NG-1], zc_dc [0:NG-1], zn_dc [0:NG-1];
+reg [1:0]      zc_os [0:NG-1], zn_os [0:NG-1];
+reg            zc_hold [0:NG-1], zn_hold [0:NG-1];
+reg [NE-1:0]   zc_w, zn_w; reg [3:0] zc_s, zn_s;
+reg [L-1:0]    z_own, z_act;
+
+integer gq, jj;
+always @(posedge clk) begin
+   // lane ownership and activity of this clock
+   for (jj = 0; jj < L; jj = jj + 1) begin
+      if (SR != 0) begin
+         z_own[jj] <= n_v && (jj >= n_s);
+         z_act[jj] <= (n_v && (jj >= n_s)) ? (jj < n_end) : (c_act && (c_rem > jj));
+      end else begin
+         z_own[jj] <= 1'b0;
+         z_act[jj] <= n_v ? (n_end != 0) : c_act;
+      end
+   end
+   // values of both states for this clock (SR = 0: one state, new if it starts)
+   for (gq = 0; gq < NG; gq = gq + 1) begin
+      if (SR == 0 && n_v) begin
+         zc_phi[gq] <= n_phi0; zc_f[gq] <= n_f0; zc_fr[gq] <= n_fr; zc_g[gq] <= n_g0;
+         zc_gr[gq] <= n_gr; zc_gn[gq] <= n_g; zc_dc[gq] <= n_dc; zc_os[gq] <= n_os; zc_hold[gq] <= n_hold;
+      end else begin
+         zc_phi[gq] <= c_phi; zc_f[gq] <= c_f; zc_fr[gq] <= c_fr; zc_g[gq] <= c_g;
+         zc_gr[gq] <= c_gr; zc_gn[gq] <= c_gn; zc_dc[gq] <= c_dc; zc_os[gq] <= c_os; zc_hold[gq] <= c_hold;
+      end
+      zn_phi[gq] <= n_phi0; zn_f[gq] <= n_f0; zn_fr[gq] <= n_fr; zn_g[gq] <= n_g0;
+      zn_gr[gq] <= n_gr; zn_gn[gq] <= n_g; zn_dc[gq] <= n_dc; zn_os[gq] <= n_os; zn_hold[gq] <= n_hold;
+   end
+   if (SR == 0 && n_v) begin zc_w <= n_w; zc_s <= 4'd0; end
+   else begin zc_w <= c_w; zc_s <= c_s; end
+   zn_w <= n_w;  zn_s <= n_s;
+   // advance the current state by one clock, or take the new one (advanced past its start clock)
+   if (n_v) begin
+      c_phi <= n_phi1; c_f <= n_f1; c_k <= n_k1; c_fr <= n_fr; c_g <= n_g1; c_gr <= n_gr;
+      c_gn <= n_g; c_dc <= n_dc; c_os <= n_os; c_hold <= n_hold;
+      c_w <= n_w + 1'b1; c_s <= n_s;
+      c_rem <= $signed({1'b0, n_end}) - 16;  c_act <= (n_end > 16);
+   end else begin
+      c_phi <= (RAMPS != 0) ? (c_phi + c_k) : (c_phi + (c_f << 4));
+      c_f <= c_f + (c_fr << 4);  c_k <= c_k + (c_fr << 8);
+      c_g <= c_g + ({{(GA-32){c_gr[31]}}, c_gr} << 4);
+      c_w <= c_w + 1'b1;
+      c_rem <= c_rem - 16;  c_act <= c_act && (c_rem > 16);
+   end
+end
+
+// ------------------------------------------------------------------ per-lane delay of z
+// lane stage numbering: z_* valid in stage 0
+reg [NE-1:0] dcw [1:EA]; reg [3:0] dcs [1:EA]; reg [NE-1:0] dnw [1:EA]; reg [3:0] dns [1:EA];
+always @(posedge clk) begin
+   dcw[1] <= zc_w; dcs[1] <= zc_s; dnw[1] <= zn_w; dns[1] <= zn_s;
+   for (k = 2; k <= EA; k = k + 1) begin dcw[k] <= dcw[k-1]; dcs[k] <= dcs[k-1]; dnw[k] <= dnw[k-1]; dns[k] <= dns[k-1]; end
+end
+// envelope read addresses (stage EA): bank b of state X is read at w_X - [b >= 16 - s_X]
+integer bb;
+always @(posedge clk) begin
+   for (bb = 0; bb < L; bb = bb + 1) begin
+      env_raddr_c[bb*NE +: NE] <= ((SR != 0) && (bb + dcs[EA-1] >= L)) ? dcw[EA-1] - 1'b1 : dcw[EA-1];
+      env_raddr_n[bb*NE +: NE] <= ((SR != 0) && (bb + dns[EA-1] >= L)) ? dnw[EA-1] - 1'b1 : dnw[EA-1];
+   end
+end
+// rotate (lane j <- bank (j - s) mod 16) and select by owner: valid in stage CA-1
+reg [3:0] rcs [EA:CA]; reg [3:0] rns [EA:CA];
+reg [L-1:0] down [1:CA+12], dact [1:CA+12];
+always @(posedge clk) begin
+   rcs[EA] <= dcs[EA-1]; rns[EA] <= dns[EA-1];
+   for (k = EA+1; k <= CA; k = k + 1) begin rcs[k] <= rcs[k-1]; rns[k] <= rns[k-1]; end
+   down[1] <= z_own; dact[1] <= z_act;
+   for (k = 2; k <= CA+12; k = k + 1) begin down[k] <= down[k-1]; dact[k] <= dact[k-1]; end
+end
+wire [L*32-1:0] env_lane;
+generate if (SR != 0) begin : G_rot
+   reg [L*32-1:0] rc1, rn1, rc2, rn2, sel;
+   // rotate amounts, one copy per output lane (one copy fanned out to all 512 select bits
+   // was a long route); keep stops synthesis from merging the copies
+   (* keep = "true" *) reg [1:0] rcl [0:L-1], rnl [0:L-1], rch [0:L-1], rnh [0:L-1];
+   integer jr;
+   always @(posedge clk) begin
+      for (jr = 0; jr < L; jr = jr + 1) begin
+         rcl[jr] <= rcs[EA+ENV_LAT-1][1:0];  rnl[jr] <= rns[EA+ENV_LAT-1][1:0];   // = r?s[EA+ENV_LAT]
+         rch[jr] <= rcs[EA+ENV_LAT][3:2];    rnh[jr] <= rns[EA+ENV_LAT][3:2];     // = r?s[EA+ENV_LAT+1]
+      end
+      for (jr = 0; jr < L; jr = jr + 1) begin
+         rc1[32*jr +: 32] <= env_rdata_c[32*((jr - rcl[jr] + L) % L) +: 32];
+         rn1[32*jr +: 32] <= env_rdata_n[32*((jr - rnl[jr] + L) % L) +: 32];
+      end
+      for (jr = 0; jr < L; jr = jr + 1) begin
+         rc2[32*jr +: 32] <= rc1[32*((jr - 4*rch[jr] + L) % L) +: 32];
+         rn2[32*jr +: 32] <= rn1[32*((jr - 4*rnh[jr] + L) % L) +: 32];
+      end
+      for (jr = 0; jr < L; jr = jr + 1)
+         sel[32*jr +: 32] <= down[CA-2][jr] ? rn2[32*jr +: 32] : rc2[32*jr +: 32];
+   end
+   assign env_lane = sel;
+end else begin : G_norot
+   assign env_lane = env_rdata_c;
+end endgenerate
+
+// residual-phase constant: dk[d] = round(d * pi), d = -128..127, in LUTs
 (* rom_style = "distributed" *) reg signed [9:0] dkr [0:255];
 integer ii;
-initial for (ii=0; ii<256; ii=ii+1) dkr[ii] = dkrom(ii);
+initial for (ii = 0; ii < 256; ii = ii + 1) dkr[ii] = dkrom(ii);
 
-reg [15:0] last_r = 16'd0;
+reg [15:0] last_r = 16'd0; reg last_h = 1'b0;
+wire [L*16-1:0] ysat_all; wire [L-1:0] hold_all;
 
-generate for (j=0;j<L;j=j+1) begin : G_lane
-   // s+6: lane phase
+genvar j;
+generate for (j = 0; j < L; j = j + 1) begin : G_lane
+   localparam integer G = j / 4;
+   // shift-add constants: j (frequency, gain) and tri(j) (ramp)
+   localparam integer TJ = j * (j - 1) / 2;
+   localparam integer JA1 = pa1(j), JA2 = pa2(j), JSA = sa2(j), JB1 = pb1(j), JB2 = pb2(j), JSB2 = sb2(j), JSB = sbb(j);
+   localparam integer TA1 = pa1(TJ), TA2 = pa2(TJ), TSA = sa2(TJ), TB1 = pb1(TJ), TB2 = pb2(TJ), TSB2 = sb2(TJ), TSB = sbb(TJ);
+   // stage 1: owner select, first partial sums
+   wire own = z_own[j];
+   wire [FW-1:0] fx  = own ? zn_f[G]   : zc_f[G];
+   wire [FW-1:0] phx = own ? zn_phi[G] : zc_phi[G];
+   wire [47:0]   frx = own ? zn_fr[G]  : zc_fr[G];
+   wire [GA-1:0] gx  = own ? zn_g[G]   : zc_g[G];
+   wire [GA-1:0] grx = own ? {{(GA-32){zn_gr[G][31]}}, zn_gr[G]} : {{(GA-32){zc_gr[G][31]}}, zc_gr[G]};
+   reg [FW-1:0] f1, f3, ph1, f2, ph2;
+   reg [15:0] os_dc1; reg [1:0] os1; reg hold1; reg [15:0] gn1;
+   always @(posedge clk) begin
+      f1  <= (JSA > 0) ? sh(fx, JA1) + sh(fx, JA2) : sh(fx, JA1) - sh(fx, JA2);
+      f3  <= sh(fx, JB1);
+      ph1 <= phx;
+      os1 <= own ? zn_os[G] : zc_os[G];
+      os_dc1 <= own ? zn_dc[G] : zc_dc[G];
+      hold1 <= own ? zn_hold[G] : zc_hold[G];
+      gn1 <= own ? zn_gn[G] : zc_gn[G];
+      // stage 2
+      f2 <= (JSB > 0) ? f1 + f3 : f1 - f3;  ph2 <= ph1;
+   end
    reg [31:0] th;
-   always @(posedge clk) th <= phi_g[j/4] + pj3[j];
-   // s+7: addresses
-   reg [9:0] ia, ib; reg [1:0] q7; reg [7:0] fd7;
-   always @(posedge clk) begin
-      ia <= th[29:20];  ib <= 10'd1023 - th[29:20];  q7 <= th[31:30];  fd7 <= th[19:12];
+   reg [15:0] gain_th;            // gain of this lane, valid in stage TH
+   if (RAMPS != 0) begin : G_r
+      reg [47:0] ta, tb, ts, ts3, u;  reg [GA-1:0] g1, g3, gg1, g2, gg2, gj;
+      always @(posedge clk) begin
+         ta <= (TSA > 0) ? sh(frx, TA1) + sh(frx, TA2) : sh(frx, TA1) - sh(frx, TA2);
+         tb <= (TSB2 > 0) ? sh(frx, TB1) + sh(frx, TB2) : sh(frx, TB1) - sh(frx, TB2);
+         g1 <= (JSA > 0) ? sh(grx, JA1) + sh(grx, JA2) : sh(grx, JA1) - sh(grx, JA2);
+         g3 <= sh(grx, JB1);  gg1 <= gx;
+         // stage 2
+         ts <= (TSB > 0) ? ta + tb : ta - tb;  g2 <= (JSB > 0) ? g1 + g3 : g1 - g3;  gg2 <= gg1;
+         // stage 3
+         u  <= ph2 + f2;  gj <= gg2 + g2;  ts3 <= ts;
+      end
+      wire signed [GA-17:0] gsh = $signed(gj) >>> 16;
+      always @(posedge clk) begin
+         // stage 4
+         th <= (u + ts3) >> 16;
+         gain_th <= (gsh > 32767) ? 16'h7fff : (gsh < -32768) ? 16'h8000 : gsh[15:0];
+      end
+   end else begin : G_nr
+      reg [15:0] gn2;
+      always @(posedge clk) begin
+         gn2 <= gn1;
+         th <= ph2 + f2;           // stage 3
+         gain_th <= gn2;
+      end
    end
-   // s+8, s+9: table read (two ports of one RAMB18), dk lookup
-   (* ram_style = "block" *) reg [16:0] tabl [0:1023];
-   integer it;
-   initial for (it=0; it<1024; it=it+1) tabl[it] = sintab(it);
-   reg [16:0] s0a, c0a, s0, c0; reg [1:0] q8, q9; reg signed [9:0] dk8, dk9;
+   // delays to the stages that use them
+   reg [1:0]  osd  [2:CA+3];
+   reg [15:0] dcd  [2:CA+6];
+   reg        hd   [2:CA+7];
+   reg [15:0] gd   [TH+1:CA+3];
    always @(posedge clk) begin
-      s0a <= tabl[ia];  c0a <= tabl[ib];  s0 <= s0a;  c0 <= c0a;
-      q8 <= q7; q9 <= q8;
-      dk8 <= dkr[fd7 ^ 8'h80];  dk9 <= dk8;   // fd - 128 as an 8-bit two's-complement index
+      osd[2] <= os1; dcd[2] <= os_dc1; hd[2] <= hold1;
+      for (k = 3; k <= CA+3; k = k + 1) osd[k] <= osd[k-1];
+      for (k = 3; k <= CA+6; k = k + 1) dcd[k] <= dcd[k-1];
+      for (k = 3; k <= CA+7; k = k + 1) hd[k] <= hd[k-1];
+      gd[TH+1] <= gain_th;
+      for (k = TH+2; k <= CA+3; k = k + 1) gd[k] <= gd[k-1];
    end
-   // s+10 .. s+12: Taylor products dk * (top 8 bits of the other value)
-   (* use_dsp = "no" *) reg signed [12:0] cp0, cp1, cp2, cp3, sp0, sp1, sp2, sp3;
-   (* use_dsp = "no" *) reg signed [16:0] csa, csb, cca, ccb;
-   (* use_dsp = "no" *) reg signed [18:0] cs, cc;
-   reg [16:0] s9b, c9b, s9c, c9c, s10, c10; reg [1:0] q9b, q9c, q10;
-   always @(posedge clk) begin
-      cp0 <= dk9 * $signed({1'b0, c0[10:9]});   cp1 <= dk9 * $signed({1'b0, c0[12:11]});
-      cp2 <= dk9 * $signed({1'b0, c0[14:13]});  cp3 <= dk9 * $signed({1'b0, c0[16:15]});
-      sp0 <= dk9 * $signed({1'b0, s0[10:9]});   sp1 <= dk9 * $signed({1'b0, s0[12:11]});
-      sp2 <= dk9 * $signed({1'b0, s0[14:13]});  sp3 <= dk9 * $signed({1'b0, s0[16:15]});
-      s9b <= s0; c9b <= c0; q9b <= q9;
-      csa <= cp0 + (cp1 <<< 2);  csb <= cp2 + (cp3 <<< 2);
-      cca <= sp0 + (sp1 <<< 2);  ccb <= sp2 + (sp3 <<< 2);
-      s9c <= s9b; c9c <= c9b; q9c <= q9b;
-      cs <= csa + (csb <<< 4);   cc <= cca + (ccb <<< 4);
-      s10 <= s9c; c10 <= c9c; q10 <= q9c;
-   end
-   // s+13: round the correction to the 2^-10 scale; s+14: apply it; s+15: quadrant folding
-   reg signed [8:0] csr, ccr; reg [16:0] s12, c12; reg [1:0] q12;
-   always @(posedge clk) begin
-      csr <= (cs + 19'sd512) >>> 10;  ccr <= (cc + 19'sd512) >>> 10;
-      s12 <= s10; c12 <= c10; q12 <= q10;
-   end
-   reg signed [17:0] s11, c11; reg [1:0] q11;
-   always @(posedge clk) begin
-      s11 <= $signed({1'b0, s12}) + csr;
-      c11 <= $signed({1'b0, c12}) - ccr;
-      q11 <= q12;
-   end
-   reg signed [17:0] cosv, sinv;
-   always @(posedge clk) begin
-      case (q11)
-         2'd0: begin cosv <=  c11; sinv <=  s11; end
-         2'd1: begin cosv <= -s11; sinv <=  c11; end
-         2'd2: begin cosv <= -c11; sinv <= -s11; end
-         2'd3: begin cosv <=  s11; sinv <= -c11; end
-      endcase
-   end
-   // s+16 .. s+19: x = c*I - s*Q (two DSPs, cascade), rounded
-   wire signed [15:0] ei = env_rdata[32*j +: 16];
-   wire signed [15:0] eq = env_rdata[32*j+16 +: 16];
-   reg signed [17:0] ca, sa, sa2; reg signed [15:0] ia1, qa1, qa2;
-   reg signed [34:0] pm1, pm2, pp1, pp2;
+   wire signed [15:0] ei = env_lane[32*j +: 16];
+   wire signed [15:0] eq = env_lane[32*j+16 +: 16];
    reg signed [15:0] e1, e2, e3, e4;
-   wire half17 = (COMPAT_HALF != 0) && (p_os[17] == 2'd0);
-   wire half19 = (COMPAT_HALF != 0) && (p_os[19] == 2'd0);
-   always @(posedge clk) begin
-      ca <= cosv; sa <= sinv;
-      ia1 <= (p_os[15] == 2'd1) ? 16'sd32767 : ei;
-      qa1 <= (p_os[15] == 2'd1) ? 16'sd0     : eq;
-      pm1 <= ca * ia1;        sa2 <= sa;  qa2 <= qa1;
-      pp1 <= pm1 + (half17 ? 35'sd131072 : 35'sd65536);   // rounding constant on DSP1's C port
-      pm2 <= sa2 * qa2;
-      pp2 <= pp1 - pm2;                                    // DSP2: PCIN - M
-      e1 <= ei; e2 <= e1; e3 <= e2; e4 <= e3;
+   always @(posedge clk) begin e1 <= ei; e2 <= e1; e3 <= e2; e4 <= e3; end
+   wire signed [17:0] x;
+   if (BB == 0) begin : G_car
+      // TH+1: addresses (fabric); TH+2: address register at the RAM (no logic in front of
+      // the RAM, so the route to a distant RAMB18 has the whole cycle)
+      reg [9:0] ia, ib, iar, ibr; reg [1:0] q7, q7b; reg [7:0] fd7, fd7b;
+      always @(posedge clk) begin
+         ia <= th[29:20];  ib <= ~th[29:20];  q7 <= th[31:30];  fd7 <= th[19:12];
+         iar <= ia;  ibr <= ib;  q7b <= q7;  fd7b <= fd7;
+      end
+      // TH+3, TH+4: table read (two ports of one RAMB18, with its output register);
+      // TH+5: fabric register after the RAM; dk lookup alongside
+      (* ram_style = "block" *) reg [16:0] tabl [0:1023];
+      integer it;
+      initial for (it = 0; it < 1024; it = it + 1) tabl[it] = sintab(it);
+      reg [16:0] s0a, c0a, s0b, c0b, s0, c0; reg [1:0] q8, q8b, q9; reg signed [9:0] dk8, dk8b, dk9;
+      always @(posedge clk) begin
+         s0a <= tabl[iar];  c0a <= tabl[ibr];  s0b <= s0a;  c0b <= c0a;  s0 <= s0b;  c0 <= c0b;
+         q8 <= q7b; q8b <= q8; q9 <= q8b;
+         dk8 <= dkr[fd7b ^ 8'h80];  dk8b <= dk8;  dk9 <= dk8b;
+      end
+      // TH+6 .. TH+8: Taylor products dk * (top 8 bits of the other value)
+      (* use_dsp = "no" *) reg signed [12:0] cp0, cp1, cp2, cp3, sp0, sp1, sp2, sp3;
+      (* use_dsp = "no" *) reg signed [16:0] csa, csb, cca, ccb;
+      (* use_dsp = "no" *) reg signed [18:0] cs, cc;
+      reg [16:0] s9b, c9b, s9c, c9c, s10, c10; reg [1:0] q9b, q9c, q10;
+      always @(posedge clk) begin
+         cp0 <= dk9 * $signed({1'b0, c0[10:9]});   cp1 <= dk9 * $signed({1'b0, c0[12:11]});
+         cp2 <= dk9 * $signed({1'b0, c0[14:13]});  cp3 <= dk9 * $signed({1'b0, c0[16:15]});
+         sp0 <= dk9 * $signed({1'b0, s0[10:9]});   sp1 <= dk9 * $signed({1'b0, s0[12:11]});
+         sp2 <= dk9 * $signed({1'b0, s0[14:13]});  sp3 <= dk9 * $signed({1'b0, s0[16:15]});
+         s9b <= s0; c9b <= c0; q9b <= q9;
+         csa <= cp0 + (cp1 <<< 2);  csb <= cp2 + (cp3 <<< 2);
+         cca <= sp0 + (sp1 <<< 2);  ccb <= sp2 + (sp3 <<< 2);
+         s9c <= s9b; c9c <= c9b; q9c <= q9b;
+         cs <= csa + (csb <<< 4);   cc <= cca + (ccb <<< 4);
+         s10 <= s9c; c10 <= c9c; q10 <= q9c;
+      end
+      // TH+9: round the correction; TH+10: apply it; TH+11: quadrant folding
+      reg signed [8:0] csr, ccr; reg [16:0] s12, c12; reg [1:0] q12;
+      always @(posedge clk) begin
+         csr <= (cs + 19'sd512) >>> 10;  ccr <= (cc + 19'sd512) >>> 10;
+         s12 <= s10; c12 <= c10; q12 <= q10;
+      end
+      reg signed [17:0] s11, c11; reg [1:0] q11;
+      always @(posedge clk) begin
+         s11 <= $signed({1'b0, s12}) + csr;
+         c11 <= $signed({1'b0, c12}) - ccr;
+         q11 <= q12;
+      end
+      // fold result kept in fabric: otherwise synthesis pulls cosv/sinv and ca/sa into the
+      // DSP's A1/A2 registers and the fold's negation (3 CARRY8) feeds the DSP A port
+      (* dont_touch = "true" *) reg signed [17:0] cosv, sinv;
+      always @(posedge clk) begin
+         case (q11)
+            2'd0: begin cosv <=  c11; sinv <=  s11; end
+            2'd1: begin cosv <= -s11; sinv <=  c11; end
+            2'd2: begin cosv <= -c11; sinv <= -s11; end
+            2'd3: begin cosv <=  s11; sinv <= -c11; end
+         endcase
+      end
+      // CA .. CA+3: x = c*I - s*Q (two DSPs, cascade), rounded
+      reg signed [17:0] ca, sa, sa2; reg signed [15:0] ia1, qa1, qa2;
+      reg signed [34:0] pm1, pm2, pp1, pp2, rk1;
+      wire half19 = (COMPAT_HALF != 0) && (osd[CA+3] == 2'd0);
+      always @(posedge clk) begin
+         ca <= cosv; sa <= sinv;
+         ia1 <= (osd[CA-1] == 2'd1) ? 16'sd32767 : ei;
+         qa1 <= (osd[CA-1] == 2'd1) ? 16'sd0     : eq;
+         // rounding constant registered (DSP C register): no LUT in front of the C port
+         rk1 <= ((COMPAT_HALF != 0) && (osd[CA] == 2'd0)) ? 35'sd131072 : 35'sd65536;
+         pm1 <= ca * ia1;        sa2 <= sa;  qa2 <= qa1;
+         pp1 <= pm1 + rk1;
+         pm2 <= sa2 * qa2;
+         pp2 <= pp1 - pm2;
+      end
+      assign x = (osd[CA+3] == 2'd2) ? $signed({{2{e4[15]}}, e4}) : (osd[CA+3] == 2'd3) ? 18'sd0 :
+                 half19 ? (pp2 >>> 18) : (pp2 >>> 17);
+   end else begin : G_bb
+      assign x = (osd[CA+3] == 2'd1) ? 18'sd32768 : (osd[CA+3] == 2'd3) ? 18'sd0 : $signed({{2{e4[15]}}, e4});
    end
-   wire signed [17:0] x = half19 ? (pp2 >>> 18) : (pp2 >>> 17);
-   // s+20 .. s+22: y = round(x * g, 15)
+   // CA+4 .. CA+6: y = round(x * gain, 15)
    reg signed [17:0] xa; reg signed [15:0] ga; reg signed [33:0] ym, yp;
    always @(posedge clk) begin
-      xa <= (p_os[19] == 2'd2) ? e4 : (p_os[19] == 2'd3) ? 18'sd0 : x;
-      ga <= p_gain[19];
+      xa <= x;
+      ga <= gd[CA+3];
       ym <= xa * ga;
       yp <= ym + 34'sd16384;
    end
-   // s+23: dc offset; s+24: saturation, idle value
+   // CA+7: dc offset; saturation
    reg signed [19:0] y;
-   wire [15:0] ysat = (y > 20'sd32767) ? 16'h7fff : (y < -20'sd32768) ? 16'h8000 : y[15:0];
-   always @(posedge clk) begin
-      y <= (yp >>> 15) + $signed(p_dc[22]);
-      dout[16*j +: 16] <= p_act[23] ? ysat : (p_sd[23] ? last_r : 16'd0);
-   end
-   if (j == L-1) begin : G_last
-      always @(posedge clk) if (p_act[23]) last_r <= ysat;
-   end
+   always @(posedge clk) y <= (yp >>> 15) + $signed(dcd[CA+6]);
+   assign ysat_all[16*j +: 16] = (y > 20'sd32767) ? 16'h7fff : (y < -20'sd32768) ? 16'h8000 : y[15:0];
+   assign hold_all[j] = hd[CA+7];
 end endgenerate
 
-always @(posedge clk) dvalid <= p_act[23];
+// ------------------------------------------------------------------ output (CA+8, or CA+11 with scan)
+generate if (!SC) begin : G_out
+   integer jo;
+   always @(posedge clk) begin
+      for (jo = 0; jo < L; jo = jo + 1)
+         dout[16*jo +: 16] <= dact[CA+7][jo] ? ysat_all[16*jo +: 16] : (last_h ? last_r : 16'd0);
+      if (dact[CA+7][L-1]) begin last_r <= ysat_all[16*(L-1) +: 16]; last_h <= hold_all[L-1]; end
+      dvalid <= |dact[CA+7];
+   end
+end else begin : G_scan
+   // idle lane = the sample of the nearest active lane below it (if its pulse holds), else
+   // the carry from earlier clocks; prefix scan over the 16 lanes in two stages
+   reg [L*16-1:0] ys8, ys9, ys10; reg [L-1:0] a8, a9, a10;
+   reg [L*16-1:0] v9, v10; reg [L-1:0] h9, h10;
+   reg [15:0] carry = 16'd0;
+   integer js;
+   always @(posedge clk) begin
+      ys8 <= ysat_all;  a8 <= dact[CA+7];
+   end
+   // stage CA+9: distances 1 and 2 (combine with earlier lanes, later wins)
+   reg [L*16-1:0] vz8; reg [L-1:0] hz8;
+   always @(posedge clk) begin
+      for (js = 0; js < L; js = js + 1) begin
+         vz8[16*js +: 16] <= hold_all[js] ? ysat_all[16*js +: 16] : 16'd0;
+         hz8[js] <= dact[CA+7][js];
+      end
+   end
+   always @(posedge clk) begin : S9
+      reg [L*16-1:0] v1; reg [L-1:0] h1;
+      for (js = 0; js < L; js = js + 1) begin
+         if (js >= 1 && !hz8[js]) begin v1[16*js +: 16] = vz8[16*(js-1) +: 16]; h1[js] = hz8[js-1]; end
+         else begin v1[16*js +: 16] = vz8[16*js +: 16]; h1[js] = hz8[js]; end
+      end
+      for (js = 0; js < L; js = js + 1) begin
+         if (js >= 2 && !h1[js]) begin v9[16*js +: 16] <= v1[16*(js-2) +: 16]; h9[js] <= h1[js-2]; end
+         else begin v9[16*js +: 16] <= v1[16*js +: 16]; h9[js] <= h1[js]; end
+      end
+      ys9 <= ys8; a9 <= a8;
+   end
+   // stage CA+10: distances 4 and 8 -> inclusive prefix (value of the last active lane <= j)
+   always @(posedge clk) begin : S10
+      reg [L*16-1:0] v2; reg [L-1:0] h2;
+      for (js = 0; js < L; js = js + 1) begin
+         if (js >= 4 && !h9[js]) begin v2[16*js +: 16] = v9[16*(js-4) +: 16]; h2[js] = h9[js-4]; end
+         else begin v2[16*js +: 16] = v9[16*js +: 16]; h2[js] = h9[js]; end
+      end
+      for (js = 0; js < L; js = js + 1) begin
+         if (js >= 8 && !h2[js]) begin v10[16*js +: 16] <= v2[16*(js-8) +: 16]; h10[js] <= h2[js-8]; end
+         else begin v10[16*js +: 16] <= v2[16*js +: 16]; h10[js] <= h2[js]; end
+      end
+      ys10 <= ys9; a10 <= a9;
+   end
+   // stage CA+11: output; the carry is the inclusive prefix at lane 15
+   always @(posedge clk) begin
+      for (js = 0; js < L; js = js + 1)
+         dout[16*js +: 16] <= a10[js] ? ys10[16*js +: 16] :
+                              (js >= 1 && h10[js-1]) ? v10[16*(js-1) +: 16] : carry;
+      if (h10[L-1]) carry <= v10[16*(L-1) +: 16];
+      dvalid <= |a10;
+   end
+end endgenerate
 
 endmodule

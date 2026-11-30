@@ -483,7 +483,7 @@ add_files -norecurse -fileset sources_1 [list \
     [file normalize "$sgb_fw/ip/axis_signal_gen_v6/src/data_writer.vhd"] \
     [file normalize "$sgb_fw/ip/axis_signal_gen_v6/src/synchronizer_n.vhd"] \
     [file normalize "$sgb_fw/hdl/fifo_xpm.sv"] \
-    [file normalize "$sgb_fw/hdl/bram_dp_xpm.sv"] \
+    [file normalize "$sgb_fw/hdl/fifo_dc_axi_xpm.sv"] \
 ]
 set_property file_type SystemVerilog [get_files -of_objects [get_filesets sources_1] *.sv]
 update_compile_order -fileset sources_1
