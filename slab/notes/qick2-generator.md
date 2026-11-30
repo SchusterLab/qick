@@ -1174,6 +1174,135 @@ j·F + tri(j)·frate).
   the previous entry's end sample) so a chain needs no per-segment time offsets, and the
   amplitude slot above. The generator needs nothing new for 11.1.
 
+### 11.6 Segment order: linear, quadratic or cubic
+
+Dave asked whether cubic splines (as in Sandia's Octet) have a significant advantage over
+quadratic. Script `param_order.py` (model; the hardware numbers are estimates).
+
+**The recurrence, any order p.** Per segment the gain is a degree-p polynomial in the
+sample index, played by forward differences, additions only: v += d1; d1 += d2; d2 += d3,
+in integers of 2^-F gain LSB. Landing rule (generalises §9.1): round d2..dp, then
+d1 = ceil((g1 2^F − v0 − Σ_{m≥2} d_m C(N, m)) / N); v(N) lies in [g1 2^F, g1 2^F + N), so
+the segment ends exactly on g1 for N ≤ 2^F.
+
+**Integer check (measured, model):** with F = 16 / 32 / 46 for p = 1 / 2 / 3, segments
+of 6 to 2^16 samples: all 54 knots land exactly, and the integer sequence stays within
+1.24 LSB16 of the float polynomial (1 for the floor, 0.24 knot rounding). With F = 42 the
+cubic is 2.7 LSB16 off at 2^16 samples, with F = 38 15 LSB16: the fractional bits needed are
+about m log2 N − log2 m! + 1 for the term of order m.
+
+**(a) Segments needed** (uniform / optimised knots; optimised: density |f^(p+1)|^(1/(p+1));
+max error in 14-bit LSB = 4 LSB16; error peak as in 11.2). The counts do not depend on the
+pulse length, only on the shape, so one row covers 10, 20 and 40 ns. What the length sets
+is the most segments one start per clock allows: 6-7 at 10 ns, 13 at 20 ns, 25 at 40 ns.
+Measured (model):
+
+| Shape | Order | ≤ 1 LSB14 | ≤ 4 LSB14 | ≤ −40 dBc | ≤ −60 dBc | ≤ −80 dBc |
+|---|---|---|---|---|---|---|
+| Gaussian 4σ | 1 | > 90 | 51-94 | 10-11 | 28-33 | 69-102 |
+| | 2 | 16-20 | 10-12 | 3-4 | 7 | 14-16 |
+| | 3 | 11-12 | 8 | 4 | 6 | 10 |
+| cosine (Hann) | 1 | > 90 | 64-94 | 12-13 | 35-42 | 78-109 |
+| | 2 | 19-23 | 12-14 | 4 | 8-9 | 16-18 |
+| | 3 | 11-12 | 8 | 2 | 6 | 10-11 |
+| DRAG (I Gaussian, Q = −β dI/dt, β = 0.5 ns), complex | 1 | never (≤ 120) | never | 10-15 | 30-58 (> 120 at 10 ns) | never |
+| | 2 | 24-93 | 12-31 | 4-5 | 7-12 | 18-40 |
+| | 3 | 11-15 | 8-9 | 4 | 6-7 | 10-12 |
+| flat-top edge, raised cosine, 10-100 ns (per edge) | 1 | 58-95 | 29-47 | 3-5 | 6-15 | 18-48 |
+| | 2 | 9-11 | 6-7 | 2 | 2-4 | 4-8 |
+| | 3 | 6 | 4 | 1 | 1-3 | 3-5 |
+
+- Quadratic against linear: about 4-6 times fewer segments for −60 to −80 dBc, and the only
+  way to reach a 1-LSB14 envelope at all within the segment budget.
+- Cubic against quadratic: 1.3-1.8 times fewer for the same target (−80 dBc: 10 against
+  14-18; 1 LSB14: 11-12 against 16-23); for DRAG at 10 ns, 12 against 40 for −80 dBc.
+- Within the budget of one start per clock: at 10 ns (6-7 segments) both orders 2 and 3 reach
+  about −60 dBc, linear about −36. At 20 ns (13) −80 dBc needs cubic (10); quadratic needs
+  14-16. At 40 ns (25) both reach −80 dBc and 1 LSB14.
+
+**Slow ramps** (raised-cosine 0 → full scale, max error ≤ 1 LSB14, and ≤ ¼ LSB14 in
+brackets): order 1 72 (144) segments, order 2 11 (16), order 3 6 (8), independent of the
+ramp time. Long ramps hit the segment-length cap instead: 2^F for landing, and the mid-
+segment rounding term C(N, m)/2^F. With today's F = 16, linear segments are ≤ 2^16 samples
+(6.8 µs), so 1 ms needs 147 segments whatever the order. Segments of 2^20 samples need
+F ≥ 20 (linear), 40 (quadratic), 58 (cubic). For ramps of 10 µs and longer a cheaper way
+is to evaluate the polynomial once per clock (16 samples) and hold or linearly fill across
+lanes: at 10 µs a full-scale ramp moves 0.7 LSB14 per clock. This is what Octet does: its
+splines update parameters at 409.6 MHz, not per DAC sample.
+
+**(b) Smoothness of the DRAG quadrature** (Q = −β dI/dt is one order lower):
+- order 1: Q piecewise constant, a step at every knot. It never reaches 4 LSB14 within 120
+  segments.
+- order 2: Q piecewise linear. It is continuous only if I is C1 (a quadratic spline with
+  matched slopes); the C0 parabolas used above leave small steps in Q. Hence its spread at
+  10 ns (93 segments for 1 LSB14).
+- order 3 (Hermite, C1): Q piecewise quadratic and continuous; with a C2 (natural) cubic
+  spline Q is also C1.
+
+The quadrature needs the per-lane Q gain (+16 DSP) and an accumulator of order p − 1 whose
+coefficients the compiler derives from I's (11.3).
+
+**(c) Hardware per channel, 16 lanes (estimates from the code's structure, not built).**
+Lane j needs v + j d1 + C(j,2) d2 + C(j,3) d3 from the lane-0 state of its clock. These are
+constant multiplies by shift-adds (C(j,2) ≤ 105, C(j,3) ≤ 455: up to 3 and 4 adders),
+then the sum of the terms. The per-clock state update (v += 16 d1 + 120 d2 + 560 d3, ...) and
+the sub-sample start terms are per channel, not per lane.
+
+| | Order 1 (built) | Order 2 | Order 3 |
+|---|---|---|---|
+| F (exact landing, N ≤ 2^16, ≤ 1 LSB16 mid-segment) | 16 | 32 | 46 |
+| Accumulator width | 34 (54 in today's RTL, for N < 2^21) | 50 | 64 |
+| Adders per lane | 4 | 7 | 12 |
+| LUT, 16 lanes (adders × width × 16) | ~2.2 k | ~5.6 k | ~12.3 k |
+| FF (one register per adder level, plus state) | ~2.5 k | ~6 k | ~13 k |
+| Per-channel state and start terms | ~0.3 k LUT | ~0.6 k | ~1 k |
+| Pipelining at 599.04 MHz | as today (54-bit adds met +90 ps OOC) | one more adder level | 64-bit adds split into two 32-bit stages |
+| Added latency against today's ramps | 0 | +1 | +2 |
+| DSP | 0 | 0 | 0 |
+
+Against the channel (drop-in 8.2 k LUT measured; everything-on 20 k measured), quadratic
+adds about 3.5 k LUT over linear and cubic about 10 k. The cubic costs more than the rest of
+the drop-in channel.
+
+**(d) Pulse-table bits per segment** (start gain 16, then each difference 1 + 16 + F bits,
+duration 16):
+
+| Order | Bits | Fits the 256-bit entry with the carrier fields (pinc 32, phase 32, dc 16, flags ~8)? |
+|---|---|---|
+| 1 | 16 + 33 + 16 = 65 (today: gain 16, grate 32, dur 21) | yes |
+| 2 | 16 + 49 + 49 + 16 = 130 | yes (218 bits) |
+| 3 | 16 + 63 + 63 + 63 + 16 = 221 | no: 309 bits, a 320-bit entry (5 RAMB36 for 512 entries instead of 4) or two entries per segment |
+
+Octet's word is 4 × 40-bit coefficients plus a 40-bit duration (200 bits in a 256-bit
+packet), updated per clock, with no stated landing rule. 40-bit cubic coefficients would
+be enough per clock; per sample over 2^16 samples they would be off by thousands of LSB.
+
+**(e) How the compiler gets exact integers, and why the emulator stays bit-exact.**
+1. Fit the segment polynomial in s = n/N (any method: knots, Hermite slopes, spline).
+2. Convert it to forward differences at n = 0 in exact rationals:
+   d_m = Σ_k (a_k / N^k) m! S(k, m), with S the Stirling numbers of the second kind.
+3. Scale by 2^F; round d_m for m ≥ 2 to integers; set d1 by the landing rule (integer
+   ceiling division). The start value is g0 2^F with g0 the rounded knot.
+4. The generator and the emulator run the same integer recurrences (additions only), so the
+   emulator is bit-exact by construction, as for the linear ramp today.
+
+The end value is exact for N ≤ 2^F. The deviation from the float polynomial is at most
+1 LSB16 (floor) + ½ (knot) + Σ_m ½ C(N, m) / 2^F.
+
+**Recommendation.** Make the order a build parameter of the gain path (ORDER = 1, 2, 3),
+with **2 as the default**:
+- Quadratic is where most of the gain is: 4-6 times fewer segments than linear. It makes
+  −60 dBc possible at 10 ns, and −80 dBc and 1 LSB14 at 40 ns. It costs about 3.5 k LUT,
+  no DSP, +1 cycle, and fits today's 256-bit entry.
+- Cubic is a further 1.3-1.8 times. It matters where segments are scarce and the target is
+  high: −80 dBc on 20 ns pulses, DRAG at 10 ns, a continuous DRAG quadrature. It costs
+  about 10 k LUT more than linear (more than the rest of the channel), 64-bit adders split
+  over two stages, +2 cycles, and a wider table entry. As a build option on the few
+  channels that drive short DRAG pulses it is affordable. On sixteen channels it is about
+  160 k LUT, 38 % of the part.
+- Slow ramps (≥ 10 µs) should not use per-sample high-order lanes. Evaluate per clock and
+  fill the lanes linearly (Octet's choice), or use the linear lanes with a wider F.
+
 ### 11.5 RTL check
 
 (Pending: run after the full-design build, which holds the machine's one Vivado slot.)
