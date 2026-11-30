@@ -57,6 +57,7 @@ Practical notes that may belong in upstream documentation:
 |---|---|---|---|---|
 | X1 | **spinQICK (HRL) crosstalk block: the sum of channel and neighbour terms wraps instead of saturating.** | model (read from the code, not simulated) | `lab/qick2-spin`: `slab/notes/qick2-spin-needs.md` | Needs a simulation first |
 | X2 | **spinQICK (HRL) crosstalk block: neighbour terms appear to arrive one fabric clock (2.3 ns) after the channel's own sample.** Not checked against their block design, which was not accessible. | model, uncertain | same | Needs a simulation and their project files |
+| X3 | **RISC-Q core (University of Maryland): misaligned loads and stores neither trap nor work.** A word load at address+1 returns the aligned word shifted; a misaligned store loses its upper bytes. The RISC-V specification allows a trap or a correctly handled access, not silent wrong data. Found on 2026-11-30 with the official architecture tests and directed programs on the generated Verilog; Ibex splits the access correctly and PicoRV32 traps. Not reported to the authors (the lab head's call). Details: `lab/qick2-conductor`, `slab/notes/qick2-conductor-cores.md` |  |  |  |
 
 ## Tools added in the fork that upstream might want
 
