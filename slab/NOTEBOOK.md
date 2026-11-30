@@ -3,6 +3,34 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-11-29: fast emulator of the QICK II sequencer (branch `lab/qick2-emulator`)
+
+The lab head's requirement: a fast emulator that simulates the processor faithfully and
+efficiently. Built on `lab/qick2-player` with `lab/qick2-bias` merged (conflicts only in
+the three log files, resolved by keeping both sides). Note: `slab/notes/qick2-emulator.md`.
+
+- Package `qick.qick2.emu`: event-driven tone-player engine (pure Python and a C99 core
+  through ctypes, compiled on first use; Python chosen automatically when no compiler),
+  closed-form loop iterations (exact, mod 2^64 arithmetic), a system layer (tones,
+  readout stand-ins with fixed result latency, result-bus feedback in lockstep in C,
+  measurement hook, bias stand-in), bit-exact generator samples.
+- Timing description `qick_lib/qick/qick2/qick2_timing.json` with `qick.qick2.timing`,
+  a generated SV package, and a test that the RTL, reference, driver and bias defaults
+  agree with it (they do).
+- Differential tests, all 0 differing (measured): 100,000 Lean-generated programs, 10,000
+  long random programs (103 M cycles), the 300 RTL-replayed traces and 36 examples,
+  directed cases for every fault kind.
+- Speeds (measured, loaded machine, one core): 10^5 RB shots with active reset and 100
+  gates in 10 to 20 s (C, reference about 20 min, estimated from its rate); a 10^9-cycle
+  2D sweep in 1 to 18 s; 1 s waits in microseconds; reference 6,000 to 470,000 cycles/s.
+- Dead ends and bugs found while building:
+  - closed-form bound on the iteration index one too large (phase D reads it one cycle
+    after the closing boundary), found by the long random set; fixed.
+  - C lockstep driven from Python was slower than pure Python (ctypes call per cycle);
+    the lockstep loop moved into C.
+  - C core first kept slot snapshots in malloc'd blocks and the FIFO as a shifted array:
+    replaced by a ring buffer with inline snapshots (speed-up not measured separately).
+
 ## 2026-11-29: tone player: slot-late flag, third ramp end, CHIRP option, beside the tProc (branch `lab/qick2-player`)
 
 The coordinator's direction (his rule choices; the lab head can overrule them): flag a

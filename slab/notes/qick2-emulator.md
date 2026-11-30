@@ -168,9 +168,10 @@ fault, record for record.
 | set | programs | result |
 |---|---|---|
 | Lean model's generator, `lake exe player export`, seeds 101..120 x 5000 (also checks the reference against the model) | 100,000 | 0 differing (measured) |
-| random long programs (`randprog`, loops to 60 reps, counted loops to 40, waits to 2000 cycles, runs 500..20,000 cycles), seeds 1000..5999, clean and fault-injecting | 10,000 | see "Results" |
+| random long programs (`randprog`, loops to 60 reps, counted loops to 40, waits to 2000 cycles, runs 500..20,000 cycles), seeds 1000..5999, clean and fault-injecting | 10,000 (103 M cycles, 10.7 M records, 5.7 M starts) | 0 differing (measured) |
 | Lean traces replayed through the RTL (`data/qick2_player_traces.json.gz`) | 300 | 0 differing |
 | worked examples replayed through the RTL (`slab/sim/qick2_player/examples.py`) | 36 | 0 differing |
+| after the last change to the C state sampling (c+macro, py+macro): random long seeds 7000..7399, Lean seed 300 x 5000 | 800 + 5000 | 0 differing (measured) |
 | random short and long (quick test subset) | 420 | 0 differing |
 | directed: every fault record kind (late pulse, overlap, late boundary/command, slot late, queued, short, gap, order, late decision, stale, underrun block/target/entry/pulse) | | all occur, 0 differing |
 
@@ -189,7 +190,55 @@ Measured on the build machine while it was heavily loaded (load average about 10
 64 cores), one core, niced: wall times are pessimistic and vary by up to 2x between
 runs. Reference rates are for short programs (its cost per cycle does not depend on the
 length); every fast run was checked identical to the reference on the short program.
-Real time at 599.04 MHz. See "Results" for the table.
+Real time at 599.04 MHz. All numbers measured (`bench.py`, second full run after the
+last code change) except the reference's full-size times, which are its measured rate
+times the full length (estimated).
+
+Programs (`slab/sim/qick2_emulator/programs.py`):
+
+* **dense**: a 16-pulse block, one pulse every clock, repeated; 10^7 cycles, 10^7 pulses.
+* **rb_reset**: RB-like with active reset: per shot, a measurement window, a lookup on
+  its result bit (pi pulse and measure again while 1), 100 random gates on consecutive
+  clocks, final measurement; toy qubit in Python (30 % thermal, 2 % readout error);
+  10^5 shots = 44.4 M cycles, about 10^7 pulses, 2.4 x 10^5 measurements.
+  **rb_bits**: the same with a fixed bit stream as the measurement (no Python per window).
+* **sweep2d**: gain (slot 0, level 0) x frequency (slot 1, level 1) x 100 averages, a
+  pulse and a readout window per 1000-cycle repetition; 10^6 repetitions = 10^9 cycles,
+  2 x 10^6 pulses, 10^6 measurements (post hoc).
+* **ramsey2d**: two pulses, the second's time offset stepped (a control slot, so no
+  closed form across repetitions), x frequency x averages; 10^9 cycles, 2 x 10^6 pulses.
+* **idle**: 10 pulses each followed by a 1 s wait; 6 x 10^9 cycles.
+
+| program | reference rate (cyc/s) | reference, full size | py | py+macro | c | c+macro |
+|---|---|---|---|---|---|---|
+| dense 10^7 cyc | 72,600 | 140 s (est.) | 95,000 cyc/s (10.5 s for 10^6) | < 0.01 s | 3.1 s (3.2 M pulses/s) | < 0.01 s |
+| rb_reset 10^5 shots | 38,000 | 20 min (est.) | 120,000 cyc/s (7.4 s for 2000 shots) | same (loops off in feedback) | 19.5 s (0.52 M pulses/s) | 20.7 s |
+| rb_bits 10^5 shots | 60,000 | 12 min (est.) | 130,000 cyc/s | same | 10.8 s (0.95 M pulses/s) | 9.1 s |
+| sweep2d 10^6 reps | 226,000 | 74 min (est.) | 87 s | 23 s | 18.4 s | 24 s |
+| ramsey2d 10^6 reps | 445,000 | 37 min (est.) | 44 s | 2.0 s | 1.1 s | 1.7 s |
+| idle 10 x 1 s | 473,000 | 3.5 h (est.) | < 1 ms | < 1 ms | < 1 ms | < 1 ms |
+
+Ratio to real time (simulated time / wall time), fastest backend: dense x10 (closed
+form; x0.005 cycle by cycle in C), rb_reset x0.0038 (toy qubit) and x0.008 (bit stream),
+sweep2d x0.09, ramsey2d x1.5, idle x5 x 10^4 (and growing with the wait: idle costs one
+step per wait). The reference runs at x0.00006 to x0.0008.
+
+Where the time goes (measured with cProfile):
+
+* rb: the C engine costs about 0.8 us per pulse in lockstep (no closed form: the next
+  bit may change the path); a Python measurement model adds about 40 us per window.
+  The goal "10^5 RB shots with active reset in seconds" is met at 10 to 20 s for
+  100-gate sequences (10^7 pulses) on this loaded machine; shorter sequences scale with
+  the pulse count.
+* sweep2d: the engines take 0.2 s for 10^9 cycles; the rest is one Python measurement
+  call and `Window`/`Measurement` object per window (about 15 us each). A vectorised
+  measurement interface (the model gets all windows of a run as arrays) would remove
+  it; not built.
+* ramsey2d: the closed form cannot apply across repetitions (the stepped slot is a time
+  offset); the event-driven C engine alone gives x1.5 real time. With closed forms on,
+  the C state samples cost 0.5 s here (sampling backs off to every 1024th boundary).
+* Reference rates vary by up to 7x between runs on this machine (rb_reset reference:
+  5,800 to 42,000 cycles/s); the fast backends by up to 2x.
 
 ## Limits
 
