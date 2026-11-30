@@ -3,6 +3,21 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-11-30: image 2026-11-30_standard-sgb: the candidate-B generator meets timing (branch `lab/box-firmware`)
+
+One full build of `make_bd.py --variant standard --sg-b` at commit `a1efa428` (the merge
+of the generator fix below), same recipe as `2026-11-29_standard-r31`, no polish passes.
+Measured from the routed checkpoint: WNS +0.003 ns, WHS +0.010 ns, 0 failing endpoints.
+Per clock (WNS / WHS, ns): RFDAC0 +0.003 / +0.011 (r31 +0.003 / +0.007), RFDAC2 +0.031 /
++0.011, RFADC2 +0.067 / +0.010, core clock +0.178 / +0.027, PL0 +0.894 / +0.011.
+Utilization against r31: LUT 161417 (+1551), FF 274674 (+2770), block RAM 949.5 tiles
+(−87), URAM 9 (+8), DSP 2218 (−32). Against the failed 2026-11-29_standard-sgb: block RAM
+−63 tiles, URAM +8, LUT −388. UID `0x3C0EDC33`, written to USR_ACCESS in the bitstream
+(checked). Bit sha256 in the manifest. Not run on a board. The generator's latency is 2
+clocks longer than in the 2026-11-29 image; the driver reads it as `latency_vs_v6` 2.
+Post-place it was −0.435 ns; post-place phys_opt brought it to +0.001 and the router
+held it.
+
 ## 2026-11-29: axis_sg_b_v1 in-design timing fix (branch `lab/qick2-generator`)
 
 The first full image with the block (`lab/box-firmware`, `2026-11-29_standard-sgb`) missed

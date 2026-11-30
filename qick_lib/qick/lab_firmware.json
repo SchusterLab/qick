@@ -153,6 +153,19 @@
       "uid": "0xDDD62A3B",
       "summary": "As 2026-11-29_standard-r31 with the candidate-B generator axis_sg_b_v1 on generator channel 0 (make_bd.py option sg_b, lab/qick2-generator).",
       "status": "timing not met; record only, do not load on a board"
+    },
+    {
+      "name": "slab_tprocv2_216rfb_2026-11-30_standard-sgb",
+      "board": "ZCU216 (QICK box RF board v2, or bare)",
+      "release": "unreleased (after 0.2.450.1); the library must enable rfb_gate_gpio before using the RF board",
+      "source": "branch lab/box-firmware, commit a1efa428, make_bd.py --variant standard --sg-b",
+      "vivado": "2024.1",
+      "timing": "WNS +0.003 ns, WHS +0.010 ns",
+      "bit_sha256": "63bf1a71cbfa94452c30fe67d7e6cbc2afd85bd3d8b3fc97472ba5245102f533",
+      "hwh_sha256": "8273a1cf09344146a1357d18e1d756555d733552f523f06f9c8f0b2807615d16",
+      "uid": "0x3C0EDC33",
+      "summary": "As 2026-11-29_standard-sgb (candidate-B generator axis_sg_b_v1 on generator channel 0) with the generator's timing fix: envelope in UltraRAM, registered RAM addresses and outputs; generator latency +2 clocks against the 2026-11-29 core (driver AxisSgB latency_vs_v6 2).",
+      "status": "not run on a board"
     }
   ]
 }
