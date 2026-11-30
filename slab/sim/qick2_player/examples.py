@@ -321,6 +321,22 @@ def slot_at():
     return out
 
 
+def queued_due_now():
+    """A start command that arrives with exactly kE of notice (short, so late) while a
+    block is still running: it cannot start at its time, and the model records it as
+    queued in its arrival cycle. Also with kE + 1 and kE - 1 of notice."""
+    out = []
+    cfg = Cfg()
+    for d in (cfg.kE - 1, cfg.kE, cfg.kE + 1):
+        tb = Tables(cfg)
+        x = tb.pulse(freq=1, gain=100, dur=16)
+        b = tb.block([(x, 0)], length=40, reps=4)
+        a = C + 50
+        inputs = {0: Inp(cmds=[Cmd.start(b)]), a: Inp(cmds=[Cmd.start_at(b, a + d)])}
+        out.append(to_case(f"ex_queued_notice{d}", tb, inputs, C + 4 * 40 + 120))
+    return out
+
+
 def all_cases():
     # the result at the decision cycle (MEAS block start + 36) counts; one cycle later it
     # is stale; one written 15 cycles before the start (after the entry) counts
@@ -328,7 +344,7 @@ def all_cases():
             active_reset(1, lat=-15, name="ex_reset_early15")]
     out = edge + [short_lookup(), rb(), active_reset(0), active_reset(1), active_reset(1, late_result=True), sweep(),
            sweep_late(), cmd_clears_counters(), chirp_exact(), chirp_frac(), chirp_start_freq(), late_by_256(), stream_wait(), short_fixed()] + \
-        slot_at() + late_when_due() + pair_rule() + notice()
+        slot_at() + queued_due_now() + late_when_due() + pair_rule() + notice()
     for c in out:
         c["cfg"] = cfg_dict(Cfg(**c["cfg"]))
     return out

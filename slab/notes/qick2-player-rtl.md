@@ -347,6 +347,58 @@ What I would change next, in order:
    bus-bit selects, the queue's 48-bit due compares from `t_now + 1`, and the frame
    stage's 32-bit adds.
 
+## Seventh round: slot-late flag, third ramp end, CHIRP option, integration (2026-11-29)
+
+The coordinator's direction (his rule choices; the lab head can overrule them): flag a
+slot write that arrives too late for the iteration it was meant for; a three-way ramp
+end only if it costs no DSP; DSP use as a build parameter; the player beside the tProc.
+
+**Timed slot writes (model rule 20).** Ports `tslot_valid`, `tslot_idx`, `tslot_data`,
+`tslot_time` (T: the first iteration start that must see the value). On arrival
+xs = T - t_now - KE.
+
+- xs <= 0: the write is late. It is applied now, a `slotLate` record is made, and the
+  sticky `fl_slot_late` flag is set. A held write of that slot is cleared.
+- xs > 0: the write is held. Each slot holds one write, with a down-counter of xs - 1
+  and a "due next cycle" bit. It is applied at T - KE, after that cycle's untimed
+  writes (the model's order).
+- A second timed write of a slot that already holds one is also late. It replaces the
+  held one.
+- The late record joins the fault merge one stage before the short-notice record. The
+  first-fault latch carries `ff_slot` (the fault was a slot write; the block field then
+  holds the slot).
+- Untimed `slot_we` writes are unchanged.
+
+Cost: per slot, a 32-bit value, a TW-bit counter and two bits; one TW-bit subtract on
+arrival. Estimate, from the code: about 4 x (32 + 48 + 2) FF, about 250 LUT. The
+synthesis numbers are below if they were measured.
+
+**Ramp end, three ways.** `ramp_end` is 2 bits in the pulse word (PWW + 1): 0 coherent,
+1 continuous at the final frequency, 2 continuous at the starting frequency. The
+existing products serve all three, q = (frate tri(dur) >> RF) - (bit 0 ? f-shift
+product : 0). So the estimate is no extra DSP; the mux sits after the multiplier.
+
+**CHIRP build parameter.** `CHIRP = 0` ties frate, grate and ramp_end to 0 at the
+table read and forces the ramp products' inputs to 0, so synthesis removes the
+frequency and gain ramp multipliers, the ramp-end products and their pipeline
+registers. Pulse table words keep their width: the fields are ignored.
+
+**Integration.** `qick2-player-integration.md`: the wrapper `qick2_player_axi`, the
+block-design option, the driver, and the bench of tProc port, player and generator
+(matched sample for sample, flags read back, with this tree's generator and the
+generator branch's latest; T_OFF = 20 measured).
+
+**Checks** (measured):
+
+| Check | Result |
+|---|---|
+| Lean `lake build` | proofs build, no sorry |
+| `player search 5000 SEED`, SEED 1..6 | 0 failures; 11,108 late timed writes, all flagged at arrival (model note, rule 20) |
+| Replay: r8 traces (seeds 101-104, 80 runs each, with timed writes and the third ramp end) and the examples | 353 cases, 22,065 records, 16,374 starts: identical; again with commands 9 early: identical |
+| New examples | `ex_slot_at_*` (kE ahead, early, 1 late, over a held write, mixed with untimed), `ex_chirp_start_freq`, `ex_queued_notice15/16/17` |
+| Emulator tests | 21 pass |
+| Mutants | 37: 36 caught. The miss is "late compare on 8 bits of time", equivalent as before. Four are new: a timed write 1 cycle late not flagged, a write over a held one not flagged, a held write applied a cycle late, toFrameStart as toFrame. "An arrival due now not recorded as queued" was caught by the earlier random traces (4 cases) but not by the new ones. A directed example, `ex_queued_notice16` (a start with exactly kE of notice while a block runs), now catches it |
+
 ## Sixth version: expander and dispatcher (2026-11-29)
 
 The coordinator's direction after the fifth version (his rule choices, recorded as such;
@@ -402,8 +454,9 @@ only with +0.2 ns and at most 6 levels.
 
 A result bit, command or slot write later than its lead: a late bit is a stale fault at
 the decision; a short-notice command a *short* record (late) at arrival, never started
-early; a late slot write goes to the next iteration, not flagged (rule 19's documented
-deviation: a slot base is a value, not an event with a deadline). **Minimum gap after a
+early; a late untimed slot write goes to the next iteration, not flagged (rule 19: a slot
+base is a value, not an event with a deadline). Since rule 20 a timed write
+(`slotAt`, with its deadline) is flagged when late: section "Seventh round". **Minimum gap after a
 branch: 0** (a lookup block of at least 8 cycles with its bits by end - 24); fixed chains
 are gapless and unlimited (searched, model note (c)). **Feedback cost** result bit to
 the first conditional DAC word: 24 + 40 = 64 cycles, 106.8 ns (gen_check offset 40,

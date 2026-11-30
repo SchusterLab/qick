@@ -3,6 +3,50 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-11-29: tone player: slot-late flag, third ramp end, CHIRP option, beside the tProc (branch `lab/qick2-player`)
+
+The coordinator's direction (his rule choices; the lab head can overrule them): flag a
+slot write too late for its iteration; a three-way ramp end if it costs no DSP; DSP as a
+build parameter; integration beside the tProc as the first conductor; kE lower only if
+the margin holds. No full-design build: the generator's in-design timing comes first,
+and builds run one at a time.
+
+- Rule 20. The coordinator's implicit definition ("the next iteration start of the block
+  using that slot") flags writes sent early on purpose, and it cannot tell which pass a
+  write is for. So the deadline is explicit: `slotAt s v T`, applied at T - kE. It is
+  late (flagged at arrival, applied at once) if T < arrival + kE or if a write of the
+  slot is already held. The untimed write stays and is never late.
+- Checks:
+  - model, spec, proofs;
+  - search with 6 seeds x 5000 x 2: 0 failures, 11,108 late timed writes, all flagged;
+  - emulator and tests (21);
+  - RTL replay: 353 cases identical;
+  - mutants: 36 of 37 caught.
+- Dead ends:
+  - The search RNG had a fixed seed, so repeated runs drew the same programs. Seeds are
+    now an argument.
+  - `Spec.idealS` compared pulses after a chain fault (1 in 3,000 draws). It was a
+    spec bug, now fixed.
+  - Mutant "arrival due now not queued" was caught only by chance in the old traces;
+    a directed example now catches it.
+- Third ramp end (continuous at the starting frequency) on the existing products;
+  CHIRP parameter.
+- Integration:
+  - `qick2_player_axi`: AXI-Lite tables and flags; the tProc's wave port 0 as its
+    command port, conf bit 15 marking player commands, today's words passed through;
+  - `make_bd.py --sg-b --player`;
+  - `qick.qick2.player_drv`;
+  - bench `integ_check.py`, tProc port -> player -> `sg_b_top`: 2 cases x 24 pulses,
+    60/60 DAC words equal, flags and first fault read back as the emulator, with this
+    tree's generator and the generator branch's latest; D = 4, T_OFF = 20.
+- Dead ends, bench:
+  - xsim ran for 12 minutes without output: a hang in the bench. The AXI-Lite tasks
+    waited for the slave's one-cycle bvalid/rvalid after it had already passed. The
+    tasks now sample it at the accepting edge. A watchdog and progress lines were
+    added.
+  - The passed word was first placed where it collided with a pulse's wave word:
+    dropped and flagged *wave lost*, as designed.
+
 ## 2026-11-29: tone player, expander and dispatcher: timing met at 599.04 MHz (branch `lab/qick2-player`)
 
 The coordinator's direction (his rule choices; the lab head can overrule them): split
