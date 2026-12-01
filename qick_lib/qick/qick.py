@@ -1955,8 +1955,9 @@ class QickSoc(Overlay, QickConfig):
                 self.tproc.start()
 
     def check_tproc_queues(self):
-        """Raise RuntimeError if a tProc v2 dispatcher queue lost a push during the
-        last run (lab firmware with the queue flags; does nothing otherwise).
+        """Raise RuntimeError if a tProc v2 dispatcher queue lost a push, or
+        dispatched an entry later than its scheduled time, during the last run (lab
+        firmware with the queue flags / late flags; does nothing otherwise).
         """
         if self.TPROC_VERSION == 2:
             self.tproc.check_queue_overflow()

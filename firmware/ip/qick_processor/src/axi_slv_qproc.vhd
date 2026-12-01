@@ -56,7 +56,7 @@ entity axi_slv_qproc is
         TPROC_R_DT1      : in  std_logic_vector (31 downto 0) ;
         TPROC_R_DT2      : in  std_logic_vector (31 downto 0) ;
         TIME_USR         : in  std_logic_vector (31 downto 0) ;
-        TPROC_ERR        : in  std_logic_vector (2 downto 0) ;
+        TPROC_ERR        : in  std_logic_vector (15 downto 0) ;
         TPROC_STATUS     : in  std_logic_vector (31 downto 0) ;
         TPROC_DEBUG      : in  std_logic_vector (31 downto 0) );
         end axi_slv_qproc;
@@ -487,8 +487,10 @@ begin
 	        reg_data_out <= slv_reg8;
 	      when b"1001" =>
 	        -- bits 3:0 read 9 as before; bits 10:8 are the sticky lost-push flags
-	        -- {wave, data, trigger} of the dispatcher queues (cleared on core reset/start)
-	        reg_data_out <= "000000000000000000000" & TPROC_ERR & "00001001";
+	        -- {wave, data, trigger} of the dispatcher queues; bits 13:11 the sticky
+	        -- late-dispatch flags {wave, data, trigger}; bits 23:16 the first late
+	        -- dispatch {valid, type 0 trig/1 data/2 wave, port}. Cleared on core reset/start.
+	        reg_data_out <= "00000000" & TPROC_ERR & "00001001";
 	      when b"1010" =>
 	        reg_data_out <= MEM_DT_O;
 	      when b"1011" =>
