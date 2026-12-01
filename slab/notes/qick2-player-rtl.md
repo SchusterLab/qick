@@ -1,12 +1,13 @@
 # QICK II tone player in SystemVerilog (proposal section 8, step 2)
 
-Status: 2026-11-29, sixth version: an expander that runs K cycles ahead of time and
-a dispatcher that starts its records on time, all on the one generator clock (model rule
-19). Simulated in xsim 2024.1: all replays identical. **Timing met at 599.04 MHz,
-placed and routed out of context: WNS +0.030 ns, WHS +0.030 ns** (final RTL with the
-chirp ramp-end change; 9,185 LUT, 11,205 FF, 21 DSP48E2, 12.5 BRAM tiles, 0 URAM). Two
-place-and-route runs: the first (s4 RTL) missed by 14 ps on one non-recurrent path. Section "Sixth
-version"; earlier versions below. Branch `lab/qick2-player`, from `lab/qick2-design`,
+Status: 2026-11-30, seventh round: timed slot writes flagged when late (rule 20), three
+ramp ends (coherent, the lab head's rule, is the default), a CHIRP build option, and
+integration beside the tProc. **Timing met at 599.04 MHz, placed and routed out of
+context: WNS +0.015 ns, WHS +0.031 ns** (CHIRP = 1; 9,444 LUT, 10,859 FF, 21 DSP48E2,
+12.5 BRAM tiles, 0 URAM). Three runs; the first missed by 73 ps and was fixed in the RTL
+(the dispatcher's record payload moved to a LUT-RAM FIFO, and three smaller fixes).
+Section "Seventh round". The sixth version (expander and dispatcher, rule 19) had
+routed WNS +0.030 ns; earlier versions below. Branch `lab/qick2-player`, from `lab/qick2-design`,
 with `lab/qick2-generator` merged in.
 
 | What | Where |
@@ -435,17 +436,53 @@ What the numbers show:
   tri(sub+1), sub x grate), the ramp-end products (frate x tri(dur), frate x dur,
   dF x (t_abs + dur)), their pipeline registers, and the pulse-table bits of frate,
   grate and ramp end.
-- **Not yet simulated:** CHIRP = 0 has not been replayed in xsim in this round. No
-  simulation was started while another place-and-route used the machine.
+- **CHIRP = 0 replay:** the chirp-free cases (frate = grate = 0, from the r8 traces and
+  the examples) replay identically against the model's expectation: see "Checks".
 - **kE = 14 is not adopted.** It holds timing at synthesis only by +0.013 ns. The worst
   path is the sequencer's rA -> bF decision (7 levels, two CARRY8), which kE moves.
   Last round, routing cost 41 ps against synthesis (+0.071 -> +0.030), so 14 would
   most likely fail after routing. **kE stays 16** (26.7 ns of slot-write and entry
   lead). This is a synthesis-level judgement; kE = 14 was not placed and routed.
-- **This round's RTL has not been placed and routed.** Last round's routed +0.030 ns
-  came from +0.071 ns at synthesis. This round's CHIRP = 1 build has 25 ps less
-  synthesis slack. With the same 41 ps routing loss it would land near +0.005 ns: an
-  estimate, too close to call. One out-of-context place and route settles it.
+- **Placed and routed (2026-11-30), CHIRP = 1, measured.** Out of context, niced, one
+  run at a time, started only when no other Vivado job was using CPU. Same flow as last
+  round (phys_opt AggressiveExplore after placement and after routing).
+
+  | Run | RTL | Synthesis | Placed | After phys_opt | **Routed** | Routed WHS |
+  |---|---|---|---|---|---|---|
+  | 1 | as committed in 7d5b533c..f64c1a8f | +0.046 | +0.007 | +0.007 | **-0.073** (122 endpoints) | +0.028 |
+  | 2 | fixes a-d below | -0.075 | stopped after synthesis | | | |
+  | 3 | fixes a, b, c, e (final) | +0.007 | -0.054 | -0.006 (2) | **+0.015** (0 failing) | +0.031 |
+
+  Final routed resources: **9,444 LUT** (1,365 as memory), **10,859 FF**, **21 DSP48E2**,
+  12.5 BRAM tiles, 0 URAM. Last round's routed build had 9,185 LUT and 11,205 FF.
+
+  Run 1 missed in four groups. The fixes are equivalent RTL; replay is identical after
+  each.
+  - (a) Block RAM -> 48-bit successor add `D_succ_r` (7 levels). `S_r` had become the
+    RAM's output register, so the add started at the RAM. Fix: the successor's length
+    in its own fabric register, `Slen_r` (dont_touch).
+  - (b) The hold counter of rule 20: `th_c <= xs - 1` put a second 48-bit chain after
+    the arrival's subtract. Fix: count one higher, `th_c <= xs`, last cycle at
+    `th_c == 2`.
+  - (c) The slot-index fan-out (`e5.sid`, fan-out 124) into the slot-sourced fields of
+    the entry pipeline. Fix: `max_fanout` on `e5`.
+  - (d) The dispatcher's record enables (`Rv[0]` fan-out 357, enable fan-out 333 per
+    record). `max_fanout` on `Rv` made synthesis restructure the enable into 5 levels
+    (run 2, -0.075 at synthesis), so it was withdrawn.
+  - (e) **The real fix for (d):** records leave the dispatcher in arrival order, so
+    their payload (everything but the start time S) now goes into its own LUT-RAM FIFO,
+    `pbuf`, depth 2 FIFO. Every good arrival writes it, every start reads it. The 4
+    record registers and the FIFO RAM keep S only (synthesis trims the rest). That
+    removed about 1,000 FF and the wide enables.
+
+  Run 3's worst routed path is the command queue's 49-bit countdown `cq_x` (8 levels).
+  This round did not change it. If a later change costs margin, the next fix is a
+  split counter: low 16 bits, and a high part stepped by a registered "low is zero"
+  flag.
+- Replay of the final RTL: 358 cases (r8 traces and the examples), 22,157 records,
+  identical. New examples `ex_slot_at_kE1`/`kE2` (a timed write held one and two
+  cycles) catch the "held write applied a cycle late" mutant directly; before, only
+  the random traces caught it.
 
 **Integration.** `qick2-player-integration.md`: the wrapper `qick2_player_axi`, the
 block-design option, the driver, and the bench of tProc port, player and generator
@@ -460,7 +497,9 @@ generator branch's latest; T_OFF = 20 measured).
 | `player search 5000 SEED`, SEED 1..6 | 0 failures; 11,108 late timed writes, all flagged at arrival (model note, rule 20) |
 | Replay: r8 traces (seeds 101-104, 80 runs each, with timed writes and the third ramp end) and the examples | 353 cases, 22,065 records, 16,374 starts: identical; again with commands 9 early: identical |
 | New examples | `ex_slot_at_*` (kE ahead, early, 1 late, over a held write, mixed with untimed), `ex_chirp_start_freq`, `ex_queued_notice15/16/17` |
-| Emulator tests | 21 pass |
+| Emulator tests | 22 pass |
+| CHIRP = 0 (final RTL): replay of the chirp-free cases (frate = grate = 0) of the r8 traces and the examples | 184 cases, 16,587 records, 13,650 starts: identical |
+| Final RTL (after the routing fixes): replay of r8 traces and the examples | 358 cases, 22,157 records: identical |
 | Mutants | 37: 36 caught. The miss is "late compare on 8 bits of time", equivalent as before. Four are new: a timed write 1 cycle late not flagged, a write over a held one not flagged, a held write applied a cycle late, toFrameStart as toFrame. "An arrival due now not recorded as queued" was caught by the earlier random traces (4 cases) but not by the new ones. A directed example, `ex_queued_notice16` (a start with exactly kE of notice while a block runs), now catches it |
 
 ## Sixth version: expander and dispatcher (2026-11-29)

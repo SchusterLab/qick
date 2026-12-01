@@ -54,7 +54,20 @@ and builds run one at a time.
   - Chirp off goes to 3 DSP, not the estimated 13: the 13 already held ramp products.
   - kE stays 16. At 14 the synthesis margin of 13 ps would not survive routing (41 ps
     lost last round).
-  - Not placed and routed yet. CHIRP = 0 not replayed in xsim.
+- Place and route, out of context, CHIRP = 1 (measured, one run at a time after the
+  readout job):
+  - Run 1 routed at -0.073 ns (122 endpoints) in four groups: block RAM -> 48-bit
+    successor add; the new hold counter's xs - 1; slot-index fan-out; the dispatcher's
+    330-bit record enables.
+  - Run 2 (`max_fanout` on the record valids) was worse at synthesis (-0.075 ns) and
+    was stopped.
+  - Run 3, after the fixes, routed at **+0.015 ns, WHS +0.031 ns**: 9,444 LUT,
+    10,859 FF, 21 DSP, 12.5 BRAM. The fixes: the record payload moved to its own
+    LUT-RAM FIFO (records leave in arrival order); the successor length in fabric; the
+    hold counter counts one higher; `max_fanout` on `e5`.
+  - Equivalent RTL: replay 358 cases identical; CHIRP = 0 replay of the chirp-free
+    cases identical.
+  - New examples `ex_slot_at_kE1`/`kE2` catch the held-write mutant directly.
 - Integration:
   - `qick2_player_axi`: AXI-Lite tables and flags; the tProc's wave port 0 as its
     command port, conf bit 15 marking player commands, today's words passed through;

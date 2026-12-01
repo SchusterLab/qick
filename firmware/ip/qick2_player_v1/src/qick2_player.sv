@@ -919,7 +919,14 @@ end
 // only while R is full). An arrival (ep[PIPE], in the FIFO from this cycle) joins the
 // tail, or starts at once if R is empty; a missing entry or pulse is dropped.
 rec_t           R [4];
-(* max_fanout = 32 *) logic [3:0] Rv;   // valid bits: replicated (fan-out to the record enables)
+logic [3:0]     Rv;
+// Records leave in arrival order, so their payload (all but S) need not pass through R and
+// the RAM: it goes into its own LUT-RAM FIFO, written by every good arrival and read at
+// every start (routing: R's enables reached the whole 330-bit record). R and fm keep S;
+// synthesis trims their other bits. Depth 2 FIFO >= FIFO + 4 records held (FIFO >= 4).
+localparam int PQW = FQW + 1;
+(* ram_style = "distributed" *) rec_t pbuf [1 << PQW];
+logic [PQW-1:0] pwp_r, prp_r;
 logic [2:0]     le_r;
 logic [3:0]     le1_r;
 logic [4:0]     nr_r;                      // one-hot count of R
@@ -938,7 +945,7 @@ always_comb begin
    drop_p = A.v && !A.good;
    popR = Rv[0] && le_r[0];
    start_p = Rv[0] ? le_r[0] : (Av && A.le);
-   hr = Rv[0] ? R[0] : A.r;
+   hr = Rv[0] ? pbuf[prp_r] : A.r;
    gap = !Rv[0] && !Av && hz[PIPE-2].v && hz[PIPE-2].le;
    Ast = Av && (Rv[0] || !A.le);              // the arrival stays
    toM = Ast && (fmnz_r || (nr_r[4] && !popR));
@@ -966,12 +973,15 @@ always_ff @(posedge clk) begin
    nr_r <= nn;
    Rv <= {nn[4], nn[4] | nn[3], nn[4] | nn[3] | nn[2], ~nn[0]};
    if (toM) fm[fwp_r] <= A.r;
+   if (Av) pbuf[pwp_r] <= A.r;
+   pwp_r <= pwp_r + Av;  prp_r <= prp_r + start_p;
    frp_r <= frp_r + fromM;  fwp_r <= fwp_r + toM;
    fmn_r  <= fmn_r + toM - fromM;
    fmnz_r <= toM || (fmnz_r && !(fromM && fmn_r == 1));
    // started record
    dsp_v <= start_p && i1.v;  dsp_r <= hr;  dsp_t <= tm_r;
    if (rst_i) begin Rv <= '0; nr_r <= 5'b00001; frp_r <= '0; fwp_r <= '0; fmnz_r <= 1'b0; fmn_r <= '0;
+                    pwp_r <= '0; prp_r <= '0;
                     dsp_v <= 1'b0; end
 end
 
