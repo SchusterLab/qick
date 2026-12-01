@@ -3,6 +3,65 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-12-01: QICK II player in the full ZCU216 build: stopped, timing not met (branch `lab/qick2-player-build`)
+
+Goal: the player (`lab/qick2-player`) driving `axis_sg_b_v1` on channel 0 in the lab
+image, `make_bd.py --variant standard --sg-b --player` (variant `standard-sgb-player`).
+Stopped on the lab head's change of direction (QICK II becomes its own design from a
+configurator); no image delivered, no further builds.
+
+Branch: `lab/box-firmware` (10df6e64, already holding the generator fix) + merge of
+`lab/qick2-player` (3e5820c3). Build 1 from 1d2647bf, recipe `build.tcl` as the sgb
+image, UID 0x89ADE6A1 (unused).
+
+Before the build (measured):
+
+- Player margin: command countdown split (16-bit low part, high part stepped on a
+  registered "low is zero"), `rA <= 1` registered, emitter SRL ends in registers.
+  Replay against the model 358 cases / 22157 records, 0 failures; `tb_split.sv`
+  (commands 24 to 262200 cycles ahead, LENW 14 and 24) passes the in-RTL checks.
+- tProc time: `qick2_tconv` ceil(39 T / 28), 8 cycles; `tb_tconv.sv` 2e5 values each for
+  39/28, 4/3, 1/1, 7/5, 0 wrong. (One 4/3 run died with "librdi_coregen.so is corrupt";
+  the rerun passed: a transient, as with the earlier bit flips.)
+- Integration bench through `axis_cdcsync_v1` at the 39/28 ratio, three t_clk phases:
+  bit-exact against the emulator in every case (DAC words 112/112, flags, first fault,
+  counts). Latency, tProc port to first DAC word: start command 91.5-92.0 aclk cycles
+  (152.7-153.6 ns), today's wave word passed through 43.5-44.4 (72.6-74.1 ns); startAt
+  at tProc time Tp: first DAC word 37.0-37.5 cycles after Tp.
+- OOC of `qick2_player_axi` (CHIRP 1, 599.04 / 430.08 / 100 MHz, routed): first run WNS
+  -4.911 ns: `ctab(rem)` of a run-time remainder synthesised as a divider in series
+  with the 48-bit product. With a constant table and the product in two registered
+  halves: **WNS +0.053 ns, WHS +0.014 ns**; worst paths in the player (condC_r, sbase_r
+  CE, kl_r), tconv +0.350. 9,519 LUT, 11,430 FF, 18 DSP, 12.5 BRAM. `report_cdc`:
+  only the quasi-static table/snapshot crossings (CDC-1/4/15) and 6 ASYNC_REG
+  synchronisers.
+
+Build 1 (measured from the run log; no timing report: the run was stopped in routing):
+
+- Synthesis 1 h 14 min; opt + place to 05:24 (about 6.5 h at machine load about 125);
+  post-place timing WNS -0.270 ns, after post-place phys_opt -0.070 ns (TNS -0.22).
+- Routing: initial WHS -0.27 (before hold fixing), global iteration 0 WNS -0.309 / TNS
+  -35.8, iteration 1 -0.163 / -23.3. Stopped at 12.5 h in iteration 2 (coordinator).
+- Where the failing paths are, from the nets phys_opt worked on after placement (it
+  works on the critical paths; counts of net operations, not of failing endpoints):
+  player 794 (expander R/R__0 records, sbase_r, acc_r, emitter ep, i1, frm_r, prp_r,
+  le1_r2, the split counter's hz/cq_hd: the same control paths that were +0.05 to
+  +0.1 ns OOC, now longer in the crowded RFDAC0 region), axis_sg_b_v1 194 (phi_n5,
+  lane rotate), old v6 generators 168, tProc 108. tconv 3. No crossing paths (they are
+  untimed by the asynchronous clock groups).
+- Utilisation after placement vs the sgb image: LUT 169,750 (+8,333), FF 280,220
+  (+5,546), BRAM tiles 961 (+11.5), URAM 9 (=), DSP 2,218 (=).
+- Crossing constraints applied: the router ran its bus-skew timing phase; the 47
+  "not a valid endpoint" warnings are all LUTs matched by the `s_axi_rdata_reg.*` name
+  regexp (filter with `IS_SEQUENTIAL` next time); no other constraint warnings for the
+  player.
+
+Kept (scratch, not in the repo): the post-place and post-phys_opt checkpoints and the run
+logs of build 1.
+
+What carries over to a QICK II design without the tProc: see the last section of
+`slab/notes/qick2-player-integration.md`.
+
 ## 2026-11-30: image 2026-11-30_standard-sgb: the candidate-B generator meets timing (branch `lab/box-firmware`)
 
 One full build of `make_bd.py --variant standard --sg-b` at commit `a1efa428` (the merge
