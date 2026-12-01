@@ -93,11 +93,16 @@ def plan(c):
                               env_words=tn["envelope_words"], env_log2=tn["envelope_words"].bit_length() - 1))
     dac_blocks = sorted({ch["dac"] for ch in c["channels"]})
     adc_blocks = sorted({cp["adc"] for cp in c["captures"]} | {ro["adc"] for ro in c.get("readouts", [])})
-    dac_tiles = sorted({int(d[0]) for d in dac_blocks} | {board.DAC_CLOCK_TILE})
-    adc_tiles = sorted({int(a[0]) for a in adc_blocks} | ({board.ADC_CLOCK_TILE} if adc_blocks else set()))
-    # the distribution tile must have a converter enabled: block 0 of it, fed zeros, if no channel uses it
-    filler_dac = [] if any(int(d[0]) == board.DAC_CLOCK_TILE for d in dac_blocks) else ["%d0" % board.DAC_CLOCK_TILE]
-    filler_adc = [] if (not adc_blocks or any(int(a[0]) == board.ADC_CLOCK_TILE for a in adc_blocks)) else ["%d0" % board.ADC_CLOCK_TILE]
+    # The sample clock goes from the distribution tile to the others through each tile in
+    # between (no tile hopping): every tile from the lowest to the highest used one, the
+    # distribution tile included, is enabled. A tile no channel uses gets block 0, fed zeros
+    # (the stock design has all tiles on, so it never meets this).
+    def span(used, ck):
+        return list(range(min(used | {ck}), max(used | {ck}) + 1))
+    dac_tiles = span({int(d[0]) for d in dac_blocks}, board.DAC_CLOCK_TILE)
+    adc_tiles = span({int(a[0]) for a in adc_blocks}, board.ADC_CLOCK_TILE) if adc_blocks else []
+    filler_dac = ["%d0" % t for t in dac_tiles if not any(int(d[0]) == t for d in dac_blocks)]
+    filler_adc = ["%d0" % t for t in adc_tiles if not any(int(a[0]) == t for a in adc_blocks)]
     # G comes from the lowest DAC tile that has a channel
     g_tile = int(dac_blocks[0][0]) if dac_blocks else board.DAC_CLOCK_TILE
     # address map: region numbers (64 KB each)

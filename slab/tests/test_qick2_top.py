@@ -231,3 +231,14 @@ def test_board_test_limits(tmp_path):
 def test_warning_fast_clock():
     c, w = schema.normalize(bad(clocks={"N": 40}))
     assert any("above 599.04 MHz" in x for x in w), w
+
+
+def test_clock_path_tiles_enabled():
+    """No tile hopping: every converter tile between a used tile and the clock distribution
+    tile is enabled (block 0 fed zeros when no channel uses it). Vivado refuses DAC 0 fed from
+    tile 2 with tile 1 off (IP_Flow 19-3478)."""
+    c, _ = schema.normalize(schema.load(os.path.join(Q2, "configs", "s1-bf1ch.toml")))
+    P = gen.plan(c)
+    assert P["dac_tiles"] == [0, 1, 2] and P["filler_dac"] == ["10", "20"]
+    pr = gen.rfdc_props(c, P)
+    assert pr["DAC_Slice10_Enable"] == "true" and pr["DAC1_Clock_Source"] == "6" and pr["DAC2_Clock_Dist"] == "1"

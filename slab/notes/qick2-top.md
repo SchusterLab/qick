@@ -260,6 +260,25 @@ where the board or the RTL put it, after which a program in the T0 style is exac
 follow the readout's rules; I, Q and the bit come from a measurement model (on the fridge:
 the measured bits; in the bench: the readout's bit model on the logged ADC words).
 
+## Timing practice carried over from the player build (`lab/qick2-player-build`)
+
+- The player RTL is that branch's tip (7c2ef275), file for file: the command countdown split
+  into a 16-bit low part and a high part, `rA <= 1` registered, the emitter pipeline's ends
+  out of SRLs (replay 358 cases equal; routed OOC with its AXI wrapper at 599.04 MHz,
+  +0.053 ns). Its tProc-time converter is built with ratio 1/1 here, two registers (no
+  tProc in this design).
+- Host-written tables: the player's commit is taken 4 clocks after its synchroniser, and
+  the generated constraints carry its `set_bus_skew` bounds (cells filtered with
+  `IS_SEQUENTIAL`). The same rule now applies to this design's own loaders: q2_ro
+  (template, weight) and q2_cond (program word, PS result) take their word CDLY = 4 clocks
+  after the two-flop synchroniser, so the quasi-static data (AXI-to-G/R maximum delay
+  5 ns) is settled at the take even when data and toggle leave in the same cycle.
+- No lookup table depends on a run-time value (no divider can appear).
+- In the grafted tProc design the player's expander/dispatcher paths failed first in a
+  crowded 599.04 MHz region. This design is far smaller (one chip: about 10 % of the LUTs);
+  the step-1 build's worst paths decide whether the players need a pblock away from the
+  DAC-clock datapath or one more pipeline stage (latency allows one: it moves T_OFF).
+
 ## Steps and results
 
 (Filled in below as each step is built.)
