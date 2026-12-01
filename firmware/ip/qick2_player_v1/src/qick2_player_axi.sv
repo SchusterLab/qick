@@ -26,9 +26,16 @@
 //                   3 slot (base of slot idx = data, now), 4 slotAt (slot idx = data for the
 //                   iterations starting at or after T), 5 frame (register idx = data),
 //                   6 result bits (write enable data[15:0], values data[31:16])
-//   conf[11:0]  idx (block, slot or frame register)
+//   conf[11:0]  idx (block, slot or frame register); for startAt and slotAt, idx[11] = 1 says
+//               T is tProc time (cycles of t_clk since time zero), converted to player time
+//               ceil(TP_NUM T / TP_DEN) (qick2_tconv below); the index is idx[10:0]
 //   freq        data
-//   phase, env[15:0]  T = {env[15:0], phase} (player time, cycles)
+//   phase, env[15:0]  T = {env[15:0], phase} (player time, cycles; or tProc time, above)
+//
+// Every command reaches the player CMD_LAT cycles after its beat on s_cmd_axis (a beat taken
+// while t_now = v is the player's input of model cycle v + CMD_LAT): one input register, the
+// time conversion (all commands, so they stay in order) and one register in front of the
+// player. A start (op 1) is due at that model cycle + CNOTICE.
 //
 // Wave word (axis_signal_gen_v6 format): pinc = frequency, phase = frame + pulse phase,
 // addr = envelope, gain, nsamp = ceil(duration / 16) clocks, outsel 0 (product), mode 0,
@@ -59,9 +66,16 @@
 //   0x64 NPULSE  r   wave words sent since reset
 //   0x68 NCMD    r   command words received since reset
 //
-// Clock crossings: the staged word, SEL and ADDR are held by software while STATUS[0] is set
-// (the driver waits); COMMIT and SNAP are toggles through two-flop synchronisers; the
-// snapshot registers are written in aclk only on a request and read after the acknowledge.
+//   0x18 INFO    r   [7:0] T_OFF [15:8] CNOTICE [23:16] KE [31:24] CMD_LAT
+//   0x1C TPRATIO r   [15:0] TP_NUM [31:16] TP_DEN (player cycles per tProc cycles)
+//
+// Clock crossings (s_axi_aclk, t_clk and aclk are asynchronous; the project declares them so):
+// the staged word, SEL and ADDR are held by software while STATUS[0] is set (the driver
+// waits); COMMIT and SNAP are toggles through two-flop synchronisers; COMMIT takes the staged
+// word CDLY aclk cycles after its synchroniser (margin for the unconstrained data routes,
+// 4 cycles = 6.7 ns at 599 MHz); the snapshot registers are written in aclk only on a
+// request and read after the acknowledge (two s_axi_aclk flops, then the AXI read).
+// The tProc time zero is a toggle in t_clk through two flops in aclk.
 `timescale 1ns/1ps
 module qick2_player_axi #(
    parameter int CHIRP   = 0,     // ramps (the v6 wave word has none: 0)
@@ -71,7 +85,9 @@ module qick2_player_axi #(
    parameter int FIFO    = 32,
    parameter int LW      = 4,
    parameter int T_OFF   = 0,     // see "Player time"
-   parameter int TIME_ZERO = 1    // 1: follow the tProc time base; 0: time from reset
+   parameter int TIME_ZERO = 1,   // 1: follow the tProc time base; 0: time from reset
+   parameter int TP_NUM  = 1,     // aclk / t_clk = TP_NUM / TP_DEN (tProc-time commands)
+   parameter int TP_DEN  = 1
 )(
    input  wire          s_axi_aclk,
    input  wire          s_axi_aresetn,
@@ -110,6 +126,22 @@ module qick2_player_axi #(
 localparam int SPC = 16, PW = 32, RF = 16, GW = 16, SW = 32, NF = 2, NS = 4, NL = 3;
 localparam int TW = 48, PAW = 8, SAW = 12, BAW = 8, TAW = 8, BIW = 4, SIW = 3;
 localparam int NBUS = 1 << BIW;
+function automatic int tconv_ctz(input int x);
+   int n = 0;
+   while (x > 1 && (x % 2) == 0) begin x = x / 2; n++; end
+   return n;
+endfunction
+function automatic int tconv_lat(input int num, input int den, input int tw, input int sps);
+   int dodd, rb, db, nd;
+   dodd = den >> tconv_ctz(den);
+   if (dodd == 1) return 2;
+   rb = $clog2(dodd);  db = 6 - rb;
+   nd = (tw - tconv_ctz(den) + db - 1) / db;
+   return (nd + sps - 1) / sps + 2;
+endfunction
+localparam int CDLY = 4;                          // extra aclk cycles before a commit is taken
+localparam int TCSPS = 3;                         // qick2_tconv: division steps per stage
+localparam int CMD_LAT = tconv_lat(TP_NUM, TP_DEN, TW, TCSPS) + 2;
 
 // ===================================================================== AXI-Lite (s_axi_aclk)
 reg  [31:0] ctrl_r, sel_r, addr_r;
@@ -153,6 +185,8 @@ always @(posedge s_axi_aclk) begin
             6'h01: s_axi_rdata <= sel_r;
             6'h02: s_axi_rdata <= addr_r;
             6'h05: s_axi_rdata <= {30'd0, s_req != s_ack2, c_req != c_ack2};
+            6'h06: s_axi_rdata <= {8'(CMD_LAT), 8'(KE), 8'(CNOTICE), 8'(T_OFF)};
+            6'h07: s_axi_rdata <= {16'(TP_DEN), 16'(TP_NUM)};
             default:
                if (s_axi_araddr[7:2] >= 6'h08 && s_axi_araddr[7:2] < 6'h10) s_axi_rdata <= data_r[s_axi_araddr[4:2]];
                else if (s_axi_araddr[7:2] >= 6'd16 && s_axi_araddr[7:2] <= 6'd26) s_axi_rdata <= snap_r[s_axi_araddr[7:2]];
@@ -168,12 +202,14 @@ end
 (* ASYNC_REG = "TRUE" *) reg s_rq1 = 1'b0, s_rq2 = 1'b0;
 (* ASYNC_REG = "TRUE" *) reg rs1 = 1'b1, rs2 = 1'b1;
 reg c_rq3 = 1'b0, s_rq3 = 1'b0;
+reg [CDLY:0] c_dl = '0;
 always @(posedge aclk) begin
    c_rq1 <= c_req;  c_rq2 <= c_rq1;  c_rq3 <= c_rq2;
    s_rq1 <= s_req;  s_rq2 <= s_rq1;  s_rq3 <= s_rq2;
    rs1 <= ctrl_r[0];  rs2 <= rs1;
+   c_dl <= {c_dl[CDLY-1:0], c_rq2 != c_rq3};
 end
-wire commit = c_rq2 != c_rq3;
+wire commit = c_dl[CDLY];
 wire snap   = s_rq2 != s_rq3;
 
 // tProc time zero (as sg_b_top: toggle in t_clk, three flops in aclk)
@@ -208,28 +244,41 @@ always @(posedge aclk) begin
    if (commit) c_ack_t <= ~c_ack_t;
 end
 
-// commands from the tProc
+// commands from the tProc: an input register, the time conversion (every command, so they
+// keep their order and spacing), a register in front of the player
 reg          cv;  reg [167:0] cw;
 always @(posedge aclk) begin cv <= s_cmd_axis_tvalid && !prst; cw <= s_cmd_axis_tdata; end
 assign s_cmd_axis_tready = 1'b1;
 wire         pc  = cw[167];               // a player command
-wire [2:0]   op  = pc ? cw[166:164] : 3'd0;
-wire [11:0]  idx = cw[163:152];
-wire [31:0]  dat = cw[31:0];
+wire [2:0]   op0 = cw[166:164];
+wire [11:0]  idx0 = cw[163:152];
 wire [TW-1:0] tT = {cw[79:64], cw[63:32]};
+typedef struct packed { logic v; logic [2:0] op; logic tp; logic [10:0] idx; logic [31:0] dat; } cmd_t;
+cmd_t c0, c1;
+wire [TW-1:0] tT1, tC1;
+assign c0 = '{v: cv && pc, op: op0, tp: idx0[11] && (op0 == 3'd2 || op0 == 3'd4), idx: idx0[10:0], dat: cw[31:0]};
+qick2_tconv #(.TW(TW), .NUM(TP_NUM), .DEN(TP_DEN), .SPS(TCSPS), .XW($bits(cmd_t) + TW)) tconv (
+   .clk(aclk), .tin(tT), .xin({c0, tT}), .tout(tC1), .xout({c1, tT1}));
+// t_now + CNOTICE + 1 as of the cycle the player takes the command (a start's time)
+reg  [TW-1:0] tcn_r;
+always @(posedge aclk) tcn_r <= t_now + TW'(CNOTICE + 2);
 logic            cmd_valid;  logic [BAW-1:0] cmd_blk;  logic [TW-1:0] cmd_time;
 logic [NS-1:0]   slot_we;    logic [NF-1:0]  frame_we;
-logic            tslot_valid;
+logic            tslot_valid; logic [SIW-1:0] tslot_idx;  logic [TW-1:0] tslot_time;
+logic [31:0]     dat;
 logic [NBUS-1:0] bus_we, bus_wdata;
-always_comb begin
-   cmd_valid = cv && (op == 3'd1 || op == 3'd2);
-   cmd_blk   = idx[BAW-1:0];
-   cmd_time  = (op == 3'd1) ? t_now + TW'(CNOTICE) : tT;
-   slot_we   = (cv && op == 3'd3) ? NS'(1) << (idx % NS) : '0;
-   tslot_valid = cv && op == 3'd4;
-   frame_we  = (cv && op == 3'd5) ? NF'(1) << (idx % NF) : '0;
-   bus_we    = (cv && op == 3'd6) ? dat[NBUS-1:0] : '0;
-   bus_wdata = dat[16 +: NBUS];
+always_ff @(posedge aclk) begin
+   cmd_valid   <= c1.v && (c1.op == 3'd1 || c1.op == 3'd2);
+   cmd_blk     <= c1.idx[BAW-1:0];
+   cmd_time    <= (c1.op == 3'd1) ? tcn_r : (c1.tp ? tC1 : tT1);
+   slot_we     <= (c1.v && c1.op == 3'd3) ? NS'(1) << (c1.idx % NS) : '0;
+   tslot_valid <= c1.v && c1.op == 3'd4;
+   tslot_idx   <= c1.idx[SIW-1:0];
+   tslot_time  <= c1.tp ? tC1 : tT1;
+   frame_we    <= (c1.v && c1.op == 3'd5) ? NF'(1) << (c1.idx % NF) : '0;
+   bus_we      <= (c1.v && c1.op == 3'd6) ? c1.dat[NBUS-1:0] : '0;
+   bus_wdata   <= c1.dat[16 +: NBUS];
+   dat         <= c1.dat;
 end
 
 // ===================================================================== the player
@@ -253,7 +302,7 @@ qick2_player #(.SPC(SPC), .PW(PW), .RF(RF), .GW(GW), .SW(SW), .NF(NF), .NS(NS), 
    .dp_we(dp_we), .dp_np(wd[PAW:0]), .dp_ns(wd[32 +: SAW+1]), .dp_nb(wd[64 +: BAW+1]),
    .cmd_valid(cmd_valid), .cmd_blk(cmd_blk), .cmd_time(cmd_time),
    .slot_we(slot_we), .slot_wdata({NS{dat}}),
-   .tslot_valid(tslot_valid), .tslot_idx(idx[SIW-1:0]), .tslot_data(dat), .tslot_time(tT),
+   .tslot_valid(tslot_valid), .tslot_idx(tslot_idx), .tslot_data(dat), .tslot_time(tslot_time),
    .frame_we(frame_we), .frame_wdata({NF{dat}}),
    .bus_we(bus_we), .bus_wdata(bus_wdata),
    .ps_valid(ps_valid), .ps_t(ps_t), .ps_sub(ps_sub), .ps_tabs(), .ps_freq(ps_freq),
@@ -316,5 +365,105 @@ always @(posedge aclk) begin
       snap_r[25] <= npulse;       snap_r[26] <= ncmd;
       s_ack_t <= ~s_ack_t;
    end
+end
+endmodule
+
+// ===================================================================================
+// qick2_tconv: tProc time -> player time, T = ceil(NUM * Tp / DEN) (both clocks restart at
+// the same time zero; NUM / DEN = player clock / tProc time clock, e.g. 599.04 / 430.08 =
+// 39 / 28). Tp = DEN q + r: T = NUM q + ceil(NUM r / DEN). The division by DEN's odd part
+// is digit-serial, most significant digit first, DB = 6 - RB bits per step (RB: remainder
+// bits), so each step is one LUT level; SPS steps per pipeline stage; then two stages
+// (NUM q, + the table of r). A side payload travels with the same latency.
+// Latency: tconv_lat(NUM, DEN, TW, SPS) cycles (the function is repeated in
+// qick2_player_axi). Results wrap at 2^TW (Tp beyond 2^TW DEN / NUM: about 5 days at 430 MHz).
+module qick2_tconv #(
+   parameter int TW  = 48,
+   parameter int NUM = 1,
+   parameter int DEN = 1,
+   parameter int SPS = 3,      // division steps per pipeline stage (LUT levels)
+   parameter int XW  = 1       // side payload width
+)(
+   input  logic          clk,
+   input  logic [TW-1:0] tin,
+   input  logic [XW-1:0] xin,
+   output logic [TW-1:0] tout,
+   output logic [XW-1:0] xout
+);
+function automatic int tconv_ctz(input int x);
+   int n = 0;
+   while (x > 1 && (x % 2) == 0) begin x = x / 2; n++; end
+   return n;
+endfunction
+function automatic int tconv_lat(input int num, input int den, input int tw, input int sps);
+   int dodd, rb, db, nd;
+   dodd = den >> tconv_ctz(den);
+   if (dodd == 1) return 2;
+   rb = $clog2(dodd);  db = 6 - rb;
+   nd = (tw - tconv_ctz(den) + db - 1) / db;
+   return (nd + sps - 1) / sps + 2;
+endfunction
+localparam int S0  = tconv_ctz(DEN);
+localparam int DO  = DEN >> S0;
+localparam int S0X = (S0 > 0) ? S0 : 1;
+localparam int RB  = (DO > 1) ? $clog2(DO) : 1;
+localparam int DB  = 6 - RB;
+localparam int AW  = TW - S0;
+localparam int ND  = (DO > 1) ? (AW + DB - 1) / DB : 0;
+localparam int AWP = (DO > 1) ? ND * DB : AW;
+localparam int NST = (DO > 1) ? (ND + SPS - 1) / SPS : 0;
+localparam int LAT = NST + 2;
+localparam int DW  = $clog2(DEN + 1);
+initial begin
+   if (NUM < 1 || DEN < 1) $fatal(1, "qick2_tconv: NUM and DEN must be positive");
+   if (DO > 31) $fatal(1, "qick2_tconv: the odd part of DEN must be below 32");
+   if (LAT != tconv_lat(NUM, DEN, TW, SPS)) $fatal(1, "qick2_tconv: latency function disagrees");
+end
+
+// ceil(NUM r / DEN), r < DEN
+function automatic logic [TW-1:0] ctab(input int r);
+   return TW'((NUM * r + DEN - 1) / DEN);
+endfunction
+
+logic [AWP-1:0] a_r [NST+1];      // digits not yet consumed (left-aligned)
+logic [AWP-1:0] q_r [NST+1];      // quotient so far
+logic [RB-1:0]  r_r [NST+1];      // remainder (odd part)
+logic [S0X-1:0] lo_r [NST+1];     // the low S0 bits of Tp
+logic [XW-1:0]  x_r [NST+1];
+always_comb begin
+   a_r[0] = AWP'(tin >> S0);  q_r[0] = '0;  r_r[0] = '0;
+   lo_r[0] = S0X'(tin);  x_r[0] = xin;
+end
+generate for (genvar k = 0; k < NST; k++) begin : G_div
+   always_ff @(posedge clk) begin
+      logic [AWP-1:0] a, q;  logic [RB-1:0] r;
+      a = a_r[k];  q = q_r[k];  r = r_r[k];
+      for (int j = 0; j < SPS; j++)
+         if (k * SPS + j < ND) begin
+            logic [5:0] x;  logic [DB-1:0] d;
+            d = a[AWP-1 -: DB];
+            x = {r, d};
+            q = (q << DB) | AWP'(x / DO);
+            r = RB'(x % DO);
+            a = a << DB;
+         end
+      a_r[k+1] <= a;  q_r[k+1] <= q;  r_r[k+1] <= r;  lo_r[k+1] <= lo_r[k];  x_r[k+1] <= x_r[k];
+   end
+end endgenerate
+
+// Tp = DEN q + rem, rem = (r << S0) | lo
+logic [TW-1:0] q, m_r;
+logic [DW-1:0] rem, rem_r;
+logic [XW-1:0] x1_r;
+always_comb begin
+   q   = (DO > 1) ? TW'(q_r[NST]) : TW'(tin >> S0);
+   rem = (DO > 1) ? DW'((int'(r_r[NST]) << S0) | ((S0 > 0) ? int'(lo_r[NST]) : 0))
+                  : ((S0 > 0) ? DW'(tin[S0X-1:0]) : '0);
+end
+(* use_dsp = "no" *) logic [TW-1:0] mq;
+assign mq = q * NUM;
+always_ff @(posedge clk) begin
+   m_r <= mq;  rem_r <= rem;  x1_r <= x_r[NST];
+   tout <= m_r + ctab(rem_r);  xout <= x1_r;
 end
 endmodule

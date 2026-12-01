@@ -263,6 +263,9 @@ typedef struct packed {
 
 localparam int RW   = LENW + 4;                // relative times (signed), saturating
 localparam int XTW  = TW + 1;                  // exact relative command times (signed)
+localparam int XLW  = 16;                      // ... kept as a low part (XLW bits) and a high part
+localparam int XHW  = XTW - XLW;
+localparam int XHB  = 1 << (RW - 2 - XLW);     // RMAX >> XLW
 localparam int QIW  = $clog2(CMDQ);
 localparam int DK   = D_LEAD - KE;             // decision lead beyond the entry lead
 localparam int CR   = CNOTICE - KE;            // cycles to read a command's block word
@@ -274,6 +277,7 @@ localparam logic signed [RW-1:0] RMAX =  (RW'(1) <<< (RW - 2));
 
 initial begin
    if (D_LEAD < KE + 6) $fatal(1, "qick2_player: D_LEAD must be at least KE + 6 (lookup target read)");
+   if (RW - 2 < XLW) $fatal(1, "qick2_player: LENW too small for the split command counter");
    if (CNOTICE < KE + 4) $fatal(1, "qick2_player: CNOTICE must be at least KE + 4 (command word read)");
    if (KE < 1) $fatal(1, "qick2_player: KE must be at least 1");
    if ((1 << QIW) != CMDQ) $fatal(1, "qick2_player: CMDQ must be a power of two");
@@ -331,6 +335,7 @@ typedef struct packed {
    logic             cv;  logic [BAW-1:0] cb;  logic [TW-1:0] ct;
    logic signed [TW:0] dx;             // ct - t (t: the model cycle of this input)
    logic signed [TW:0] x1;             // ct - t - (KE + 1): the queue slot's x a cycle later
+   logic signed [TW:0] xh;             // x1 - 2^XLW: its high part is x1's high part - 1
    logic [NS-1:0]    swe; logic [NS*SW-1:0] swd;
    logic             tv;  logic [SIW-1:0] ti;  logic [SW-1:0] td;
    logic signed [TW:0] xs;             // tslot_time - t - KE: cycles until it applies
@@ -342,6 +347,7 @@ always_ff @(posedge clk) begin
    else i1 <= '{v: 1'b1, cv: cmd_valid, cb: cmd_blk, ct: cmd_time,
                 dx: $signed({1'b0, cmd_time}) - $signed({1'b0, t_now}),
                 x1: $signed({1'b0, cmd_time}) - $signed({1'b0, t_now}) - (KE + 1),
+                xh: $signed({1'b0, cmd_time}) - $signed({1'b0, t_now}) - (KE + 1) - (TW+1)'(1 << XLW),
                 swe: slot_we, swd: slot_wdata,
                 tv: tslot_valid, ti: tslot_idx % NS, td: tslot_data,
                 xs: $signed({1'b0, tslot_time}) - $signed({1'b0, t_now}) - KE,
@@ -362,7 +368,14 @@ logic [CMDQ-1:0]       cq_v, cq_due, cq_z, cq_rd, cq_m;
 logic [CMDQ-1:0]       cq_due2, cq_z2;  // x <= 1, x = 1 (the next cycle's due, zero)
 logic [TW-1:0]         cq_T   [CMDQ];
 logic [BAW-1:0]        cq_b   [CMDQ];
-logic signed [XTW-1:0] cq_x   [CMDQ];
+// x = T - KE - t of each slot, counting down by one per cycle, as a low part cq_lo (XLW bits)
+// and a high part cq_hi that steps down when the low part wraps (registered "low is zero"
+// cq_lz), with hi - 1 (cq_hd) and the facts about hi that the uses need (cq_hz: hi = 0,
+// cq_hgt: hi > XHB, cq_heq: hi = XHB, cq_hlt: hi < -XHB) kept beside it. Uses: x <= 2,
+// x = 2 and satx(x). (One 49-bit countdown before: the worst routed path.)
+logic [XLW-1:0]        cq_lo  [CMDQ];
+logic signed [XHW-1:0] cq_hi  [CMDQ], cq_hd [CMDQ];
+logic [CMDQ-1:0]       cq_lz, cq_hz, cq_hgt, cq_heq, cq_hlt;
 logic [3:0]            cq_age [CMDQ];
 block_t                wst    [CMDQ];
 logic signed [RW-1:0]  cs_r   [CMDQ];   // satx(x) a cycle ago
@@ -398,6 +411,7 @@ logic [TW-1:0]    base_r, D_r;
 logic [CNTW:0]    rem_r;                // iterations after this one
 logic             last_r;
 logic signed [RW-1:0] rA_r;             // D - KE - t, D the iteration's scheduled end
+logic             rAle1_r;               // rA <= 1 (kept beside rA: off aFn's path)
 logic             dueA_r, zA_r;         // rA <= 0, rA = 0 (this cycle)
 logic [2:0]       wc_r;                 // t - went (saturating)
 logic             fw_r;                 // wc >= L_MIN
@@ -536,7 +550,7 @@ always_comb begin
       NX_LOOKUP: lk_n = (LW == 0) ? LK_IDLE : Stm_r ? LK_MISST : Sstop_r ? LK_IDLE : Sm_r ? LK_MISSB : LK_ENTER;
       default:   lk_n = Sstop_r ? LK_IDLE : Sm_r ? LK_MISSB : LK_ENTER;
    endcase
-   aFn = !rst && !aF_r && !bF_r && run_r && (rA_r <= 1) && roomn && gAn;
+   aFn = !rst && !aF_r && !bF_r && run_r && rAle1_r && roomn && gAn;
    bFn = !rst && !aF_r && !bF_r && (!run_r || (aFn && last_r && lk_n != LK_ENTER)) && vHn && dueHn && rdHn && roomn;
 end
 
@@ -577,8 +591,14 @@ always_ff @(posedge clk) begin
    // ---- command queue
    for (int i = 0; i < CMDQ; i++) begin
       due_n[i] = cq_due2[i];  z_n[i] = cq_z2[i];  rd_n[i] = cq_age[i] + 1 >= CR;
-      cq_due2[i] <= cq_x[i] <= 2;  cq_z2[i] <= cq_x[i] == 2;
-      cq_x[i]   <= cq_x[i] - 1'b1;
+      // x <= 2: hi < 0, or hi = 0 and lo <= 2; x = 2: hi = 0 and lo = 2
+      cq_due2[i] <= cq_hi[i][XHW-1] || (cq_hz[i] && cq_lo[i] <= 2);  cq_z2[i] <= cq_hz[i] && cq_lo[i] == 2;
+      cq_lo[i]  <= cq_lo[i] - 1'b1;  cq_lz[i] <= cq_lo[i] == 1;
+      if (cq_lz[i]) begin
+         cq_hi[i] <= cq_hd[i];  cq_hd[i] <= cq_hd[i] - 1'b1;
+         cq_hz[i] <= cq_hd[i] == 0;  cq_heq[i] <= cq_hd[i] == XHB;
+         cq_hgt[i] <= cq_hd[i] > XHB;  cq_hlt[i] <= cq_hd[i] < -XHB;
+      end
       cq_due[i] <= due_n[i];
       cq_z[i]   <= z_n[i];
       cq_age[i] <= (cq_age[i] == 4'hf) ? cq_age[i] : cq_age[i] + 1'b1;
@@ -587,7 +607,10 @@ always_ff @(posedge clk) begin
    if (bF) cq_v[ch_r] <= 1'b0;
    if (arr_ok) begin
       cq_v[ctl_r] <= 1'b1;  cq_T[ctl_r] <= i1.ct;  cq_b[ctl_r] <= i1.cb;
-      cq_x[ctl_r] <= i1.x1;
+      cq_lo[ctl_r] <= i1.x1[XLW-1:0];  cq_lz[ctl_r] <= i1.x1[XLW-1:0] == 0;
+      cq_hi[ctl_r] <= i1.x1[XTW-1:XLW];  cq_hd[ctl_r] <= i1.xh[XTW-1:XLW];
+      cq_hz[ctl_r] <= i1.x1[XTW-1:XLW] == 0;  cq_heq[ctl_r] <= $signed(i1.x1[XTW-1:XLW]) == XHB;
+      cq_hgt[ctl_r] <= $signed(i1.x1[XTW-1:XLW]) > XHB;  cq_hlt[ctl_r] <= $signed(i1.x1[XTW-1:XLW]) < -XHB;
       cq_due[ctl_r] <= i1.dx <= KE + 1;  cq_z[ctl_r] <= i1.dx == KE + 1;
       cq_due2[ctl_r] <= i1.dx <= KE + 2;  cq_z2[ctl_r] <= i1.dx == KE + 2;
       cq_age[ctl_r] <= 4'd1;  cq_rd[ctl_r] <= 1 >= CR;
@@ -605,7 +628,11 @@ always_ff @(posedge clk) begin
    if (cw2_v) begin
       wl_r[cw2_slot] <= reps1(wq_r) <= 1;  wz_r[cw2_slot] <= wq_r.n != 0;  wr_r[cw2_slot] <= reps1(wq_r) - 1'b1;
    end
-   for (int i = 0; i < CMDQ; i++) cs_r[i] <= satx(cq_x[i]);
+   // satx(x) from the parts: below RMIN iff hi < -XHB; above RMAX iff hi > XHB, or hi = XHB
+   // and lo > 0; else x fits in RW bits
+   for (int i = 0; i < CMDQ; i++)
+      cs_r[i] <= cq_hlt[i] ? RMIN : (cq_hgt[i] || (cq_heq[i] && cq_lo[i] != 0)) ? RMAX
+                 : $signed({cq_hi[i][RW-XLW-1:0], cq_lo[i]});
    // the head's flags for the next cycle (from the head now: after a pop they are not
    // used in the next cycle)
    vH_r   <= vHn;
@@ -637,6 +664,7 @@ always_ff @(posedge clk) begin
    li = LIW'(cd_r.lvl % NL);  ll = LIW'(cd_r.l_lvl % NL);
    // defaults: the iteration's end comes a cycle closer
    rA_r   <= (rA_r[RW-1] && !rA_r[RW-2]) ? rA_r : rA_r - 1'b1;
+   rAle1_r <= rA_r <= 2;                 // (saturated: rA <= 1 already)
    dueA_r <= rA_r <= 1;
    zA_r   <= rA_r == 1;
    wc_r   <= (wc_r == 3'd7) ? wc_r : wc_r + 1'b1;
@@ -665,16 +693,16 @@ always_ff @(posedge clk) begin
    for (int i = 0; i < NS; i++) for (int j = 0; j < NL; j++) accS_r[i][j] <= acc_r[i][j] + step_r[i][j];
    // entering
    if (aRep) begin
-      base_r <= D_r;  D_r <= D_rep_r;  rem_r <= rem_r - 1'b1;  last_r <= lastR_r;  rA_r <= c_rep_r;
+      base_r <= D_r;  D_r <= D_rep_r;  rem_r <= rem_r - 1'b1;  last_r <= lastR_r;  rA_r <= c_rep_r;  rAle1_r <= c_rep_r <= 1;
       wc_r <= 3'd1;  fw_r <= 1 >= L_MIN;
    end
    if (aSucc) begin
       cb_r <= Si_r;  cd_r <= S_r;  base_r <= D_r;  D_r <= D_succ_r;  rem_r <= remS_r;  last_r <= lastS_r;
-      rA_r <= c_succ_r;  wc_r <= 3'd1;  fw_r <= 1 >= L_MIN;
+      rA_r <= c_succ_r;  rAle1_r <= c_succ_r <= 1;  wc_r <= 3'd1;  fw_r <= 1 >= L_MIN;
    end
    if (bEnt) begin
       cb_r <= hb_r;  cd_r <= hW_r;  base_r <= hT_r;  D_r <= D_cmd_r;  rem_r <= remH_r;  last_r <= lastH_r;
-      rA_r <= c_cmd_r;  wc_r <= 3'd1;  fw_r <= 1 >= L_MIN;
+      rA_r <= c_cmd_r;  rAle1_r <= c_cmd_r <= 1;  wc_r <= 3'd1;  fw_r <= 1 >= L_MIN;
    end
    run_r <= bEnt || (run_r && !(aLast && !aSucc));
    // loop counters and accumulators
@@ -708,7 +736,7 @@ always_ff @(posedge clk) begin
    end
    if (rst_i) begin
       run_r <= 1'b0;  evp_r <= 1'b0;  ent_r <= 1'b0;  push_r <= 1'b0;  nseen_r <= '0;  room_r <= 1'b1;
-      bsrc_r <= '0;  last_r <= 1'b1;  rA_r <= '0;  dueA_r <= 1'b0;  zA_r <= 1'b0;  wc_r <= '0;  fw_r <= 1'b0;
+      bsrc_r <= '0;  last_r <= 1'b1;  rA_r <= '0;  rAle1_r <= 1'b1;  dueA_r <= 1'b0;  zA_r <= 1'b0;  wc_r <= '0;  fw_r <= 1'b0;
       lk_r <= LK_IDLE;  condC_r <= 1'b0;  rs_r <= '0;  lb_r <= '0;  lbs_r <= '0;  lc_r <= '0;
       for (int j = 0; j < NL; j++) cnt_r[j] <= '0;
       for (int i = 0; i < NS; i++) begin
@@ -837,7 +865,10 @@ typedef struct packed {
 } rec_t;
 // le, le1, le2: S <= t, t + 1, t + 2 at the record's arrival t
 typedef struct packed { logic v; logic good; logic [TW-1:0] t; logic le, le1, le2; rec_t r; } tok_t;
-tok_t ep [6:PIPE];                         // ep[k]: registered at the end of E(k-1)
+// ep[k]: registered at the end of E(k-1). The middle stages may become SRLs; the first and
+// last stay flip-flops (an SRL's data input has a long setup: the E5 muxes and the pulse
+// table's output ended there).
+(* srl_style = "reg_srl_reg" *) tok_t ep [6:PIPE];
 logic [TW-1:0] lstS_r; logic lstSv_r;
 // emitter records (E5)
 logic [1:0] c_kind; logic [TW-1:0] c_t; logic [BAW-1:0] c_b; logic [SAW+1:0] c_idx; logic [TW-1:0] c_S;
@@ -1215,8 +1246,26 @@ end
 assign st_run = run_r;  assign st_blk = cb_r;  assign st_pending = cqn_r;
 
 // pragma translate_off
+// the exact countdown, for the checks
+logic signed [XTW-1:0] cq_xref [CMDQ];
+always @(posedge clk) begin
+   for (int i = 0; i < CMDQ; i++) cq_xref[i] <= cq_xref[i] - 1'b1;
+   if (arr_ok) cq_xref[ctl_r] <= i1.x1;
+end
+logic signed [RW-1:0] cs_ref [CMDQ];
+logic [CMDQ-1:0] cqv_d;
+always @(posedge clk) begin for (int i = 0; i < CMDQ; i++) cs_ref[i] <= satx(cq_xref[i]); cqv_d <= cq_v; end
 always @(posedge clk)
    if (!rst_i) begin
+      for (int i = 0; i < CMDQ; i++)
+         if (cq_v[i] && cqv_d[i] && cs_r[i] != cs_ref[i])
+            $fatal(1, "qick2_player: satx of the split counter %0d differs (t=%0d)", i, tm_r);
+      for (int i = 0; i < CMDQ; i++)
+         if (cq_v[i] && ($signed({cq_hi[i], cq_lo[i]}) != cq_xref[i] || cq_lz[i] != (cq_lo[i] == 0)
+                         || cq_hd[i] != cq_hi[i] - 1 || cq_hz[i] != (cq_hi[i] == 0) || cq_heq[i] != (cq_hi[i] == XHB)
+                         || cq_hgt[i] != (cq_hi[i] > XHB) || cq_hlt[i] != (cq_hi[i] < -XHB)))
+            $fatal(1, "qick2_player: split command counter %0d differs (t=%0d)", i, tm_r);
+      if (rAle1_r != (rA_r <= 1)) $fatal(1, "qick2_player: registered rA <= 1 differs (t=%0d)", tm_r);
       if (push_r && dv_r[dtp_r]) $fatal(1, "qick2_player: descriptor queue overflow (t=%0d)", tm_r);
       if (aF_r != (i1.v && run_r && dueA_r && !evp_r && room_r && gA_r))
          $fatal(1, "qick2_player: registered boundary decision differs (t=%0d)", tm_r);

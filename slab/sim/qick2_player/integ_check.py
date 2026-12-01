@@ -19,6 +19,16 @@ fault (a slot write) must be read back, and the third iteration must keep the ol
 First run with T_OFF = 0 measures the generator's issue delay D (the sample counter at the
 issue of each word against the player's start cycle); the second run uses
 T_OFF = P_OUT + 1 + D and must match sample for sample.
+
+Third (XING = 1): the real crossing. The tProc time clock and the generator clock in the
+ZCU216 standard ratio 28 : 39, the words leaving the tProc port at tProc times and crossing
+through axis_cdcsync_v1's RTL; the second pass and the timed slot write carry tProc times
+(converted in the wrapper). Run at several phases of t_clk against aclk. The emulator gets
+the arrival cycles the bench logs and the times converted in Python
+(player_drv.tproc_to_player, independent of the RTL); the times the RTL converted must equal
+them, and the DAC words, flags and counts must match as above. Also reported: the arrival
+latency (player cycles from the tProc port), and the end-to-end latency from the tProc port
+to the first DAC word of a pulse.
 """
 import os
 import shutil
@@ -38,6 +48,10 @@ from qick.qick2.player_emu import Player, Slot  # noqa: E402
 VSH = os.environ.get("VIVADO_SHELL", "/opt/xilinx/vivado-shell")
 L, NENV = 16, 9
 P_OUT = 15                   # qick2_player: FSD + 1
+RATIO = drv.ZCU216_RATIO     # XING = 1: aclk / t_clk
+TCLK_PS, ACLK_PS = 2340, 1680
+TPHS = (0, 560, 1120)        # t_clk phase against aclk (ps)
+CMD_LAT = 10                 # qick2_player_axi.CMD_LAT for TP_NUM / TP_DEN = 39 / 28 (8 + 2)
 PLAYER = os.path.join(REPO, "firmware", "ip", "qick2_player_v1", "src")
 
 
@@ -102,12 +116,20 @@ def parse(path):
     for line in open(path):
         f = line.split()
         if f[0] == "case":
-            cur = cases.setdefault(f[1], {"dac": {}, "push": [], "issue": [], "snap": {}})
+            cur = cases.setdefault(f[1], {"dac": {}, "dacps": {}, "push": [], "issue": [], "snap": {},
+                                          "arr": [], "rel": [], "zero": None})
         elif f[0] == "dac":
             if "x" in f[2] or "z" in f[2]:
                 continue
             w = int(f[2], 16)
             cur["dac"][int(f[1])] = [((w >> (16 * j)) & 0xffff) for j in range(L)]
+            cur["dacps"][int(f[1])] = int(f[3])
+        elif f[0] == "arr":
+            cur["arr"].append(tuple(int(x) for x in f[1:4]))
+        elif f[0] == "rel":
+            cur["rel"].append((int(f[1]), int(f[2])))
+        elif f[0] == "zero":
+            cur["zero"] = int(f[1])
         elif f[0] == "push":
             cur["push"].append((int(f[1]), int(f[2])))
         elif f[0] == "issue":
@@ -117,11 +139,13 @@ def parse(path):
     return cases
 
 
-def sim(work, gen_fw, t_off, vec):
+def sim(work, gen_fw, t_off, vec, xing=0, tphs=(0,)):
     os.makedirs(work, exist_ok=True)
     with open(os.path.join(work, "vec.txt"), "w") as f:
         f.write("\n".join(vec) + "\n")
+    cdc = os.path.join(gen_fw, "ip", "axis_cdcsync_v1", "src")
     srcs = [os.path.join(PLAYER, "qick2_player.sv"), os.path.join(PLAYER, "qick2_player_axi.sv"),
+            os.path.join(cdc, "cdcsync.sv"), os.path.join(cdc, "axis_cdcsync_v1.sv"),
             os.path.join(HERE, "tb_integ.sv")]
     gsv = [os.path.join(gen_fw, "ip", "axis_sg_b_v1", "src", f) for f in ("cand_gen_pkg.sv", "cand_gen_core.sv", "sg_b_top.sv")]
     gsv += [p for p in (os.path.join(gen_fw, "hdl", f) for f in ("fifo_xpm.sv", "bram_dp_xpm.sv", "fifo_dc_axi_xpm.sv"))
@@ -134,13 +158,17 @@ def sim(work, gen_fw, t_off, vec):
               f"xvhdl {' '.join(b(p) for p in vhd)} > xvhdl.log 2>&1 || {{ grep ERROR xvhdl.log; exit 1; }}; "
               f"xvlog -sv {' '.join(b(p) for p in gsv + srcs)} $XILINX_VIVADO/data/verilog/src/glbl.v > xvlog.log 2>&1 "
               "|| { grep ERROR xvlog.log; exit 1; }; "
-              f"xelab -debug off tb_integ glbl -L xpm -L unisims_ver -generic_top T_OFF={t_off} -s integ "
-              "> xelab.log 2>&1 || { grep ERROR xelab.log; exit 1; }; "
-              "xsim integ -R -testplusarg VEC=vec.txt -testplusarg OUT=out.txt > xsim.log 2>&1 || { tail xsim.log; exit 1; }")
+              f"xelab -debug off tb_integ glbl -L xpm -L unisims_ver -generic_top T_OFF={t_off} "
+              f"-generic_top XING={xing} -s integ "
+              "> xelab.log 2>&1 || { grep ERROR xelab.log; exit 1; }; ")
+    for ph in tphs:
+        script += (f"xsim integ -R -testplusarg VEC=vec.txt -testplusarg OUT=out{ph}.txt -testplusarg TPH={ph} "
+                   f"> xsim{ph}.log 2>&1 || {{ tail xsim{ph}.log; exit 1; }}; ")
     with open(os.path.join(work, "sim.sh"), "w") as f:
         f.write(script + "\n")
     subprocess.run(["nice", "-n", "15", VSH, "bash", os.path.join(work, "sim.sh")], check=True)
-    return parse(os.path.join(work, "out.txt"))
+    got = {ph: parse(os.path.join(work, f"out{ph}.txt")) for ph in tphs}
+    return got if xing else got[tphs[0]]
 
 
 def main():
@@ -180,7 +208,14 @@ def main():
     got = sim(os.path.join(work, "run"), gen_fw, t_off, vec)
     fails = 0
     for name, (cfg, res, t0, sched) in runs.items():
-        g = got[name]
+        fails += not compare(name, cfg, res, t0, sched, got[name], env, t_off)
+    fails += xing_check(work, gen_fw, t_off, env)
+    return 1 if fails else 0
+
+
+def compare(name, cfg, res, t0, sched, g, env, t_off, quiet=False):
+    """DAC words, flags, first fault and counts against the emulator; True if all agree."""
+    if True:
         assert all(tc // L == tnow - 1 - P_OUT for (_, tnow), (_, tc) in list(zip(g["push"], g["issue"]))[:len(res.pulses)])
         nclk = max(e.t + t0 for e in res.pulses) + 8
         exp = expected(cfg, res, t0, env, nclk)
@@ -213,14 +248,90 @@ def main():
         npulse_ok = (s[0x64] == len(res.pulses) + npass and s[0x68] == len(sched)
                      and len(g["issue"]) == len(res.pulses) + npass)
         good = bad == 0 and have == want and first_ok and npulse_ok and not any(extra.values())
-        fails += not good
         print(f"{name}: {len(res.pulses)} pulses, {active} clocks with output; DAC words equal "
               f"{ok}/{nclk - lo} (offset {off}), samples differing {bad}; flags {have} "
               f"(emulator {want}), first fault {'agrees' if first_ok else 'DIFFERS'}, "
               f"counts {'agree' if npulse_ok else 'DIFFER'}, other {extra}: {'ok' if good else 'FAIL'}")
-        gains = [e.gain for e in res.pulses if e.addr % 4 == 0][:3]
+        gains = [e.gain for e in res.pulses if e.addr % 4 == 0]
         print(f"   slot-0 gain per iteration (emulator): {gains}")
-    return 1 if fails else 0
+        g["_off"] = off
+        return good
+
+
+def xing_commands(b, late):
+    """[(tProc release time, word)]: slot write, start (arrival + cnotice), result bits, a
+    second pass at a tProc time, a timed slot write for its third iteration at a tProc time
+    (in time, or late), today's wave word."""
+    S2 = 120                                   # second pass, tProc time
+    T3 = S2 + 11                               # its third iteration: f(T3) - f(S2) is 15 or 16
+    v6 = 0x0A3D70A4 | (0 << 32) | (2 << 64) | (10000 << 88) | (2 << 120)
+    out = [(20, drv.cmd_slot(0, 20000)), (21, drv.cmd_start(b)), (23, drv.cmd_bits(0x3, 0x1)),
+           (S2 - 50, drv.cmd_start_at(b, S2, tproc=True)),
+           (T3 - (25 if late else 50), drv.cmd_slot_at(0, 9000, T3, tproc=True)),
+           (200, v6)]
+    return sorted(out)
+
+
+def xing_check(work, gen_fw, t_off, env):
+    """The real crossing at several t_clk phases; see the module docstring."""
+    num, den = RATIO
+    f = lambda T: drv.tproc_to_player(T, num, den)
+    cases = {}
+    vec = []
+    for name, late in (("x_seq", False), ("x_late", True)):
+        cfg, tb, b = program(late)
+        cmds = xing_commands(b, late)
+        cases[name] = (cfg, tb, b, cmds)
+        vec += vectors(name, tb, cmds, env, 150)
+    got = sim(os.path.join(work, "xing"), gen_fw, t_off, vec, xing=1, tphs=TPHS)
+    fails, lat_arr, lat_start, lat_at, lat_pass = 0, set(), set(), set(), set()
+    for ph in TPHS:
+        for name, (cfg, tb, b, cmds) in cases.items():
+            g = got[ph][name]
+            player = [(t, w) for t, w in cmds if (w >> 167) & 1]
+            if len(g["arr"]) != len(player):
+                print(f"{name} TPH {ph}: {len(g['arr'])} arrivals for {len(player)} commands: FAIL")
+                fails += 1
+                continue
+            sched, conv_ok = [], True
+            for (tp, w), (ta, ct, tt) in zip(player, g["arr"]):
+                sched.append((ta, w))
+                op, idx = (w >> 164) & 7, (w >> 152) & 0xFFF
+                T = ((w >> 32) & 0xFFFFFFFF) | (((w >> 64) & 0xFFFF) << 32)
+                if idx & drv.TPROC_FLAG:
+                    conv_ok &= (ct if op == drv.OP_START_AT else tt) == f(T)
+                # the player's time at arrival against the release's tProc time, converted
+                lat_arr.add(ta - t_off - f(tp))
+            t0 = sched[0][0] - 10
+            res = Player(tb).run(260, drv.cmd_inputs(sched, cfg, t0, RATIO))
+            print(f"TPH {ph} ps, ", end="")
+            counted = sched + [(0, w) for _, w in cmds if not (w >> 167) & 1]   # all words, for the counts
+            ok = compare(name, cfg, res, t0, counted, g, env, t_off) and conv_ok
+            if not conv_ok:
+                print("   times converted by the RTL differ from tproc_to_player: FAIL")
+            fails += not ok
+            # latencies (simulation ps; cycles of aclk; the hardware's ns from the cycles)
+            off = g["_off"]
+            rel = dict(g["rel"])
+            pulses = sorted(res.pulses, key=lambda e: e.t)
+            p_start = pulses[0]                  # the first pass's first pulse (op start)
+            ps_dac = g["dacps"][p_start.t + t0 + off]
+            lat_start.add(round((ps_dac - rel[21]) / ACLK_PS, 2))
+            p_at = [e for e in pulses if e.t + t0 >= f(120)][0]   # the second pass's first pulse
+            ps_dac2 = g["dacps"][p_at.t + t0 + off]
+            # tProc time 120 begins at the t_clk edge where t_abs becomes 120
+            lat_at.add(round((ps_dac2 - (g["zero"] + 119 * TCLK_PS)) / ACLK_PS, 2))
+            # today's wave word (released at 200): its first non-zero DAC word
+            c = min(k for k, v in g["dac"].items() if g["dacps"][k] > rel[200] and any(v))
+            lat_pass.add(round((g["dacps"][c] - rel[200]) / ACLK_PS, 2))
+    print(f"arrival: player time at the player - T_OFF - ceil(39 T_release / 28): {sorted(lat_arr)} cycles")
+    print(f"start: tProc port to the pulse's first DAC word: {sorted(lat_start)} aclk cycles "
+          f"({min(lat_start) * 1.6693:.1f} - {max(lat_start) * 1.6693:.1f} ns at 599.04 MHz)")
+    print(f"wave word passed (today's path): tProc port to its first DAC word: {sorted(lat_pass)} aclk cycles "
+          f"({min(lat_pass) * 1.6693:.1f} - {max(lat_pass) * 1.6693:.1f} ns)")
+    print(f"startAt (tProc time): first DAC word after its tProc time: {sorted(lat_at)} aclk cycles "
+          f"({min(lat_at) * 1.6693:.1f} - {max(lat_at) * 1.6693:.1f} ns)")
+    return fails
 
 
 if __name__ == "__main__":

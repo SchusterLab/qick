@@ -5,7 +5,9 @@
 module axis_qick2_player_v1 #(
    parameter CHIRP     = 0,
    parameter T_OFF     = 0,
-   parameter TIME_ZERO = 1
+   parameter TIME_ZERO = 1,
+   parameter TP_NUM    = 1,     // generator clock / tProc time clock = TP_NUM / TP_DEN
+   parameter TP_DEN    = 1      //   (tProc-time commands; ZCU216 standard clocks: 39 / 28)
 )(
    (* X_INTERFACE_INFO = "xilinx.com:signal:clock:1.0 s_axi_aclk CLK" *)
    (* X_INTERFACE_PARAMETER = "ASSOCIATED_BUSIF s_axi, ASSOCIATED_RESET s_axi_aresetn" *)
@@ -46,7 +48,7 @@ module axis_qick2_player_v1 #(
    input  wire          t_clk,
    input  wire [47:0]   t_time_abs
 );
-qick2_player_axi #(.CHIRP(CHIRP), .T_OFF(T_OFF), .TIME_ZERO(TIME_ZERO)) u (
+qick2_player_axi #(.CHIRP(CHIRP), .T_OFF(T_OFF), .TIME_ZERO(TIME_ZERO), .TP_NUM(TP_NUM), .TP_DEN(TP_DEN)) u (
    .s_axi_aclk(s_axi_aclk), .s_axi_aresetn(s_axi_aresetn),
    .s_axi_awaddr(s_axi_awaddr), .s_axi_awprot(s_axi_awprot), .s_axi_awvalid(s_axi_awvalid), .s_axi_awready(s_axi_awready),
    .s_axi_wdata(s_axi_wdata), .s_axi_wstrb(s_axi_wstrb), .s_axi_wvalid(s_axi_wvalid), .s_axi_wready(s_axi_wready),

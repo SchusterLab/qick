@@ -536,3 +536,24 @@ def test_lab_head_phase_after_chirp():
         lead = [((ch.phase + ch.freq * n + ((frate * (n * (n - 1) // 2)) % cfg.emask >> cfg.rf))
                  - (ref.phase + w0 * (k + n))) % M for n in range(cdur)]
         assert lead == [(frate * (n * (n - 1) // 2)) % cfg.emask >> cfg.rf for n in range(cdur)]
+
+
+def test_driver_tproc_time_commands():
+    """startAt / slotAt with a tProc time: the word's flag, and the conversion
+    ceil(num T / den) that the wrapper's qick2_tconv computes (xsim: tb_tconv.sv)."""
+    from qick.qick2 import player_drv as drv
+    num, den = drv.ZCU216_RATIO
+    rng = random.Random(5)
+    for T in [0, 1, 27, 28, 29, 120, 131, (1 << 48) - 1] + [rng.randrange(1 << 48) for _ in range(200)]:
+        f = drv.tproc_to_player(T, num, den)
+        assert f == -(-Fraction(num * T, den) // 1)
+        assert f - 1 < Fraction(num * T, den) <= f
+    cfg = drv.default_cfg()
+    w = drv.cmd_start_at(5, 120, tproc=True)
+    assert (w >> 152) & 0xFFF == 5 | drv.TPROC_FLAG
+    (c,), _ = drv.decode(w, cfg, (num, den))
+    assert (c.kind, c.a, c.b) == ("startAt", 5, drv.tproc_to_player(120, num, den))
+    (c,), _ = drv.decode(drv.cmd_slot_at(2, 9000, 131, tproc=True), cfg, (num, den))
+    assert (c.kind, c.a, c.b, c.c) == ("slotAt", 2, 9000, drv.tproc_to_player(131, num, den))
+    (c,), _ = drv.decode(drv.cmd_start_at(5, 120), cfg, (num, den))     # player time: unchanged
+    assert c.b == 120

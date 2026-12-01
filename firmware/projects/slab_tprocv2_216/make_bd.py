@@ -460,6 +460,15 @@ PLAYER_SOURCES = ["ip/qick2_player_v1/src/axis_qick2_player_v1.v", "ip/qick2_pla
 # P_OUT + 1 + the issue delay of this tree's axis_sg_b_v1, measured by
 # slab/sim/qick2_player/integ_check.py (15 + 1 + 4); re-measure when the generator changes
 PLAYER_T_OFF = 20
+# The player's clock crossings (s_axi_aclk / t_clk -> aclk and back) lie between clocks that
+# timing.xdc declares asynchronous, so they are not timed; set_bus_skew is not overridden by
+# clock groups and bounds the skew of the quasi-static buses (the staged table word, SEL,
+# ADDR; the snapshot registers) to one aclk period. The wrapper takes a commit 4 aclk cycles
+# after its synchroniser (qick2_player_axi CDLY).
+PLAYER_XDC = """# QICK II player (make_bd.py, player option): bus skew of its quasi-static crossings
+set_bus_skew -from [get_cells -hier -regexp -filter {NAME =~ ".*axis_qick2_player_v1_0.*/u/(data_r|sel_r|addr_r)_reg.*"}] -to [get_cells -hier -regexp -filter {NAME =~ ".*axis_qick2_player_v1_0.*/u/(wd|wa|pt_we|st_we|bt_we|tt_we|sp_we|dp_we)_reg.*"}] 1.6
+set_bus_skew -from [get_cells -hier -regexp -filter {NAME =~ ".*axis_qick2_player_v1_0.*/u/snap_r_reg.*"}] -to [get_cells -hier -regexp -filter {NAME =~ ".*axis_qick2_player_v1_0.*/u/s_axi_rdata_reg.*"}] 5.0
+"""
 
 
 def add_sg_b(s, extra=()):
@@ -493,7 +502,7 @@ def net_of(text, pin):
     return re.findall(r"  connect_bd_net -net (\S+) [^\n]*\[get_bd_pins %s\]" % re.escape(pin), text)[-1]
 
 
-def add_player(s, t_off, offset):
+def add_player(s, t_off, offset, tp_ratio):
     P, G = "axis_qick2_player_v1_0", "axis_sg_b_v1_0"
     # the tProc word goes to the player, the player's word to the generator: translator 0
     # and register slice 4 go
@@ -510,7 +519,8 @@ def add_player(s, t_off, offset):
     # the cell
     s = once(r"(  set %s \[ create_bd_cell -type module -reference axis_sg_b_v1 %s \]\n)" % (G, G),
              lambda m: m.group(1) + "  set %s [ create_bd_cell -type module -reference axis_qick2_player_v1 %s ]\n"
-             "  set_property -dict [list CONFIG.T_OFF {%d} CONFIG.TIME_ZERO {1} CONFIG.CHIRP {0}] $%s\n" % (P, P, t_off, P), s)
+             "  set_property -dict [list CONFIG.T_OFF {%d} CONFIG.TIME_ZERO {1} CONFIG.CHIRP {0} CONFIG.TP_NUM {%d} CONFIG.TP_DEN {%d}] $%s\n"
+             % (P, P, t_off, tp_ratio[0], tp_ratio[1], P), s)
     # clocks and resets: the generator's, the PS's, the tProc's time clock and time
     s = extend_net(s, net_of(s, "%s/aclk" % G), ["%s/aclk" % P])
     s = extend_net(s, net_of(s, "%s/aresetn" % G), ["%s/aresetn" % P])
@@ -535,9 +545,14 @@ if opt["sg_b"]:
     s = add_sg_b(s, PLAYER_SOURCES if opt["player"] else ())
 if opt["player"]:
     t_off = args.player_t_off if args.player_t_off is not None else PLAYER_T_OFF
+    # generator clock (DAC tile 0) / tProc time clock, for tProc-time commands: stock clocks
+    # 599.04 / 430.08 MHz = 39 / 28; integer plan 2 B / 1.5 B = 4 / 3
+    tp_ratio = (4, 3) if opt["clocks"] == "integer" else (39, 28)
     opt["player_t_off"] = t_off
+    opt["player_tp_ratio"] = list(tp_ratio)
     addr["axis_qick2_player_v1_0"] = top + 0x10000 * len(axi_slaves)
-    s = add_player(s, t_off, addr["axis_qick2_player_v1_0"])
+    s = add_player(s, t_off, addr["axis_qick2_player_v1_0"], tp_ratio)
+    extra_xdc = (extra_xdc or "") + PLAYER_XDC
 
 out = "bd_2024-1_%s.tcl" % variant
 (here / out).write_text(s)

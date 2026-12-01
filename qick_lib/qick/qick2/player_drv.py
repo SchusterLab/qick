@@ -12,6 +12,14 @@ QICK II tone player beside the tProc, in front of one generator. Lab-only, exper
 
 Times are player cycles (generator clock, 599.04 MHz on the ZCU216): the player's time is
 the generator's sample counter / 16, restarted at tProc time zero (``T_OFF`` in the RTL).
+``startAt`` and ``slotAt`` may instead carry a tProc time (``tproc=True``: cycles of the
+tProc's time clock since time zero); the wrapper converts it to player time,
+``tproc_to_player(T, num, den) = ceil(num T / den)`` with num / den = generator clock /
+tProc time clock (39 / 28 on the ZCU216 standard clocks; ``Player.info()`` reads it). A pulse
+at player time T plays its first sample at generator sample count 16 T, so a tProc-time
+command places it at the tProc time T rounded up to the generator clock. A tProc-time
+command needs about ``min_lead_tproc()`` tProc cycles of notice (it must reach the player
+``cnotice`` cycles before its time, and the player's time runs ``T_OFF`` ahead).
 """
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
@@ -27,6 +35,10 @@ TBL = {"pulse": 0, "sched": 1, "block": 2, "target": 3, "step": 4, "depths": 5}
 
 # command opcodes
 OP_START, OP_START_AT, OP_SLOT, OP_SLOT_AT, OP_FRAME, OP_BITS = 1, 2, 3, 4, 5, 6
+TPROC_FLAG = 1 << 11          # idx bit 11 of startAt / slotAt: T is tProc time
+INFO, TPRATIO = 0x18, 0x1C
+# ZCU216 standard clocks: generator 599.04 MHz, tProc time clock 430.08 MHz
+ZCU216_RATIO = (39, 28)
 
 SPC = 16
 # the build of qick2_player_axi (its localparams)
@@ -97,6 +109,18 @@ def load_ops(tb: Tables, W: Widths = WIDTHS) -> List[Tuple[str, int, int]]:
 
 # ----------------------------------------------------------------------------- commands
 
+def tproc_to_player(T: int, num: int, den: int) -> int:
+    """Player time of tProc time T: ceil(num T / den) (the wrapper's qick2_tconv)."""
+    return -((-num * T) // den)
+
+
+def min_lead_tproc(num: int, den: int, t_off: int = 20, cnotice: int = 24, cmd_lat: int = 10,
+                   xing: int = 4) -> int:
+    """tProc cycles a tProc-time startAt must leave the tProc ahead of its time (estimate:
+    T_OFF + cnotice + the wrapper's CMD_LAT + the crossing, in tProc cycles, rounded up)."""
+    return -((-(t_off + cnotice + cmd_lat + xing) * den) // num)
+
+
 def _word(op: int, idx: int = 0, data: int = 0, T: int = 0) -> int:
     if not 0 <= idx < 1 << 12:
         raise ValueError("index too wide")
@@ -110,9 +134,10 @@ def cmd_start(block: int) -> int:
     return _word(OP_START, block)
 
 
-def cmd_start_at(block: int, T: int) -> int:
-    """Start ``block`` at player time T (at least cnotice after arrival, else late)."""
-    return _word(OP_START_AT, block, 0, T)
+def cmd_start_at(block: int, T: int, tproc: bool = False) -> int:
+    """Start ``block`` at player time T (at least cnotice after arrival, else late); with
+    ``tproc``, T is tProc time (converted by the wrapper)."""
+    return _word(OP_START_AT, block | (TPROC_FLAG if tproc else 0), 0, T)
 
 
 def cmd_slot(slot: int, value: int) -> int:
@@ -120,10 +145,11 @@ def cmd_slot(slot: int, value: int) -> int:
     return _word(OP_SLOT, slot, value)
 
 
-def cmd_slot_at(slot: int, value: int, T: int) -> int:
+def cmd_slot_at(slot: int, value: int, T: int, tproc: bool = False) -> int:
     """Write a slot's base for the iterations starting at or after player time T (rule 20):
-    late (flagged) if it arrives after T - kE or while an earlier one of the slot is held."""
-    return _word(OP_SLOT_AT, slot, value, T)
+    late (flagged) if it arrives after T - kE or while an earlier one of the slot is held.
+    With ``tproc``, T is tProc time (converted by the wrapper)."""
+    return _word(OP_SLOT_AT, slot | (TPROC_FLAG if tproc else 0), value, T)
 
 
 def cmd_frame(frame: int, value: int) -> int:
@@ -142,13 +168,18 @@ def tproc_wave_regs(word: int) -> Dict[str, int]:
             "length": (word >> 120) & 0xFFFFFFFF, "conf": (word >> 152) & 0xFFFF}
 
 
-def decode(word: int, cfg: Cfg) -> Tuple[List[Cmd], List[Tuple[int, bool]]]:
-    """A command word as the emulator's commands and result-bus writes."""
+def decode(word: int, cfg: Cfg, ratio: Tuple[int, int] = (1, 1)) -> Tuple[List[Cmd], List[Tuple[int, bool]]]:
+    """A command word as the emulator's commands and result-bus writes (``ratio``: the
+    wrapper's num / den, for tProc-time commands)."""
     if not (word >> 167) & 1:
         return [], []                      # today's wave word, passed to the generator
     op, idx = (word >> 164) & 0x7, (word >> 152) & 0xFFF
     data = word & 0xFFFFFFFF
     T = ((word >> 32) & 0xFFFFFFFF) | (((word >> 64) & 0xFFFF) << 32)
+    if op in (OP_START_AT, OP_SLOT_AT):
+        if idx & TPROC_FLAG:
+            T = tproc_to_player(T, *ratio) & ((1 << 48) - 1)
+        idx &= TPROC_FLAG - 1
     if op == OP_START:
         return [Cmd.start(idx)], []
     if op == OP_START_AT:
@@ -164,13 +195,14 @@ def decode(word: int, cfg: Cfg) -> Tuple[List[Cmd], List[Tuple[int, bool]]]:
     return [], []
 
 
-def cmd_inputs(sched: Iterable[Tuple[int, int]], cfg: Optional[Cfg] = None, t0: int = 0) -> Dict[int, Inp]:
+def cmd_inputs(sched: Iterable[Tuple[int, int]], cfg: Optional[Cfg] = None, t0: int = 0,
+               ratio: Tuple[int, int] = (1, 1)) -> Dict[int, Inp]:
     """Emulator inputs for a command schedule [(player time of arrival at the player, word)]
     (one word per cycle); model time = player time - t0 (times in the words are shifted)."""
     cfg = cfg or default_cfg()
     out: Dict[int, Inp] = {}
     for t, w in sched:
-        cmds, bus = decode(w, cfg)
+        cmds, bus = decode(w, cfg, ratio)
         cmds = [Cmd(c.kind, c.a, c.b - t0, c.c) if c.kind == "startAt" else
                 Cmd(c.kind, c.a, c.b, c.c - t0) if c.kind == "slotAt" else c for c in cmds]
         if t - t0 in out:
@@ -208,6 +240,13 @@ class Player:
 
     def release(self):
         self.hold(False)
+
+    def info(self) -> dict:
+        """The build's constants: T_OFF, cnotice, kE, CMD_LAT (cycles from the command port
+        to the player) and the tProc-time ratio num / den."""
+        i, r = self.mmio.read(INFO), self.mmio.read(TPRATIO)
+        return {"t_off": i & 0xFF, "cnotice": (i >> 8) & 0xFF, "kE": (i >> 16) & 0xFF,
+                "cmd_lat": (i >> 24) & 0xFF, "num": r & 0xFFFF, "den": (r >> 16) & 0xFFFF}
 
     def snapshot(self) -> dict:
         self.mmio.write(SNAP, 1)
