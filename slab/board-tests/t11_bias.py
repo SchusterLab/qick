@@ -21,7 +21,7 @@ library does, including the bias DACs (they may go to 0 V).
 Cabling: QICK box only. Nothing connected to any bias output except, for --scope, a high-impedance
 probe on --bias-ch. Bias outputs drive up to +/-10 V: never connect a device under test. The script
 refuses to run without --bias-outputs-free, which states that nothing (no fridge line) is connected to
-any of the eight bias outputs. Never on BF1 while chips are cold.
+any of the eight bias outputs. Never on a box whose chips are cold.
 """
 import sys
 import time

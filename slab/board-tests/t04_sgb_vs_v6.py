@@ -38,14 +38,19 @@ Both modes also check amplitude tracking: B/v6 at gains g, g/2 and g/4 stays the
 (each trace fitted as a multiple of the same generator's trace at g, so the path cancels).
 
 --board box --path fridge (README, "Through the fridge"): the same comparison through RF Out -> cryostat
-feedline -> RF In on a QICK box, after box_session.py start. The box is set up and restored by bt_box
-(bias never touched), the drive is capped, and the path is characterised first: a sweep picks a frequency
-away from resonances (or --fridge-freq), the delay is measured, the RF-ADC attenuator is lowered only as
-far as the SNR needs, and a +/-6 dB drive step must give +/-6 dB (the RF In chain is known to compress at
-low attenuation). Every criterion is relative, generator B against v6 at the same settings:
-  - the frequency points are f0 +/- --span/2;
-  - with --cabling combiner (default here: both RF Out chains into a two-way combiner in front of the
-    fridge input) the two generators are measured interleaved, alternating order at every point;
+feedline -> RF In on a QICK box, after box_session.py start. The feedline comes from the site file
+(--feedline; its generator must be B, generator 0 on the lab images). The box is set up and restored by
+bt_box (bias never touched), the drive is capped at the operating point, and the path is characterised
+first: a sweep picks a frequency clear of resonances and of the site file's excluded bands (tone and DAC
+image), or --fridge-freq; the delay is measured; and the drive is stepped down from --drive-gain until
++/-6 dB steps give +/-6 dB (the receive chain compresses before the card at high drive). Every criterion
+is relative, generator B against v6 at the same settings:
+  - the frequency points are f0 +/- --span/2, minus excluded ones;
+  - with --cabling swap (default) the feedline's fridge input cable starts on B's output, as the
+    measurement has it; the script asks you to move it to v6's output (unplugging that output's own
+    cable for the duration) and back again, so the cabling ends as it was found;
+  - with --cabling combiner both RF Out chains go through a two-way combiner in front of the fridge input,
+    and the two generators are measured interleaved, alternating order at every point;
   - delay, coherence (spread of the B - v6 phase difference), envelope, bursts and tracking as above;
   - the absolute amplitude ratio includes the difference between RF Out chains 0 and 1 (attenuator
     accuracy alone is +/-(0.3 dB + 7 %)), so its tolerance is --amp-tol-db (default 1.5 dB here);
@@ -63,11 +68,12 @@ IMAGES = ('sgb',)
 
 
 def add_args(p):
-    p.add_argument('--b-gen', type=int, default=0, help='generator with axis_sg_b_v1 (default 0)')
+    p.add_argument('--b-gen', type=int, default=None, help='generator with axis_sg_b_v1 (default 0; fridge: the '
+                                                           'feedline\'s generator, which must be it)')
     p.add_argument('--v6-gen', type=int, default=1, help='v6 generator to compare with (default 1, same tile)')
-    p.add_argument('--ro', type=int, default=0)
-    p.add_argument('--cabling', choices=['swap', 'combiner'], default=None,
-                   help='default swap (loopback) or combiner (fridge)')
+    p.add_argument('--ro', type=int, default=None, help='default 0; fridge: the feedline\'s readout')
+    p.add_argument('--cabling', choices=['swap', 'combiner'], default='swap',
+                   help='swap (default: one cable moved between the two outputs) or combiner')
     p.add_argument('--path-skew-ns', type=float, default=0.0,
                    help='combiner only: (path from B) - (path from v6), ns, subtracted from the delay')
     p.add_argument('--gain', type=float, default=0.3)
@@ -261,12 +267,14 @@ def scope_mode(board, args, res):
 
 def body(board, args, res):
     fridge = args.path == 'fridge'
+    if args.scope and fridge:
+        raise H.Abort('--scope is a bare-board mode')
+    if fridge:
+        bt_box.fridge_channels(board, args, attrs=('b_gen', 'ro'))
+    args.b_gen = 0 if args.b_gen is None else args.b_gen
+    args.ro = 0 if args.ro is None else args.ro
     if args.scope:
-        if fridge:
-            raise H.Abort('--scope is a bare-board mode')
         return scope_mode(board, args, res)
-    if args.cabling is None:
-        args.cabling = 'combiner' if fridge else 'swap'
     if args.reps is None:
         args.reps = 60 if fridge else 20
     if args.avg_rounds is None:
@@ -283,15 +291,17 @@ def body(board, args, res):
     expect_ns = lat_clocks * t_gen_ns
     res.measure('expected extra delay of B', expect_ns, 'ns')
     if fridge:
-        board.allow(gens=[gv, gb], ros=[ro])
+        board.allow(gens=[gb], ros=[ro])
         if args.cabling == 'combiner':
+            board.allow(gens=[gv, gb], ros=[ro])
             board.prompt('RF Out of generators %d and %d (DAC %s and %s) through a two-way combiner, equal cables, '
                          'into the fridge input; the fridge output into the RF In of readout %d (ADC %s).'
                          % (gb, gv, cfg['gens'][gb]['dac'], cfg['gens'][gv]['dac'], ro, cfg['readouts'][ro]['adc']))
         else:
-            board.prompt('The fridge input cable on the RF Out of generator %d (DAC %s); the fridge output into '
-                         'the RF In of readout %d (ADC %s).' % (gv, cfg['gens'][gv]['dac'], ro, cfg['readouts'][ro]['adc']))
-        path = bt_box.maybe_fridge(board, args, res, gens=[gb, gv], ro=ro, ref_gen=gv)
+            board.prompt('The feedline\'s fridge input cable on the RF Out of generator %d (DAC %s), as the '
+                         'measurement has it; the fridge output into the RF In of readout %d (ADC %s).'
+                         % (gb, cfg['gens'][gb]['dac'], ro, cfg['readouts'][ro]['adc']))
+        path = bt_box.maybe_fridge(board, args, res, gens=[gb, gv], ro=ro, ref_gen=gb)
         args.gain = path.gain
         args.trig_offset = path.trig_offset_us
         if args.reloads:
@@ -304,24 +314,42 @@ def body(board, args, res):
     res.store('freqs_MHz', freqs)
 
     if args.cabling == 'swap':
-        board.allow(gens=[gv], ros=[ro])
-        if not fridge:
+        # loopback: v6 first, then B, then v6 again. Fridge: the cable starts on B's output (the feedline's
+        # own drive), so B first, then v6, then back to B, which leaves the cabling as it was found.
+        dac = lambda g: cfg['gens'][g]['dac']
+        if fridge:
+            (g1, l1), (g2, l2) = (gb, 'b'), (gv, 'v6')
+        else:
+            (g1, l1), (g2, l2) = (gv, 'v6'), (gb, 'b')
             board.prompt('Cable from generator %d output (DAC tile 0 block %s) to readout %d input (ADC %s).'
-                         % (gv, cfg['gens'][gv]['dac'], ro, cfg['readouts'][ro]['adc']))
-        v6 = run_sets(board, [(gv, 'v6')], args, freqs, res)['v6']
-        board.prompt('Move the cable to generator %d\'s output (DAC %s).' % (gb, cfg['gens'][gb]['dac']))
-        board.allow(gens=[gb], ros=[ro])
-        b = run_sets(board, [(gb, 'b')], args, freqs, res)['b']
-        tz = time_zero(board, args, res, freqs) if args.reloads else None
-        board.prompt('Move the cable back to generator %d output (reseat check).' % gv)
-        board.allow(gens=[gv], ros=[ro])
+                         % (gv, dac(gv)[1], ro, cfg['readouts'][ro]['adc']))
+        board.allow(gens=[g1], ros=[ro])
+        first = run_sets(board, [(g1, l1)], args, freqs, res)[l1]
+        if fridge:
+            board.prompt('Move the feedline\'s fridge input cable from DAC %s (generator %d) to DAC %s (generator %d). '
+                         'Unplug the cable that is on DAC %s now (another feedline\'s drive) and leave it open; it '
+                         'goes back at the next prompt.' % (dac(gb), gb, dac(gv), gv, dac(gv)))
+        else:
+            board.prompt('Move the cable to generator %d\'s output (DAC %s).' % (g2, dac(g2)))
+        board.allow(gens=[g2], ros=[ro])
+        second = run_sets(board, [(g2, l2)], args, freqs, res)[l2]
+        # time zero needs the cable on B: after the second set on the loopback (no reloads on the fridge)
+        tz = time_zero(board, args, res, freqs) if args.reloads and not fridge else None
+        if fridge:
+            board.prompt('Move the fridge input cable back to DAC %s (generator %d) and plug the other cable back '
+                         'into DAC %s, as found (reseat check).' % (dac(gb), gb, dac(gv)))
+        else:
+            board.prompt('Move the cable back to generator %d output (reseat check).' % g1)
+        board.allow(gens=[g1], ros=[ro])
+        outs = {l1: first, l2: second}
+        v6, b = outs['v6'], outs['b']
         fmid = freqs[len(freqs) // 2]
-        again, _ = measure_pulse(board, gv, ro, fmid, 'const', args)
-        first = v6['const'][len(freqs) // 2]
-        reseat_db = db(again['amp'] / first['amp'])
-        reseat_deg = float(wrap_deg(again['phase'] - first['phase']))
-        res.within('reseat: v6 amplitude repeats', reseat_db, 0.0, 0.5 if fridge else 0.3, 'dB')
-        res.within('reseat: v6 phase repeats', reseat_deg, 0.0, 5.0, 'deg', required=not fridge)
+        again, _ = measure_pulse(board, g1, ro, fmid, 'const', args)
+        ref = first['const'][len(freqs) // 2]
+        reseat_db = db(again['amp'] / ref['amp'])
+        reseat_deg = float(wrap_deg(again['phase'] - ref['phase']))
+        res.within('reseat: %s amplitude repeats' % l1, reseat_db, 0.0, 0.5 if fridge else 0.3, 'dB')
+        res.within('reseat: %s phase repeats' % l1, reseat_deg, 0.0, 5.0, 'deg', required=not fridge)
     else:
         board.allow(gens=[gv, gb], ros=[ro])
         if not fridge:

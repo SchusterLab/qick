@@ -3,7 +3,7 @@
 Used by box_session.py (start / end of a session on a box) and by the tests that can run through a
 real cryostat path (``--board box --path fridge``: t04, t06, t10).
 
-Rules this module keeps (README, "First session on BF1"):
+Rules this module keeps (README, "First session on a QICK box with cold chips"):
 
 * **The bias outputs are never written.** The eight DAC11001 setpoints are only read (DAC_DATA_REG), and
   the bias output switch (``bias_gpio``, DAC_BIAS_SWEN) is never touched. ``RFQickSoc216V1`` is never
@@ -435,68 +435,238 @@ def guard_box(board, args, res):
 
 
 def add_path_args(p):
-    g = p.add_argument_group('QICK box and cryostat path (README, "Through the fridge")')
+    g = p.add_argument_group('QICK box and cryostat path (README, "Through the fridge"); defaults come from '
+                             'the site file')
     g.add_argument('--board', choices=['bare', 'box'], default='bare',
                    help='bare ZCU216 (default) or QICK box; --path fridge needs box')
     g.add_argument('--path', choices=['loopback', 'fridge'], default='loopback',
                    help='loopback cable (default) or an RF Out -> fridge feedline -> RF In path')
+    g.add_argument('--site', default=None,
+                   help='site file (default: $BOARD_TEST_SITE, else site.json beside the scripts; '
+                        'site.template.json shows the fields)')
+    g.add_argument('--feedline', default=None, help='feedline of the site file to test through (default: the '
+                                                    "site file's default_feedline)")
     g.add_argument('--box-start', default=None, help='box_session start record (default: newest in --out)')
-    g.add_argument('--max-fridge-dbm', type=float, default=-50.0,
-                   help='hard cap on the estimated power at the fridge input, dBm (default -50)')
-    g.add_argument('--allow-high-power', action='store_true', help='needed for a cap above -30 dBm')
-    g.add_argument('--drive-dbm', type=float, default=-65.0,
-                   help='estimated power at the fridge input for the test pulses, dBm (default -65; the '
-                        'compression check also drives 6 dB above this)')
-    g.add_argument('--rfout-att', default='25,30', help='RF Out attenuators of the driven chains, dB (default 25,30)')
-    g.add_argument('--rfout-max-dbm', type=float, default=12.0,
-                   help='assumed RF Out output at gain 1 and 0 dB attenuation, dBm (upper bound; default 12)')
-    g.add_argument('--cable-loss-db', type=float, default=0.0,
-                   help='measured loss from the RF Out connector to the fridge input, dB (default 0)')
-    g.add_argument('--rfin-att', type=float, default=30.0, help='RF In attenuator, dB (default 30)')
-    g.add_argument('--dsa', type=int, default=27, help='starting RF-ADC attenuator, dB (default 27)')
-    g.add_argument('--dsa-min', type=int, default=9, help='lowest RF-ADC attenuator the SNR search may use')
+    g.add_argument('--drive-gain', type=float, default=0.1,
+                   help='highest generator gain the path set-up tries (default 0.1); the compression check '
+                        'also drives twice this, and steps down until the chain is linear')
+    g.add_argument('--max-chip-dbm', type=float, default=None,
+                   help='hard cap on the estimated power at the chip, dBm (default: the level at the operating '
+                        'point, gain_max of the site file at its RF Out attenuation)')
+    g.add_argument('--above-operating-point', action='store_true',
+                   help='allow settings that drive harder than the operating point of the site file (a cap '
+                        'above it, a higher gain, less RF Out or RF In attenuation)')
+    g.add_argument('--allow-band', action='store_true',
+                   help='allow test tones or their images inside the excluded bands of the site file')
+    g.add_argument('--rfout-att', default=None, help='RF Out attenuators of the driven chains, dB (default: operating point)')
+    g.add_argument('--rfin-att', type=float, default=None, help='RF In attenuator, dB (default: operating point)')
+    g.add_argument('--dsa', type=int, default=None, help='RF-ADC attenuator, dB (default: operating point)')
+    g.add_argument('--dsa-min', type=int, default=None,
+                   help='lowest RF-ADC attenuator the SNR search may use (default: --dsa, so no search; it changes '
+                        'only the level at the ADC, whose over-range flags are checked)')
     g.add_argument('--rfin-filter', default='keep', help="RF In filter: keep (default), bypass, or 'HPF,LPF' steps")
     g.add_argument('--rfout-filter', default='keep', help="RF Out filter: keep (default), bypass, or 'HPF,LPF'")
     g.add_argument('--fridge-freq', type=float, default=None, help='test frequency, MHz (skips the sweep)')
-    g.add_argument('--sweep', default='5600,7600,101', help='frequency sweep FMIN,FMAX,N in MHz')
+    g.add_argument('--sweep', default=None, help='frequency sweep FMIN,FMAX,N in MHz (default: the site '
+                                                 "file's sweep_MHz)")
     g.add_argument('--snr-min-db', type=float, default=20.0, help='per-shot SNR the setup aims for')
 
 
-def gain_for(args, dbm):
-    a1, a2 = [float(x) for x in args.rfout_att.split(',')]
-    return 10 ** ((dbm - args.rfout_max_dbm + a1 + a2 + args.cable_loss_db) / 20.0)
+# ------------------------------------------------------------------------------------------------ site file
+
+SITE_REQUIRED = ('stock_bit', 'server_unit', 'feedlines', 'default_feedline', 'level', 'operating_point',
+                 'compression_gain', 'exclude_MHz', 'sweep_MHz')
+SITE_FRIDGE = SITE_REQUIRED[2:]                 # what the fridge tests need (box_session needs the first two)
 
 
-def dbm_for(args, gain):
-    a1, a2 = [float(x) for x in args.rfout_att.split(',')]
-    return args.rfout_max_dbm + 20 * math.log10(max(abs(gain), 1e-12)) - a1 - a2 - args.cable_loss_db
+def site_path(args=None):
+    p = getattr(args, 'site', None) if args is not None else None
+    return p or os.environ.get('BOARD_TEST_SITE') or os.path.join(H.HERE, 'site.json')
 
 
-def check_power(args, res):
-    """The drive and its +6 dB step against the cap. Returns (gain, gain_cap)."""
-    if args.max_fridge_dbm > -30 and not args.allow_high_power:
-        raise H.Abort('--max-fridge-dbm above -30 dBm needs --allow-high-power as well')
+def _placeholders(x, where=''):
+    if isinstance(x, str):
+        return [where] if x.startswith('<') else []
+    if x is None:
+        return [where]
+    if isinstance(x, dict):
+        return [p for k, v in x.items() if not k.startswith('_') for p in _placeholders(v, where + '.' + k)]
+    if isinstance(x, list):
+        return [p for i, v in enumerate(x) for p in _placeholders(v, '%s[%d]' % (where, i))]
+    return []
+
+
+def load_site(args=None, need=SITE_FRIDGE):
+    """The site file: everything specific to one box and cryostat (names, paths, the channel map, the level
+    calibration, the operating point, the bands to keep clear). It is git-ignored; the repository has only
+    site.template.json."""
+    path = site_path(args)
+    if not os.path.exists(path):
+        raise H.Abort('no site file at %s: copy site.template.json to site.json beside the scripts (or give '
+                      '--site) and fill it in from the measurement side. It is git-ignored; never commit it.'
+                      % path)
+    with open(path) as f:
+        site = json.load(f)
+    missing = [k for k in need if k not in site]
+    holes = [p for k in need if k in site for p in _placeholders(site[k], k)]
+    holes = [h for h in holes if not h.startswith('level.fridge_input_to_chip_dB')
+             and '.chip' not in h and not h.endswith('.note')]
+    if missing or holes:
+        raise H.Abort('site file %s is not filled in: %s' % (path, ', '.join(missing + holes)))
+    site['_path'] = path
+    return site
+
+
+def feedline(site, cfg, name):
+    """(name, generator, readout) of a feedline, from the converters the site file names for it."""
+    fl = site['feedlines'].get(name)
+    if fl is None:
+        raise H.Abort('feedline %r is not in the site file (%s)' % (name, ', '.join(sorted(site['feedlines']))))
+    gens = [i for i, g in enumerate(cfg['gens']) if g['dac'] == str(fl['dac'])]
+    ros = [i for i, r in enumerate(cfg['readouts']) if r['adc'] == str(fl['adc'])]
+    if not gens or not ros:
+        raise H.Abort('feedline %s (DAC %s -> ADC %s) is not reachable with this image: its generators are on '
+                      'DACs %s and its readouts on ADCs %s' % (name, fl['dac'], fl['adc'],
+                                                              [g['dac'] for g in cfg['gens']],
+                                                              [r['adc'] for r in cfg['readouts']]))
+    return name, gens[0], ros[0]
+
+
+def fridge_channels(board, args, attrs=('gen', 'ro')):
+    """On --path fridge, fill the test's generator and readout arguments left at None from the feedline;
+    a generator or readout given explicitly must still belong to it."""
+    if getattr(args, 'path', 'loopback') != 'fridge':
+        return None
+    site = load_site(args)
+    name, g, r = feedline(site, board.cfg, args.feedline or site['default_feedline'])
+    ga, ra = attrs
+    for attr, val in ((ga, g), (ra, r)):
+        if getattr(args, attr) is None:
+            setattr(args, attr, val)
+    board.res.measure('feedline', {'name': name, 'gen': g, 'readout': r, 'dac': board.cfg['gens'][g]['dac'],
+                                   'adc': board.cfg['readouts'][r]['adc']})
+    if getattr(args, ra) != r:
+        raise H.Abort('readout %d is not on feedline %s (its readout is %d, ADC %s)'
+                      % (getattr(args, ra), name, r, board.cfg['readouts'][r]['adc']))
+    return name, g, r
+
+
+def operating_defaults(args, site):
+    """Fill the card arguments left at None from the site file's operating point, and refuse settings that
+    drive harder than it unless --above-operating-point."""
+    op = site['operating_point']
+    if args.rfout_att is None:
+        args.rfout_att = '%g,%g' % tuple(op['rfout_att_dB'])
+    if args.rfin_att is None:
+        args.rfin_att = float(op['rfin_att_dB'])
+    if args.dsa is None:
+        args.dsa = int(op['adc_dsa_dB'])
+    if args.dsa_min is None:
+        args.dsa_min = args.dsa
+    if args.sweep is None:
+        args.sweep = '%g,%g,%d' % tuple(site['sweep_MHz'])
     a = [float(x) for x in args.rfout_att.split(',')]
     if len(a) != 2 or not all(0 <= x <= ATT_MAX for x in a):
         raise H.Abort('--rfout-att must be two values 0-31.75 dB')
-    g = gain_for(args, args.drive_dbm)
-    step = dbm_for(args, 2 * g)
-    res.measure('drive: gain', g)
-    res.measure('drive: estimated power at the fridge input (upper bound)', args.drive_dbm, 'dBm')
-    res.measure('drive: estimated power of the +6 dB step', step, 'dBm')
-    res.measure('drive: cap', args.max_fridge_dbm, 'dBm')
-    if step > args.max_fridge_dbm + 1e-9:
-        raise H.Abort('the +6 dB compression step would reach %.1f dBm at the fridge input, above the cap of '
-                      '%.1f dBm: lower --drive-dbm or raise --max-fridge-dbm deliberately'
-                      % (step, args.max_fridge_dbm))
-    if 2 * g > 0.9:
-        raise H.Abort('--drive-dbm %.1f needs gain %.3f (x2 for the step) at RF Out attenuation %s: lower the '
-                      'attenuation' % (args.drive_dbm, g, args.rfout_att))
+    above = []
+    if sum(a) < sum(op['rfout_att_dB']) - 1e-9:
+        above.append('RF Out attenuation %s dB < %s dB' % (args.rfout_att, op['rfout_att_dB']))
+    if args.rfin_att < op['rfin_att_dB']:
+        above.append('RF In attenuation %g dB < %g dB' % (args.rfin_att, op['rfin_att_dB']))
+    if args.drive_gain * 2 > op['gain_max'] + 1e-12:
+        above.append('drive gain %g (x2 for the step) > %g' % (args.drive_gain, op['gain_max']))
+    if above and not args.above_operating_point:
+        raise H.Abort('above the operating point of the site file (%s): give --above-operating-point to do '
+                      'this deliberately' % '; '.join(above))
+    return above
+
+
+def chip_dbm(site, args, gain):
+    """Upper estimate of the power at the chip for a generator gain: the higher of the site calibrations
+    (dBm at the chip at gain 1 and the reference RF Out attenuation), scaled by the gain and by the RF Out
+    attenuation relative to the reference."""
+    lv = site['level']
+    cal = max(float(x) for x in lv['dbm_at_chip_at_gain1'])
+    ref = [float(x) for x in lv['reference_rfout_att_dB']]
+    a = [float(x) for x in args.rfout_att.split(',')]
+    return cal + 20 * math.log10(max(abs(gain), 1e-12)) - (a[0] - ref[0]) - (a[1] - ref[1])
+
+
+def gain_at_chip_dbm(site, args, dbm):
+    return 10 ** ((dbm - chip_dbm(site, args, 1.0)) / 20.0)
+
+
+def fridge_input_dbm(site, chip):
+    """The same power at the fridge input, when the site file gives the line from the fridge input to the
+    chip (attenuation, dB); None otherwise."""
+    line = site['level'].get('fridge_input_to_chip_dB')
+    return None if line is None or isinstance(line, str) else chip + float(line)
+
+
+def compression_equiv(site, args, gain):
+    """The generator gain at the reference RF Out attenuation that gives the same power."""
+    lv = site['level']
+    ref = [float(x) for x in lv['reference_rfout_att_dB']]
+    a = [float(x) for x in args.rfout_att.split(',')]
+    return gain * 10 ** (-((a[0] - ref[0]) + (a[1] - ref[1])) / 20.0)
+
+
+def check_power(args, res, site):
+    """Defaults from the operating point, the drive and its +6 dB step against the cap. Returns (gain,
+    gain_cap)."""
+    above = operating_defaults(args, site)
+    op = site['operating_point']
+    op_dbm = chip_dbm(site, types.SimpleNamespace(rfout_att='%g,%g' % tuple(op['rfout_att_dB'])), op['gain_max'])
+    if args.max_chip_dbm is None:
+        args.max_chip_dbm = op_dbm
+    if args.max_chip_dbm > op_dbm + 1e-9 and not args.above_operating_point:
+        raise H.Abort('--max-chip-dbm %.1f is above the operating point (%.1f dBm at the chip): give '
+                      '--above-operating-point as well' % (args.max_chip_dbm, op_dbm))
+    if above:
+        res.note('above the operating point, by request: %s' % '; '.join(above))
+    g = args.drive_gain
+    if not 0 < g <= 0.45:
+        raise H.Abort('--drive-gain must be in (0, 0.45]: the check also drives twice it')
+    step = chip_dbm(site, args, 2 * g)
+    res.measure('drive: highest gain tried', g)
+    res.measure('drive: RF Out attenuators', args.rfout_att, 'dB')
+    res.measure('drive: estimated power at the chip (upper bound)', chip_dbm(site, args, g), 'dBm')
+    res.measure('drive: estimated power of the +6 dB step at the chip', step, 'dBm')
+    res.measure('drive: cap at the chip', args.max_chip_dbm, 'dBm')
+    res.measure('drive: operating point at the chip (gain_max)', op_dbm, 'dBm')
+    fin = fridge_input_dbm(site, args.max_chip_dbm)
+    res.measure('drive: cap at the fridge input', fin if fin is not None else
+                'unknown (fridge_input_to_chip_dB not in the site file)', 'dBm' if fin is not None else '')
+    if step > args.max_chip_dbm + 1e-9:
+        raise H.Abort('the +6 dB compression step would reach %.1f dBm at the chip, above the cap of %.1f dBm: '
+                      'lower --drive-gain or raise --max-chip-dbm deliberately' % (step, args.max_chip_dbm))
+    eq = compression_equiv(site, args, 2 * g)
+    if eq > site['compression_gain']:
+        res.note('the +6 dB step (gain %.3g at the reference attenuation) is above the known compression point '
+                 '(%.3g): the check will step the drive down' % (eq, site['compression_gain']))
     if g < 0.01:
-        res.note('drive gain %.4f is below 0.01 (-40 dBFS): small-signal effects of the DAC (B9) may show; '
-                 'consider less RF Out attenuation at the same --drive-dbm' % g)
-    cap = gain_for(args, args.max_fridge_dbm)
+        res.note('drive gain %.4f is below 0.01 (-40 dBFS): small-signal effects of the DAC (B9) may show' % g)
+    cap = gain_at_chip_dbm(site, args, args.max_chip_dbm)
     return g, min(cap, 2 * g)
+
+
+def in_bands(f, bands):
+    return any(lo <= f <= hi for lo, hi in bands)
+
+
+def excluded(site, cfg, gen, f):
+    """Why a test tone at f (MHz) is not allowed, or None: the tone or its DAC image (fs - f, and the
+    site file's image_sum_MHz - f) inside one of the site file's excluded bands."""
+    bands = site['exclude_MHz']
+    if in_bands(f, bands):
+        return 'tone %.1f MHz inside an excluded band' % f
+    sums = {float(cfg['gens'][gen]['fs'])}
+    if site.get('image_sum_MHz') not in (None, '') and not isinstance(site.get('image_sum_MHz'), str):
+        sums.add(float(site['image_sum_MHz']))
+    for s in sorted(sums):
+        if in_bands(s - f, bands):
+            return 'image %.1f MHz (%.2f - %.1f) inside an excluded band' % (s - f, s, f)
+    return None
 
 
 # ------------------------------------------------------------------------------------------------ the fridge path
@@ -573,7 +743,20 @@ class FridgePath:
         b, args, res = self.board, self.args, self.res
         if args.board != 'box':
             raise H.Abort('--path fridge needs --board box')
-        self.gain, cap = check_power(args, res)
+        self.site = site = load_site(args)
+        name = args.feedline or site['default_feedline']
+        _, fg, fr = feedline(site, b.cfg, name)
+        if self.ref != fg or self.ro != fr:
+            raise H.Abort('the path is measured with generator %d -> readout %d, but feedline %s is generator %d '
+                          '(DAC %s) -> readout %d (ADC %s) in the site file'
+                          % (self.ref, self.ro, name, fg, b.cfg['gens'][fg]['dac'], fr, b.cfg['readouts'][fr]['adc']))
+        self.feedline = name
+        self.gain, cap = check_power(args, res, site)
+        if args.fridge_freq is not None:
+            why = self.avoid(float(args.fridge_freq), reason=True)
+            if why:
+                raise H.Abort('--fridge-freq %.1f MHz: %s (--allow-band to test there deliberately)'
+                              % (args.fridge_freq, why))
         rec, path = load_start(args)
         if rec is None:
             raise H.Abort('no box_session start record in %s: run box_session.py start on the stock image first'
@@ -607,9 +790,9 @@ class FridgePath:
         print('\nCard set-up for this test (nothing written yet):')
         for line in self.spec['table']:
             print('   ' + line)
-        b.prompt('Check the set-up above against the cabling: generator(s) %s -> RF Out -> fridge input; '
-                 'fridge output -> RF In of readout %d (ADC %s). Ctrl-C aborts.'
-                 % (self.gens, self.ro, self.adc))
+        b.prompt('Check the set-up above against the cabling of feedline %s: generator %d (DAC %s) RF Out -> '
+                 'fridge input; fridge output -> RF In of readout %d (ADC %s). Ctrl-C aborts.'
+                 % (self.feedline, self.ref, b.cfg['gens'][self.ref]['dac'], self.ro, self.adc))
         b.cleanups.append(self.restore)
         self.apply()
         b.gain_cap = cap
@@ -622,8 +805,10 @@ class FridgePath:
         rf_out = parse_filter(a.rfout_filter)
         rf_in = parse_filter(a.rfin_filter)
         rs, rc = self.ro_loc
-        table = ['RF-ADC %s attenuator: %d dB, then lowered to at most %d dB only if the SNR needs it'
-                 % (self.adc, a.dsa, a.dsa_min),
+        dsa_line = ('RF-ADC %s attenuator: %d dB' % (self.adc, a.dsa) if a.dsa_min >= a.dsa else
+                    'RF-ADC %s attenuator: %d dB, then lowered to at most %d dB only if the SNR needs it'
+                    % (self.adc, a.dsa, a.dsa_min))
+        table = [dsa_line,
                  'RF In slot %d chain %d: attenuator %.2f dB, amplifier on, filter %s'
                  % (rs, rc, a.rfin_att, a.rfin_filter)]
         slots = sorted(set(s for s, _ in self.gen_loc.values()))
@@ -639,8 +824,10 @@ class FridgePath:
             table.append('RF Out slot %d rail EN%d on (also powers chain %d, left at 31.75 dB)'
                          % (s, bit, (chs[0] + 2) % 4))
         table.append('bias outputs: not touched (setpoints read only)')
-        table.append('drive %.4f gain = at most %.1f dBm at the fridge input (cap %.1f dBm)'
-                     % (self.gain, a.drive_dbm, a.max_fridge_dbm))
+        fin = fridge_input_dbm(self.site, a.max_chip_dbm)
+        table.append('drive: gain at most %.4g (step %.4g) = at most %.1f dBm at the chip (cap %.1f dBm at the chip%s)'
+                     % (self.gain, 2 * self.gain, chip_dbm(self.site, a, self.gain), a.max_chip_dbm,
+                        ', %.1f dBm at the fridge input' % fin if fin is not None else ''))
         return {'rfout_att': att, 'rfout_filter': rf_out, 'rfin_filter': rf_in, 'rfin_att': a.rfin_att,
                 'dsa': a.dsa, 'rails': [[s, b] for s, b in sorted(rails)], 'table': table}
 
@@ -698,7 +885,7 @@ class FridgePath:
 
     # --- the path
     def measure(self):
-        """Frequency, delay, SNR (adjusting the RF-ADC attenuator) and the compression check."""
+        """Frequency, delay, the highest drive at which the chain is linear, and the SNR there."""
         b, args, res = self.board, self.args, self.res
         g, ro = self.ref, self.ro
         if args.fridge_freq is not None:
@@ -708,7 +895,9 @@ class FridgePath:
             f0 = self.choose_frequency()
         self.freq = f0
         self.delay_us = self.find_delay(f0)
-        # SNR: lower the RF-ADC attenuator in 6 dB steps while the per-shot SNR is short of the target
+        self.compression(f0)
+        # SNR at the chosen drive; the RF-ADC attenuator is lowered in 6 dB steps only down to --dsa-min
+        # (by default the operating point, so not at all)
         while True:
             clear_flags(b.soc)
             shots = tone(b, g, ro, f0, self.gain, 40, self.delay_us)
@@ -719,19 +908,24 @@ class FridgePath:
             self.dsa = self.io.dsa_set(self.adc, self.dsa - 6)
         res.measure('path: RF-ADC attenuator used', self.dsa, 'dB')
         res.measure('path: per-shot SNR (0.5 us window)', self.snr, 'dB')
+        if self.snr < args.snr_min_db:
+            res.note('per-shot SNR %.1f dB is below the %.0f dB aimed for; the tests average more' %
+                     (self.snr, args.snr_min_db))
         if self.snr < 10:
-            raise PathUnfit('per-shot SNR %.1f dB at %.1f MHz: too weak. Raise --drive-dbm (within the cap) or '
-                            'lower --rfin-att' % (self.snr, f0))
-        self.compression(f0)
+            raise PathUnfit('per-shot SNR %.1f dB at %.1f MHz and gain %.4g: too weak. If the RF In band-pass kept '
+                            'from the measurement removes the test band, give --rfin-filter bypass (restored at '
+                            'the end); else raise --drive-gain within the operating point' % (self.snr, f0, self.gain))
         self.trig_offset_us = self.delay_us - 0.05
-        info = {'freq_MHz': f0, 'gain': self.gain, 'gain_cap': b.gain_cap, 'delay_us': self.delay_us,
-                'dsa_dB': self.dsa, 'snr_dB': self.snr, 'nqz': nqz_for(b.cfg, g, f0),
-                'est_dbm': args.drive_dbm}
+        cd = chip_dbm(self.site, args, self.gain)
+        info = {'feedline': self.feedline, 'freq_MHz': f0, 'gain': self.gain, 'gain_cap': b.gain_cap,
+                'delay_us': self.delay_us, 'dsa_dB': self.dsa, 'snr_dB': self.snr, 'nqz': nqz_for(b.cfg, g, f0),
+                'chip_dbm': cd, 'fridge_input_dbm': fridge_input_dbm(self.site, cd)}
         res.measure('path', info)
         return self
 
     def flat_check(self, f0, required=False, half=10.0, step=0.5):
         fs = np.arange(f0 - half, f0 + half + step / 2, step)
+        fs = np.array([f for f in fs if not self.avoid(f, nyquist=False)])
         z = np.array([tone(self.board, self.ref, self.ro, f, self.gain, 10).mean() for f in fs])
         mag = 20 * np.log10(np.abs(z))
         ph = np.unwrap(np.angle(z))
@@ -749,17 +943,28 @@ class FridgePath:
                                 '--fridge-freq or let the sweep choose' % (f0, span_db, resid))
         return ok, span_db, resid
 
-    def avoid(self, f):
+    def avoid(self, f, reason=False, nyquist=True):
+        """True (or the reason) for a frequency the tests must not use: the tone or its DAC image in an
+        excluded band of the site file (unless --allow-band), or near a DAC or ADC Nyquist edge."""
         cfg = self.board.cfg
-        fs_dac = cfg['gens'][self.ref]['fs']
-        fs_adc = cfg['readouts'][self.ro]['fs']
-        near = lambda x, p, w: abs(((x + p / 2) % p) - p / 2) < w
-        return near(f, fs_dac / 2, 150.0) or near(f, fs_adc / 2, 60.0)
+        why = None if self.args.allow_band else excluded(self.site, cfg, self.ref, f)
+        if why is None and nyquist:
+            fs_dac = cfg['gens'][self.ref]['fs']
+            fs_adc = cfg['readouts'][self.ro]['fs']
+            near = lambda x, p, w: abs(((x + p / 2) % p) - p / 2) < w
+            if near(f, fs_dac / 2, 150.0) or near(f, fs_adc / 2, 60.0):
+                why = '%.1f MHz near a DAC or ADC Nyquist edge' % f
+        return why if reason else why is not None
 
     def choose_frequency(self):
         b, res = self.board, self.res
         fmin, fmax, n = self.args.sweep.split(',')
         fs = np.linspace(float(fmin), float(fmax), int(n))
+        fs = np.array([f for f in fs if not self.avoid(f)])
+        res.measure('sweep: points outside the excluded bands and Nyquist edges', len(fs))
+        if len(fs) < 8:
+            raise H.Abort('the sweep %s MHz has only %d points clear of the excluded bands (tone and image) and '
+                          'the Nyquist edges: give another --sweep' % (self.args.sweep, len(fs)))
         z = np.array([tone(b, self.ref, self.ro, f, self.gain, 10).mean() for f in fs])
         lev = 20 * np.log10(np.abs(z) + 1e-9)
         res.store('sweep_MHz', fs)
@@ -769,7 +974,6 @@ class FridgePath:
         top = np.percentile(lev, 90)
         good = (lev >= top - 6) & (np.abs(lev - base) < 1.0)
         good &= np.r_[False, good[:-1]] & np.r_[good[1:], False]
-        good &= np.array([not self.avoid(f) for f in fs])
         cands = fs[good]
         res.measure('sweep: candidate frequencies', len(cands))
         if not len(cands):
@@ -810,24 +1014,42 @@ class FridgePath:
         return float(delay)
 
     def compression(self, f0):
+        """The highest drive, from --drive-gain down in 6 dB steps, at which -6 dB and +6 dB steps of the drive
+        give -6 and +6 dB at the readout (the receive chain compresses before the card at high drive). The
+        tests then use that drive; only if none passes down to gain 0.01 is the path unfit."""
         b, res = self.board, self.res
         g = self.gain
-        amps = {}
-        clear_flags(b.soc)
-        for k in (0.5, 1.0, 2.0, 1.0):
-            amps.setdefault(k, []).append(abs(tone(b, self.ref, self.ro, f0, k * g, 40, self.delay_us).mean()))
-        check_flags(b, self.adc, 'during the compression check')
-        a = {k: float(np.mean(v)) for k, v in amps.items()}
-        up = 20 * np.log10(a[2.0] / a[1.0])
-        low = 20 * np.log10(a[1.0] / a[0.5])
-        drift = 20 * np.log10(amps[1.0][1] / amps[1.0][0])
-        res.measure('path: repeat of the reference level (drift)', float(drift), 'dB')
-        ok1 = res.within('path: drive +6.02 dB gives +6.02 dB (not compressed)', float(up), 6.02, 0.3, 'dB')
-        ok2 = res.within('path: drive -6.02 dB gives -6.02 dB', float(low), 6.02, 0.3, 'dB')
-        if not (ok1 and ok2):
-            raise PathUnfit('the receive chain is not linear at this drive (+6 dB step gave %.2f dB, -6 dB step '
-                            '%.2f dB): raise --rfin-att (the RF In chain is known to compress below 28 dB) or '
-                            '--dsa, or lower --drive-dbm' % (up, low))
+        tried = []
+        while True:
+            amps = {}
+            clear_flags(b.soc)
+            for k in (0.5, 1.0, 2.0, 1.0):
+                amps.setdefault(k, []).append(abs(tone(b, self.ref, self.ro, f0, k * g, 40, self.delay_us).mean()))
+            check_flags(b, self.adc, 'during the compression check')
+            a = {k: float(np.mean(v)) for k, v in amps.items()}
+            up = float(20 * np.log10(a[2.0] / a[1.0]))
+            low = float(20 * np.log10(a[1.0] / a[0.5]))
+            drift = float(20 * np.log10(amps[1.0][1] / amps[1.0][0]))
+            ok = abs(up - 6.02) <= 0.3 and abs(low - 6.02) <= 0.3
+            tried.append({'gain': g, 'chip_dbm': chip_dbm(self.site, self.args, g), 'up_dB': up, 'down_dB': low,
+                          'drift_dB': drift, 'linear': ok})
+            if ok or g / 2 < 0.01:
+                break
+            g = g / 2
+        res.measure('path: compression search (gain, +6 dB step, -6 dB step)', tried)
+        res.check('path: a drive with +/-6 dB steps linear within 0.3 dB (not compressed)', ok,
+                  ['gain %.4g: %+.2f / %+.2f dB' % (t['gain'], t['up_dB'], t['down_dB']) for t in tried],
+                  '6.02 +/- 0.3 dB at some gain >= 0.01')
+        if not ok:
+            raise PathUnfit('the receive chain is not linear at any drive from %.4g down to %.4g: raise --rfin-att '
+                            'or check the room-temperature amplifiers' % (self.gain, g))
+        if g != self.gain:
+            res.note('compression: the drive was lowered from %.4g to %.4g (the highest that passes)'
+                     % (self.gain, g))
+        res.measure('path: drive used (highest linear)', g)
+        res.measure('path: drive used, estimated at the chip', chip_dbm(self.site, self.args, g), 'dBm')
+        self.gain = g
+        b.gain_cap = min(b.gain_cap, 2 * g) if b.gain_cap else 2 * g
 
 
 def maybe_fridge(board, args, res, gens, ro, ref_gen):

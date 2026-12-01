@@ -53,10 +53,11 @@ SCENARIOS = {
     'b11_absent': 'the tProc survives a DAC-tile rate change on r31',
     'stuck': 'the tProc never runs',
     'slow_streamer': 'the streamer overflows at 1 us',
-    'fridge': 'a QICK box laid out like BF1, the test path through a cryostat feedline with resonators',
+    'fridge': 'a QICK box with RF cards as in the README, the test path through a cryostat feedline with resonators',
     'bias': 'bias output 3 is set to 0.25 V (box or fridge)',
-    'compressed': 'the RF In chain compresses at the default settings (fridge)',
+    'compressed': 'the receive chain compresses at a lower drive than usual (fridge)',
     'notflat': 'resonances 4 MHz apart across the whole band: no clean frequency (fridge)',
+    'server': 'the measurement server\'s systemd unit is active (box_session)',
     'others': 'another process using qick is running (box_session)',
 }
 # scenarios combine with '+', e.g. 'fridge+sgb_no_delay'
@@ -65,9 +66,12 @@ SCENARIOS = {
 # ------------------------------------------------------------------------------------------------ QICK box
 
 FRIDGE_US = 0.430          # RF Out -> feedline -> RF In, us
-FRIDGE_AMP = 1780.0        # readout units per unit gain at the default card settings (25+30, 30, DSA 27)
-RESONATORS = [5807.3, 6012.5, 6150.2, 6333.9, 6480.1, 6702.7, 6855.0, 7040.4, 7311.8]
-BF1 = {'dac': {0: 3, 1: 1, 2: 3, 3: 15}, 'adc': {0: 2, 1: 15, 2: 2, 3: 2}}   # card IDs per slot (15: empty)
+FRIDGE_AMP = 4000.0        # readout units per unit gain at the operating point (RF Out 6+0, RF In 30, DSA 20)
+KNEE = 0.35               # receive chain (room-temperature amplifiers) compresses above this gain at 6+0 dB
+KNEE_COMPRESSED = 0.12    # scenario 'compressed'
+KNEE_CARD = 0.004         # RF In attenuation below 28 dB: the card itself compresses
+RESONATORS = [5807.3, 6012.5, 6150.2, 6333.9, 6480.1, 6702.7, 6855.0, 7040.4, 7311.8, 7802.3]
+BOX_LAYOUT = {'dac': {0: 3, 1: 1, 2: 3, 3: 15}, 'adc': {0: 2, 1: 15, 2: 2, 3: 2}}   # card IDs per slot (15: empty)
 ZERO_V = (1 << 19) << 4    # DAC11001 register for 0 V
 
 
@@ -75,7 +79,7 @@ class FakeBox:
     """The RF board's chips, addressed by the bytes the library's drivers send."""
 
     def __init__(self, flags=()):
-        self.ids = {k: dict(v) for k, v in BF1.items()}
+        self.ids = {k: dict(v) for k, v in BOX_LAYOUT.items()}
         self.out = {}          # (side, slot) -> expander output nibble
         self.iodir = {}
         self.filt = {}         # (side, slot, ch) -> [config_a, sw, filter]
@@ -644,7 +648,7 @@ class FakeSoc(QickConfig):
         if fridge:
             lin, sat = self._fridge_gain(g, ch, f)
             sig = lin * (amp / AMP) * env * np.exp(1j * phase)
-            sig = sig / np.sqrt(1 + (np.abs(sig) / sat) ** 2)
+            sig = sig / (1 + (np.abs(sig) / sat) ** 6) ** (1 / 6.0)
             return sig + noise
         return amp * env * np.exp(1j * phase) + noise
 
@@ -663,11 +667,10 @@ class FakeSoc(QickConfig):
         dsa = b.dsa.get(adc, 0.0)
         if not (rail and amp):
             return 0.0, 1e9
-        lin = FRIDGE_AMP * 10 ** (-(att - 55) / 20) * 10 ** (-(rfin - 30) / 20) * 10 ** (-(dsa - 27) / 20)
-        sat = 1e9
-        if 'compressed' in self.flags or rfin < 28:
-            sat = 1.3 * FRIDGE_AMP * 0.0794
-        return lin * s21(f, self.flags), sat
+        after = 10 ** (-(rfin - 30) / 20) * 10 ** (-(dsa - 20) / 20)      # gain after the compression point
+        lin = FRIDGE_AMP * 10 ** (-(att - 6) / 20) * after
+        knee = KNEE_CARD if rfin < 28 else KNEE_COMPRESSED if 'compressed' in self.flags else KNEE
+        return lin * s21(f, self.flags), FRIDGE_AMP * knee * after
 
     def _shots(self):
         return int(np.prod(self._prog.loop_dims)) if self._prog is not None else 1

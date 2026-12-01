@@ -41,8 +41,8 @@ IMAGES = ('r31', 'sgb', 'intclk')
 
 
 def add_args(p):
-    p.add_argument('--ro', type=int, default=0)
-    p.add_argument('--gen', type=int, default=1)
+    p.add_argument('--ro', type=int, default=None, help='default 0; fridge: the feedline\'s readout')
+    p.add_argument('--gen', type=int, default=None, help='default 1; fridge: the feedline\'s generator')
     p.add_argument('--freq', type=float, default=600.0)
     p.add_argument('--gain', type=float, default=0.5)
     p.add_argument('--no-loopback', dest='loopback', action='store_false', help='only the no-cable parts')
@@ -263,6 +263,10 @@ def trigger_phase(board, args, res):
 
 
 def body(board, args, res):
+    if args.path == 'fridge':
+        bt_box.fridge_channels(board, args)
+    args.gen = 1 if args.gen is None else args.gen
+    args.ro = 0 if args.ro is None else args.ro
     gens = [args.gen] if args.loopback else []
     board.allow(gens=gens, ros=[args.ro])
     args.delay = 0.0
@@ -281,9 +285,10 @@ def body(board, args, res):
         n = int(0.5 * board.cfg['readouts'][args.ro]['f_output'])
         per_sample = path.snr - 10 * math.log10(n)
         res.measure('fridge: per-sample SNR (estimate from the per-shot SNR)', per_sample, 'dB')
-        args.single_shot_ok = per_sample >= 10.0
+        args.single_shot_ok = per_sample >= 20.0
         if not args.single_shot_ok:
-            res.note('per-sample SNR %.1f dB < 10 dB: the single-shot phase checks are information only' % per_sample)
+            res.note('per-sample SNR %.1f dB < 20 dB: the single-shot phase checks are information only (lower the '
+                     'RF-ADC attenuator with --dsa-min for them)' % per_sample)
     else:
         board.prompt('Cable from generator %d output (DAC %s) to readout %d input (ADC %s).'
                      % (args.gen, board.cfg['gens'][args.gen]['dac'], args.ro, board.cfg['readouts'][args.ro]['adc']))

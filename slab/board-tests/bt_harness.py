@@ -407,8 +407,8 @@ class Board:
             if not gains:
                 raise Abort('a program through the fridge must declare its gains (plan) so the cap can be checked')
             if max(gains) > self.gain_cap * (1 + 1e-9):
-                raise Abort('program gain %.4g is above the cap %.4g (%.1f dBm at the fridge input)'
-                            % (max(gains), self.gain_cap, self.args.max_fridge_dbm))
+                raise Abort('program gain %.4g is above the cap %.4g (the drive cap of the fridge path)'
+                            % (max(gains), self.gain_cap))
         if hasattr(self.soc, 'fake_program'):
             self.soc.fake_program(prog)
 

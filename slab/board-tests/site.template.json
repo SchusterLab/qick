@@ -1,0 +1,32 @@
+{
+ "_readme": "Template of the site file (README, 'Site file'). Copy it to site.json beside the scripts, or anywhere and point --site or $BOARD_TEST_SITE at it, and fill in every <...> and null from the measurement side. site.json is git-ignored: never commit it, and never write names, hosts or measured values into this template.",
+ "box": "<name of the QICK box, for the records only>",
+ "server_unit": "<systemd unit of the measurement server on the board>",
+ "stock_bit": "<absolute path of the stock .bit on the board; its .hwh sits beside it>",
+ "_feedlines": "One entry per feedline: the DAC that drives it and the ADC that reads it, as the soc config names them (DAC tile+block, e.g. 00; ADC tile+block, e.g. 20). chip is for the records only.",
+ "feedlines": {
+  "A": {"chip": "<chip on feedline A>", "dac": "<DAC>", "adc": "<ADC>"},
+  "B": {"chip": "<chip on feedline B>", "dac": "<DAC>", "adc": "<ADC>"}
+ },
+ "default_feedline": "A",
+ "_level": "dbm_at_chip_at_gain1: the measured power at the chip at generator gain 1 with the RF Out attenuators at reference_rfout_att_dB (every calibration you have; the highest is used, so the estimate is an upper bound). fridge_input_to_chip_dB: attenuation from the fridge input to the chip, if known (then the cap is also shown at the fridge input).",
+ "level": {
+  "dbm_at_chip_at_gain1": [null],
+  "reference_rfout_att_dB": [null, null],
+  "fridge_input_to_chip_dB": null
+ },
+ "_operating_point": "The measurement's own settings. The tests start at or below them, and go above only with --above-operating-point. gain_max: the highest generator gain the measurement uses at rfout_att_dB; it sets the default drive cap.",
+ "operating_point": {
+  "rfout_att_dB": [null, null],
+  "rfin_att_dB": null,
+  "adc_dsa_dB": null,
+  "gain_max": null
+ },
+ "_compression_gain": "Generator gain (at reference_rfout_att_dB) above which the received tone stops rising.",
+ "compression_gain": null,
+ "_exclude_MHz": "Bands no test tone, and no DAC image of one (fs - f, and image_sum_MHz - f), may fall in without --allow-band: qubits, resonators, anything else on the lines.",
+ "exclude_MHz": [[null, null]],
+ "image_sum_MHz": null,
+ "_sweep_MHz": "Default frequency sweep FMIN, FMAX, N for choosing the test frequency; keep it, and its images, clear of exclude_MHz.",
+ "sweep_MHz": [null, null, null]
+}

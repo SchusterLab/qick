@@ -3,10 +3,60 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-12-01: board tests: the box's setup from the measurement side (branch `lab/board-tests`)
+
+The measurement side sent the box's setup. The scripts now take everything site-specific from a local,
+git-ignored `slab/board-tests/site.json`; the repository has `site.template.json` with placeholders
+only. Names, hosts, paths and the measured values stay out of the repository; this entry gives the
+shape of each fact, not its value.
+
+What changed and why:
+
+- **Channel map.** All the feedlines are driven from DAC slot 0 (DACs 00, 01, 02), so the lab images
+  reach them as cabled; the "move the feedline to DAC slot 0" item is gone. One feedline is read on
+  ADC 21 (PFB readouts on the measurement image), which no lab image has: `--feedline` with it stops
+  (ABORT). The fridge tests use the site file's default feedline (generator 0 -> readout 0); T06 and
+  T10 take their generator and readout from it.
+- **Power model.** The assumed +12 dBm card output is gone. The estimate is now the measured power at
+  the chip at gain 1 and a reference RF Out attenuation (two calibrations, about 1.3 dB apart; the
+  higher is used), scaled by gain and attenuation. The cap is at the chip, and also shown at the fridge
+  input when the site file gives that line's attenuation (not known yet).
+- **Defaults at the operating point.** The previous defaults (RF Out 25+30 dB, an estimated -65 dBm)
+  were about 49 dB below the measurement's own drive, so a weak path would have looked broken. Now
+  RF Out, RF In and RF-ADC attenuators default to the measurement's stored values, filters are kept as
+  found, the drive starts at gain 0.1 (the measurement uses up to `gain_max`), and the cap is the
+  operating point's level. Anything above it needs `--above-operating-point`. The RF-ADC attenuator
+  is exempt, since it changes only the level at the ADC.
+- **Compression.** The received tone stops rising above a gain of about a third of full scale,
+  before the card (two room-temperature amplifiers in each receive path). The check now halves the
+  drive until ±6 dB steps give ±6 dB, uses the highest drive that passes and reports it; it stops only
+  if nothing down to gain 0.01 passes.
+- **Excluded bands.** Each tone has a DAC image at fs - f (the measurement's DAC rate equals the lab
+  images', 9584.64 MHz), which for readout tones lands near the qubits. No tone and no image may fall in
+  the site file's bands without `--allow-band`; the default sweep moved above the resonators to where
+  the images fall below the qubit band. The kept RF In band-pass may attenuate that range: the README
+  says to use `--rfin-filter bypass` (put back at the end) if the sweep finds no strong stretch.
+- **T04 cabling.** No combiner is known to be at the rack, so `--cabling swap` is the default
+  everywhere. On the fridge it starts with B on the feedline's own connector, moves the cable to v6's
+  connector (unplugging another feedline's drive for the duration), and back, ending as found.
+- **Server and name server.** `start` refuses while the server's systemd unit is active (read only,
+  `systemctl is-active`); the README stops and starts it by hand. A Pyro name server shared with other
+  cryostats runs nearby: it is excluded from the "other processes" check and nothing touches it. `end`
+  always ends with "The measurement side must restart its engine and re-apply attenuators and filters
+  itself."
+- **Python 3.8.** The box runs the PYNQ environment's Python 3.8. A test parses every script as 3.8;
+  the library parses too (its `dict[...]` annotations are in docstrings or under
+  `from __future__ import annotations`).
+- **Single-shot phase check in T10** now needs 20 dB per-sample SNR (10 dB let noise move the edge by
+  several samples in the fake); at the operating point it will probably be information only.
+
+Removed the box's name from the committed files on this branch. Offline: 82 board-test tests pass (166 in slab/tests),
+(1 skipped without pynq); the full dry-run session (run_all, box, fridge) passes in about 40 s.
+
 ## 2026-12-01: board tests through the fridge on a QICK box (branch `lab/board-tests`)
 
 New information from Dave: testing on the real fridge is almost as easy as a loopback, since the
-sample is a feedline. He will probably test on BF1: a ZCU216 with RF board v2, RF In cards in ADC
+sample is a feedline. He will probably test on a QICK box: a ZCU216 with RF board v2, RF In cards in ADC
 slots 0, 2 and 3, RF Out cards in DAC slots 0 and 2, DC Out in DAC slot 1, upstream qick 0.2.450, and
 three chips cold.
 
@@ -25,7 +75,7 @@ Added:
 - `--board box --path fridge` modes in T04, T10 and T06, with relative criteria. T04 interleaves B and
   v6 and adds a tracking check; the coherence check is on the B - v6 difference.
 - A byte-level fake of the cards. 19 new offline tests (153 in slab/tests pass) cover the full session and every way it should
-  refuse or fail. The README now opens with "First session on BF1".
+  refuse or fail. The README now opens with a first-session page for the box.
 
 Findings while doing it (from reading code and notes; nothing run):
 

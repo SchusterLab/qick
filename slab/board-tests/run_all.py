@@ -3,9 +3,11 @@
 
   run_all.py --safe --board bare     every test that needs no cabling, on every image it applies to
   run_all.py --board bare            the same plus the loopback tests (asks for cabling as it goes)
-  run_all.py --board box --stock-bit PATH [--path fridge]
-                                     on a QICK box with cold chips (BF1): box_session start, the tests
-                                     that are safe there, with --path fridge the fridge tests, box_session end
+  run_all.py --board box [--path fridge]
+                                     on a QICK box with cold chips: box_session start, the tests that are
+                                     safe there, with --path fridge the fridge tests, box_session end
+                                     (the stock bitfile and everything else site-specific come from the
+                                     site file: --site, README "Site file")
 
 --safe runs: t00 on each image; t01, t02, t03, t05 and t10 --no-loopback on r31; t01 on sgb and intclk;
 t08 on intclk. t09 (rate override) needs no cabling either but can leave the board needing a power cycle,
@@ -14,7 +16,7 @@ so it runs only with --with-rate-override, last. Each test loads its image itsel
 --board box never runs intclk, t08 or t09 (other clock plans; a power cycle), t07 (needs a terminator on
 the input) or t11 (drives the bias outputs; only with --bias-outputs-free). It runs box_session.py start
 first and stops if that does not pass, and always runs box_session.py end at the finish.
---fridge-args passes extra arguments to the fridge tests (e.g. "--fridge-freq 6620 --drive-dbm -70").
+--fridge-args passes extra arguments to the fridge tests (e.g. "--fridge-freq 7600 --drive-gain 0.05").
 Exit code: 0 if every test passed or was skipped, 1 otherwise.
 """
 import argparse
@@ -96,7 +98,9 @@ def main(argv=None):
     p.add_argument('--board', choices=['bare', 'box'], required=True)
     p.add_argument('--with-rate-override', action='store_true', help='bare only: also run t09 at the end')
     p.add_argument('--path', choices=['loopback', 'fridge'], default='loopback', help='box: fridge adds t04, t10, t06')
-    p.add_argument('--stock-bit', default=None, help='box: the stock .bit the measurement server loads')
+    p.add_argument('--stock-bit', default=None, help='box: the stock .bit (default: stock_bit of the site file)')
+    p.add_argument('--site', default=None, help='site file (default: $BOARD_TEST_SITE, else site.json beside '
+                                                'the scripts)')
     p.add_argument('--fridge-args', default='', help='extra arguments for the fridge tests')
     p.add_argument('--allow-nonzero-bias', action='store_true', help='box: passed to box_session start')
     p.add_argument('--bias-outputs-free', action='store_true', help='box: also run t11 (nothing on the bias outputs)')
@@ -107,6 +111,8 @@ def main(argv=None):
     p.add_argument('--dry-run', action='store_true')
     p.add_argument('--fake', default=None, help=argparse.SUPPRESS)
     args = p.parse_args(argv)
+    if args.site:
+        os.environ['BOARD_TEST_SITE'] = os.path.abspath(args.site)   # read by every script started below
     steps = plan(args)
     if args.only:
         keep = set(args.only.split(','))
@@ -124,7 +130,9 @@ def main(argv=None):
         return c
 
     def session(step):
-        cmd = [sys.executable, os.path.join(HERE, 'box_session.py'), step, '--stock-bit', args.stock_bit] + common()
+        cmd = [sys.executable, os.path.join(HERE, 'box_session.py'), step] + common()
+        if args.stock_bit:
+            cmd += ['--stock-bit', args.stock_bit]
         if step == 'start' and args.allow_nonzero_bias:
             cmd += ['--allow-nonzero-bias']
         print('\n##### box_session %s' % step)
@@ -133,8 +141,6 @@ def main(argv=None):
         return rc
 
     if args.board == 'box':
-        if not args.stock_bit:
-            p.error('--board box needs --stock-bit (the stock image, for box_session start and end)')
         if session('start') != 0:
             steps = []
     try:

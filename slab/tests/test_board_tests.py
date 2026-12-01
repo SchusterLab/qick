@@ -36,6 +36,32 @@ SCRIPTS = ['t00_identify', 't01_late_flag', 't02_stale_push', 't03_lost_push', '
            't10_readout_timing', 't11_bias', 'box_session']
 import bt_box  # noqa: E402
 
+# A site file for the offline runs: illustrative values only, not any real box's (the real one is
+# git-ignored, README "Site file").
+TEST_SITE = {
+    'box': 'test box', 'server_unit': 'test-qick-server.service', 'stock_bit': '/nonexistent/stock.bit',
+    'feedlines': {'A': {'chip': 'a', 'dac': '00', 'adc': '20'}, 'B': {'chip': 'b', 'dac': '01', 'adc': '22'},
+                  'C': {'chip': 'c', 'dac': '02', 'adc': '21'}},
+    'default_feedline': 'A',
+    'level': {'dbm_at_chip_at_gain1': [-100.0, -98.0], 'reference_rfout_att_dB': [6, 0],
+              'fridge_input_to_chip_dB': 60.0},
+    'operating_point': {'rfout_att_dB': [6, 0], 'rfin_att_dB': 30, 'adc_dsa_dB': 20, 'gain_max': 0.5},
+    'compression_gain': 0.3,
+    'exclude_MHz': [[2000, 4000], [5900, 7100]],
+    'image_sum_MHz': 9584.64,
+    'sweep_MHz': [7600, 8100, 51],
+}
+
+
+@pytest.fixture(autouse=True)
+def site_file(tmp_path_factory, monkeypatch):
+    path = str(tmp_path_factory.mktemp('site') / 'site.json')
+    with open(path, 'w') as f:
+        json.dump(TEST_SITE, f)
+    monkeypatch.setenv('BOARD_TEST_SITE', path)
+    return path
+
+
 # arguments that keep the dry runs short; every script also gets --dry-run --yes --out
 FAST = {
     't04_sgb_vs_v6': ['--nf', '5', '--reloads', '1', '--reps', '5'],
@@ -226,8 +252,15 @@ def test_fridge_session(tmp_path):
         assert path['nqz'] == 2 and abs(path['delay_us'] - bt_fake.FRIDGE_US) < 0.01
         names = [c['name'] for c in doc['checks']]
         assert any(n.startswith('box back to the state found') for n in names)
-        assert 'path: drive +6.02 dB gives +6.02 dB (not compressed)' in names
-        assert doc['measured']['drive: estimated power of the +6 dB step']['value'] <= -50
+        assert 'path: a drive with +/-6 dB steps linear within 0.3 dB (not compressed)' in names
+        assert path['gain'] == 0.1 and path['feedline'] == 'A'
+        # at or below the operating point: gain_max 0.5 at 6+0 dB, the higher calibration
+        assert abs(doc['measured']['drive: cap at the chip']['value'] - (-98.0 + 20 * np.log10(0.5))) < 1e-9
+        assert doc['measured']['drive: estimated power of the +6 dB step at the chip']['value'] < -98 - 6
+        assert abs(doc['measured']['drive: cap at the fridge input']['value']
+                   - doc['measured']['drive: cap at the chip']['value'] - 60.0) < 1e-9
+        for f in [path['freq_MHz'], 9584.64 - path['freq_MHz']]:
+            assert not any(lo <= f <= hi for lo, hi in TEST_SITE['exclude_MHz'])
     code, doc = session('end', tmp_path, 'fridge')
     assert doc['status'] == 'PASS', (doc['reason'], failed(doc))
     box = fake_box(tmp_path)
@@ -236,15 +269,25 @@ def test_fridge_session(tmp_path):
     assert box['out']["('adc', 2)"] == 3 and box['dsa'] == {'20': 20.0, '22': 20.0, '10': 20.0}
 
 
+LINEAR = 'path: a drive with +/-6 dB steps linear within 0.3 dB (not compressed)'
 BAD_FRIDGE = [
     ('t04_sgb_vs_v6', 'fridge+sgb_no_delay', [], 'FAIL', 'extra delay of B (phase slope)'),
     ('t04_sgb_vs_v6', 'fridge+sgb_half', [], 'FAIL', 'amplitude B/v6 (mean over frequency)'),
-    ('t04_sgb_vs_v6', 'fridge+compressed', [], 'ERROR', 'path: drive +6.02 dB gives +6.02 dB (not compressed)'),
     ('t06_output_floor', 'fridge+notflat', [], 'ERROR', None),
-    ('t04_sgb_vs_v6', 'fridge', ['--drive-dbm', '-52'], 'ABORT', None),
-    ('t04_sgb_vs_v6', 'fridge', ['--max-fridge-dbm', '-20', '--drive-dbm', '-40'], 'ABORT', None),
-    ('t04_sgb_vs_v6', 'fridge', ['--fridge-freq', '6012.5'], 'ERROR', 'path: no resonance within 10 MHz of the test frequency'),
-    ('t10_readout_timing', 'fridge', ['--rfin-att', '20'], 'ERROR', 'path: drive +6.02 dB gives +6.02 dB (not compressed)'),
+    # above the operating point without the flag: refused before anything is written
+    ('t04_sgb_vs_v6', 'fridge', ['--drive-gain', '0.3'], 'ABORT', None),
+    ('t04_sgb_vs_v6', 'fridge', ['--max-chip-dbm', '-90'], 'ABORT', None),
+    ('t04_sgb_vs_v6', 'fridge', ['--rfout-att', '3,0'], 'ABORT', None),
+    ('t10_readout_timing', 'fridge', ['--rfin-att', '20'], 'ABORT', None),
+    # a test tone or its image in an excluded band
+    ('t04_sgb_vs_v6', 'fridge', ['--fridge-freq', '6012.5'], 'ABORT', None),
+    ('t04_sgb_vs_v6', 'fridge', ['--fridge-freq', '5700'], 'ABORT', None),
+    ('t04_sgb_vs_v6', 'fridge', ['--fridge-freq', '7802.3'], 'ERROR', 'path: no resonance within 10 MHz of the test frequency'),
+    ('t04_sgb_vs_v6', 'fridge', ['--fridge-freq', '6012.5', '--allow-band'], 'ERROR',
+     'path: no resonance within 10 MHz of the test frequency'),
+    # the RF In card compresses at low attenuation: no drive is linear
+    ('t10_readout_timing', 'fridge', ['--rfin-att', '20', '--above-operating-point'], 'ERROR', LINEAR),
+    ('t10_readout_timing', 'fridge', ['--feedline', 'C'], 'ABORT', None),
 ]
 
 
@@ -265,6 +308,101 @@ def test_fridge_catches(script, fake, extra, status, check, tmp_path):
         assert after['out'] == before['out'] and after['filt'] == before['filt']
         assert "box back to the state found at test start (readable settings: filters, amplifier and rail pins, " \
                "RF-ADC attenuators)" in [c['name'] for c in doc['checks'] if c['ok']]
+
+
+def test_compression_picks_the_highest_linear_drive(tmp_path):
+    """The receive chain compresses early: the check steps the drive down and the test uses the highest
+    drive that passes instead of stopping."""
+    session('start', tmp_path, 'fridge')
+    code, doc = run('t10_readout_timing', None, FRIDGE, fake='fridge+compressed', tmp=tmp_path)
+    assert doc['status'] == 'PASS', (doc['reason'], failed(doc))
+    path = doc['measured']['path']['value']
+    tried = doc['measured']['path: compression search (gain, +6 dB step, -6 dB step)']['value']
+    assert [t['linear'] for t in tried] == [False] * (len(tried) - 1) + [True] and len(tried) > 1
+    assert path['gain'] == tried[-1]['gain'] < 0.1
+    assert doc['measured']['path: drive used (highest linear)']['value'] == path['gain']
+
+
+def test_feedline_b_with_its_own_readout(tmp_path):
+    session('start', tmp_path, 'fridge')
+    code, doc = run('t10_readout_timing', None, FRIDGE + ['--feedline', 'B'], fake='fridge', tmp=tmp_path)
+    # the fake's feedline runs from any generator to any RF In readout; the channels follow the site file
+    assert doc['measured']['feedline']['value'] == {'name': 'B', 'gen': 1, 'readout': 1, 'dac': '01', 'adc': '22'}
+
+
+def test_t04_swap_is_the_default(tmp_path):
+    import t04_sgb_vs_v6
+    p = H.parser('t04_sgb_vs_v6', t04_sgb_vs_v6.__doc__, ('sgb',), 'sgb')
+    t04_sgb_vs_v6.add_args(p)
+    assert p.parse_args(['--board', 'box', '--path', 'fridge']).cabling == 'swap'
+
+
+def test_site_template(site_file):
+    with open(os.path.join(BT, 'site.template.json')) as f:
+        text = f.read()
+    tpl = json.loads(text)
+    assert all(k in tpl for k in bt_box.SITE_REQUIRED)
+    with pytest.raises(H.Abort, match='not filled in'):
+        bt_box.load_site(types.SimpleNamespace(site=os.path.join(BT, 'site.template.json')))
+    with pytest.raises(H.Abort, match='no site file'):
+        bt_box.load_site(types.SimpleNamespace(site=os.path.join(BT, 'no-such-site.json')))
+    assert bt_box.load_site(types.SimpleNamespace(site=None))['_path'] == site_file
+    with open(os.path.join(BT, '.gitignore')) as f:
+        assert 'site.json' in f.read().split()
+    # nothing site-specific committed: no numbers in the template's values
+    def numbers(x):
+        if isinstance(x, dict):
+            return [n for k, v in x.items() if k != 'default_feedline' for n in numbers(v)]
+        if isinstance(x, list):
+            return [n for v in x for n in numbers(v)]
+        return [x] if isinstance(x, (int, float)) and not isinstance(x, bool) else []
+    assert numbers(tpl) == []
+
+
+def test_frequency_exclusions():
+    cfg = bt_fake.FakeSoc.for_image('r31').get_cfg()
+    site = TEST_SITE
+    assert bt_box.excluded(site, cfg, 0, 6600.0)                  # resonator band
+    assert bt_box.excluded(site, cfg, 0, 3000.0)                  # qubit band
+    assert 'image' in bt_box.excluded(site, cfg, 0, 5700.0)       # image 3884.6 in 2000-4000
+    assert 'image' in bt_box.excluded(site, cfg, 0, 7400.0)       # image 2184.6 in 2000-4000
+    assert bt_box.excluded(site, cfg, 0, 7700.0) is None          # image 1884.6
+    assert bt_box.excluded(site, cfg, 0, 5300.0) is None          # image 4284.6
+
+
+def test_name_server_never_counted(capsys, tmp_path):
+    import box_session
+    assert box_session.is_name_server('python3 -m Pyro4.naming -n 0.0.0.0 -p 8888')
+    assert box_session.is_name_server('/usr/bin/pyro5-ns')
+    assert not box_session.is_name_server('python3 -m qick.pyro')
+    assert box_session.other_qick_processes({'box'}) == []
+    src = open(os.path.join(BT, 'box_session.py')).read() + open(os.path.join(BT, 'bt_box.py')).read()
+    import re
+    assert re.findall(r"\['systemctl', '([a-z-]+)'", src) == ['is-active']
+    assert 'os.kill' not in src and 'import signal' not in src
+
+
+def test_session_refuses_running_server(tmp_path):
+    code, doc = session('start', tmp_path, 'box+server')
+    assert doc['status'] == 'ABORT' and 'systemctl stop test-qick-server.service' in doc['reason']
+
+
+def test_end_prints_the_reminder(tmp_path, capsys):
+    session('start', tmp_path, 'box')
+    capsys.readouterr()
+    code, doc = session('end', tmp_path, 'box')
+    out = capsys.readouterr().out
+    assert doc['status'] == 'PASS'
+    assert out.rstrip().endswith('The measurement side must restart its engine and re-apply attenuators and '
+                                 'filters itself.')
+
+
+def test_scripts_parse_as_python38():
+    import ast
+    for fn in sorted(os.listdir(BT)):
+        if fn.endswith('.py'):
+            with open(os.path.join(BT, fn)) as f:
+                ast.parse(f.read(), fn, feature_version=(3, 8))
 
 
 def test_session_refuses_nonzero_bias(tmp_path):
@@ -294,7 +432,6 @@ def test_fridge_needs_box_and_session(tmp_path):
 
 def test_gain_cap_enforced(tmp_path):
     args = H.parser('x', 'x\n', ('r31',), 'r31').parse_args(['--dry-run', '--out', str(tmp_path)])
-    args.max_fridge_dbm = -50
     res = H.Result('x', args)
     board = H.Board.open(args, res, ('r31',))
     board.allow(gens=[1], ros=[0])
@@ -320,10 +457,15 @@ def test_power_estimate():
     p = argparse.ArgumentParser()
     bt_box.add_path_args(p)
     a = p.parse_args([])
-    g = bt_box.gain_for(a, a.drive_dbm)
-    assert abs(bt_box.dbm_for(a, g) - a.drive_dbm) < 1e-9
-    assert abs(bt_box.dbm_for(a, 2 * g) - (a.drive_dbm + 6.02)) < 0.01
-    assert bt_box.dbm_for(a, 1.0) == a.rfout_max_dbm - 55
+    bt_box.operating_defaults(a, TEST_SITE)
+    assert a.rfout_att == '6,0' and a.rfin_att == 30 and a.dsa == 20 and a.dsa_min == 20
+    assert bt_box.chip_dbm(TEST_SITE, a, 1.0) == -98.0                       # the higher calibration
+    assert abs(bt_box.chip_dbm(TEST_SITE, a, 0.1) - (-118.0)) < 1e-9
+    g = bt_box.gain_at_chip_dbm(TEST_SITE, a, -110.0)
+    assert abs(bt_box.chip_dbm(TEST_SITE, a, g) + 110.0) < 1e-9
+    a.rfout_att = '25,30'
+    assert abs(bt_box.chip_dbm(TEST_SITE, a, 1.0) - (-98.0 - 49)) < 1e-9
+    assert bt_box.fridge_input_dbm(TEST_SITE, -120.0) == -60.0
 
 
 def test_offline_driver_loader_leaves_no_stubs():

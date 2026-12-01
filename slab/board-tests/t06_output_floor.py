@@ -38,8 +38,8 @@ DECODER = {1: 'max SNR', 2: 'max linearity'}
 
 
 def add_args(p):
-    p.add_argument('--gen', type=int, default=1)
-    p.add_argument('--ro', type=int, default=0)
+    p.add_argument('--gen', type=int, default=None, help='default 1; fridge: the feedline\'s generator')
+    p.add_argument('--ro', type=int, default=None, help='default 0; fridge: the feedline\'s readout')
     p.add_argument('--freq', type=float, default=600.0, help='MHz')
     p.add_argument('--gains', default='0,1,2,4,8,16,32,64,128,256,512,1024,2048,4096,8192,16384',
                    help='gain-register values')
@@ -126,6 +126,10 @@ def sweep(board, args, gains, label, res):
 
 
 def body(board, args, res):
+    if args.path == 'fridge':
+        bt_box.fridge_channels(board, args)
+    args.gen = 1 if args.gen is None else args.gen
+    args.ro = 0 if args.ro is None else args.ro
     g, ro = args.gen, args.ro
     board.allow(gens=[g], ros=[ro])
     blockname = board.cfg['gens'][g]['dac']

@@ -1,15 +1,20 @@
 #!/usr/bin/env python3
-"""Start and end a board-test session on a QICK box (README, "First session on BF1").
+"""Start and end a board-test session on a QICK box (README, "First session on a QICK box with cold chips").
 
-  box_session.py start --stock-bit PATH    with the measurement server stopped and the stock image still
-                                           loaded: read and save the box state, refuse nonzero bias
-                                           setpoints, then make the box safe for image loads
-  box_session.py end --stock-bit PATH      load the stock image again and put back every readable setting
-                                           recorded by start; then restart the measurement server yourself
+  box_session.py start     with the measurement server stopped and the stock image still loaded: read and
+                           save the box state, refuse nonzero bias setpoints, then make the box safe for
+                           image loads
+  box_session.py end       load the stock image again and put back every readable setting recorded by
+                           start; then the measurement side restarts its engine
+
+The stock bitfile and the server's systemd unit come from the site file (--site, README "Site file");
+--stock-bit overrides the bitfile.
 
 start (nothing is loaded; the running stock image is attached with download=False):
-  1. Refuses if another process that uses qick, Pyro or a Jupyter kernel is running (--others-ok to
-     override after checking it is idle), or if PYNQ says another bitstream is loaded.
+  1. Refuses if the measurement server's unit is active (systemctl is-active, read only), if another
+     process that uses qick or a Jupyter kernel is running (--others-ok to override after checking it is
+     idle), or if PYNQ says another bitstream is loaded. A Pyro name server is not counted: it is shared
+     with other cryostats, and nothing here touches it.
   2. Reads every card (ID, expander pins), every RF filter's registers, the eight bias DAC setpoints
      (read only) and the RF-ADC attenuators. Attenuators cannot be read.
   3. If any bias setpoint is nonzero, stops (no record) unless --allow-nonzero-bias: every image load
@@ -38,9 +43,21 @@ import bt_harness as H
 import bt_box as B
 
 
+END_REMINDER = 'The measurement side must restart its engine and re-apply attenuators and filters itself.'
+NAME_SERVER = ('pyro4-ns', 'pyro5-ns', 'pyro4.naming', 'pyro5.nameserver', 'pyro4.naming_check', 'nameserver')
+
+
+def is_name_server(cmd):
+    low = cmd.lower()
+    return any(k in low for k in NAME_SERVER)
+
+
 def other_qick_processes(dry_flags=None):
     if dry_flags is not None:
-        return [(4242, 'python3 -m qick.pyro (fake)')] if 'others' in dry_flags else []
+        procs = [(4241, 'python3 -m Pyro4.naming -n 0.0.0.0 (fake, shared name server)')]
+        if 'others' in dry_flags:
+            procs.append((4242, 'python3 -m qick.pyro (fake)'))
+        return [p for p in procs if not is_name_server(p[1])]
     me = {os.getpid(), os.getppid()}
     out = []
     for pid in os.listdir('/proc'):
@@ -52,10 +69,26 @@ def other_qick_processes(dry_flags=None):
         except OSError:
             continue
         low = cmd.lower()
+        if is_name_server(cmd):
+            continue                      # shared with other cryostats: never counted, never touched
         if any(k in low for k in ('pyro', 'qick', 'ipykernel')) and not any(
                 k in low for k in ('box_session', 'run_all', 'board-tests/t')):
             out.append((int(pid), cmd[:200]))
     return out
+
+
+def server_active(args, site):
+    """True if the measurement server's systemd unit is active (read only: systemctl is-active)."""
+    unit = site['server_unit']
+    if args.dry_run:
+        return 'server' in set(args.fake.split('+'))
+    import subprocess
+    try:
+        r = subprocess.run(['systemctl', 'is-active', unit], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           universal_newlines=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return r.stdout.strip() == 'active'
 
 
 def loaded_bitfile():
@@ -101,6 +134,11 @@ def print_state(st):
 
 def start(args, res):
     flags = set(args.fake.split('+')) if args.dry_run else None
+    active = server_active(args, args.site_cfg)
+    res.measure('measurement server unit active', active)
+    if active:
+        raise H.Abort('the measurement server is running: sudo systemctl stop %s (this script never stops or '
+                      'starts it, and never touches the name server)' % args.site_cfg['server_unit'])
     others = other_qick_processes(flags)
     res.measure('other processes using qick / Pyro / Jupyter kernels', others)
     if others and not args.others_ok:
@@ -159,7 +197,7 @@ def start(args, res):
         json.dump(H._jsonable(rec), f, indent=1)
     res.measure('start record', os.path.basename(path))
     print('\nstart record: %s' % path)
-    print('Next: the lab-image tests (README). At the end: box_session.py end --stock-bit %s' % args.stock_bit)
+    print('Next: the lab-image tests (README). At the end: box_session.py end')
 
 
 def end(args, res):
@@ -205,16 +243,17 @@ def end(args, res):
     res.measure('transactions', io.log)
     print('box state now:')
     print_state(now)
-    print('\nNext: start the measurement server as usual. Its RFQickSoc216V1 constructor writes 0 V to all eight '
-          'bias outputs and switches them on, writes 31.75 dB to chain 0 of each card, and leaves the rest; '
-          'the measurement must then set its biases, attenuators and filters again.')
+
 
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.strip().splitlines()[0], epilog=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('step', choices=['start', 'end'])
-    p.add_argument('--stock-bit', required=True, help='the stock .bit the measurement server loads (its .hwh beside it)')
+    p.add_argument('--stock-bit', default=None, help='the stock .bit the measurement server loads (its .hwh '
+                                                    'beside it; default: stock_bit of the site file)')
+    p.add_argument('--site', default=None, help='site file (default: $BOARD_TEST_SITE, else site.json beside '
+                                                'the scripts)')
     p.add_argument('--out', default=os.environ.get('BOARD_TEST_OUT', os.path.join(os.getcwd(), 'board-test-results')))
     p.add_argument('--box-start', default=None, help='end: the start record (default: newest in --out)')
     p.add_argument('--allow-nonzero-bias', action='store_true')
@@ -233,6 +272,10 @@ def main(argv=None):
     try:
         H.require_lab_library()
         res.versions = H.versions()
+        args.site_cfg = B.load_site(args, need=('stock_bit', 'server_unit'))
+        res.firmware['site_file'] = os.path.basename(args.site_cfg['_path'])
+        if args.stock_bit is None:
+            args.stock_bit = args.site_cfg['stock_bit']
         (start if args.step == 'start' else end)(args, res)
     except H.Abort as e:
         res.set_status('ABORT', str(e))
@@ -249,6 +292,10 @@ def main(argv=None):
     files = res.save(args.out)
     print('=== box_session %s: %s %s' % (args.step, res.status, res.reason))
     print('    result: %s' % files['json'])
+    if args.step == 'end':
+        unit = getattr(args, 'site_cfg', {}).get('server_unit', 'the measurement server unit')
+        print('\nThis script does not start the server: sudo systemctl start %s' % unit)
+        print(END_REMINDER)
     return H.EXIT_CODES[res.status]
 
 
