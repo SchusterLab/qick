@@ -1,0 +1,54 @@
+# Step 4a (BF1 box), as far as this configurator builds today: three full-band DAC channels
+# (DAC 00, 01, 02 on the RF Out card in slot 0), each with a drive tone and a readout tone that
+# can play at once, and raw captures on ADC 20, 22, 21 (RF In cards in slots 2 and 3) standing in
+# for the three readouts (step 3: the QICK II readout is not generated yet), and the conductor.
+# Not here yet: the readouts themselves and the bias channel (DC Out card, slot 1).
+name = "bf1-4a"
+description = "step 4a: 3 channels x (drive + readout tone), 3 raw captures, conductor"
+
+[clocks]
+N = 39
+
+[rf_board]
+present = true
+dac_slots = ["rf_out", "dc_out", "rf_out", "none"]
+adc_slots = ["rf_in", "none", "rf_in", "rf_in"]
+
+[[channels]]
+name = "q0"
+dac = "00"
+  [[channels.tones]]
+  name = "q0.drive"
+  [[channels.tones]]
+  name = "q0.ro"
+
+[[channels]]
+name = "q1"
+dac = "01"
+  [[channels.tones]]
+  name = "q1.drive"
+  [[channels.tones]]
+  name = "q1.ro"
+
+[[channels]]
+name = "q2"
+dac = "02"
+  [[channels.tones]]
+  name = "q2.drive"
+  [[channels.tones]]
+  name = "q2.ro"
+
+[[captures]]
+name = "ro0"
+adc = "20"
+
+[[captures]]
+name = "ro1"
+adc = "22"
+
+[[captures]]
+name = "ro2"
+adc = "21"
+
+[conductor]
+memory_kb = 16

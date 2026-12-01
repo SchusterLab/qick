@@ -39,7 +39,7 @@ SCHEMA = {
     "channels[].kind": dict(type="str", default="full-band", choices=CHANNEL_KINDS, doc="full-band: every tone computed at the DAC rate (16 samples per G clock). band-limited, multi-tone: not built yet"),
     "channels[].tones": dict(type="list", default=[{}], doc="tones summed on this DAC (array of tables [[channels.tones]]); each has its own player and generator"),
     "channels[].tones[].name": dict(type="str", doc="tone name (default <channel>.t<k>)"),
-    "channels[].tones[].envelope_words": dict(type="int", default=4096, doc="envelope memory, words of 16 samples: 4096 (6.8 us at 9.58 GS/s, 8 URAM), 8192 or 16384"),
+    "channels[].tones[].envelope_words": dict(type="int", default=4096, doc="envelope memory, words of 16 samples: 4096 (6.8 us at 9.58 GS/s, 8 URAM; 8192 and 16384 are designed but not built)"),
     "captures": dict(type="list", default=[], doc="raw ADC captures (array of tables [[captures]])"),
     "captures[].name": dict(type="str", doc="capture name (default cap<i>)"),
     "captures[].adc": dict(type="str", required=True, doc="converter: tile and block, e.g. \"20\""),
@@ -178,11 +178,21 @@ def normalize(raw):
             if ew not in (4096, 8192, 16384):
                 p.append(f"{tw}.envelope_words = {ew!r}: the envelope sits in UltraRAM, 4096 words deep each; use "
                          "4096 (6.8 us at 9.58 GS/s), 8192 or 16384.")
+            elif ew != 4096:
+                p.append(f"{tw}.envelope_words = {ew}: only 4096 is built and measured so far (generator N = 12); "
+                         "longer envelopes need a generator build that has not been timed.")
             ntone += 1
+    nuram = 8 * sum(tn.get("envelope_words", 4096) // 4096 for ch in chans if isinstance(ch, dict)
+                    for tn in ch.get("tones", []) if isinstance(tn, dict) and isinstance(tn.get("envelope_words"), int))
+    if nuram > board.DEVICE["uram"]:
+        p.append(f"channels: {ntone} full-band tones need {nuram} UltraRAMs for their envelopes; the device has "
+                 f"{board.DEVICE['uram']} (at most {board.DEVICE['uram'] // 8} full-band tones of 4096 words). "
+                 "Many tones per DAC need the multi-tone channel kind (designed, not built yet).")
     if ntone == 0 and not c.get("captures"):
         p.append("channels: the build has no DAC channel and no capture; add at least one [[channels]] table.")
 
     caps = c.setdefault("captures", [])
+    used_adc = {}
     for i, cp in enumerate(caps):
         where = f"captures[{i}]"
         if not isinstance(cp, dict):
@@ -194,6 +204,10 @@ def normalize(raw):
         if not _cv(cp.get("adc")):
             p.append(f"{where}.adc = {cp.get('adc')!r}: give the converter as two digits, ADC tile then block, e.g. adc = \"20\".")
         else:
+            if cp["adc"] in used_adc:
+                p.append(f"{where}.adc = {cp['adc']!r}: already captured by captures[{used_adc[cp['adc']]}]; one capture "
+                         "per ADC (a longer one: words = 4096).")
+            used_adc[cp["adc"]] = i
             t, b = int(cp["adc"][0]), int(cp["adc"][1])
             slot, port = board.adc_slot(t, b)
             if rb["present"]:
@@ -205,8 +219,9 @@ def normalize(raw):
         if cp["words"] not in (512, 1024, 2048, 4096):
             p.append(f"{where}.words = {cp['words']!r}: 512, 1024, 2048 or 4096 (words of 8 samples; the readback "
                      "window is 64 KB).")
-    names = [ch.get("name") for ch in chans] + [cp.get("name") for cp in caps] + \
-            [tn.get("name") for ch in chans for tn in ch.get("tones", []) if isinstance(tn, dict)]
+    names = [ch.get("name") for ch in chans if isinstance(ch, dict)] + \
+            [cp.get("name") for cp in caps if isinstance(cp, dict)] + \
+            [tn.get("name") for ch in chans if isinstance(ch, dict) for tn in ch.get("tones", []) if isinstance(tn, dict)]
     dup = sorted({n for n in names if names.count(n) > 1})
     if dup:
         p.append(f"names used twice: {', '.join(map(str, dup))}. Give every channel, tone and capture its own name.")

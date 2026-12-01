@@ -1,0 +1,33 @@
+# Step 2: step 1 plus the conductor (RISC-Q with the helper registers). The conductor can
+# push commands to both tones of the channel; its program is loaded by the PS.
+name = "s2-bf1ch-cond"
+description = "step 2: step 1 plus the conductor (RISC-Q, 16 KB, helper registers)"
+
+[clocks]
+plan = "integer"
+N = 39
+
+[rf_board]
+present = true
+dac_slots = ["rf_out", "dc_out", "rf_out", "none"]
+adc_slots = ["rf_in", "none", "rf_in", "rf_in"]
+
+[[channels]]
+name = "q0"
+dac = "00"
+
+  [[channels.tones]]
+  name = "drive"
+
+  [[channels.tones]]
+  name = "readout"
+
+[[captures]]
+name = "ro0"
+adc = "20"
+words = 4096
+
+[conductor]
+core = "riscq"
+memory_kb = 16
+helper = true

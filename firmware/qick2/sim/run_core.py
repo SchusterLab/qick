@@ -114,8 +114,10 @@ def main():
     v.r(0xFF0000)                       # unmapped region
     v.r(reg["cmd"] + 0x28)
     v.r(reg["player0"] + drv.INFO)
+    v.work = work
+    os.makedirs(work, exist_ok=True)
     progs = {}
-    for case in ("overlap", "clip"):
+    for case in ("overlap", "clip", "cond"):
         progs[case] = [tone_program(t["k"] if t["k"] == 0 else 1 + t["index"], case == "clip") for t in tones]
     # load: per tone, envelope then tables of the first case; the second case's tables are
     # loaded after the first case has played
@@ -159,7 +161,7 @@ def main():
     v.g(TZ_WAIT)
     starts = {}
     T_CAP = None
-    for case, tg in (("overlap", 2000), ("clip", 9000)):
+    for case, tg in (("overlap", 2000), ("clip", 12000 + 12000 * NT)):
         if case == "clip":
             load_tables("clip")
         v.g(tg)
@@ -210,6 +212,9 @@ def main():
         v.w(reg[f"cap{k}"] + 0x00, 1)
         v.p(reg[f"cap{k}"] + 0x10, 2, 1)
         v.r(reg[f"cap{k}"] + 0x10)
+    cond = None
+    if c.get("conductor"):
+        cond = cond_phase(c, v, reg, load_tables, progs)
     v.mark("end")
 
     # ---------------------------------------------------------------- bench files, simulation
@@ -229,6 +234,14 @@ def main():
             f"if ({gg}.fifo_rd_en) $fdisplay(fo, \"issue {i} %0d\", {gg}.tcnt + 16); "
             f"if ({pl}.cmd_valid || {pl}.tslot_valid || {pl}.slot_we != 0 || {pl}.frame_we != 0 || {pl}.bus_we != 0) "
             f"$fdisplay(fo, \"arr {i} %0d\", {pl}.t_now); end")
+    if c.get("conductor"):
+        u = "u_core.u_cond"
+        probes.append(
+            f"always @(posedge gclk) begin "
+            f"if ({u}.m_tvalid && {u}.m_tready) $fdisplay(fo, \"cpush %0d %h\", {u}.m_target, {u}.m_tdata); "
+            f"if ({u}.acc && {u}.is_io && {u}.r_we && {u}.r_addr[5:2] == 4'd6) $fdisplay(fo, \"cmark %0d\", {u}.r_wdata); end")
+    probes.append("always @(posedge gclk) if (u_core.u_sys.t_now == 1000) "
+                  "$fdisplay(fo, \"delta %0d\", u_core.u_player0.t_now - u_core.u_sys.t_now);")
     with open(os.path.join(work, "tb_cfg.svh"), "w") as f:
         f.write(f"`define Q2_CORE q2_core_{n}\n`define ND {max(1, nd)}\n`define NA {max(1, na)}\n"
                 f"`define CONV_PORTS {conv}\n`define T_PLAYER u_core.u_player0.t_now\n"
@@ -251,17 +264,143 @@ def main():
         f.write(script + "\n")
     if "--nosim" not in sys.argv:
         subprocess.run(["nice", "-n", "15", VSH, "bash", os.path.join(work, "sim.sh")], check=True)
-    return check(c, P, desc, work, v, progs, pushed, envs, starts, T_CAP)
+    return check(c, P, desc, work, v, progs, pushed, envs, starts, T_CAP, cond)
+
+
+def cond_phase(c, v, reg, load_tables, progs):
+    """Conductor case: the step-2 C program (sw/s2_test.c), built with the standard RISC-V
+    GCC, loaded through the loader, run; it plays both tones of channel 0 at once, then
+    waits for a result (written by the PS here) and starts one tone or the other."""
+    kb = c["conductor"]["memory_kb"]
+    sw = os.path.join(Q2, "sw")
+    prefix = os.path.join(v.work, "s2_test")
+    subprocess.run([os.path.join(sw, "build.sh"), prefix, os.path.join(sw, "s2_test.c"), str(kb)], check=True)
+    words = [int(x, 16) for x in open(prefix + ".hex").read().split()]
+    cr = reg["cond"]
+    load_tables("cond")
+    v.mark("cond_load")
+    v.w(cr + 0x00, 0)
+    v.w(cr + 0x08, 0)
+    for w in words:
+        v.w(cr + 0x0C, w)
+        v.p(cr + 0x04, 2, 0)
+    v.w(cr + 0x08, 0)
+    for k in range(4):
+        v.w(cr + 0x10, 1)
+        v.p(cr + 0x04, 2, 0)
+        v.r(cr + 0x14)
+    blocks = [progs["cond"][i][1][1] for i in range(2)]
+    v.w(cr + 0x20, blocks[0] | (blocks[1] << 8))
+    v.mark("cond_run")
+    v.w(cr + 0x00, 1)
+    v.p(cr + 0x1C, 0, 1)                 # the first mark: the first commands are being pushed
+    v.n(1500)                            # 15 us: past the first start (LEAD 3000 G cycles = 5 us)
+    v.w(cr + 0x24, 1)                    # the result: bit 0 set
+    v.p(cr + 0x04, 1, 1)                 # DONE
+    v.n(1000)
+    v.mark("cond_done")
+    for off in (0x04, 0x18, 0x1C, 0x2C, 0x28):
+        v.r(cr + off)
+    for i in range(2):
+        v.w(reg[f"player{i}"] + drv.SNAP, 1)
+        v.p(reg[f"player{i}"] + drv.STATUS, 1, 0)
+        for off in (drv.FLAGS, drv.NPULSE, drv.NCMD):
+            v.r(reg[f"player{i}"] + off)
+    return dict(words=words, blocks=blocks)
+
+
+def dac_compare(label, s, got, fails):
+    """DAC words `got` {player time: 256-bit word} against the expected samples s[time, lane]
+    at one constant offset; returns the offset."""
+    act = np.nonzero((s != 0).any(axis=1))[0]
+    lo, hi = int(act.min()) - 4, int(act.max()) + 4
+    R = 120
+    ts = np.arange(lo - R, hi + R)
+    arr = np.array([[(got.get(int(tt), 0) >> (16 * j)) & 0xFFFF for j in range(L)] for tt in ts], dtype=np.int64)
+    arr = np.where(arr >= 32768, arr - 65536, arr)
+    best = None
+    for off in range(-R, R):
+        gg = arr[R + off: R + off + hi - lo]
+        ok = int((gg == s[lo:hi]).all(axis=1).sum())
+        if best is None or ok > best[0]:
+            best = (ok, off, gg)
+    ok, off, gg = best
+    bad = int((gg != s[lo:hi]).sum())
+    stray = [tt for tt in got if lo + off - 50 <= tt < hi + off + 50 and not (lo + off <= tt < hi + off)]
+    nsat = int((np.abs(s[lo:hi]) >= 32767).sum())
+    good = bad == 0 and not stray
+    print(f"{label}: {len(act)} clocks with output, words equal {ok}/{hi - lo} at offset {off}, samples "
+          f"differing {bad}, saturated samples {nsat}; stray words {len(stray)}: {'ok' if good else 'FAIL'}")
+    if not good:
+        fails.append(label)
+    return off
+
+
+def cond_check(c, P, g, reads, cond, progs, envs, arr_all, pushed, fails):
+    rb = [val for _, val in reads("cond_load")]
+    ok = rb == cond["words"][:4]
+    print(f"conductor: program {len(cond['words'])} words; loader read-back of the first 4 "
+          f"{'agrees' if ok else 'DIFFERS'}")
+    if not ok:
+        fails.append("loader read-back")
+    m = g["cmark"]
+    b0, b1 = cond["blocks"]
+    want = []
+    if len(m) == 2:
+        want = [(0, drv.cmd_slot(0, 20000)), (0, drv.cmd_start_at(b0, m[0])), (1, drv.cmd_start_at(b1, m[0])),
+                (0, drv.cmd_start_at(b0, m[1]))]
+    ok = g["cpush"] == want
+    print(f"conductor: marks {m}; {len(g['cpush'])} words pushed, equal to the words the program means "
+          f"(player_drv encodings): {'ok' if ok else 'FAIL'}")
+    if not ok:
+        fails.append("conductor words")
+        for a, b in zip(g["cpush"], want):
+            print(f"   got {a[0]} {a[1]:042x}\n  want {b[0]} {b[1]:042x}")
+        return
+    sched = {}
+    for i in range(2):
+        cw = [w for tg, w in g["cpush"] if tg == i]
+        sched[i] = list(zip(arr_all[i][len(pushed[i]):], cw))
+    t0 = min(a for i in sched for a, _ in sched[i]) - 10
+    exps, res_all = [], {}
+    for i in range(2):
+        cfg, (tb, b) = progs["cond"][i]
+        res = Player(tb).run(m[1] + 400 - t0, drv.cmd_inputs(sched[i], cfg, t0))
+        res_all[i] = res
+        exps.append(expected_tone(res, t0, envs[i], m[1] + 400))
+        print(f"conductor case, tone {i}: {len(res.pulses)} pulses (emulator)")
+    sm = np.clip(np.sum(exps, axis=0), -32768, 32767)
+    dk = P["dac_blocks"].index(c["channels"][0]["dac"])
+    dac_compare("conductor case, channel 0 (both tones at the first start, tone 0 again after the result)",
+                sm, g["dac"].get(dk, {}), fails)
+    rr = [val for _, val in reads("cond_done")]
+    st, mark, nmark, npush = rr[0], rr[1], rr[2], rr[3]
+    ok = (st & 3) == 3 and mark == m[1] and nmark == 2 and npush == 4
+    print(f"conductor status 0x{st:X} (running, done), MARK {mark}, NMARK {nmark}, NPUSH {npush}: {'ok' if ok else 'FAIL'}")
+    if not ok:
+        fails.append("conductor status")
+    k = 5
+    for i in range(2):
+        fl, npulse, ncmd = rr[k], rr[k + 1], rr[k + 2]
+        k += 3
+        res = res_all[i]
+        okp = (fl & 0xFF) == 0 and npulse == len(res.pulses) and ncmd == len(sched[i]) and not res.flags.late
+        print(f"   tone {i}: flags 0x{fl & 0xFF:X}, pulses {npulse} (emulator {len(res.pulses)}), commands {ncmd}: "
+              f"{'ok' if okp else 'FAIL'}")
+        if not okp:
+            fails.append(f"conductor case tone {i}")
+    # latency: the result written by the PS to the conductor is not a hardware path; the
+    # conductor's own: the time from TIME read to the push of the last word is in the marks
 
 
 def parse(path):
-    g = dict(rd=[], dac={}, adc={}, arr={}, push={}, issue={}, marks=[])
+    g = dict(rd=[], dac={}, adc={}, arr={}, push={}, issue={}, marks=[], cpush=[], cmark=[], delta=[])
     for line in open(path):
         f = line.split()
         if not f:
             continue
         if f[0] == "rd":
-            g["rd"].append((int(f[1], 16), int(f[2], 16) if "x" not in f[2] else None, len(g["marks"])))
+            g["rd"].append((int(f[1], 16), int(f[2], 16) if "x" not in f[2].lower() else None, len(g["marks"])))
         elif f[0] in ("dac", "adc") and any(ch in f[3] for ch in "xXzZ"):
             g.setdefault("unknown", []).append(line)
         elif f[0] == "dac":
@@ -270,6 +409,12 @@ def parse(path):
             g["adc"].setdefault(int(f[1]), {})[int(f[2])] = int(f[3], 16)
         elif f[0] in ("arr", "push", "issue"):
             g[f[0]].setdefault(int(f[1]), []).append(int(f[2]))
+        elif f[0] == "cpush":
+            g["cpush"].append((int(f[1]), int(f[2], 16)))
+        elif f[0] == "cmark":
+            g["cmark"].append(int(f[1]))
+        elif f[0] == "delta":
+            g["delta"].append(int(f[1]))
         elif f[0] == "mark":
             g["marks"].append(f[1])
     return g
@@ -286,7 +431,7 @@ def expected_tone(res, t0, env, nclk):
     return exp
 
 
-def check(c, P, desc, work, v, progs, pushed, envs, starts, T_CAP):
+def check(c, P, desc, work, v, progs, pushed, envs, starts, T_CAP, cond=None):
     g = parse(os.path.join(work, "out.txt"))
     fails = []
     marks = g["marks"]
@@ -325,9 +470,10 @@ def check(c, P, desc, work, v, progs, pushed, envs, starts, T_CAP):
     # 3. DAC words per case and channel
     arr_all = {i: list(g["arr"].get(i, [])) for i in pushed}
     for i in pushed:
-        if len(arr_all[i]) != len(pushed[i]):
-            fails.append(f"tone {i}: {len(arr_all[i])} arrivals for {len(pushed[i])} words")
-            print(f"tone {i}: {len(arr_all[i])} arrivals for {len(pushed[i])} words: FAIL")
+        ncw = sum(1 for tg, _ in g["cpush"] if tg == i)
+        if len(arr_all[i]) != len(pushed[i]) + ncw:
+            fails.append(f"tone {i}: {len(arr_all[i])} arrivals for {len(pushed[i])} + {ncw} words")
+            print(f"tone {i}: {len(arr_all[i])} arrivals for {len(pushed[i])} + {ncw} words: FAIL")
             return 1
     words_per_case = {}
     for t in P["tones"]:
@@ -354,35 +500,14 @@ def check(c, P, desc, work, v, progs, pushed, envs, starts, T_CAP):
             print(f"case {case}, tone {i}: {len(res.pulses)} pulses; emulator flags late {fl.late} overlap "
                   f"{fl.overlap} stale {fl.stale} underrun {fl.underrun}")
         for ci, exps in ch_exp.items():
-            s = np.sum(exps, axis=0)
-            clip = bool(((s > 32767) | (s < -32768)).any())
-            s = np.clip(s, -32768, 32767)
+            sm = np.sum(exps, axis=0)
+            clip = bool(((sm > 32767) | (sm < -32768)).any())
+            sm = np.clip(sm, -32768, 32767)
             dk = P["dac_blocks"].index(c["channels"][ci]["dac"])
-            got = g["dac"].get(dk, {})
-            act = np.nonzero((s != 0).any(axis=1))[0]
-            lo, hi = int(act.min()) - 4, int(act.max()) + 4
-            best = None
-            for off in range(-120, 120):
-                gg = np.array([[(got.get(tt + off, 0) >> (16 * j)) & 0xFFFF for j in range(L)] for tt in range(lo, hi)],
-                              dtype=np.int64)
-                gg = np.where(gg >= 32768, gg - 65536, gg)
-                ok = int((gg == s[lo:hi]).all(axis=1).sum())
-                if best is None or ok > best[0]:
-                    best = (ok, off, gg)
-            ok, off, gg = best
-            bad = int((gg != s[lo:hi]).sum())
-            # nothing else on the DAC during this case's window
-            stray = [tt for tt in got if lo + off - 50 <= tt < hi + off + 50 and not (lo + off <= tt < hi + off)]
-            nsat = int((np.abs(s[lo:hi]) >= 32767).sum())
-            good = bad == 0 and not stray
-            print(f"case {case}, channel {c['channels'][ci]['name']} (DAC {c['channels'][ci]['dac']}, {len(exps)} tones): "
-                  f"{len(act)} clocks with output, words equal {ok}/{hi - lo} at offset {off}, samples differing "
-                  f"{bad}, saturated samples {nsat}, sum beyond full scale: {clip}; stray words {len(stray)}: "
-                  f"{'ok' if good else 'FAIL'}")
+            off = dac_compare(f"case {case}, channel {c['channels'][ci]['name']} (DAC {c['channels'][ci]['dac']}, "
+                              f"{len(exps)} tones; sum beyond full scale: {clip})", sm, g["dac"].get(dk, {}), fails)
             results[("off", case, ci)] = off
             results[("clip", case, ci)] = clip
-            if not good:
-                fails.append(f"DAC case {case} channel {ci}")
         # flags read back after this case
         rr = reads(f"done_{case}")
         fl_sys = rr[0][1]
@@ -440,6 +565,10 @@ def check(c, P, desc, work, v, progs, pushed, envs, starts, T_CAP):
             fails.append(f"capture {k}")
         if not okl:
             fails.append(f"capture {k} late")
+    if cond is not None:
+        cond_check(c, P, g, reads, cond, progs, envs, arr_all, pushed, fails)
+    if g["delta"]:
+        print(f"player time - system time: {g['delta'][-1]} G cycles (a startAt for system time t: T = t + this)")
     # latency: system time of the startAt to the first DAC word (offset found above)
     for case in ("overlap", "clip"):
         for ci in range(len(c["channels"])):

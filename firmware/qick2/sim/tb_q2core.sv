@@ -72,29 +72,35 @@ always @(posedge gclk) begin
 end
 `PROBES
 
+// AXI-Lite master: every handshake is sampled at a rising edge (the values the slave's flops
+// see at that edge), so a response in the same cycle as the address is not missed
 task automatic axi_w(input logic [31:0] a, input logic [31:0] d);
-   bit aw_done = 0, w_done = 0;
+   bit aw_done = 0, w_done = 0, b_done = 0;
    @(posedge aclk); #1;
    awaddr = a; wdata = d; awvalid = 1; wvalid = 1; bready = 1;
-   while (!(aw_done && w_done)) begin
+   while (!b_done) begin
       @(posedge aclk);
-      if (awready) aw_done = 1;
-      if (wready) w_done = 1;
+      if (awvalid && awready) aw_done = 1;
+      if (wvalid && wready) w_done = 1;
+      if (bvalid && bready) b_done = 1;
       #1;
       if (aw_done) awvalid = 0;
       if (w_done) wvalid = 0;
    end
-   while (!bvalid) @(posedge aclk);
-   @(posedge aclk); #1 bready = 0;
+   bready = 0;
 endtask
 task automatic axi_r(input logic [31:0] a, output logic [31:0] d);
+   bit ar_done = 0, r_done = 0;
    @(posedge aclk); #1;
    araddr = a; arvalid = 1; rready = 1;
-   do @(posedge aclk); while (!arready);
-   #1 arvalid = 0;
-   while (!rvalid) @(posedge aclk);
-   d = rdata;
-   @(posedge aclk); #1 rready = 0;
+   while (!r_done) begin
+      @(posedge aclk);
+      if (arvalid && arready) ar_done = 1;
+      if (rvalid && rready) begin r_done = 1; d = rdata; end
+      #1;
+      if (ar_done) arvalid = 0;
+   end
+   rready = 0;
 endtask
 
 initial begin

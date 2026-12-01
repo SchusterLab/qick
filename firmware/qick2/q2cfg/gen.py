@@ -59,6 +59,7 @@ SOURCES_CORE = [
     "ip/axis_signal_gen_v6/src/axi_slv_sg_v6.vhd",
 ]
 SOURCES_TOP = ["projects/slab_tprocv2_216/hdl/rfb_gate.v"]
+SOURCES_COND = ["qick2/hdl/q2_helper.sv", "qick2/hdl/riscq/rq_np_zicond_mulreg.v", "qick2/hdl/q2_cond.sv"]
 
 # RF-board pins (ios.xdc). Outputs go through rfb_gate (in the order of its port list).
 RFB_OUT = ["DB_1V8_BRD_SEL", "DB_1V8_BRD_SEL_SEL0", "DB_1V8_BRD_SEL_SEL1", "DB_1V8_BRD_SEL_SEL2",
@@ -92,6 +93,8 @@ def plan(c):
     g_tile = int(dac_blocks[0][0]) if dac_blocks else board.DAC_CLOCK_TILE
     # address map: region numbers (64 KB each)
     regions = [dict(region=0, name="sys", type="q2_sys"), dict(region=1, name="cmd", type="q2_cmd_sw")]
+    if c.get("conductor"):
+        regions.append(dict(region=2, name="cond", type="q2_cond"))
     for t in tones:
         b = 16 + 3 * t["index"]
         regions += [dict(region=b, name=f"player{t['index']}", type="qick2_player_axi", tone=t["index"]),
@@ -205,6 +208,31 @@ def gen_core(c, P):
         a(f"q2_cmd_sw #(.NT({NT})) u_cmd (.aclk(aclk), .aresetn(aresetn), {axi(idx['cmd'], prefix='s_')},")
         a("   .gclk(gclk), .gresetn(gresetn), .m_tdata(cmd_tdata), .m_tvalid(cmd_tvalid), .m_tready(cmd_tready));")
         a("")
+        a(f"wire [{NT}*168-1:0] pc_tdata;")
+        a(f"wire [{NT}-1:0] pc_tvalid, pc_tready;")
+        cd = c.get("conductor")
+        if cd:
+            aw = (cd["memory_kb"] * 1024).bit_length() - 1
+            a("// ---------------------------------------------------------------- conductor")
+            a("// Its command output goes to player c_target; it has priority over the software port")
+            a("// (a word from software waits in q2_cmd_sw's output register while the conductor's passes).")
+            a("wire [167:0] c_tdata; wire [7:0] c_target; wire c_tvalid, c_tready;")
+            a(f"q2_cond #(.AW({aw}), .NT({NT}), .HELPER({int(bool(cd['helper']))})) u_cond (.aclk(aclk), .aresetn(aresetn),")
+            a(f"   {axi(idx['cond'], prefix='s_')},")
+            a("   .gclk(gclk), .gresetn(gresetn), .t_now(t_now), .res_set_g(1'b0), .res_bits_g(16'd0),")
+            a("   .m_tdata(c_tdata), .m_target(c_target), .m_tvalid(c_tvalid), .m_tready(c_tready));")
+            a(f"wire [{NT}-1:0] c_sel;")
+            a("genvar gi;")
+            a(f"generate for (gi = 0; gi < {NT}; gi++) begin : g_merge")
+            a("   assign c_sel[gi] = c_tvalid && c_target == gi;")
+            a("   assign pc_tdata[168*gi +: 168] = c_sel[gi] ? c_tdata : cmd_tdata[168*gi +: 168];")
+            a("   assign pc_tvalid[gi] = c_sel[gi] | cmd_tvalid[gi];")
+            a("   assign cmd_tready[gi] = pc_tready[gi] & ~c_sel[gi];")
+            a("end endgenerate")
+            a(f"assign c_tready = |(c_sel & pc_tready) | (c_tvalid && c_target >= {NT});   // a bad target is dropped")
+        else:
+            a("assign pc_tdata = cmd_tdata; assign pc_tvalid = cmd_tvalid; assign cmd_tready = pc_tready;")
+        a("")
     for t in tones:
         i = t["index"]
         a(f"// ---------------------------------------------------------------- tone {i}: {t['name']} "
@@ -216,7 +244,7 @@ def gen_core(c, P):
         a(f"qick2_player_axi #({prm}) u_player{i} (")
         a(f"   .s_axi_aclk(aclk), .s_axi_aresetn(aresetn), {axi(idx['player%d' % i], aw=8, prot=True)},")
         a(f"   .aclk(gclk), .aresetn(gresetn),")
-        a(f"   .s_cmd_axis_tdata(cmd_tdata[168*{i} +: 168]), .s_cmd_axis_tvalid(cmd_tvalid[{i}]), .s_cmd_axis_tready(cmd_tready[{i}]),")
+        a(f"   .s_cmd_axis_tdata(pc_tdata[168*{i} +: 168]), .s_cmd_axis_tvalid(pc_tvalid[{i}]), .s_cmd_axis_tready(pc_tready[{i}]),")
         a(f"   .m_wave_axis_tdata(wave{i}_tdata), .m_wave_axis_tvalid(wave{i}_tvalid), .m_wave_axis_tready(wave{i}_tready),")
         a(f"   .t_clk(gclk), .t_time_abs(t_now));")
         a(f"q2_axil_stream u_env{i} (.aclk(aclk), .aresetn(aresetn), {axi(idx['env%d' % i], prefix='s_')},")
@@ -818,7 +846,7 @@ def generate(c, outdir, uid=None):
     # a container that sees only some directories) and records exactly what was built
     os.makedirs(os.path.join(outdir, "src"), exist_ok=True)
     srcs = []
-    for s in SOURCES_CORE + (SOURCES_TOP if c["rf_board"]["present"] else []):
+    for s in SOURCES_CORE + (SOURCES_COND if c.get("conductor") else []) + (SOURCES_TOP if c["rf_board"]["present"] else []):
         shutil.copy(os.path.join(FW, s), os.path.join(outdir, "src", os.path.basename(s)))
         srcs.append("src/" + os.path.basename(s))
     srcs += [f"q2_core_{n}.sv", f"q2_top_{n}.sv"]

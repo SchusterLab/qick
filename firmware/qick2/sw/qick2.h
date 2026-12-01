@@ -1,0 +1,53 @@
+/* QICK II conductor: registers of q2_cond (firmware/qick2/hdl/q2_cond.sv) and the tone
+   players' command words (the format of qick_lib/qick/qick2/player_drv.py). */
+#ifndef QICK2_H
+#define QICK2_H
+#include <stdint.h>
+#define Q2_BASE 0x10000000u
+#define Q2_REG(o) (*(volatile uint32_t *)(Q2_BASE + (o)))
+#define Q2_RES_POLL 0x00 /* {valid, 15'b0, bits[15:0]} at once */
+#define Q2_RES_WAIT 0x04 /* bits; the read stalls until the result is valid */
+#define Q2_TIME     0x08 /* system time [31:0], G cycles since time zero */
+#define Q2_TIME_HI  0x0C /* [47:32], latched by the read of Q2_TIME */
+#define Q2_RES_ACK  0x14
+#define Q2_MARK     0x18 /* write: marker for the PS; read: the PS's MODE word */
+#define Q2_DONE     0x1C
+#define Q2_CMD0     0x20 /* .. 0x34: the staged command word, least significant first */
+#define Q2_PUSH     0x38 /* push the staged word to tone player (written value) */
+#define Q2_PUSHED   0x3C
+
+/* player command operations (player_drv.OP_*) */
+#define Q2_OP_START    1
+#define Q2_OP_START_AT 2
+#define Q2_OP_SLOT     3
+#define Q2_OP_SLOT_AT  4
+#define Q2_OP_FRAME    5
+#define Q2_OP_BITS     6
+
+static inline uint64_t q2_time(void) {
+  uint32_t lo = Q2_REG(Q2_TIME);
+  return ((uint64_t)Q2_REG(Q2_TIME_HI) << 32) | lo;
+}
+static inline uint32_t q2_wait_result(void) { return Q2_REG(Q2_RES_WAIT); }
+static inline void q2_ack(void) { Q2_REG(Q2_RES_ACK) = 0; }
+static inline void q2_mark(uint32_t m) { Q2_REG(Q2_MARK) = m; }
+static inline uint32_t q2_mode(void) { return Q2_REG(Q2_MARK); }
+
+/* word = data[31:0] | T[47:0] << 32 | idx[11:0] << 152 | op << 164 | 1 << 167 */
+static inline void q2_push(uint32_t tone, uint32_t op, uint32_t idx, uint32_t data, uint64_t T) {
+  Q2_REG(Q2_CMD0 + 0x00) = data;
+  Q2_REG(Q2_CMD0 + 0x04) = (uint32_t)T;
+  Q2_REG(Q2_CMD0 + 0x08) = (uint32_t)(T >> 32) & 0xffffu;
+  Q2_REG(Q2_CMD0 + 0x0C) = 0;
+  Q2_REG(Q2_CMD0 + 0x10) = (idx & 0xffu) << 24;
+  Q2_REG(Q2_CMD0 + 0x14) = ((idx >> 8) & 0xfu) | ((op & 7u) << 4) | 0x80u;
+  Q2_REG(Q2_PUSH) = tone;
+}
+/* start a block at a player time (player time = system time + the build's offset) */
+static inline void q2_start_at(uint32_t tone, uint32_t block, uint64_t T) {
+  q2_push(tone, Q2_OP_START_AT, block, 0, T);
+}
+static inline void q2_slot(uint32_t tone, uint32_t slot, int32_t v) {
+  q2_push(tone, Q2_OP_SLOT, slot, (uint32_t)v, 0);
+}
+#endif

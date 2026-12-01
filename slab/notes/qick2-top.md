@@ -1,0 +1,195 @@
+# QICK II top: the configurator and the first builds on the ZCU216
+
+Branch `lab/qick2-top`. Code in `firmware/qick2/`, library in `qick_lib/qick/qick2/top.py`,
+board tests in `slab/board-tests/qick2/`, configurator tests in `slab/tests/test_qick2_top.py`.
+
+This is the first QICK II design built directly as its own firmware (lab head, 12-01, IDEAS
+A29), not grafted into the tProc v2 design: a small design with only the channels the BF1
+setup needs, generated from one configuration file, built in steps. **Every number below
+says whether it is measured or an estimate.** Results of each step are at the end.
+
+## In one paragraph
+
+You write a short text file that says which DAC channels you want, how many tones each one
+carries, which ADCs to capture and whether to include the conductor. The configurator checks
+it, prints how much of the chip it will use and where timing is at risk, and writes the whole
+design: the Verilog that connects everything, the pin and timing constraints, the Vivado
+build script, the address map and a description file that the Python library reads to know
+what is in the image. A build of a small design takes a few hours of machine time; the
+simulation of the generated design, from register writes to DAC samples, takes minutes.
+
+## Commands
+
+    cd firmware/qick2
+    python3 q2.py schema                         # the configuration format, field by field
+    python3 q2.py check    configs/s1-bf1ch.toml # every problem, each with what to do
+    python3 q2.py estimate configs/s1-bf1ch.toml # resources and timing risk before a build
+    python3 q2.py generate configs/s1-bf1ch.toml OUTDIR [--uid 0x...]
+    python3 sim/run_core.py configs/s1-bf1ch.toml WORKDIR    # end-to-end simulation (xsim)
+    vivado -mode batch -source OUTDIR/build_s1_bf1ch.tcl -tclargs 0x<UID> 8   # the build
+
+`q2.py json CONFIG` prints the normalized configuration as JSON: that is what a web form
+would send. The checks and the estimate are plain functions (`q2cfg.schema.normalize`,
+`q2cfg.estimate.report`), so a web form calls the same code.
+
+## The configuration (schema 1)
+
+TOML for people, JSON for programs; both give the same dictionary. Example (step 1):
+
+    name = "s1-bf1ch"
+    [clocks]
+    N = 39                        # the integer clock plan: G = 599.04 MHz
+    [rf_board]
+    present = true
+    dac_slots = ["rf_out", "dc_out", "rf_out", "none"]
+    adc_slots = ["rf_in", "none", "rf_in", "rf_in"]
+    [[channels]]                  # one DAC
+    name = "q0"
+    dac = "00"
+      [[channels.tones]]          # each tone: its own player and generator, summed on the DAC
+      name = "drive"
+      [[channels.tones]]
+      name = "readout"
+    [[captures]]                  # raw ADC capture
+    name = "ro0"
+    adc = "20"
+    [conductor]                   # step 2
+    memory_kb = 16
+
+Fields (`q2.py schema` prints this list with defaults):
+
+| Field | Meaning |
+|---|---|
+| `name` | build name, lower case, digits, `-` |
+| `clocks.N` | tile PLL divider of the integer plan (35..40); B = 7.68 N MHz, DAC 32 B, ADC 8 B, G = 2 B, R = B. 39 is the measured point |
+| `rf_board.present`, `dac_slots`, `adc_slots` | the QICK box and the card in each slot |
+| `channels[]`: `name`, `dac`, `kind`, `tones[]` | a DAC; `kind` full-band (built) or band-limited / multi-tone (designed, refused with a hint) |
+| `tones[]`: `name`, `envelope_words` | one tone player + one full-band generator; 4096-word envelope (8 UltraRAM) |
+| `captures[]`: `name`, `adc`, `words` | a raw ADC snapshot of up to 4096 words of 8 samples |
+| `readouts[]` | step 3; refused with a hint for now |
+| `conductor`: `core`, `memory_kb`, `helper` | the RISC-Q conductor (one per build: A26) |
+
+Every check reports all problems at once, names the field, says what is wrong and what to
+do. Examples of messages:
+
+    channels[0].dac = '44': give the converter as two digits, DAC tile then block, e.g. dac = "00" ...
+    captures[0].adc = '12': ADC tile 1 block 2 goes to ADC slot 1, which has no card (rf_board.adc_slots).
+    channels: 21 full-band tones need 168 UltraRAMs for their envelopes; the device has 80 ...
+              Many tones per DAC need the multi-tone channel kind (designed, not built yet).
+
+The 41 check cases are in `slab/tests/test_qick2_top.py`; `slab/tests/qick2_top_mutants.py`
+removes each check in turn from a copy and confirms a test fails (35 of 35 killed after one
+missing test was added; see the results).
+
+## What is generated
+
+For a configuration named `n`, into one directory (self-contained: the HDL is copied into
+`src/`, so the directory records exactly what was built and Vivado's container can see it):
+
+| File | What |
+|---|---|
+| `q2_core_n.sv` | all QICK II logic: system registers and time base, AXI split, command port, tone players, generators, envelope ports, summing stages, captures, conductor. This is what the simulation runs |
+| `q2_top_n.sv` | pins, the block-design shell, the two clock buffers, the RF-board output gate, USR_ACCESS (UID), `q2_core_n` |
+| `shell_n.tcl` | the block design `q2_shell`: Zynq PS, RF data converter, RF-board SPI/GPIO (`rfb_control`, copied verbatim from the stock RF-board design), `clk104_gpio`, `fw_uid_gpio`, `rfb_gate_gpio`, one AXI master port `M_AXI_Q2` |
+| `n.xdc` | pins (the lab image's `ios.xdc` lines for the ports this design has) and timing constraints |
+| `build_n.tcl` | project, synthesis, implementation (directives of the lab build recipe), reports, bitstream with the UID in USR_ACCESS |
+| `sources_n.f` | the HDL list |
+| `n.q2.json` | the description the library reads: clocks, address map, tones, channels, captures, card slots, flags, the configuration itself |
+| `build.json` | UID, configuration hash, source commit and whether the tree was clean, Vivado version; after the build also the files' sha256 and the timing and utilisation |
+
+**Why a SystemVerilog top with a small block design.** PYNQ needs a `.hwh`, which only a
+block design produces, and its RF-data-converter and SPI drivers take their parameters from
+it; the RF-board library code finds its IPs by name. So the PS, the RF data converter and
+the RF-board IPs stay in a small block design, named exactly as in the stock RF-board
+design. Everything QICK II is plain RTL generated from the configuration: no IP packaging,
+no module references, no block-design regeneration when a channel is added, and the result
+is readable and diffable. The library learns the QICK II part from `n.q2.json`, not from the
+`.hwh`.
+
+**Identity.** `CFG_HASH` (first 4 bytes of sha256 of the normalized configuration) is a
+parameter of the RTL; the UID (sha256 of configuration and source commit, or given with
+`--uid`) goes into USR_ACCESS at bitstream time. Both are readable through the system
+registers; the library refuses an image whose registers disagree with its description.
+
+## Clock plan
+
+Integer plan, N = 39 (`slab/notes/clock-plan.md`): reference 245.76 MHz from the CLK104 into
+DAC tile 2 and ADC tile 2 (as the stock design: they distribute it to the other tiles).
+
+| Clock | Frequency | Source | Used by |
+|---|---|---|---|
+| DAC sample rate | 9584.64 MS/s | tile PLLs | DAC 00.. (16 samples per G clock) |
+| ADC sample rate | 2396.16 MS/s | tile PLLs | ADC 20.. (8 samples per R clock) |
+| G | 599.04 MHz | RF-DAC tile 0 output clock, BUFGCE_DIV /1 | players, generators, sums, time base, conductor |
+| R | 299.52 MHz | the same clock, BUFGCE_DIV /2 | ADC interface, captures |
+| AXI | 100 MHz | PS pl_clk0 | registers, envelope and program loading |
+
+G and R come from one clock through two clock buffers in one clock-delay group, so they are
+synchronous: the time base (in G) is read directly in R. No MMCM, so no added jitter.
+DAC tile 2 has to run for the reference to be distributed; it is enabled at the same rate
+with block 0 fed zeros. The AXI clock is unrelated to G and R; every crossing (two-flop
+synchronisers, Gray-coded time, toggles with quasi-static data) is bounded by a
+datapath-only maximum delay (5 ns into G/R, 10 ns out).
+
+## Address map (step 2 build)
+
+QICK II window at 0x4_0100_0000, 16 MB, 256 regions of 64 KB; region = address bits [23:16].
+The shell's own IPs keep the stock addresses (RF data converter 0x4_0028_0000, RF-board IPs
+0x4_0032_0000-0x4_0036_0000, `clk104_gpio` 0x4_0027_0000); `fw_uid_gpio` 0x4_0037_0000,
+`rfb_gate_gpio` 0x4_0038_0000.
+
+| Region | Address | Block | Registers |
+|---|---|---|---|
+| 0 | 0x4_0100_0000 | system | ID 0x51325450, VERSION, CFG_HASH, UID, CTRL (time zero, clear flags), STATUS, TIME (48-bit, G cycles), FLAGS (clip per channel), GCLK_KHZ, NTZ (`hdl/q2_sys.sv`) |
+| 1 | 0x4_0101_0000 | command port | stage a 168-bit player command, choose the tone, push (`hdl/q2_cmd_sw.sv`) |
+| 2 | 0x4_0102_0000 | conductor | run/hold, program loader, MARK, DONE, MODE, result stand-in (`hdl/q2_cond.sv`) |
+| 16 + 3k | | tone k player | `qick2_player_axi` registers (tables, snapshot, flags) |
+| 17 + 3k | | tone k generator | v6 map: envelope start address, write enable |
+| 18 + 3k | | tone k envelope port | each write is one envelope sample {Q, I} |
+| 128 + 2c | | capture c | arm, start time, length, status, T0 (`hdl/q2_capture.sv`) |
+| 129 + 2c | | capture c data | the samples, two per 32-bit word |
+| other | | none | reads 0xDEADBEEF |
+
+## Several tones on one DAC (the AC-Stark need)
+
+Today one generator plays the readout tone and the drive of a chip, so they cannot overlap.
+Neither the player nor the generator had a way to put several tones on one DAC, so the
+configurator adds a **summing stage** (`hdl/q2_sum.sv`): each tone is its own player and
+full-band generator; the K outputs are registered, added sample by sample with enough
+headroom, saturated to 16 bits and registered again (two G clocks for any K). A sum beyond
+full scale sets that channel's sticky clip flag (FLAGS bit = channel). The sum itself costs
+about 400 LUT per extra tone (estimate). The real cost is the second generator: 51 DSP,
+8 UltraRAM and about 7k LUT per tone (measured, routed out of context).
+
+| Build | Tones | DSP | UltraRAM | LUT | Status |
+|---|---|---|---|---|---|
+| step 1 (1 channel, drive + readout) | 2 | 144 | 16 | 41k | estimate |
+| step 4a (3 channels x 2 tones, 3 captures, conductor) | 6 | 436 | 48 of 80 | 111k (26 %) | estimate |
+| step 4b (3 channels x 7 tones) | 21 | | 168 of 80 | | refused by the checks |
+
+So 4a fits comfortably with full-band tones, and 4b does not: six readout tones per DAC need
+the multi-tone channel kind (the readout tones share one band-limited datapath; the generator
+note has the design), which is the next block to build. The player estimate uses the
+measured CHIRP = 1 player (9.4k LUT); the builds use CHIRP = 0, so it is pessimistic.
+
+## RF board and safety
+
+The `rfb_control` hierarchy is the stock one; the RF-board pins pass through the lab's output
+gate (`firmware/projects/slab_tprocv2_216/hdl/rfb_gate.v`): after an image load every RF-board
+control output is high-impedance until software enables the gate (and the box's presence
+lines say a box is there, or the bypass bit is set). The library's `QickBoxSoc` (which
+`Qick2Soc` builds on) detects the box and opens the gate before touching the cards, as on the
+lab tProc images. The bias DACs are not written at load (the library's default `bias_init =
+"hold"`), but, as on every RF-board image, the library turns the bias switch on during
+initialisation; that is unchanged from today.
+
+Board-test limits for the cold sample on the fridge (`slab/board-tests/qick2/q2_harness.py`):
+generator amplitude at most 0.05 of full scale, RF Out card attenuation att1 + att2 at least
+30 dB, RF In card attenuation at least 10 dB (the BF1 RF In chain is overdriven by its
+room-temperature amplifiers at low attenuation). Each script sets both cards' attenuators and
+filters from its arguments, refuses values outside the limits (ABORT, before anything is
+driven), and on exit holds every player and sets the RF Out attenuators to maximum.
+
+## Steps and results
+
+(Filled in below as each step is built.)

@@ -9,14 +9,14 @@
 // Registers (32-bit, byte offsets; AXI clock):
 //   0x00 ID        r   0x51325450 ("Q2TP")
 //   0x04 VERSION   r   [15:0] description schema version, [31:16] register-map version
-//   0x08 CFG_HASH  r   first 4 bytes of sha256 of the build's description (the .json)
+//   0x08 CFG_HASH  r   first 4 bytes of sha256 of the normalized configuration (q2cfg.gen.cfg_hash)
 //   0x0C UID       r   USR_ACCESS word of the bitstream (the build's UID)
 //   0x10 CTRL      w   [0] time zero (write 1); [1] clear the sticky flags (write 1)
 //   0x14 STATUS    r   [0] G-domain reset released, [1] R-domain reset released,
 //                      [2] UID valid, [3] time-zero request pending
 //   0x18 TIME_LO   r   reading it latches t_now (Gray-coded crossing); bits [31:0]
 //   0x1C TIME_HI   r   bits [47:32] of the value latched by the last TIME_LO read
-//   0x20 FLAGS     r   sticky flags (one per source, NF bits: bit k = flag_g[k], the
+//   0x20 FLAGS     r   sticky flags since the last time zero or clear (NF bits: bit k = flag_g[k], the
 //                      description says which is which); cleared by CTRL[1]
 //   0x24 GCLK_KHZ  r   nominal G clock in kHz (from the configuration)
 //   0x28 NTZ       r   number of time zeros taken (G domain, crossed like TIME)
@@ -129,7 +129,7 @@ always_ff @(posedge gclk) begin
       end else begin
          t_now <= t_now + 1;
       end
-      fl <= clr_p ? '0 : (fl | flag_g);
+      fl <= (clr_p || (tz_s[2] ^ tz_s[1])) ? '0 : (fl | flag_g);   // cleared by CTRL[1] and by time zero
    end
 end
 // tz_pend: the request has not reached G yet (toggle seen back through two aclk flops)
