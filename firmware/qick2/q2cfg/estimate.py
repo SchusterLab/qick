@@ -1,0 +1,93 @@
+"""Resource and timing-risk estimate of a configuration, before any build.
+
+Per-block numbers are measurements where they exist (source given) and estimates otherwise
+(marked est). They are sums of out-of-context results: a full design usually needs a few
+percent more logic (routing, replication) and has less timing margin than out of context.
+"""
+from . import board
+
+# (LUT, FF, RAMB36 tiles, URAM, DSP), source, clock, out-of-context setup slack in ns at that clock
+BLOCKS = {
+    "shell": dict(res=(6000, 8000, 0, 0, 0), src="est: PS interconnect, RF-data-converter AXI, RF-board SPI/GPIO",
+                  clock="AXI 100 MHz", slack=None),
+    "sys": dict(res=(600, 900, 0, 0, 0), src="est (q2_sys, splitter, command port)", clock="G", slack=None),
+    "player": dict(res=(9444, 10859, 12.5, 0, 21),
+                   src="measured, routed OOC, CHIRP=1 (slab/notes/qick2-player-rtl.md)", clock="G", slack=0.053),
+    "generator": dict(res=(7239, 8399, 10, 8, 51),
+                      src="measured, routed OOC, N=12 (slab/notes/qick2-generator.md, fourth run)", clock="G", slack=0.169),
+    "generator_in_design": dict(res=None, src="measured in the tProc v2 lab design: +0.003 ns (box-firmware)",
+                                clock="G", slack=0.003),
+    "sum_per_extra_tone": dict(res=(400, 300, 0, 0, 0), src="est (16 lanes x 17-bit add + saturate)", clock="G", slack=None),
+    "capture_4096": dict(res=(400, 600, 14.5, 0, 0), src="est (128 x 4096 block RAM)", clock="R", slack=None),
+    "conductor": dict(res=(1777, 1736, 4.5, 0, 4),
+                      src="measured, routed OOC as a system, rq_np_zicond_mulreg_rrr (slab/notes/qick2-conductor-cores.md)",
+                      clock="G", slack=0.012),
+    "readout_fullband": dict(res=(4876, 5444, 5, 0, 23), src="measured, synthesis, candidate A (slab/notes/qick2-readout.md)",
+                             clock="R", slack=0.954),
+}
+
+
+def estimate(c):
+    """Return dict(rows=[(name, count, res)], total, percent, risks=[...])."""
+    rows = []
+    rows.append(("shell (PS side, RF-board control)", 1, BLOCKS["shell"]["res"]))
+    rows.append(("system registers, AXI split, command port", 1, BLOCKS["sys"]["res"]))
+    ntone = sum(len(ch["tones"]) for ch in c["channels"])
+    if ntone:
+        rows.append(("tone player", ntone, BLOCKS["player"]["res"]))
+        g = BLOCKS["generator"]["res"]
+        for ch in c["channels"]:
+            for tn in ch["tones"]:
+                k = tn["envelope_words"] // 4096
+                rows.append((f"generator {tn['name']} ({tn['envelope_words']} env words)", 1,
+                             (g[0], g[1], g[2], 8 * k, g[4])))
+        extra = sum(len(ch["tones"]) - 1 for ch in c["channels"])
+        if extra:
+            rows.append(("summing stage, per extra tone", extra, BLOCKS["sum_per_extra_tone"]["res"]))
+    for cp in c["captures"]:
+        r = BLOCKS["capture_4096"]["res"]
+        f = cp["words"] / 4096
+        rows.append((f"raw capture {cp['name']} ({cp['words']} words)", 1, (r[0], r[1], max(0.5, r[2] * f), 0, 0)))
+    if c.get("conductor"):
+        r = BLOCKS["conductor"]["res"]
+        mem = c["conductor"]["memory_kb"] / 16 * 4.5
+        rows.append(("conductor (RISC-Q + helper registers)", 1, (r[0], r[1], mem, 0, r[4])))
+    total = [0.0] * 5
+    for _, n, r in rows:
+        for i in range(5):
+            total[i] += n * r[i]
+    avail = (board.DEVICE["lut"], board.DEVICE["ff"], board.DEVICE["bram36"], board.DEVICE["uram"], board.DEVICE["dsp"])
+    pct = [100.0 * t / a for t, a in zip(total, avail)]
+    risks = []
+    if ntone:
+        risks.append(("generator", "G 599.04 MHz", "high",
+                      "+0.169 ns out of context; +0.003 ns in the tProc v2 lab design (measured)"))
+        risks.append(("player", "G 599.04 MHz", "high", "+0.053 ns out of context with its AXI wrapper (measured)"))
+    if any(len(ch["tones"]) > 1 for ch in c["channels"]):
+        risks.append(("summing stage", "G 599.04 MHz", "low (est)", "one adder and a saturation per register stage"))
+    if c.get("conductor"):
+        risks.append(("conductor", "G 599.04 MHz", "high", "+0.012 ns out of context as a system (measured)"))
+    if c["captures"]:
+        risks.append(("capture", "R 299.52 MHz", "low (est)", "block RAM write, compare of a 48-bit time"))
+    names = ("LUT", "FF", "RAMB36", "URAM", "DSP")
+    for n, p in zip(names, pct):
+        if p > 70:
+            risks.append(("placement", n, "high" if p > 85 else "medium", f"{p:.0f} % of the device"))
+    return dict(rows=rows, total=total, avail=avail, percent=pct, risks=risks, names=names)
+
+
+def report(c):
+    e = estimate(c)
+    out = [f"Resource estimate for {c['name']} (sums of per-block numbers; see estimate.py for sources)", ""]
+    out.append(f"{'block':52s} {'n':>3s} {'LUT':>8s} {'FF':>8s} {'RAMB36':>7s} {'URAM':>5s} {'DSP':>5s}")
+    for name, n, r in e["rows"]:
+        out.append(f"{name[:52]:52s} {n:3d} {n*r[0]:8.0f} {n*r[1]:8.0f} {n*r[2]:7.1f} {n*r[3]:5.0f} {n*r[4]:5.0f}")
+    t, a, p = e["total"], e["avail"], e["percent"]
+    out.append(f"{'total':52s} {'':3s} {t[0]:8.0f} {t[1]:8.0f} {t[2]:7.1f} {t[3]:5.0f} {t[4]:5.0f}")
+    out.append(f"{'device':52s} {'':3s} {a[0]:8d} {a[1]:8d} {a[2]:7d} {a[3]:5d} {a[4]:5d}")
+    out.append(f"{'percent':52s} {'':3s} {p[0]:7.1f}% {p[1]:7.1f}% {p[2]:6.1f}% {p[3]:4.0f}% {p[4]:4.1f}%")
+    out.append("")
+    out.append("Timing risk (worst first):")
+    for blk, clk, lvl, why in e["risks"]:
+        out.append(f"  {blk:14s} {clk:14s} {lvl:10s} {why}")
+    return "\n".join(out), e

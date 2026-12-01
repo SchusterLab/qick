@@ -1,0 +1,132 @@
+// End-to-end bench of a generated q2_core: AXI-Lite transactions in (as the PS would make
+// them), DAC words and capture memory out. Driven by run_core.py, which compares the DAC
+// words with the player emulator's records through the generator's bit model, summed and
+// saturated as q2_sum does, and the capture memory with the ADC words the bench fed in.
+//
+// The per-build parts (core module, its converter ports, per-tone probes) come from
+// tb_cfg.svh, written by run_core.py from the configuration.
+//
+// Clocks: aclk 100 MHz (10 ns); gclk 1670 ps (598.8 MHz); rclk = gclk / 2, its rising
+// edges on gclk rising edges (as the two BUFGCE_DIV of the top). aclk is unrelated.
+//
+// Vector file (+VEC), one item per line (addresses: offsets in the 16 MB QICK II window, hex):
+//   mark NAME          copied to the output
+//   w ADDR VAL         AXI-Lite write
+//   r ADDR             AXI-Lite read: "rd ADDR VAL" in the output
+//   p ADDR BIT VAL     read ADDR until bit BIT equals VAL
+//   n N                wait N aclk cycles
+//   g T                wait until the system time (q2_sys t_now) is >= T
+// Output (+OUT): "rd ADDR VAL"; "dac K T HEX" (DAC port K's word at a gclk edge while
+// non-zero, T: player 0's time at that edge); "adc K TS HEX" (ADC port K's word at an
+// rclk edge, TS: system time sampled at that edge), for system times within +ADCWIN;
+// "arr I T" (a command reaches player I at its time T); "push I T" / "issue I TCNT" (wave
+// word to generator I / generator I takes it, its sample counter); "mark NAME".
+`timescale 1ps/1ps
+`include "tb_cfg.svh"
+module tb_q2core;
+logic aclk = 0, gclk = 0, rclk = 0;
+always #5000 aclk = ~aclk;
+initial forever begin #835 gclk = 1; rclk = ~rclk; #835 gclk = 0; end
+logic aresetn = 0;
+
+logic [31:0] awaddr = 0, araddr = 0, wdata = 0;
+logic awvalid = 0, wvalid = 0, bready = 0, arvalid = 0, rready = 0;
+wire awready, wready, bvalid, arready, rvalid;
+wire [31:0] rdata; wire [1:0] bresp, rresp;
+wire [255:0] dac [`ND];
+logic [127:0] adc [`NA];
+longint unsigned rcnt = 0;
+
+`Q2_CORE u_core (
+   .aclk(aclk), .aresetn(aresetn),
+   .s_axi_awaddr(awaddr), .s_axi_awvalid(awvalid), .s_axi_awready(awready),
+   .s_axi_wdata(wdata), .s_axi_wstrb(4'hF), .s_axi_wvalid(wvalid), .s_axi_wready(wready),
+   .s_axi_bresp(bresp), .s_axi_bvalid(bvalid), .s_axi_bready(bready),
+   .s_axi_araddr(araddr), .s_axi_arvalid(arvalid), .s_axi_arready(arready),
+   .s_axi_rdata(rdata), .s_axi_rresp(rresp), .s_axi_rvalid(rvalid), .s_axi_rready(rready),
+   .uid(32'h1234ABCD), .uid_valid(1'b1), .gclk(gclk), .rclk(rclk)
+   `CONV_PORTS);
+
+int fo, fd, r, watchdog = 0;
+string tok;
+logic [47:0] tsys;
+assign tsys = u_core.u_sys.t_now;
+longint adcwin_lo = -1, adcwin_hi = -1;
+
+// ADC words: a fixed pseudo-random sequence per port, changed shortly after each rclk edge
+always @(posedge rclk) begin
+   rcnt <= rcnt + 1;
+   for (int k = 0; k < `NA; k++)
+      for (int j = 0; j < 8; j++)
+         adc[k][16*j +: 16] <= #100 16'((((rcnt + 1) * 8 + j) * 40503 + k * 7919) ^ ((rcnt + 1) >> 3));
+end
+initial for (int k = 0; k < `NA; k++) adc[k] = '0;
+always @(posedge rclk)
+   if (adcwin_lo >= 0 && tsys >= adcwin_lo && tsys < adcwin_hi)
+      for (int k = 0; k < `NA; k++) $fdisplay(fo, "adc %0d %0d %h", k, tsys, adc[k]);
+always @(posedge gclk) begin
+   watchdog <= watchdog + 1;
+   if (watchdog > 4000000) $fatal(1, "tb_q2core: watchdog (token %s)", tok);
+   for (int k = 0; k < `ND; k++)
+      if (dac[k] != 256'd0) $fdisplay(fo, "dac %0d %0d %h", k, `T_PLAYER, dac[k]);
+end
+`PROBES
+
+task automatic axi_w(input logic [31:0] a, input logic [31:0] d);
+   bit aw_done = 0, w_done = 0;
+   @(posedge aclk); #1;
+   awaddr = a; wdata = d; awvalid = 1; wvalid = 1; bready = 1;
+   while (!(aw_done && w_done)) begin
+      @(posedge aclk);
+      if (awready) aw_done = 1;
+      if (wready) w_done = 1;
+      #1;
+      if (aw_done) awvalid = 0;
+      if (w_done) wvalid = 0;
+   end
+   while (!bvalid) @(posedge aclk);
+   @(posedge aclk); #1 bready = 0;
+endtask
+task automatic axi_r(input logic [31:0] a, output logic [31:0] d);
+   @(posedge aclk); #1;
+   araddr = a; arvalid = 1; rready = 1;
+   do @(posedge aclk); while (!arready);
+   #1 arvalid = 0;
+   while (!rvalid) @(posedge aclk);
+   d = rdata;
+   @(posedge aclk); #1 rready = 0;
+endtask
+
+initial begin
+   string vec, out, name; logic [31:0] a, v, st; int bitn, n; longint unsigned T;
+   if (!$value$plusargs("VEC=%s", vec)) $fatal(1, "VEC");
+   if (!$value$plusargs("OUT=%s", out)) $fatal(1, "OUT");
+   void'($value$plusargs("ADCLO=%d", adcwin_lo));
+   void'($value$plusargs("ADCHI=%d", adcwin_hi));
+   fd = $fopen(vec, "r");  fo = $fopen(out, "w");
+   repeat (5) @(posedge aclk);
+   aresetn = 1;
+   repeat (20) @(posedge aclk);
+   while (1) begin
+      r = $fscanf(fd, "%s", tok);
+      if (r != 1) break;
+      if (tok == "mark") begin
+         r = $fscanf(fd, "%s", name); $fdisplay(fo, "mark %s", name); $fflush(fo);
+         $display("tb_q2core: %s at %0t (system time %0d)", name, $time, tsys);
+      end else if (tok == "w") begin
+         r = $fscanf(fd, "%h %h", a, v); axi_w(a, v);
+      end else if (tok == "r") begin
+         r = $fscanf(fd, "%h", a); axi_r(a, v); $fdisplay(fo, "rd %h %h", a, v);
+      end else if (tok == "p") begin
+         r = $fscanf(fd, "%h %d %d", a, bitn, n);
+         do axi_r(a, st); while (st[bitn] != n[0]);
+      end else if (tok == "n") begin
+         r = $fscanf(fd, "%d", n); repeat (n) @(posedge aclk);
+      end else if (tok == "g") begin
+         r = $fscanf(fd, "%d", T); while (tsys < T) @(posedge aclk);
+      end else $fatal(1, "bad token %s", tok);
+   end
+   $fclose(fo);
+   $finish;
+end
+endmodule

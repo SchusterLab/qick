@@ -1,0 +1,29 @@
+# Step 1: one BF1 drive/readout channel. DAC 00 (RF Out card, slot 0) carries two tones that
+# can play at the same time (a drive tone and a readout tone, summed), and ADC 20
+# (RF In card, slot 2, channel 0) has a raw capture to see the readout tone come back.
+name = "s1-bf1ch"
+description = "step 1: DAC 00 with drive and readout tones summed, raw capture on ADC 20"
+
+[clocks]
+plan = "integer"
+N = 39
+
+[rf_board]
+present = true
+dac_slots = ["rf_out", "dc_out", "rf_out", "none"]
+adc_slots = ["rf_in", "none", "rf_in", "rf_in"]
+
+[[channels]]
+name = "q0"
+dac = "00"
+
+  [[channels.tones]]
+  name = "drive"
+
+  [[channels.tones]]
+  name = "readout"
+
+[[captures]]
+name = "ro0"
+adc = "20"
+words = 4096

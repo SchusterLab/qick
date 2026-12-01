@@ -1,0 +1,834 @@
+"""Generate a QICK II design from a normalized configuration.
+
+Outputs (in one directory, all named after the build):
+  q2_core_<n>.sv     the fabric design: time base, AXI split, command port, players,
+                     generators, summing stages, captures (simulated end to end)
+  q2_top_<n>.sv      pins, the block-design shell, clock buffers, the RF-board output gate,
+                     USR_ACCESS, and q2_core
+  shell_<n>.tcl      the block design: PS, RF data converter, RF-board SPI/GPIO, AXI
+                     interconnect, the UID and gate GPIOs (what PYNQ's .hwh must describe)
+  <n>.xdc            pins (from the lab image's ios.xdc) and timing constraints
+  build_<n>.tcl      Vivado project, synthesis, implementation, reports, bitstream
+  sources_<n>.f      every HDL file, one per line (also used by the simulation)
+  <n>.q2.json        the description the library reads (address map, channels, clocks)
+  build.json         the build record (UID, configuration, source commit); finish_build.py
+                     adds timing, utilisation and sha256s after the build
+
+Why a SystemVerilog top with a small block design (and not one large block design):
+- PYNQ needs a .hwh, which only a block design produces, and its RF-data-converter and SPI
+  drivers read their parameters from it. So PS, RF data converter and the RF-board IPs stay
+  in a block design, named exactly as in the stock RF-board design so the library's RF-board
+  code (rfboard.py, rfbox, rfbox_detect) works unchanged.
+- Everything QICK II is plain RTL generated from the configuration, instantiated by name,
+  parameters written out, readable and diffable; no IP packaging, no module references, no
+  block-design regeneration when a channel is added. The library learns it from <n>.q2.json.
+"""
+import datetime
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+
+from . import board, schema
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+FW = os.path.normpath(os.path.join(HERE, "..", ".."))          # firmware/
+REPO = os.path.normpath(os.path.join(FW, ".."))
+STOCK_BD = os.path.join(FW, "projects", "qick_tprocv2_216_rfbv2_standard", "bd_2023-1.tcl")
+IOS_XDC = os.path.join(FW, "projects", "slab_tprocv2_216", "ios.xdc")
+VIVADO = "2024.1"
+DESC_VERSION = 1
+REGMAP_VERSION = 1
+Q2_BASE = 0x4_0100_0000          # PS address of the QICK II window (16 MB, 256 regions of 64 KB)
+Q2_RANGE = 0x0100_0000
+
+# player build parameters (qick2_player_axi); T_OFF = P_OUT + 1 + generator issue delay, measured
+# by the step-1 simulation (sim/run_s1.py) for this generator: see slab/notes/qick2-top.md
+PLAYER = dict(CHIRP=0, KE=16, D_LEAD=24, CNOTICE=24, FIFO=32, LW=4, T_OFF=20, TIME_ZERO=1, TP_NUM=1, TP_DEN=1)
+
+SOURCES_CORE = [
+    "qick2/hdl/q2_axil_split.sv", "qick2/hdl/q2_sys.sv", "qick2/hdl/q2_cmd_sw.sv",
+    "qick2/hdl/q2_axil_stream.sv", "qick2/hdl/q2_sum.sv", "qick2/hdl/q2_capture.sv",
+    "ip/qick2_player_v1/src/qick2_player.sv", "ip/qick2_player_v1/src/qick2_player_axi.sv",
+    "ip/axis_sg_b_v1/src/cand_gen_pkg.sv", "ip/axis_sg_b_v1/src/cand_gen_core.sv",
+    "ip/axis_sg_b_v1/src/sg_b_top.sv", "ip/axis_sg_b_v1/src/axis_sg_b_v1.v",
+    "hdl/fifo_xpm.sv", "hdl/fifo_dc_axi_xpm.sv",
+    "ip/axis_signal_gen_v6/src/synchronizer_n.vhd", "ip/axis_signal_gen_v6/src/data_writer.vhd",
+    "ip/axis_signal_gen_v6/src/axi_slv_sg_v6.vhd",
+]
+SOURCES_TOP = ["projects/slab_tprocv2_216/hdl/rfb_gate.v"]
+
+# RF-board pins (ios.xdc). Outputs go through rfb_gate (in the order of its port list).
+RFB_OUT = ["DB_1V8_BRD_SEL", "DB_1V8_BRD_SEL_SEL0", "DB_1V8_BRD_SEL_SEL1", "DB_1V8_BRD_SEL_SEL2",
+           "DB_1V8_PE_SI", "DB_1V8_PE_CLK", "DB_1V8_PE_LE", "DB_1V8_SDI", "DB_1V8_SER_CLK",
+           "DB_1V8_CSn", "DB_1V8_SEL0", "DB_1V8_SEL1", "DB_1V8_SEL2",
+           "DAC_1V8_BIAS_SCLK", "DAC_1V8_BIAS_SDIN", "DAC_1V8_BIAS_CLRn", "DAC_1V8_BIAS_SYNCn",
+           "DAC_1V8_BIAS_S0", "DAC_1V8_BIAS_S1", "DAC_1V8_BIAS_S2", "DAC_1V8_BIAS_SWEN",
+           "TWOMHZ_1V8_PWR_SYNC", "SPARE0_1V8", "SPARE1_1V8", "SPARE2_1V8", "SPARE3_1V8", "SPARE4_1V8"]
+RFB_VEC = {"DB_1V8_PE_LE", "DAC_1V8_BIAS_CLRn", "DAC_1V8_BIAS_SWEN"}   # [0:0] in the block design and gate
+RFB_IN = ["DB_1V8_SDO", "DAC_1V8_BIAS_SDO", "FANFAILn_1V8", "OVERTEMPn_1V8"]
+
+
+# ------------------------------------------------------------------------------------------------
+# Plan: everything derived from the configuration (used by every output)
+# ------------------------------------------------------------------------------------------------
+def plan(c):
+    ck = board.clock_plan("integer", c["clocks"]["N"])
+    tones = []
+    for i, ch in enumerate(c["channels"]):
+        for k, tn in enumerate(ch["tones"]):
+            tones.append(dict(index=len(tones), channel=i, k=k, name=tn["name"],
+                              env_words=tn["envelope_words"], env_log2=tn["envelope_words"].bit_length() - 1))
+    dac_blocks = sorted({ch["dac"] for ch in c["channels"]})
+    adc_blocks = sorted({cp["adc"] for cp in c["captures"]})
+    dac_tiles = sorted({int(d[0]) for d in dac_blocks} | {board.DAC_CLOCK_TILE})
+    adc_tiles = sorted({int(a[0]) for a in adc_blocks} | ({board.ADC_CLOCK_TILE} if adc_blocks else set()))
+    # the distribution tile must have a converter enabled: block 0 of it, fed zeros, if no channel uses it
+    filler_dac = [] if any(int(d[0]) == board.DAC_CLOCK_TILE for d in dac_blocks) else ["%d0" % board.DAC_CLOCK_TILE]
+    filler_adc = [] if (not adc_blocks or any(int(a[0]) == board.ADC_CLOCK_TILE for a in adc_blocks)) else ["%d0" % board.ADC_CLOCK_TILE]
+    # G comes from the lowest DAC tile that has a channel
+    g_tile = int(dac_blocks[0][0]) if dac_blocks else board.DAC_CLOCK_TILE
+    # address map: region numbers (64 KB each)
+    regions = [dict(region=0, name="sys", type="q2_sys"), dict(region=1, name="cmd", type="q2_cmd_sw")]
+    for t in tones:
+        b = 16 + 3 * t["index"]
+        regions += [dict(region=b, name=f"player{t['index']}", type="qick2_player_axi", tone=t["index"]),
+                    dict(region=b + 1, name=f"gen{t['index']}", type="axis_sg_b_v1", tone=t["index"]),
+                    dict(region=b + 2, name=f"env{t['index']}", type="q2_axil_stream", tone=t["index"])]
+    for i, cp in enumerate(c["captures"]):
+        regions += [dict(region=128 + 2 * i, name=f"cap{i}", type="q2_capture", capture=i),
+                    dict(region=129 + 2 * i, name=f"cap{i}_data", type="q2_capture_data", capture=i)]
+    assert len({r["region"] for r in regions}) == len(regions) and all(r["region"] < 256 for r in regions)
+    for r in regions:
+        r["addr"] = Q2_BASE + (r["region"] << 16)
+    return dict(clocks=ck, tones=tones, dac_blocks=dac_blocks, adc_blocks=adc_blocks, dac_tiles=dac_tiles,
+                adc_tiles=adc_tiles, filler_dac=filler_dac, filler_adc=filler_adc, g_tile=g_tile, regions=regions)
+
+
+def cfg_hash(c):
+    return int.from_bytes(hashlib.sha256(schema.canonical(c).encode()).digest()[:4], "big")
+
+
+# ------------------------------------------------------------------------------------------------
+# q2_core
+# ------------------------------------------------------------------------------------------------
+def gen_core(c, P):
+    n = c["name"].replace("-", "_")
+    tones, regs = P["tones"], P["regions"]
+    NT, NS = len(tones), len(regs)
+    nch = len(c["channels"])
+    NF = max(1, nch)
+    L = []
+    a = L.append
+    a(f"// q2_core_{n}: generated by firmware/qick2/q2cfg (do not edit; edit the configuration and regenerate).")
+    a(f"// Build '{c['name']}': {c.get('description', '')}")
+    a("// Clocks: aclk (AXI, 100 MHz), gclk (G, generator clock), rclk (R = G / 2, same root).")
+    a("// Address map (offsets in the PS window; region = 64 KB):")
+    for r in regs:
+        a(f"//   region {r['region']:3d}  0x{r['addr']:010X}  {r['name']:12s} {r['type']}")
+    a("`timescale 1ns/1ps")
+    a(f"module q2_core_{n} (")
+    ports = ["input  wire aclk", "input  wire aresetn",
+             "input  wire [31:0] s_axi_awaddr", "input  wire s_axi_awvalid", "output wire s_axi_awready",
+             "input  wire [31:0] s_axi_wdata", "input  wire [3:0] s_axi_wstrb", "input  wire s_axi_wvalid",
+             "output wire s_axi_wready", "output wire [1:0] s_axi_bresp", "output wire s_axi_bvalid",
+             "input  wire s_axi_bready", "input  wire [31:0] s_axi_araddr", "input  wire s_axi_arvalid",
+             "output wire s_axi_arready", "output wire [31:0] s_axi_rdata", "output wire [1:0] s_axi_rresp",
+             "output wire s_axi_rvalid", "input  wire s_axi_rready",
+             "input  wire [31:0] uid", "input  wire uid_valid",
+             "input  wire gclk", "input  wire rclk"]
+    for d in P["dac_blocks"]:
+        ports.append(f"output wire [255:0] dac{d}_tdata")
+    for ad in P["adc_blocks"]:
+        ports.append(f"input  wire [127:0] adc{ad}_tdata")
+    a("   " + ",\n   ".join(ports))
+    a(");")
+    a("")
+    a("// ---------------------------------------------------------------- resets")
+    a("(* ASYNC_REG = \"TRUE\" *) reg [3:0] g_rs = 4'd0, r_rs = 4'd0;")
+    a("always @(posedge gclk or negedge aresetn) if (!aresetn) g_rs <= 4'd0; else g_rs <= {g_rs[2:0], 1'b1};")
+    a("always @(posedge rclk or negedge aresetn) if (!aresetn) r_rs <= 4'd0; else r_rs <= {r_rs[2:0], 1'b1};")
+    a("wire gresetn = g_rs[3];")
+    a("wire rresetn = r_rs[3];")
+    a("")
+    a("// ---------------------------------------------------------------- AXI split")
+    region_param = "".join("8'd%d, " % r["region"] for r in reversed(regs)).rstrip(", ")
+    a(f"localparam int NS = {NS};")
+    for sig, w in (("awaddr", 16), ("araddr", 16), ("wdata", 32), ("rdata", 32), ("wstrb", 4), ("bresp", 2), ("rresp", 2)):
+        a(f"wire [NS*{w}-1:0] m_{sig};")
+    for sig in ("awvalid", "awready", "wvalid", "wready", "bvalid", "bready", "arvalid", "arready", "rvalid", "rready"):
+        a(f"wire [NS-1:0] m_{sig};")
+    a(f"q2_axil_split #(.NS(NS), .REGION({{{region_param}}})) u_split (")
+    a("   .aclk(aclk), .aresetn(aresetn),")
+    a("   .s_awaddr(s_axi_awaddr), .s_awvalid(s_axi_awvalid), .s_awready(s_axi_awready),")
+    a("   .s_wdata(s_axi_wdata), .s_wstrb(s_axi_wstrb), .s_wvalid(s_axi_wvalid), .s_wready(s_axi_wready),")
+    a("   .s_bresp(s_axi_bresp), .s_bvalid(s_axi_bvalid), .s_bready(s_axi_bready),")
+    a("   .s_araddr(s_axi_araddr), .s_arvalid(s_axi_arvalid), .s_arready(s_axi_arready),")
+    a("   .s_rdata(s_axi_rdata), .s_rresp(s_axi_rresp), .s_rvalid(s_axi_rvalid), .s_rready(s_axi_rready),")
+    a("   .m_awaddr(m_awaddr), .m_awvalid(m_awvalid), .m_awready(m_awready), .m_wdata(m_wdata), .m_wstrb(m_wstrb),")
+    a("   .m_wvalid(m_wvalid), .m_wready(m_wready), .m_bresp(m_bresp), .m_bvalid(m_bvalid), .m_bready(m_bready),")
+    a("   .m_araddr(m_araddr), .m_arvalid(m_arvalid), .m_arready(m_arready), .m_rdata(m_rdata), .m_rresp(m_rresp),")
+    a("   .m_rvalid(m_rvalid), .m_rready(m_rready));")
+    a("")
+
+    def axi(k, aw=16, prefix="s_axi_", prot=False):
+        """port connections of split master k for a slave with prefix and address width aw"""
+        p = prefix
+        s = [f".{p}awaddr(m_awaddr[16*{k} +: {aw}])", f".{p}awvalid(m_awvalid[{k}])", f".{p}awready(m_awready[{k}])",
+             f".{p}wdata(m_wdata[32*{k} +: 32])", f".{p}wstrb(m_wstrb[4*{k} +: 4])", f".{p}wvalid(m_wvalid[{k}])",
+             f".{p}wready(m_wready[{k}])", f".{p}bresp(m_bresp[2*{k} +: 2])", f".{p}bvalid(m_bvalid[{k}])",
+             f".{p}bready(m_bready[{k}])", f".{p}araddr(m_araddr[16*{k} +: {aw}])", f".{p}arvalid(m_arvalid[{k}])",
+             f".{p}arready(m_arready[{k}])", f".{p}rdata(m_rdata[32*{k} +: 32])", f".{p}rresp(m_rresp[2*{k} +: 2])",
+             f".{p}rvalid(m_rvalid[{k}])", f".{p}rready(m_rready[{k}])"]
+        if prot:
+            s += [f".{p}awprot(3'd0)", f".{p}arprot(3'd0)"]
+        return ", ".join(s)
+
+    idx = {r["name"]: k for k, r in enumerate(regs)}
+    a("// ---------------------------------------------------------------- system registers, time base")
+    a("wire [47:0] t_now;")
+    a("wire clr_g;")
+    a(f"wire [{NF}-1:0] flag_g;")
+    ghz_khz = int(round(P["clocks"]["G_MHz"] * 1000))
+    a(f"q2_sys #(.CFG_HASH(32'h{cfg_hash(c):08X}), .VERSION(32'h{REGMAP_VERSION:04X}{DESC_VERSION:04X}), "
+      f".GCLK_KHZ(32'd{ghz_khz}), .NF({NF})) u_sys (")
+    a(f"   .aclk(aclk), .aresetn(aresetn), {axi(idx['sys'], prefix='s_')},")
+    a("   .uid(uid), .uid_valid(uid_valid), .r_ready(rresetn),")
+    a("   .gclk(gclk), .gresetn(gresetn), .t_now(t_now), .flag_g(flag_g), .clr_g(clr_g));")
+    a("")
+    if NT:
+        a("// ---------------------------------------------------------------- command port (software)")
+        a(f"wire [{NT}*168-1:0] cmd_tdata;")
+        a(f"wire [{NT}-1:0] cmd_tvalid, cmd_tready;")
+        a(f"q2_cmd_sw #(.NT({NT})) u_cmd (.aclk(aclk), .aresetn(aresetn), {axi(idx['cmd'], prefix='s_')},")
+        a("   .gclk(gclk), .gresetn(gresetn), .m_tdata(cmd_tdata), .m_tvalid(cmd_tvalid), .m_tready(cmd_tready));")
+        a("")
+    for t in tones:
+        i = t["index"]
+        a(f"// ---------------------------------------------------------------- tone {i}: {t['name']} "
+          f"(channel {c['channels'][t['channel']]['name']}, DAC {c['channels'][t['channel']]['dac']})")
+        a(f"wire [159:0] wave{i}_tdata; wire wave{i}_tvalid, wave{i}_tready;")
+        a(f"wire [255:0] tone{i}_tdata; wire tone{i}_tvalid;")
+        a(f"wire [31:0] env{i}_tdata; wire env{i}_tvalid, env{i}_tready;")
+        prm = ", ".join(f".{k}({v})" for k, v in PLAYER.items())
+        a(f"qick2_player_axi #({prm}) u_player{i} (")
+        a(f"   .s_axi_aclk(aclk), .s_axi_aresetn(aresetn), {axi(idx['player%d' % i], aw=8, prot=True)},")
+        a(f"   .aclk(gclk), .aresetn(gresetn),")
+        a(f"   .s_cmd_axis_tdata(cmd_tdata[168*{i} +: 168]), .s_cmd_axis_tvalid(cmd_tvalid[{i}]), .s_cmd_axis_tready(cmd_tready[{i}]),")
+        a(f"   .m_wave_axis_tdata(wave{i}_tdata), .m_wave_axis_tvalid(wave{i}_tvalid), .m_wave_axis_tready(wave{i}_tready),")
+        a(f"   .t_clk(gclk), .t_time_abs(t_now));")
+        a(f"q2_axil_stream u_env{i} (.aclk(aclk), .aresetn(aresetn), {axi(idx['env%d' % i], prefix='s_')},")
+        a(f"   .m_tdata(env{i}_tdata), .m_tvalid(env{i}_tvalid), .m_tready(env{i}_tready));")
+        a(f"axis_sg_b_v1 #(.N({t['env_log2']}), .COMPAT_HALF(0), .TIME_ZERO(1), .TZ_LOAD(0), .EXTRA_LAT(0)) u_gen{i} (")
+        a(f"   .s_axi_aclk(aclk), .s_axi_aresetn(aresetn), {axi(idx['gen%d' % i], aw=6, prot=True)},")
+        a(f"   .s0_axis_aclk(aclk), .s0_axis_aresetn(aresetn), .s0_axis_tdata(env{i}_tdata), .s0_axis_tvalid(env{i}_tvalid), .s0_axis_tready(env{i}_tready),")
+        a(f"   .aclk(gclk), .aresetn(gresetn), .s1_axis_tdata(wave{i}_tdata), .s1_axis_tvalid(wave{i}_tvalid), .s1_axis_tready(wave{i}_tready),")
+        a(f"   .m_axis_tready(1'b1), .m_axis_tvalid(tone{i}_tvalid), .m_axis_tdata(tone{i}_tdata),")
+        a(f"   .t_clk(gclk), .t_time_abs(t_now));")
+        a("")
+    flags = []
+    for ci, ch in enumerate(c["channels"]):
+        ts = [t for t in tones if t["channel"] == ci]
+        K = len(ts)
+        cat = ", ".join(f"tone{t['index']}_tdata" for t in reversed(ts))
+        a(f"// ---------------------------------------------------------------- channel {ci}: {ch['name']}, DAC {ch['dac']}, {K} tone(s)")
+        a(f"wire clip{ci};")
+        a(f"q2_sum #(.K({K})) u_sum{ci} (.clk(gclk), .din({{{cat}}}), .dout(dac{ch['dac']}_tdata), .clip(clip{ci}));")
+        flags.append(f"clip{ci}")
+        a("")
+    a("assign flag_g = {" + (", ".join(reversed(flags)) if flags else "1'b0") + "};")
+    a("")
+    for i, cp in enumerate(c["captures"]):
+        aw = cp["words"].bit_length() - 1
+        a(f"// ---------------------------------------------------------------- capture {i}: {cp['name']}, ADC {cp['adc']}")
+        a(f"q2_capture #(.L(8), .AW({aw})) u_cap{i} (.aclk(aclk), .aresetn(aresetn),")
+        a(f"   {axi(idx['cap%d' % i], prefix='s_')},")
+        a(f"   {axi(idx['cap%d_data' % i], prefix='m_')},")
+        a(f"   .rclk(rclk), .rresetn(rresetn), .t_now_g(t_now), .x(adc{cp['adc']}_tdata));")
+        a("")
+    a("endmodule")
+    return "\n".join(L) + "\n"
+
+
+# ------------------------------------------------------------------------------------------------
+# q2_top
+# ------------------------------------------------------------------------------------------------
+def gen_top(c, P):
+    n = c["name"].replace("-", "_")
+    rfb = c["rf_board"]["present"]
+    L = []
+    a = L.append
+    a(f"// q2_top_{n}: generated by firmware/qick2/q2cfg (do not edit; edit the configuration and regenerate).")
+    a("// Pins, the block-design shell (q2_shell), clock buffers, the RF-board output gate, USR_ACCESS, q2_core.")
+    a("`timescale 1ns/1ps")
+    a(f"module q2_top_{n} (")
+    ports = []
+    for d in P["dac_blocks"] + P["filler_dac"]:
+        ports += [f"output wire vout{d}_v_p", f"output wire vout{d}_v_n"]
+    for ad in P["adc_blocks"] + P["filler_adc"]:
+        ports += [f"input  wire vin{ad}_v_p", f"input  wire vin{ad}_v_n"]
+    ports += ["input  wire dac2_clk_clk_p", "input  wire dac2_clk_clk_n"]
+    if P["adc_tiles"]:
+        ports += ["input  wire adc2_clk_clk_p", "input  wire adc2_clk_clk_n"]
+    ports += ["input  wire sysref_in_diff_p", "input  wire sysref_in_diff_n",
+              "output wire [1:0] CLK104_CLK_SPI_MUX_SEL_LS"]
+    if rfb:
+        ports += [f"output wire {p}" for p in RFB_OUT] + [f"input  wire {p}" for p in RFB_IN]
+    a("   " + ",\n   ".join(ports))
+    a(");")
+    a("")
+    a("wire pl_clk0, pl_clk1, aresetn, clk_g_src;")
+    a("wire [39:0] q2_awaddr, q2_araddr;")
+    a("wire q2_awvalid, q2_awready, q2_wvalid, q2_wready, q2_bvalid, q2_bready, q2_arvalid, q2_arready, q2_rvalid, q2_rready;")
+    a("wire [31:0] q2_wdata, q2_rdata; wire [3:0] q2_wstrb; wire [1:0] q2_bresp, q2_rresp;")
+    a("wire [2:0] q2_awprot, q2_arprot;")
+    a("wire [31:0] uid; wire uid_valid;")
+    a("wire [1:0] gate_ctrl; wire [3:0] gate_status;")
+    a("")
+    a("// ---------------------------------------------------------------- clocks: G and R = G / 2 from one source")
+    a("// Two BUFGCE_DIV on the RF-DAC tile clock (DIV 1 and 2), in one clock-delay group: G and R are")
+    a("// synchronous (timed against each other); no MMCM, so no added jitter on the 599 MHz paths.")
+    a("wire gclk, rclk;")
+    a("(* CLOCK_DELAY_GROUP = \"q2_gr\" *) wire gclk_n;")
+    a("(* CLOCK_DELAY_GROUP = \"q2_gr\" *) wire rclk_n;")
+    a("BUFGCE_DIV #(.BUFGCE_DIVIDE(1)) u_bufg_g (.I(clk_g_src), .CE(1'b1), .CLR(1'b0), .O(gclk_n));")
+    a("BUFGCE_DIV #(.BUFGCE_DIVIDE(2)) u_bufg_r (.I(clk_g_src), .CE(1'b1), .CLR(1'b0), .O(rclk_n));")
+    a("assign gclk = gclk_n;")
+    a("assign rclk = rclk_n;")
+    a("")
+    a("// ---------------------------------------------------------------- UID (USR_ACCESS, set at write_bitstream)")
+    a("USR_ACCESSE2 u_uid (.CFGCLK(), .DATA(uid), .DATAVALID(uid_valid));")
+    a("")
+    # RF data converter AXIS
+    for d in P["dac_blocks"]:
+        a(f"wire [255:0] dac{d}_tdata;")
+    for d in P["filler_dac"]:
+        a(f"wire [255:0] dac{d}_tdata = 256'd0;   // clock-distribution tile, no channel: zeros")
+    for ad in P["adc_blocks"] + P["filler_adc"]:
+        a(f"wire [127:0] adc{ad}_tdata;")
+    a("")
+    if rfb:
+        for p in RFB_OUT:
+            a(f"wire {'[0:0] ' if p in RFB_VEC else ''}bd_{p};")
+    a("")
+    a("// ---------------------------------------------------------------- block-design shell")
+    s = ["   .pl_clk0(pl_clk0)", "   .pl_clk1(pl_clk1)", "   .aresetn_100(aresetn)", f"   .clk_dac{P['g_tile']}(clk_g_src)"]
+    for sig, w in (("awaddr", 40), ("awprot", 3), ("awvalid", 1), ("awready", 1), ("wdata", 32), ("wstrb", 4),
+                   ("wvalid", 1), ("wready", 1), ("bresp", 2), ("bvalid", 1), ("bready", 1), ("araddr", 40),
+                   ("arprot", 3), ("arvalid", 1), ("arready", 1), ("rdata", 32), ("rresp", 2), ("rvalid", 1),
+                   ("rready", 1)):
+        s.append(f"   .M_AXI_Q2_{sig}(q2_{sig})")
+    for t in P["dac_tiles"]:
+        s += [f"   .dac{t}_aclk(gclk)", f"   .dac{t}_aresetn(aresetn_g)"]
+    for d in P["dac_blocks"] + P["filler_dac"]:
+        s += [f"   .s{d}_axis_tdata(dac{d}_tdata)", f"   .s{d}_axis_tvalid(1'b1)", f"   .s{d}_axis_tready()",
+              f"   .vout{d}_v_p(vout{d}_v_p)", f"   .vout{d}_v_n(vout{d}_v_n)"]
+    for t in P["adc_tiles"]:
+        s += [f"   .adc{t}_aclk(rclk)", f"   .adc{t}_aresetn(aresetn_r)"]
+    for ad in P["adc_blocks"] + P["filler_adc"]:
+        s += [f"   .m{ad}_axis_tdata(adc{ad}_tdata)", f"   .m{ad}_axis_tvalid()", f"   .m{ad}_axis_tready(1'b1)",
+              f"   .vin{ad}_v_p(vin{ad}_v_p)", f"   .vin{ad}_v_n(vin{ad}_v_n)"]
+    s += ["   .dac2_clk_clk_p(dac2_clk_clk_p)", "   .dac2_clk_clk_n(dac2_clk_clk_n)"]
+    if P["adc_tiles"]:
+        s += ["   .adc2_clk_clk_p(adc2_clk_clk_p)", "   .adc2_clk_clk_n(adc2_clk_clk_n)"]
+    s += ["   .sysref_in_diff_p(sysref_in_diff_p)", "   .sysref_in_diff_n(sysref_in_diff_n)",
+          "   .CLK104_CLK_SPI_MUX_SEL_LS(CLK104_CLK_SPI_MUX_SEL_LS)",
+          "   .fw_uid_in(uid)", "   .fw_uid_valid_in(uid_valid)",
+          "   .gate_ctrl(gate_ctrl)", "   .gate_status(gate_status)"]
+    if rfb:
+        for p in RFB_OUT:
+            if p != "TWOMHZ_1V8_PWR_SYNC" and not p.startswith("SPARE"):
+                s.append(f"   .rfb_{p}(bd_{p})")
+        s += ["   .rfb_DB_1V8_SDO(DB_1V8_SDO)", "   .rfb_DAC_1V8_BIAS_SDO(DAC_1V8_BIAS_SDO)"]
+    a("q2_shell q2_shell_i (\n" + ",\n".join(s) + ");")
+    a("")
+    a("// resets of the converter interfaces, in their clocks")
+    a("(* ASYNC_REG = \"TRUE\" *) reg [2:0] ag_s = 3'd0, ar_s = 3'd0;")
+    a("always @(posedge gclk or negedge aresetn) if (!aresetn) ag_s <= 3'd0; else ag_s <= {ag_s[1:0], 1'b1};")
+    a("always @(posedge rclk or negedge aresetn) if (!aresetn) ar_s <= 3'd0; else ar_s <= {ar_s[1:0], 1'b1};")
+    a("wire aresetn_g = ag_s[2], aresetn_r = ar_s[2];")
+    a("")
+    if rfb:
+        a("// ---------------------------------------------------------------- RF-board output gate (hdl/rfb_gate.v)")
+        a("// Outputs high-impedance until software sets rfb_gate_gpio bit 0 and the box is detected")
+        a("// (or bit 1, bypass). SPARE0-4 are not used by this design: driven low when enabled.")
+        g = ["   .clk(pl_clk0)", "   .ctrl(gate_ctrl)", "   .status(gate_status)",
+             "   .FANFAILn_1V8(FANFAILn_1V8)", "   .OVERTEMPn_1V8(OVERTEMPn_1V8)"]
+        for p in RFB_OUT:
+            if p == "TWOMHZ_1V8_PWR_SYNC":
+                src = "pl_clk1"
+            elif p.startswith("SPARE"):
+                src = "1'b0"
+            else:
+                src = f"bd_{p}"
+            g.append(f"   .{p}_i({src})")
+            g.append(f"   .{p}({p})")
+        a("rfb_gate u_gate (\n" + ",\n".join(g) + ");")
+    else:
+        a("assign gate_status = 4'd0;")
+    a("")
+    a("// ---------------------------------------------------------------- QICK II fabric")
+    core = [f"q2_core_{n} u_core (", "   .aclk(pl_clk0), .aresetn(aresetn),"]
+    for sig in ("awaddr", "araddr"):
+        core.append(f"   .s_axi_{sig}(q2_{sig}[31:0]),")
+    for sig in ("awvalid", "awready", "wdata", "wstrb", "wvalid", "wready", "bresp", "bvalid", "bready",
+                "arvalid", "arready", "rdata", "rresp", "rvalid", "rready"):
+        core.append(f"   .s_axi_{sig}(q2_{sig}),")
+    core.append("   .uid(uid), .uid_valid(uid_valid), .gclk(gclk), .rclk(rclk)" +
+                "".join(f",\n   .dac{d}_tdata(dac{d}_tdata)" for d in P["dac_blocks"]) +
+                "".join(f",\n   .adc{ad}_tdata(adc{ad}_tdata)" for ad in P["adc_blocks"]) + ");")
+    a("\n".join(core))
+    a("endmodule")
+    return "\n".join(L) + "\n"
+
+
+# ------------------------------------------------------------------------------------------------
+# block-design shell
+# ------------------------------------------------------------------------------------------------
+def _stock_blocks():
+    s = open(STOCK_BD).read()
+    ps = re.search(r"(  set zynq_ultra_ps_e_0 \[ create_bd_cell .*?\] \$zynq_ultra_ps_e_0\n)", s, re.S).group(1)
+    hier = re.search(r"(# Hierarchical cell: rfb_control\nproc create_hier_cell_rfb_control .*?\n\}\n)", s, re.S).group(1)
+    return ps, hier
+
+
+def rfdc_props(c, P):
+    ck = P["clocks"]
+    fs_dac = ck["dac_fs_MSps"] / 1000
+    fs_adc = ck["adc_fs_MSps"] / 1000
+    f = lambda x: ("%.6f" % x).rstrip("0").rstrip(".")
+    pr = {}
+    for t in P["dac_tiles"]:
+        pr[f"DAC{t}_PLL_Enable"] = "true"
+        pr[f"DAC{t}_Refclk_Freq"] = "%.3f" % board.REFCLK_MHZ
+        pr[f"DAC{t}_Sampling_Rate"] = f(fs_dac)
+        pr[f"DAC{t}_Outclk_Freq"] = "%.3f" % ck["G_MHz"]
+        if t == board.DAC_CLOCK_TILE:
+            pr[f"DAC{t}_Clock_Dist"] = "1"
+        else:
+            pr[f"DAC{t}_Clock_Source"] = "6"
+    for d in P["dac_blocks"] + P["filler_dac"]:
+        # as the stock design's full-speed DACs (00-03): real data, 16 samples per clock,
+        # no interpolation, coarse mixer bypassed (datapath mode 4 at this rate)
+        pr.update({f"DAC_Slice{d}_Enable": "true", f"DAC_Data_Type{d}": "0", f"DAC_Data_Width{d}": "16",
+                   f"DAC_Interpolation_Mode{d}": "1", f"DAC_Mixer_Mode{d}": "2", f"DAC_Mixer_Type{d}": "1",
+                   f"DAC_Coarse_Mixer_Freq{d}": "3", f"DAC_Mode{d}": "3"})
+    for t in P["adc_tiles"]:
+        pr[f"ADC{t}_PLL_Enable"] = "true"
+        pr[f"ADC{t}_Refclk_Freq"] = "%.3f" % board.REFCLK_MHZ
+        pr[f"ADC{t}_Sampling_Rate"] = f(fs_adc)
+        pr[f"ADC{t}_Outclk_Freq"] = "%.3f" % ck["R_MHz"]
+        if t == board.ADC_CLOCK_TILE:
+            pr[f"ADC{t}_Clock_Dist"] = "1"
+        else:
+            pr[f"ADC{t}_Clock_Source"] = "2"
+        if t == 1:
+            pr["ADC1_Link_Coupling"] = "1"      # as the stock design
+    for ad in P["adc_blocks"] + P["filler_adc"]:
+        # as the stock design's ADC 20 (dynamic readout): real, 8 samples per clock, no decimation
+        pr.update({f"ADC_Slice{ad}_Enable": "true", f"ADC_Data_Width{ad}": "8", f"ADC_Decimation_Mode{ad}": "1",
+                   f"ADC_Mixer_Type{ad}": "1", f"ADC_Coarse_Mixer_Freq{ad}": "3"})
+    # the stock IP default enables ADC 00 and DACs on every tile: switch off what this build does not use
+    for t in board.DAC_TILES:
+        for b in board.BLOCKS:
+            d = f"{t}{b}"
+            pr.setdefault(f"DAC_Slice{d}_Enable", "false")
+    for t in board.ADC_TILES:
+        for b in board.BLOCKS:
+            pr.setdefault(f"ADC_Slice{t}{b}_Enable", "false")
+    return pr
+
+
+def gen_shell(c, P):
+    ps, hier = _stock_blocks()
+    rfb = c["rf_board"]["present"]
+    G = P["clocks"]["G_MHz"]
+    R = P["clocks"]["R_MHz"]
+    o = []
+    a = o.append
+    a(f"# q2_shell for build '{c['name']}': generated by firmware/qick2/q2cfg from the stock design")
+    a("# qick_tprocv2_216_rfbv2_standard (PS configuration and the rfb_control hierarchy copied verbatim).")
+    a("set design_name q2_shell")
+    a("create_bd_design $design_name")
+    a("current_bd_design $design_name")
+    a("set script_folder [file dirname [info script]]")
+    a("")
+    if rfb:
+        a(hier)
+    a("proc create_q2_shell {} {")
+    a("  set parentObj [get_bd_cells /]")
+    a("  current_bd_instance $parentObj")
+    a(ps)
+    a("  # QICK II: one master port (HPM0 FPD, 32 bits), no PS slave ports, no interrupts")
+    a("  set_property -dict [list CONFIG.PSU__USE__M_AXI_GP1 {0} CONFIG.PSU__USE__S_AXI_GP0 {0} \\")
+    a("    CONFIG.PSU__USE__IRQ0 {0} CONFIG.PSU__MAXIGP0__DATA_WIDTH {32}] $zynq_ultra_ps_e_0")
+    a("")
+    nmi = 1 + (5 if rfb else 0) + 3 + 1
+    a("  set ps8_0_axi_periph [ create_bd_cell -type ip -vlnv xilinx.com:ip:axi_interconnect:2.1 ps8_0_axi_periph ]")
+    a(f"  set_property CONFIG.NUM_MI {{{nmi}}} $ps8_0_axi_periph")
+    a("  set rst_ps8_0_99M [ create_bd_cell -type ip -vlnv xilinx.com:ip:proc_sys_reset:5.0 rst_ps8_0_99M ]")
+    a("  set usp_rf_data_converter_0 [ create_bd_cell -type ip -vlnv xilinx.com:ip:usp_rf_data_converter:2.6 usp_rf_data_converter_0 ]")
+    pr = rfdc_props(c, P)
+    a("  set_property -dict [list \\")
+    for k in sorted(pr):
+        a(f"    CONFIG.{k} {{{pr[k]}}} \\")
+    a("  ] $usp_rf_data_converter_0")
+    a("  set clk104_gpio [ create_bd_cell -type ip -vlnv xilinx.com:ip:axi_gpio:2.0 clk104_gpio ]")
+    a("  set_property -dict [list CONFIG.C_ALL_OUTPUTS {1} CONFIG.C_GPIO_WIDTH {2}] $clk104_gpio")
+    a("  # lab: the bitstream UID (USR_ACCESS) and DATAVALID, inputs (as the lab tProc v2 image)")
+    a("  set fw_uid_gpio [ create_bd_cell -type ip -vlnv xilinx.com:ip:axi_gpio:2.0 fw_uid_gpio ]")
+    a("  set_property -dict [list CONFIG.C_ALL_INPUTS {1} CONFIG.C_GPIO_WIDTH {32} CONFIG.C_IS_DUAL {1} \\")
+    a("    CONFIG.C_ALL_INPUTS_2 {1} CONFIG.C_GPIO2_WIDTH {1}] $fw_uid_gpio")
+    a("  # lab: RF-board output gate (ch 1 out: bit 0 enable, bit 1 bypass presence; ch 2 in: status)")
+    a("  set rfb_gate_gpio [ create_bd_cell -type ip -vlnv xilinx.com:ip:axi_gpio:2.0 rfb_gate_gpio ]")
+    a("  set_property -dict [list CONFIG.C_ALL_OUTPUTS {1} CONFIG.C_GPIO_WIDTH {2} CONFIG.C_DOUT_DEFAULT {0x00000000} \\")
+    a("    CONFIG.C_IS_DUAL {1} CONFIG.C_ALL_INPUTS_2 {1} CONFIG.C_GPIO2_WIDTH {4}] $rfb_gate_gpio")
+    if rfb:
+        a("  create_hier_cell_rfb_control [current_bd_instance .] rfb_control")
+    a("")
+    a("  # ports")
+    a("  set M_AXI_Q2 [ create_bd_intf_port -mode Master -vlnv xilinx.com:interface:aximm_rtl:1.0 M_AXI_Q2 ]")
+    a("  set_property -dict [list CONFIG.ADDR_WIDTH {40} CONFIG.DATA_WIDTH {32} CONFIG.PROTOCOL {AXI4LITE} \\")
+    a("    CONFIG.FREQ_HZ {99999985} CONFIG.HAS_BURST {0} CONFIG.HAS_CACHE {0} CONFIG.HAS_LOCK {0} CONFIG.HAS_QOS {0} CONFIG.HAS_REGION {0}] $M_AXI_Q2")
+    a("  set pl_clk0 [ create_bd_port -dir O -type clk pl_clk0 ]")
+    a("  set_property -dict [list CONFIG.ASSOCIATED_BUSIF {M_AXI_Q2} CONFIG.FREQ_HZ {99999985}] $pl_clk0")
+    a("  create_bd_port -dir O pl_clk1")
+    a("  create_bd_port -dir O -type rst aresetn_100")
+    a(f"  create_bd_port -dir O -type clk clk_dac{P['g_tile']}")
+    for t in P["dac_tiles"]:
+        busif = ":".join(f"s{d}_axis" for d in P["dac_blocks"] + P["filler_dac"] if int(d[0]) == t)
+        a(f"  set dac{t}_aclk [ create_bd_port -dir I -type clk -freq_hz {int(round(G * 1e6))} dac{t}_aclk ]")
+        if busif:
+            a(f"  set_property CONFIG.ASSOCIATED_BUSIF {{{busif}}} $dac{t}_aclk")
+        a(f"  create_bd_port -dir I -type rst dac{t}_aresetn")
+    for d in P["dac_blocks"] + P["filler_dac"]:
+        a(f"  set s{d}_axis [ create_bd_intf_port -mode Slave -vlnv xilinx.com:interface:axis_rtl:1.0 s{d}_axis ]")
+        a(f"  set_property -dict [list CONFIG.FREQ_HZ {{{int(round(G * 1e6))}}} CONFIG.TDATA_NUM_BYTES {{32}} CONFIG.HAS_TREADY {{1}}] $s{d}_axis")
+        a(f"  create_bd_intf_port -mode Master -vlnv xilinx.com:interface:diff_analog_io_rtl:1.0 vout{d}")
+    for t in P["adc_tiles"]:
+        busif = ":".join(f"m{ad}_axis" for ad in P["adc_blocks"] + P["filler_adc"] if int(ad[0]) == t)
+        a(f"  set adc{t}_aclk [ create_bd_port -dir I -type clk -freq_hz {int(round(R * 1e6))} adc{t}_aclk ]")
+        if busif:
+            a(f"  set_property CONFIG.ASSOCIATED_BUSIF {{{busif}}} $adc{t}_aclk")
+        a(f"  create_bd_port -dir I -type rst adc{t}_aresetn")
+    for ad in P["adc_blocks"] + P["filler_adc"]:
+        a(f"  set m{ad}_axis [ create_bd_intf_port -mode Master -vlnv xilinx.com:interface:axis_rtl:1.0 m{ad}_axis ]")
+        a(f"  set_property CONFIG.FREQ_HZ {{{int(round(R * 1e6))}}} $m{ad}_axis")
+        a(f"  create_bd_intf_port -mode Slave -vlnv xilinx.com:interface:diff_analog_io_rtl:1.0 vin{ad}")
+    a("  set dac2_clk [ create_bd_intf_port -mode Slave -vlnv xilinx.com:interface:diff_clock_rtl:1.0 dac2_clk ]")
+    a(f"  set_property CONFIG.FREQ_HZ {{{int(round(board.REFCLK_MHZ * 1e6))}}} $dac2_clk")
+    if P["adc_tiles"]:
+        a("  set adc2_clk [ create_bd_intf_port -mode Slave -vlnv xilinx.com:interface:diff_clock_rtl:1.0 adc2_clk ]")
+        a(f"  set_property CONFIG.FREQ_HZ {{{int(round(board.REFCLK_MHZ * 1e6))}}} $adc2_clk")
+    a("  create_bd_intf_port -mode Slave -vlnv xilinx.com:display_usp_rf_data_converter:diff_pins_rtl:1.0 sysref_in")
+    a("  create_bd_port -dir O -from 1 -to 0 CLK104_CLK_SPI_MUX_SEL_LS")
+    a("  create_bd_port -dir I -from 31 -to 0 fw_uid_in")
+    a("  create_bd_port -dir I -from 0 -to 0 fw_uid_valid_in")
+    a("  create_bd_port -dir O -from 1 -to 0 gate_ctrl")
+    a("  create_bd_port -dir I -from 3 -to 0 gate_status")
+    if rfb:
+        for p in RFB_OUT:
+            if p == "TWOMHZ_1V8_PWR_SYNC" or p.startswith("SPARE"):
+                continue
+            if p in RFB_VEC:
+                a(f"  create_bd_port -dir O -from 0 -to 0 rfb_{p}")
+            else:
+                a(f"  create_bd_port -dir O rfb_{p}")
+        a("  create_bd_port -dir I rfb_DB_1V8_SDO")
+        a("  create_bd_port -dir I rfb_DAC_1V8_BIAS_SDO")
+    a("")
+    a("  # connections")
+    ps_ = "zynq_ultra_ps_e_0"
+    ic = "ps8_0_axi_periph"
+    a(f"  connect_bd_intf_net [get_bd_intf_pins {ps_}/M_AXI_HPM0_FPD] [get_bd_intf_pins {ic}/S00_AXI]")
+    slaves = ["usp_rf_data_converter_0/s_axi"]
+    if rfb:
+        slaves += ["rfb_control/AXI_SPI_ATTN", "rfb_control/AXI_GPIO_BIAS", "rfb_control/AXI_SPI_BIAS",
+                   "rfb_control/AXI_GPIO_BRDSEL", "rfb_control/AXI_SPI_FILTER"]
+    slaves += ["clk104_gpio/S_AXI", "fw_uid_gpio/S_AXI", "rfb_gate_gpio/S_AXI"]
+    for j, sl in enumerate(slaves):
+        a(f"  connect_bd_intf_net [get_bd_intf_pins {ic}/M{j:02d}_AXI] [get_bd_intf_pins {sl}]")
+    a(f"  connect_bd_intf_net [get_bd_intf_pins {ic}/M{len(slaves):02d}_AXI] [get_bd_intf_ports M_AXI_Q2]")
+    clk_pins = [f"{ps_}/pl_clk0", f"{ps_}/maxihpm0_fpd_aclk", f"{ic}/ACLK", f"{ic}/S00_ACLK",
+                "rst_ps8_0_99M/slowest_sync_clk", "usp_rf_data_converter_0/s_axi_aclk",
+                "clk104_gpio/s_axi_aclk", "fw_uid_gpio/s_axi_aclk", "rfb_gate_gpio/s_axi_aclk"]
+    clk_pins += [f"{ic}/M{j:02d}_ACLK" for j in range(nmi)]
+    rst_pins = [f"{ic}/S00_ARESETN", "usp_rf_data_converter_0/s_axi_aresetn", "clk104_gpio/s_axi_aresetn",
+                "fw_uid_gpio/s_axi_aresetn", "rfb_gate_gpio/s_axi_aresetn"] + [f"{ic}/M{j:02d}_ARESETN" for j in range(nmi)]
+    if rfb:
+        clk_pins.append("rfb_control/s_axi_aclk")
+        rst_pins.append("rfb_control/s_axi_aresetn")
+    a("  connect_bd_net [get_bd_ports pl_clk0] " + " ".join(f"[get_bd_pins {p}]" for p in clk_pins))
+    a(f"  connect_bd_net [get_bd_pins {ps_}/pl_resetn0] [get_bd_pins rst_ps8_0_99M/ext_reset_in]")
+    a(f"  connect_bd_net [get_bd_pins rst_ps8_0_99M/interconnect_aresetn] [get_bd_pins {ic}/ARESETN]")
+    a("  connect_bd_net [get_bd_pins rst_ps8_0_99M/peripheral_aresetn] [get_bd_ports aresetn_100] " +
+      " ".join(f"[get_bd_pins {p}]" for p in rst_pins))
+    a(f"  connect_bd_net [get_bd_pins {ps_}/pl_clk1] [get_bd_ports pl_clk1]")
+    a(f"  connect_bd_net [get_bd_pins usp_rf_data_converter_0/clk_dac{P['g_tile']}] [get_bd_ports clk_dac{P['g_tile']}]")
+    for t in P["dac_tiles"]:
+        a(f"  connect_bd_net [get_bd_ports dac{t}_aclk] [get_bd_pins usp_rf_data_converter_0/s{t}_axis_aclk]")
+        a(f"  connect_bd_net [get_bd_ports dac{t}_aresetn] [get_bd_pins usp_rf_data_converter_0/s{t}_axis_aresetn]")
+    for d in P["dac_blocks"] + P["filler_dac"]:
+        a(f"  connect_bd_intf_net [get_bd_intf_ports s{d}_axis] [get_bd_intf_pins usp_rf_data_converter_0/s{d}_axis]")
+        a(f"  connect_bd_intf_net [get_bd_intf_ports vout{d}] [get_bd_intf_pins usp_rf_data_converter_0/vout{d}]")
+    for t in P["adc_tiles"]:
+        a(f"  connect_bd_net [get_bd_ports adc{t}_aclk] [get_bd_pins usp_rf_data_converter_0/m{t}_axis_aclk]")
+        a(f"  connect_bd_net [get_bd_ports adc{t}_aresetn] [get_bd_pins usp_rf_data_converter_0/m{t}_axis_aresetn]")
+    for ad in P["adc_blocks"] + P["filler_adc"]:
+        a(f"  connect_bd_intf_net [get_bd_intf_ports m{ad}_axis] [get_bd_intf_pins usp_rf_data_converter_0/m{ad}_axis]")
+        a(f"  connect_bd_intf_net [get_bd_intf_ports vin{ad}] [get_bd_intf_pins usp_rf_data_converter_0/vin{ad}]")
+    a("  connect_bd_intf_net [get_bd_intf_ports dac2_clk] [get_bd_intf_pins usp_rf_data_converter_0/dac2_clk]")
+    if P["adc_tiles"]:
+        a("  connect_bd_intf_net [get_bd_intf_ports adc2_clk] [get_bd_intf_pins usp_rf_data_converter_0/adc2_clk]")
+    a("  connect_bd_intf_net [get_bd_intf_ports sysref_in] [get_bd_intf_pins usp_rf_data_converter_0/sysref_in]")
+    a("  connect_bd_net [get_bd_pins clk104_gpio/gpio_io_o] [get_bd_ports CLK104_CLK_SPI_MUX_SEL_LS]")
+    a("  connect_bd_net [get_bd_ports fw_uid_in] [get_bd_pins fw_uid_gpio/gpio_io_i]")
+    a("  connect_bd_net [get_bd_ports fw_uid_valid_in] [get_bd_pins fw_uid_gpio/gpio2_io_i]")
+    a("  connect_bd_net [get_bd_pins rfb_gate_gpio/gpio_io_o] [get_bd_ports gate_ctrl]")
+    a("  connect_bd_net [get_bd_ports gate_status] [get_bd_pins rfb_gate_gpio/gpio2_io_i]")
+    if rfb:
+        for p in RFB_OUT:
+            if p == "TWOMHZ_1V8_PWR_SYNC" or p.startswith("SPARE"):
+                continue
+            a(f"  connect_bd_net [get_bd_pins rfb_control/{p}] [get_bd_ports rfb_{p}]")
+        a("  connect_bd_net [get_bd_ports rfb_DB_1V8_SDO] [get_bd_pins rfb_control/DB_1V8_SDO]")
+        a("  connect_bd_net [get_bd_ports rfb_DAC_1V8_BIAS_SDO] [get_bd_pins rfb_control/DAC_1V8_BIAS_SDO]")
+    a("")
+    a("  # addresses (the shell IPs at the stock design's addresses; QICK II window above them)")
+    seg = [("usp_rf_data_converter_0/s_axi/Reg", 0x4_0028_0000, 0x40000), ("clk104_gpio/S_AXI/Reg", 0x4_0027_0000, 0x10000)]
+    if rfb:
+        seg += [("rfb_control/attn_spi/AXI_LITE/Reg", 0x4_0032_0000, 0x10000),
+                ("rfb_control/bias_gpio/S_AXI/Reg", 0x4_0033_0000, 0x10000),
+                ("rfb_control/bias_spi/AXI_LITE/Reg", 0x4_0034_0000, 0x10000),
+                ("rfb_control/brd_sel_gpio/S_AXI/Reg", 0x4_0035_0000, 0x10000),
+                ("rfb_control/filter_spi/AXI_LITE/Reg", 0x4_0036_0000, 0x10000)]
+    seg += [("fw_uid_gpio/S_AXI/Reg", 0x4_0037_0000, 0x10000), ("rfb_gate_gpio/S_AXI/Reg", 0x4_0038_0000, 0x10000),
+            ("M_AXI_Q2/Reg", Q2_BASE, Q2_RANGE)]
+    for sname, off, rng in seg:
+        a(f"  assign_bd_address -offset 0x{off:012X} -range 0x{rng:08X} -target_address_space "
+          f"[get_bd_addr_spaces {ps_}/Data] [get_bd_addr_segs {sname}] -force")
+    a("  validate_bd_design")
+    a("  save_bd_design")
+    a("}")
+    a("create_q2_shell")
+    return "\n".join(o) + "\n", seg
+
+
+# ------------------------------------------------------------------------------------------------
+# constraints
+# ------------------------------------------------------------------------------------------------
+def gen_xdc(c, P):
+    rfb = c["rf_board"]["present"]
+    keep = {"CLK104_CLK_SPI_MUX_SEL_LS"}
+    if rfb:
+        keep |= set(RFB_OUT) | set(RFB_IN)
+    out = [f"# {c['name']}: generated by firmware/qick2/q2cfg. Pins: the lab image's ios.xdc (RF board v2,",
+           "# stock pins plus the presence inputs), lines for ports this design has.", ""]
+    for line in open(IOS_XDC):
+        m = re.search(r"get_ports\s+\"?([A-Za-z0-9_]+)", line)
+        if m and m.group(1) in keep:
+            out.append(line.rstrip())
+        elif line.startswith("#") or not line.strip():
+            continue
+    out += ["", "# ---------------------------------------------------------------- timing",
+            "# G and R: BUFGCE_DIV /1 and /2 of the RF-DAC tile clock (clocks derived by Vivado), synchronous.",
+            "# The AXI clock (PS pl_clk0) is unrelated to them: every crossing is bounded by a datapath-only",
+            "# maximum delay (synchronisers, Gray codes, and the quasi-static registers that are held while",
+            "# a toggle crosses: their data must arrive well within the toggle's two-flop delay).",
+            "set clk_axi [get_clocks -of_objects [get_pins -hier -filter {NAME =~ *zynq_ultra_ps_e_0/pl_clk0}]]",
+            "set clk_g [get_clocks -of_objects [get_pins u_bufg_g/O]]",
+            "set clk_r [get_clocks -of_objects [get_pins u_bufg_r/O]]",
+            "set_max_delay -datapath_only -from $clk_axi -to $clk_g 5.0",
+            "set_max_delay -datapath_only -from $clk_axi -to $clk_r 5.0",
+            "set_max_delay -datapath_only -from $clk_g -to $clk_axi 10.0",
+            "set_max_delay -datapath_only -from $clk_r -to $clk_axi 10.0",
+            "# the player wrapper's own bus-skew bounds (lab/qick2-player-build)",
+            "set_bus_skew -from [get_cells -hier -regexp -filter {NAME =~ \".*u_player[0-9]+/(data_r|sel_r|addr_r)_reg.*\" && IS_SEQUENTIAL}] "
+            "-to [get_cells -hier -regexp -filter {NAME =~ \".*u_player[0-9]+/(wd|wa|pt_we|st_we|bt_we|tt_we|sp_we|dp_we)_reg.*\" && IS_SEQUENTIAL}] 1.6",
+            "# PS pl_clk1 (2 MHz) drives only the gated TWOMHZ output: no timed path",
+            "set_false_path -to [get_ports TWOMHZ_1V8_PWR_SYNC]" if rfb else "",
+            "# asynchronous resets into the clock domains (synchronised in the design)",
+            "set_false_path -to [get_pins -hier -filter {NAME =~ */g_rs_reg*/CLR || NAME =~ */r_rs_reg*/CLR || NAME =~ *ag_s_reg*/CLR || NAME =~ *ar_s_reg*/CLR}]",
+            ]
+    return "\n".join(out) + "\n"
+
+
+# ------------------------------------------------------------------------------------------------
+# build script
+# ------------------------------------------------------------------------------------------------
+def gen_build(c, P, outdir):
+    n = c["name"].replace("-", "_")
+    return f"""# build_{n}.tcl: generated by firmware/qick2/q2cfg.
+#   vivado -mode batch -source build_{n}.tcl -tclargs 0x<UID> [jobs] [stop_after]
+# stop_after: shell (block design and its wrapper only), synth, or all (default).
+# Writes q2_{n}.bit / .hwh and reports into the directory of this script.
+set here [file normalize [file dirname [info script]]]
+set uid [lindex $argv 0]
+set jobs 8
+if {{ $argc > 1 }} {{ set jobs [lindex $argv 1] }}
+set stop all
+if {{ $argc > 2 }} {{ set stop [lindex $argv 2] }}
+if {{ ![regexp {{^0x[0-9A-Fa-f]{{8}}$}} $uid] }} {{ puts "BUILD usage: -tclargs 0x<8 hex digits> \\[jobs\\] \\[stop\\]"; exit 1 }}
+set t0 [clock seconds]
+proc stamp {{what}} {{ global t0; puts "STAMP $what [expr {{[clock seconds] - $t0}}] s" }}
+set_param general.maxThreads [expr {{min($jobs, 8)}}]
+
+create_project q2 $here/proj -part {board.DEVICE['part']} -force
+set_property board_part {board.DEVICE['board_part']} [current_project]
+set_property target_language Verilog [current_project]
+set_property enable_vhdl_2008 1 [current_project]
+source $here/shell_{n}.tcl
+generate_target all [get_files q2_shell.bd]
+set_property synth_checkpoint_mode Hierarchical [get_files q2_shell.bd]
+make_wrapper -files [get_files q2_shell.bd] -top -force
+stamp shell
+set srcs {{}}
+foreach f [split [string trim [read [open $here/sources_{n}.f]]] "\\n"] {{ lappend srcs $here/$f }}
+add_files -norecurse $srcs
+foreach f [get_files -of_objects [get_filesets sources_1] *.sv] {{ set_property file_type SystemVerilog $f }}
+foreach f [get_files -of_objects [get_filesets sources_1] *.vhd] {{ set_property file_type {{VHDL 2008}} $f }}
+add_files -fileset constrs_1 -norecurse $here/{c['name']}.xdc
+set_property top q2_top_{n} [get_filesets sources_1]
+update_compile_order -fileset sources_1
+if {{ $stop eq "shell" }} {{
+  set w [glob $here/proj/q2.gen/sources_1/bd/q2_shell/synth/q2_shell.v]
+  puts "SHELL_RESULT ok $w"
+  exit 0
+}}
+set fp [open $here/usr_access.tcl w]
+puts $fp "set_property BITSTREAM.CONFIG.USR_ACCESS $uid \\[current_design\\]"
+close $fp
+set impl [get_runs impl_1]
+set_property STEPS.SYNTH_DESIGN.ARGS.DIRECTIVE PerformanceOptimized [get_runs synth_1]
+set_property STEPS.PLACE_DESIGN.ARGS.DIRECTIVE ExtraTimingOpt $impl
+set_property STEPS.PHYS_OPT_DESIGN.IS_ENABLED true $impl
+set_property STEPS.PHYS_OPT_DESIGN.ARGS.DIRECTIVE AggressiveExplore $impl
+set_property STEPS.ROUTE_DESIGN.ARGS.DIRECTIVE AggressiveExplore $impl
+set_property STEPS.POST_ROUTE_PHYS_OPT_DESIGN.IS_ENABLED true $impl
+set_property STEPS.POST_ROUTE_PHYS_OPT_DESIGN.ARGS.DIRECTIVE AggressiveExplore $impl
+set_property STEPS.WRITE_BITSTREAM.TCL.PRE $here/usr_access.tcl $impl
+launch_runs synth_1 -jobs $jobs
+wait_on_run synth_1
+stamp synth
+puts "SYNTH_STATUS [get_property STATUS [get_runs synth_1]]"
+if {{ [get_property PROGRESS [get_runs synth_1]] ne "100%" }} {{ puts "BUILD_RESULT synth failed"; exit 1 }}
+if {{ $stop eq "synth" }} {{ exit 0 }}
+launch_runs impl_1 -to_step write_bitstream -jobs $jobs
+wait_on_run impl_1
+stamp impl
+puts "BUILD_STATUS [get_property STATUS $impl] WNS=[get_property STATS.WNS $impl] TNS=[get_property STATS.TNS $impl] WHS=[get_property STATS.WHS $impl]"
+open_run impl_1
+report_timing_summary -max_paths 20 -report_unconstrained -file $here/timing_summary.rpt
+report_clock_interaction -file $here/clock_interaction.rpt
+report_utilization -file $here/utilization.rpt
+report_utilization -hierarchical -hierarchical_depth 3 -file $here/utilization_hier.rpt
+report_route_status -file $here/route_status.rpt
+report_cdc -details -file $here/cdc.rpt
+report_timing -max_paths 30 -nworst 1 -unique_pins -file $here/worst_paths.rpt
+set bit [glob -nocomplain $here/proj/q2.runs/impl_1/*.bit]
+file copy -force $bit $here/q2_{n}.bit
+file copy -force [glob $here/proj/q2.gen/sources_1/bd/q2_shell/hw_handoff/q2_shell.hwh] $here/q2_{n}.hwh
+write_checkpoint -force $here/routed.dcp
+stamp done
+puts "BUILD_RESULT ok"
+"""
+
+
+# ------------------------------------------------------------------------------------------------
+# description (read by the library) and build record
+# ------------------------------------------------------------------------------------------------
+def gen_description(c, P, seg, uid):
+    ck = P["clocks"]
+    tones = []
+    reg = {r["name"]: r for r in P["regions"]}
+    for t in P["tones"]:
+        ch = c["channels"][t["channel"]]
+        tones.append(dict(index=t["index"], name=t["name"], channel=t["channel"], dac=ch["dac"],
+                          player=dict(addr=reg[f"player{t['index']}"]["addr"], params=dict(PLAYER)),
+                          generator=dict(addr=reg[f"gen{t['index']}"]["addr"], type="axis_sg_b_v1",
+                                         env_words=t["env_words"], samples_per_word=16, compat_half=0,
+                                         time_zero=1),
+                          env_port=reg[f"env{t['index']}"]["addr"]))
+    chans = []
+    for i, ch in enumerate(c["channels"]):
+        tt, bb = int(ch["dac"][0]), int(ch["dac"][1])
+        slot, port = board.dac_slot(tt, bb)
+        chans.append(dict(index=i, name=ch["name"], dac=ch["dac"], kind=ch["kind"],
+                          tones=[t["index"] for t in P["tones"] if t["channel"] == i], flag_bit=i,
+                          fs_MSps=ck["dac_fs_MSps"], samples_per_clock=16,
+                          rf_board=dict(slot=slot, card_channel=port, card=c["rf_board"]["dac_slots"][slot],
+                                        port=4 * slot + port) if c["rf_board"]["present"] else None))
+    caps = []
+    for i, cp in enumerate(c["captures"]):
+        tt, bb = int(cp["adc"][0]), int(cp["adc"][1])
+        slot, port = board.adc_slot(tt, bb)
+        caps.append(dict(index=i, name=cp["name"], adc=cp["adc"], words=cp["words"], samples_per_word=8,
+                         fs_MSps=ck["adc_fs_MSps"], regs=reg[f"cap{i}"]["addr"], data=reg[f"cap{i}_data"]["addr"],
+                         rf_board=dict(slot=slot, card_channel=port, card=c["rf_board"]["adc_slots"][slot],
+                                       port=2 * slot + port) if (c["rf_board"]["present"] and slot is not None) else None))
+    return dict(
+        format="qick2-description", version=DESC_VERSION, regmap_version=REGMAP_VERSION, name=c["name"],
+        description=c.get("description", ""), uid="0x%08X" % uid if uid is not None else None,
+        cfg_hash="0x%08X" % cfg_hash(c), board=c["board"],
+        clocks=dict(refclk_MHz=board.REFCLK_MHZ, plan=ck["plan"], N=ck["N"], B_MHz=ck["B_MHz"],
+                    dac_fs_MSps=ck["dac_fs_MSps"], adc_fs_MSps=ck["adc_fs_MSps"], G_MHz=ck["G_MHz"], R_MHz=ck["R_MHz"],
+                    time_unit="G cycle", G_source=f"RF-DAC tile {P['g_tile']} clock, BUFGCE_DIV /1; R: /2"),
+        rfdc=dict(dac_tiles=P["dac_tiles"], adc_tiles=P["adc_tiles"], dac_blocks=P["dac_blocks"] + P["filler_dac"],
+                  adc_blocks=P["adc_blocks"] + P["filler_adc"], filler=P["filler_dac"] + P["filler_adc"]),
+        window=dict(base=Q2_BASE, range=Q2_RANGE, region_size=0x10000),
+        regions=[dict(r) for r in P["regions"]],
+        shell={s.split("/")[-3] if s.count("/") >= 3 else s.split("/")[0]: dict(addr=o, range=r) for s, o, r in seg},
+        sys=reg["sys"]["addr"], cmd=reg["cmd"]["addr"] if P["tones"] else None,
+        tones=tones, channels=chans, captures=caps,
+        flags={f"clip{i}": f"channel {ch['name']} clipped (sum of its tones beyond full scale)"
+               for i, ch in enumerate(c["channels"])},
+        rf_board=c["rf_board"], conductor=c.get("conductor"),
+        config=c)
+
+
+def git(*a):
+    try:
+        return subprocess.run(["git", "-C", REPO] + list(a), capture_output=True, text=True, check=True).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        return None
+
+
+def generate(c, outdir, uid=None):
+    os.makedirs(outdir, exist_ok=True)
+    n = c["name"].replace("-", "_")
+    P = plan(c)
+    commit = git("rev-parse", "HEAD")
+    status = git("status", "--porcelain", "--untracked-files=no", "--", "firmware", "qick_lib")
+    ident = json.dumps(dict(config=c, source_commit=commit), sort_keys=True, separators=(",", ":"))
+    if uid is None:
+        uid = int.from_bytes(hashlib.sha256(ident.encode()).digest()[:4], "big")
+    shell, seg = gen_shell(c, P)
+    files = {
+        f"q2_core_{n}.sv": gen_core(c, P),
+        f"q2_top_{n}.sv": gen_top(c, P),
+        f"shell_{n}.tcl": shell,
+        f"{c['name']}.xdc": gen_xdc(c, P),
+        f"build_{n}.tcl": gen_build(c, P, outdir),
+    }
+    # the HDL is copied into OUTDIR/src: the build directory is self-contained (Vivado runs in
+    # a container that sees only some directories) and records exactly what was built
+    os.makedirs(os.path.join(outdir, "src"), exist_ok=True)
+    srcs = []
+    for s in SOURCES_CORE + (SOURCES_TOP if c["rf_board"]["present"] else []):
+        shutil.copy(os.path.join(FW, s), os.path.join(outdir, "src", os.path.basename(s)))
+        srcs.append("src/" + os.path.basename(s))
+    srcs += [f"q2_core_{n}.sv", f"q2_top_{n}.sv"]
+    files[f"sources_{n}.f"] = "\n".join(srcs) + "\n"
+    desc = gen_description(c, P, seg, uid)
+    files[f"{c['name']}.q2.json"] = json.dumps(desc, indent=1, sort_keys=True) + "\n"
+    info = dict(name=c["name"], kind="qick2", uid="0x%08X" % uid, uid_from="sha256(config, source_commit)[:4]",
+                cfg_hash="0x%08X" % cfg_hash(c), board="ZCU216", source_commit=commit,
+                source_dirty=None if status is None else bool(status), date=datetime.date.today().isoformat(),
+                vivado=VIVADO, config=c, description=f"{c['name']}.q2.json")
+    files["build.json"] = json.dumps(info, indent=1, sort_keys=True) + "\n"
+    for fn, text in files.items():
+        with open(os.path.join(outdir, fn), "w") as f:
+            f.write(text)
+    return dict(uid=uid, plan=P, files=sorted(files), desc=desc)

@@ -1,0 +1,66 @@
+#!/usr/bin/env python3
+"""QICK II configurator, command line.
+
+  q2.py check    CONFIG          check a configuration; print every problem with what to do
+  q2.py estimate CONFIG          resources and timing risk, from measured per-block numbers
+  q2.py schema                   the configuration format, field by field
+  q2.py generate CONFIG OUTDIR   check, estimate, and write the design files into OUTDIR
+                 [--uid 0x....]  (default UID: sha256 of configuration and source commit)
+  q2.py json     CONFIG          the normalized configuration as JSON (what a web form sends)
+Exit status: 0 ok, 2 configuration errors.
+"""
+import argparse
+import json
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from q2cfg import schema, estimate  # noqa: E402
+
+
+def _load(path):
+    try:
+        c, warns = schema.normalize(schema.load(path))
+    except schema.ConfigErrors as e:
+        print(f"{path}: {len(e.problems)} problem(s):", file=sys.stderr)
+        for p in e.problems:
+            print("  - " + p, file=sys.stderr)
+        sys.exit(2)
+    for w in warns:
+        print("warning: " + w, file=sys.stderr)
+    return c
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    for name in ("check", "estimate", "json"):
+        sub.add_parser(name).add_argument("config")
+    sub.add_parser("schema")
+    g = sub.add_parser("generate")
+    g.add_argument("config")
+    g.add_argument("outdir")
+    g.add_argument("--uid", type=lambda s: int(s, 0))
+    a = ap.parse_args(argv)
+    if a.cmd == "schema":
+        print(schema.schema_text())
+        return 0
+    c = _load(a.config)
+    if a.cmd == "check":
+        print(f"{a.config}: ok ({c['name']})")
+    elif a.cmd == "json":
+        print(json.dumps(c, indent=1, sort_keys=True))
+    elif a.cmd == "estimate":
+        print(estimate.report(c)[0])
+    elif a.cmd == "generate":
+        from q2cfg import gen
+        print(estimate.report(c)[0])
+        r = gen.generate(c, a.outdir, uid=a.uid)
+        print(f"\nUID 0x{r['uid']:08X}; wrote into {a.outdir}:")
+        for f in r["files"]:
+            print("  " + f)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
