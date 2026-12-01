@@ -75,9 +75,10 @@ def tone_program(k, big):
 RO_F = 0x0A000000            # readout tone, frequency word per DAC sample (374.4 MHz at 9584.64 MS/s)
 RO_DUR = 64                  # G clocks
 RO_ENV = 16000
-RO_PHASE = 0                 # template phase of the loop case's window (see loop_phase)
+RO_PHASE = 0x80000000       # the looped-back readout pulse comes back at I < 0 (135 deg); pi turns it to I > 0
 RO_BASE = 125000
-RO_THR = 0
+S3_GAIN = [20000, 0, 20000, 20000, 0, 0, 20000, 0]   # sw/s3_reset.c GAIN[] (defaults)
+RO_THR = 14_000_000           # half the I of a gain-20000 pulse (2.83e7): the bit follows the gain
 
 
 def ro_tone_program():
@@ -687,9 +688,15 @@ def loop_check(c, P, g, reads, loop, progs, envs, arr_all, pushed, fails):
     t0 = min(a["t"] for a in arrs) - 4
     t1 = max(max(a["t"], a["S"] + ((a["sub"] + a["nm1"]) >> 3)) for a in arrs) + 400
     m = ro_model_run(xd, arrs, [], t0, t1)
-    mres = [d for _, d in m["res"]]
+    seq0 = len(g.get("rores", {}).get(k, [])) - loop["rounds"]      # windows started before the loop
+    mres = [dict(d, seq=d["seq"] + seq0) for _, d in m["res"]]
     bits = [d["bit"] for d in mres]
     print(f"loop: {loop['rounds']} rounds; model I per window {[d['I'] for d in mres]}; bits {bits}")
+    want_bits = [int(g_ != 0) for g_ in S3_GAIN][:loop["rounds"]]
+    okg = bits == want_bits
+    print(f"loop: the bits follow the readout pulse's gain (s3_reset.c GAIN[]: {want_bits}): {'ok' if okg else 'FAIL'}")
+    if not okg:
+        fails.append("loop bits vs gains")
     # pushes per round: slot (readout tone), startAt (readout tone), window, [startAt drive if bit]
     seq, j, ok = [], 0, True
     tr = 1
@@ -718,6 +725,9 @@ def loop_check(c, P, g, reads, loop, progs, envs, arr_all, pushed, fails):
     print(f"loop: FIFO results equal the model: {'ok' if okr else 'FAIL'}")
     if not okr:
         fails.append("loop results")
+        for a, b in zip(res, mres):
+            if a != b:
+                print("   got ", a, "\n   want", b)
     # DAC: both tones, bit-exact, from the emulator on the logged arrivals
     words = {i: [w for (tg, w), _ in cp if tg == i] for i in range(2)}
     n_before = {i: len(pushed[i]) + sum(1 for (tg, _), (_, mk) in zip(g["cpush"], g["cpush_t"]) if tg == i and mk < lo)
@@ -813,8 +823,13 @@ def emu_check(c, P, g, loop, progs, cp, bits, mres, res_all, xd, fails):
     for i, name in enumerate(em.tone_names):
         if name not in r.tones:
             continue
-        a = [(e.t + r.tones[name].t0, e.freq, e.phase, e.gain, e.dur) for e in r.tones[name].pulses]
-        b = [(e.t + res_all[i].t0, e.freq, e.phase, e.gain, e.dur) for e in res_all[i].pulses]
+        # the emulator's phase is kept relative to its run's start t0: compare in player time
+        # from 0 (phase + 16 freq t0)
+        ab = lambda e, t0: (e.phase + L * e.freq * t0) & 0xFFFFFFFF   # noqa: E731
+        a = [(e.t + r.tones[name].t0, e.freq, ab(e, r.tones[name].t0), e.gain, e.dur) for e in r.tones[name].pulses]
+        b = [(e.t + res_all[i].t0, e.freq, ab(e, res_all[i].t0), e.gain, e.dur) for e in res_all[i].pulses]
+        if a != b:
+            print(f"   tone {name}: emulator {a[:3]}\n          RTL      {b[:3]}")
         okt &= a == b
     dt = [te - tr for (te, _, _), (_, tr) in zip(r.pushes, cp)]
     print(f"emulator (qick.qick2.top_emu, same description, program and templates): {len(emu)} pushes "
