@@ -1,0 +1,955 @@
+# QICK II tone player in SystemVerilog (proposal section 8, step 2)
+
+Status: 2026-11-30, seventh round: timed slot writes flagged when late (rule 20), three
+ramp ends (coherent, the lab head's rule, is the default), a CHIRP build option, and
+integration beside the tProc. **Timing met at 599.04 MHz, placed and routed out of
+context: WNS +0.015 ns, WHS +0.031 ns** (CHIRP = 1; 9,444 LUT, 10,859 FF, 21 DSP48E2,
+12.5 BRAM tiles, 0 URAM). Three runs; the first missed by 73 ps and was fixed in the RTL
+(the dispatcher's record payload moved to a LUT-RAM FIFO, and three smaller fixes).
+Section "Seventh round". The sixth version (expander and dispatcher, rule 19) had
+routed WNS +0.030 ns; earlier versions below. Branch `lab/qick2-player`, from `lab/qick2-design`,
+with `lab/qick2-generator` merged in.
+
+| What | Where |
+|---|---|
+| Player RTL (one tone) | `firmware/ip/qick2_player_v1/src/qick2_player.sv` |
+| Replay bench, word layouts, replay driver | `slab/sim/qick2_player/{tb_replay.sv,layout.py,replay.py}` |
+| Worked examples as replay cases (from the emulator) | `slab/sim/qick2_player/examples.py` |
+| Player into candidate B, DAC samples compared | `slab/sim/qick2_player/gen_check.py` (bench: `tb_replay.sv` with `-d GEN`) |
+| Mutants (does the replay catch bugs?) | `slab/sim/qick2_player/mutants.py` |
+| Everything in order | `slab/sim/qick2_player/run.sh WORK_DIR` |
+| Model export with fixed build parameters | `lake exe player export N SEED FILE SPC PW F S OVERLAP_OK RF GW SW L DLEAD TLEAD LW LMIN` |
+| Out-of-context script | `slab/sim/qick2_player/ooc.tcl` |
+
+The rules are those of `qick2-player-model.md` (the Lean model `QickPlayer/Model.lean`).
+The RTL follows the model cycle for cycle: same phases in the same order, same records,
+same flags, same first-fault latch.
+
+## Results
+
+Third version (2026-11-29):
+
+| Check | Runs | Outcome |
+|---|---|---|
+| Lean model with the two new rules (time-offset lead, bus validity since entry) and the lookup width; proofs rebuilt | `lake build`; search 20000 draws | 0 failures (numbers in the model note) |
+| Replay of Lean-model runs | 320 random runs in 4 configurations, lookup widths 4, 2, 0, 4 | all identical |
+| Worked examples | 15 cases (new: `ex_stream_wait`, the schedule stream queue filling behind a waiting entry) | all identical |
+| All cases, commands 2 and 7 cycles ahead | 334 + 334 before the new example; the 15 examples again after it | all identical (21,778 records, 17,440 starts) |
+| Mutants | 17 (new for the counters, the stream, the time-offset lead, the read-ahead) | 17 of 17 caught (1 to 327 failing cases). 16 were caught on the full set; the stream-queue mutant was caught only by `ex_stream_wait`, which was added for it |
+| Player records into candidate B | 2 sequences | 768 of 768 samples bit-exact, offset now 41 cycles (P_OUT 6 -> 16) |
+| Out-of-context synthesis at 599.04 MHz | 1 | **WNS -2.323 ns after synthesis**, 4102 failing endpoints. The block table was built from flip-flops, not LUT RAM. Stopped before placement (below) |
+
+The four configurations (SPC, PW, RF, GW, SW, F, S, L, overlap allowed, D_LEAD, LW):
+(4, 8, 3, 10, 8, 2, 4, 3, no, 3, 4), (3, 6, 0, 10, 5, 3, 3, 2, yes, 3, 2),
+(1, 5, 2, 10, 10, 1, 1, 1, no, 5, 0), (16, 32, 16, 16, 32, 2, 4, 3, no, 3, 4). Small widths
+reach every wrap; SPC = 3 and F = S = 3 exercise the "taken mod N" rules with
+non-powers of two; the last is the emulator's default configuration. Every export uses
+the RTL's time-offset lead (tlead = 4).
+
+**Visible timing in this version**:
+- command notice: 2 cycles, unchanged;
+- decision lead: D_LEAD = 3, unchanged (5.0 ns at 599 MHz; at the pins, a bus write in
+  cycle D - 3 reaches the start record at D + 16);
+- **new: time-offset lead tlead = 4.** An entry with a time-offset slot starts no
+  earlier than 4 cycles after its iteration was entered.
+- **new: a lookup bit counts if written since the iteration was entered** (not since
+  its scheduled start). This differs only for an iteration that is already late.
+- P_OUT = 16: the multipliers are pipelined. Not model-visible.
+
+Run time: about 3 minutes per 334-case replay and about 35 minutes for the mutants,
+niced, on the loaded machine.
+
+### Second version (superseded numbers, kept for the record)
+
+| Check | Runs | Outcome |
+|---|---|---|
+| Replay of Lean-model runs, record for record and flag for flag | 320 random runs in 4 build configurations (11,546 records, 7,293 pulse starts, 577 lookup decisions of which 42 late and 125 stale; every record kind occurs) | all identical |
+| Worked examples | 14 cases | all identical (10,097 starts) |
+| Commands 2 and 7 cycles ahead | 334 + 334 | all identical |
+| Mutants | 13 | all 13 caught |
+
+## Design
+
+### Interface
+
+- `t_now`: the player's time in clock cycles, the absolute time base shared by players.
+- Table write ports: one synchronous write port per table, packed words (layouts: the
+  typedefs in the RTL; `layout.py` packs the same words). Slot steps per (slot, level),
+  loaded depths (nP, nS, nB). Tables must not change while a block using them runs
+  (the model's tables are fixed).
+- Run-time inputs of a cycle: one start command (block, time), a write enable and value
+  per slot base and per frame register, a write enable and value per result-bus bit.
+- Outputs: the pulse-start record, one per clock at most (resolved frequency, start phase,
+  frame value used, pulse phase, gain, envelope address, duration in samples, frequency
+  and gain rate, the phase the ramp end gives the frame, sub-clock offset, t_abs, and for
+  checking: scheduled time, block, schedule address, pulse index, end of earlier pulses);
+  the sticky flags late, overlap, stale, underrun plus `fl_cmd_lost` (not in the model);
+  the first fault (kind, cycle, block, schedule address when it is an entry); readable
+  state (running, block, iteration, entry index, iteration start, queued commands); and a
+  trace of every record of the cycle, used by the replay.
+
+### Pipeline and the mapping of model time
+
+(Second version below. In the third: pulse table 2-cycle BRAM read, sources resolved at
+t+3, products MP = 5 stages each, frame stage FS = 15, outputs at t + 16, adapter
+offset to the DAC word 41. See "Control stage, third version".)
+
+```
+cycle t      control stage: model cycle t, phases 0 (inputs), A (boundary), B (command),
+             C (one schedule read); next state registered. Pulse-table read issued.
+t+1, t+2     pulse-table read (registered output, 2 cycles); token and slot snapshot alongside
+t+2 -> t+3   resolve slot sources from the snapshot taken at the iteration's start
+t+3 -> t+4   products: freq x t_abs (start phase), dur x (dur - 1) (ramp end)
+t+4 -> t+5   frate x tri(dur): the phase a continuous ramp end gives the frame
+t+5          frame stage: frame writes of model cycle t (delayed 5 cycles), then the
+             pulse's frame updates; end of earlier pulses (overlap); flags and first fault
+             from the cycle's records (delayed 5 cycles) in the model's order
+t+6          outputs: start record, records, flags, first fault of model cycle t
+```
+
+- **Model cycle t is the clock cycle in which `t_now = t` at the control stage.** Every
+  input except frame writes is taken in that cycle, as the model's phase 0 takes it.
+  Frame writes are taken with the same cycle number and applied in the frame stage before
+  that cycle's pulse, which is the model's order (frames are used nowhere else).
+- **Fixed lead: P_OUT = 6 cycles** from the control stage to the start record; with
+  candidate B's core (24 cycles from pulse state to DAC word) and the one-cycle adapter,
+  31 cycles from the control stage to the DAC word (measured in `gen_check.py`). All
+  players of a build share the lead, so it is a constant offset between player time and
+  DAC time; the conductor subtracts it.
+- **Schedule read ahead.** Two read ports, addressed from registers with entries k and
+  k+1 of the current iteration; the next cycle uses one or the other as k advanced or
+  not. Entries 0 and 1 of a block come from copies in its block word, which covers the
+  two cycles after an entry, so a block can be entered and its first entry started in
+  the same cycle (rule: "entering a block and starting its first entry happen in the
+  same cycle"). Each entry word carries a copy of its pulse's time-offset field.
+- **One schedule entry per clock, sustained**: the RB example starts 10,000 pulses on
+  10,000 consecutive cycles with no flag, through 5 block iterations; the dense model runs
+  (one in ten, chained by fixed links and lookups on bits written every cycle) start a
+  pulse on every cycle.
+- **Flags lag by 6 cycles** (they are latched in the frame stage, where overlap is known);
+  the readable state (`st_*`) is the control stage's, current.
+
+### No table is read and used in one cycle
+
+The first version kept the lookup chain (bus bits -> target table -> block table -> first
+entry -> its time-offset slot -> start time -> start) combinational in one cycle through
+asynchronous tables, about 20-30 logic levels. This version follows the model's
+decision lead (rule 5, `dlead`) and reads every table in one cycle into a register, the
+address taken from registers:
+
+| Stage | What | Logic levels (estimate, LUT6 + carry) |
+|---|---|---|
+| decision, cycle D - 3 (control stage) | bus bits: validity (write cycle >= iteration start, 48-bit compare) and 16:1 select; target address tbase + x (8-bit add) and the short-table check, into a register | ~6 (in parallel with the rest of the control stage) |
+| D - 2 | target table (256 x 9, distributed RAM) into a register | ~3 |
+| D - 1 | block table at the target's index into a register (the target's word, with copies of its first two entries) | ~3 |
+| D (control stage) | boundary taken, word entered from the register; first entry from the copy | see below |
+| successors | in the cycle a block is entered: block table at its fixed / loop-body and loop-exit index (two ports from phase A's word, two from the command head's), registered, the pair kept by the entry | ~6-7 (2-level word select from registers, field select, RAM, port select) |
+| commands | block words of the first two queued commands, read while they wait | ~3 |
+| schedule | ports at start + k and start + k + 1 (12-bit adds) | ~2 + RAM |
+| pulse table | addressed by the stage-1 token | RAM only |
+
+D_LEAD = 3 is the smallest lead with this: result bits to target address, target table,
+block table, each one stage. `D_LEAD` is a parameter (>= 3; the replay also runs 5).
+Deeper memories (e.g. block RAM with its output register at 599 MHz) add one cycle each.
+
+**Remaining critical path: the control stage's own arithmetic**, not a table: the
+boundary test (base + len <= t, 48-bit), the word select, the slot snapshot
+(base + three level sums, 32-bit), the time-offset select, start time base + dt + offset
+(48-bit, three operands) and its compare with t: ~12-16 levels in one cycle (estimate).
+It is the model's rule that a slot written in cycle t moves a start in cycle t. Ways
+down, none built: precomputed "end due" and "all read" flags and an elapsed-time counter
+in place of the 48-bit adds; incremental level sums; or a lead for slot writes as for
+results.
+
+### Rules where the RTL had to choose (beyond the model)
+
+1. **Start commands carry a time.** A command (block b, time T) may arrive before T; it
+   waits in a queue of `CMDQ` (8) entries and is due from cycle T. A command arriving
+   after its time is due at arrival. A due command that is not started in the cycle it
+   becomes due is late in that cycle (the model's *queued* record); one that starts later
+   than T is late when it starts (*cmd* record). With commands arriving at their own
+   cycle this is the model exactly. **A command must reach the player at least 2
+   cycles before its time** (its block word is read while it waits); a later one starts
+   late (flagged). The model's commands have time = arrival cycle, so the bench sends
+   each 2 (or 7) cycles ahead and the RTL exports have no start before cycle 2.
+   Commands must be sent in time order; one per cycle.
+2. **A full queue drops the newest command** and sets `fl_cmd_lost` (the model's queue is
+   unbounded; the model note asked for a flagged fault).
+3. **Several commands due in one cycle and not started** (possible only when several were
+   queued ahead for the same time) give one trace record with the first one's block and
+   a count; the late flag and the first fault are as in the model.
+4. **Widths.** Time `TW` bits (48), counters and repeat counts `CNTW` (16), block length
+   `LENW` (24), entry time `DTW` (16); the model's numbers are unbounded. Index fields
+   (slot, frame, level, bus bit) have fixed widths and are taken mod S, F, L as in the
+   model. Immediate gain and duration have their own widths (16).
+5. **Reset** clears the player (state, queue, bus validity, slots, counters, frames,
+   flags) and not the tables, steps or depths.
+
+## Commands sent ahead
+
+`replay.py` presents every start command 2 cycles before its time by default (the RTL's
+command lead), `--early=7` up to 7 cycles before it (in order, one per cycle), with its
+time stamp, as a conductor would. Both give all 334 cases identical to the model.
+
+## Mutants
+
+`mutants.py` replays the 334 cases against thirteen one-line bugs: lookup validity
+window shifted by one; no overrun comparator; no queued comparator; slot snapshot without
+this cycle's slot writes; n^2/2 for n(n-1)/2 in the ramp end; frame write applied after
+the cycle's pulse; late compared on 8 bits of time (caught only by the directed case
+`ex_late_256`, added in the first version: random runs have no lone lateness by a
+multiple of 256); loop count off by one; and, new with the read-ahead: lookup decided
+one cycle late; boundary taken before the target word is fetched; schedule port k+1 not
+used after an advance; time-offset copy ignored; loop test read ahead without the
+block's own level clear. All thirteen were caught, with 1 to 221 failing cases each. Two were caught by the bench's assertion rather than by a record: the loop-count mutant (329) and the read-ahead loop-test mutant (113). That assertion stops the run when a word read ahead is not the successor actually taken, and it stops the whole configuration's simulation.
+
+## Model and RTL differences found
+
+No record, flag or first fault differed between the RTL and the model in the final
+replay. What was found on the way:
+
+1. **Rule 5's wording in the model note is narrower than the model.** The note says a bit
+   is valid if written in [base, D] with D the scheduled end. The model reads the bus when
+   the end is *taken* (`readBits` at the cycle of the boundary, which is later than D when
+   the end is late), so writes in (D, t] also count. The RTL follows the model; the note is
+   corrected (rule 5 now says [base, t], t the cycle the end is taken).
+2. **The export needed one start command per cycle.** The model's random inputs can hold
+   two start commands in one cycle (fault-injecting runs); the RTL takes one per cycle.
+   `export` with build parameters drops a second start in the same cycle; the default
+   export is unchanged (checked: the 300 default runs are identical to the committed traces).
+3. **The model could not export runs with durations from 32-bit slots** (`tri` by unary
+   recursion overflowed the stack). Fixed: a `@[csimp]` lemma (`tri_eq_triFast`, proved)
+   makes compiled code use n(n-1)/2; the proofs keep the recursive definition. The wide
+   configuration now runs SW = 32.
+4. Bench bugs (not RTL or model): string padding in `$fdisplay` of a conditional string
+   (6 false failures, all "miss block" records); xsim crashed once on exit after
+   `$finish` (not reproducible; the driver runs a crashed simulation once more and
+   checks that each case's output is complete).
+
+## Generator: player records into candidate B
+
+`gen_check.py` connects the player's start records to `cand_gen_core` (candidate B's
+datapath, from `axis_sg_b_v1`) through a one-cycle whole-clock adapter: a record becomes
+the pulse state for ceil(dur/16) clocks from its start clock (replacing what was
+playing), with phase input = frame + pulse phase, so the core's `pinc x t + phase` is
+the model's start-phase rule. Envelope memory: 256 words, 3-cycle read, as in `cand_gen.sv`.
+
+- **`gen_seq`**: pulses at clocks 0, 1, 2-3, 4, 5, 8-10 of a 12-cycle block repeated
+  twice, four frequencies, five envelopes, a virtual Z (frame increment `before`) and a
+  pulse on the incremented frame, a 90-degree pulse phase. Expected samples from the
+  emulator's records at sample resolution through `numerics.cand_rtl_output`: **48 of 48
+  clocks, 768 samples, bit-exact**, offset 31 cycles; the player's records match the
+  emulator's.
+- **`gen_sub`**: one pulse at sub-clock offset 5 with 40 samples. The generator plays 3
+  whole clocks from the start clock with the envelope aligned to the clock: **48 samples
+  differ** from the sample-resolution expectation (the whole pulse is misplaced by 5
+  samples and 8 extra samples play).
+- **Chirps** were not compared: candidate B has no frequency or gain ramp.
+
+### What candidate B lacks, and estimates (from the code; nothing built)
+
+| Need | What is missing | Change (estimate) |
+|---|---|---|
+| Sample-resolution start | `act` is per clock; envelope word n plays on lanes 0..15 of clock n | lane mask for the first clock (lanes >= sub) carried with the pulse state (4 bits through the 23-stage pipeline, decoded at the output mux: ~100 FF, ~40 LUT); envelope sample n must go to lane (sub + n) mod 16, so each clock needs two envelope words and a 16-lane rotate of 32-bit samples (~2.5k LUT, one more read port or a second copy of the envelope memory: +8 URAM, or interleave loading), +1-2 cycles latency |
+| Sample-resolution duration | `left` counts clocks | end mask for the last clock (lanes < (sub + dur) mod 16), same cost as the start mask |
+| Two pulses in one clock word | the core has one pulse state per clock | with sample resolution, the tail of one pulse and the head of the next share a clock (no overlap needed for that): a second pulse state for the shared word, i.e. a second `pinc x t + phase` (3 DSP) and per-lane select of phase, envelope and gain (~1.5k LUT); or a rule that a clock word holds one pulse per tone, which the player would then have to flag |
+| Frequency ramp | phase is `pinc x (t + j) + phase` with a fixed `pinc` | phase accumulators per pulse from its own start (lane 0: two 48-bit adders per clock), the per-lane `F_k x j` term already exists (`pj`, recomputed every clock) but 16 bits wider (rf), plus `r x tri(j)` per lane (shift-adds of a 48-bit r): ~3k LUT, 0 DSP, +2 stages |
+| Gain ramp | one gain per word | per-lane gain `G_k + grate x j` (shift-adds, ~1k LUT); the per-lane gain multiply exists; saturation and the *clipped* flag (~0.3k LUT) |
+| Interface | the drop-in takes v6's 160-bit wave word, played back to back | an issue stage taking the player's record and the shared time (the adapter in the bench is 20 lines) |
+
+## Control stage, third version: relative counters and candidates
+
+The coordinator asked for no stage deeper than about 6 logic levels. The second
+version's control stage did 48-bit time arithmetic in its loop (base + len <= t, the
+slot snapshot sum, S = base + dt + offset <= t, the lookup condition, the bus validity
+compares). This version keeps no absolute time in any decision:
+
+- **Relative counters.** `r_r = D - t - 1` counts down; its sign means "the end is due".
+  `el_r = t - base` and `elB_r = t - T` (the queue head) count up. `rel_r[i] = el - snap[i]`
+  is set when the snapshot is ready. All are RW bits signed: 35 at the defaults, so they
+  wrap after 2^34 cycles of one stall. An entry is due when `el - dt >= 0`, or
+  `rel[toff] - dt >= 0` with a time offset: one subtract and a sign. Absolute base and
+  end are kept only for the records, as accumulators beside the loop. S is summed in the
+  record pipeline.
+- **Candidates from registers.** The three possible entries of a cycle are a repeat (R),
+  phase A's successor (A) and the command head (B). For each, the first-entry start,
+  underrun flags, lookup decision, next-cycle counters and loop test are computed from
+  registers in parallel. The cycle's decisions only choose among them.
+- **Current entry in a register** (`ec_r`), with its underrun flags. The next entry comes
+  from the block word's four copies (head0-3) or from the schedule stream.
+- **Schedule and pulse table in block RAM with output registers** (2-cycle reads). The
+  stream reads entries 4.. from the cycle after entry, into a 4-entry queue; entry j is
+  in `s_q2` by cycle went + j - 1, just in time for one start per cycle. A simulation
+  assertion stops the run if an entry is not there.
+- **Slot snapshot in 2 pipeline stages** after the entry (sbase + acc0 + acc1, then
+  + acc2 + acc3). It is ready in the third cycle; `rel` follows in the fourth. Hence the
+  model's new rule 16 (tlead = 4). Tokens resolve their slot sources 3 cycles after their
+  start, when `snap_r` belongs to their iteration (proved in the comment: a later entry
+  updates it 3 cycles after that entry).
+- **Bus validity** is one "written since entered" bit per bus bit, cleared on entry.
+  Hence the model change in rule 5 (bits valid since `went`).
+- **Lookup width `LW`** (0, 2 or 4) sizes the bits, count and target-count fields of the
+  block word. LW = 0 removes the target table, the lookup pipeline and the TW read port.
+  A lookup block then stops the chain; the model has the same rule.
+- **Datapath:** the three wide products have MP = 5 register stages each. The frame
+  stage was reduced to one add per output: f0 + (incb + inca + q), f0 + incb, and
+  f0 + (ft + incb + ph0). The faults other than overlap are found one stage earlier.
+
+## Out-of-context run (2026-11-29, one run, measured)
+
+Vivado 2024.1, xczu49dr-ffvf1760-2-e, clk 1.669 ns (599.04 MHz). One thread, niced, on a
+loaded machine (load about 73 on 64 cores). Inputs had an input delay of 0.2 ns.
+Configuration, the "typical drive tone": SPC 16, PW 32, RF 16, GW 16, SW 32, F 2, S 4,
+L 3, LW 4, D_LEAD 3, TW 48. Depths: 256 pulses, 4096 schedule entries, 256 blocks, 256
+lookup targets, 16 bus bits, 8 queued commands. Synthesis took 26 minutes.
+
+| post-synthesis (measured) | value | estimate before the run |
+|---|---|---|
+| LUT | **137,132** (136,174 logic, 958 memory) | ~13k (7.6k block table + control + datapath) |
+| FF | **76,588** | ~7k |
+| DSP | 14 | 12-14 |
+| Block RAM | 14 tiles (4 RAMB36 + 20 RAMB18): pulse table and schedule | 8 RAMB36 |
+| URAM | 0 | 0 |
+| WNS | **-2.323 ns**, TNS -2870 ns, 4102 failing endpoints of 153,288 | > 0 |
+
+1. **The block table was not mapped to LUT RAM.** `bmem` is an array of a packed
+   struct with seven read ports. Vivado built it from 256 x 273 = 69,888 flip-flops and
+   wide multiplexers ("Potential runtime issue for 3D-RAM or RAM from record/structs").
+   That accounts for about 70k FF and most of the 137k LUT. Fix: declare it
+   `logic [BWW-1:0] bmem [256]` and cast on read, or instantiate one RAM256X1D column per
+   port with a macro. Not run.
+2. **The worst path is the decision chain, not arithmetic** (13 LUT levels, -2.32 ns,
+   unplaced estimate):
+   - condC_r -> phase A's successor-is-missing flag -> entA / "still running after A";
+   - -> `popped` (phase B waits for A);
+   - -> `ent`;
+   - -> `goC` (phase C waits for "no entry") -> `take`;
+   - -> stream queue count -> queue write enable.
+
+   The 1000 worst endpoints have 8-14 levels. The counters did their job: no 48-bit
+   compare or add appears on the reported paths. The phase order A -> B -> C is still
+   evaluated in series in one cycle.
+3. The run was **stopped after synthesis, at the start of opt_design**. The result is a
+   miss, and placing 137k LUT of register-file multiplexers would have taken hours on
+   one thread without saying anything about the intended design. No further run without
+   checking back.
+
+What I would change next, in order:
+1. The block table as a plain-vector LUT RAM (above). Then confirm the ~7.6k LUT estimate.
+2. **Cut the serial phase chain:**
+   - register A's outcome flags one cycle ahead (`A_stop`, `A_bm` and `runA` depend
+     only on registers, except `fireA`);
+   - compute `goC`, `take` and the queue's push/pop for "no entry" and for each candidate,
+     and select by `ent` last;
+   - give the stream queue a one-hot count;
+   - keep `popped` = idle & due & word-ready as a registered prediction where possible.
+   The target is ~6 levels: decisions as ANDs of registered flags feeding final muxes.
+3. Then one more out-of-context run. The next deepest items, by estimate: the 16:1
+   bus-bit selects, the queue's 48-bit due compares from `t_now + 1`, and the frame
+   stage's 32-bit adds.
+
+## Seventh round: slot-late flag, third ramp end, CHIRP option, integration (2026-11-29)
+
+The coordinator's direction (his rule choices; the lab head can overrule them): flag a
+slot write that arrives too late for the iteration it was meant for; a three-way ramp
+end only if it costs no DSP; DSP use as a build parameter; the player beside the tProc.
+
+**Timed slot writes (model rule 20).** Ports `tslot_valid`, `tslot_idx`, `tslot_data`,
+`tslot_time` (T: the first iteration start that must see the value). On arrival
+xs = T - t_now - KE.
+
+- xs <= 0: the write is late. It is applied now, a `slotLate` record is made, and the
+  sticky `fl_slot_late` flag is set. A held write of that slot is cleared.
+- xs > 0: the write is held. Each slot holds one write, with a down-counter of xs - 1
+  and a "due next cycle" bit. It is applied at T - KE, after that cycle's untimed
+  writes (the model's order).
+- A second timed write of a slot that already holds one is also late. It replaces the
+  held one.
+- The late record joins the fault merge one stage before the short-notice record. The
+  first-fault latch carries `ff_slot` (the fault was a slot write; the block field then
+  holds the slot).
+- Untimed `slot_we` writes are unchanged.
+
+Cost: per slot, a 32-bit value, a TW-bit counter and two bits; one TW-bit subtract on
+arrival. Estimate, from the code: about 4 x (32 + 48 + 2) FF, about 250 LUT. The
+measured at synthesis: see the table below (+745 LUT and +418 FF against last round's RTL, including the third ramp end).
+
+**Ramp end, three ways.** `ramp_end` is 2 bits in the pulse word (PWW + 1): 0 coherent,
+1 continuous at the final frequency, 2 continuous at the starting frequency. The
+existing products serve all three, q = (frate tri(dur) >> RF) - (bit 0 ? f-shift
+product : 0), with the mux after the multiplier. **Measured at synthesis: 21 DSP, as
+before.**
+
+**The lab head's phase rule after a chirp** (2026-11-29): "the phase should be what the
+phase would have been if the starting frequency had been running the whole time, i.e.
+sin(w0 (t - t0))". That is the `coherent` ramp end (encoding 0), the default in the
+model, the emulator, the driver and the table word (a zeroed field is coherent).
+`chirp_check.py WORK GEN_ROOT` states it literally:
+
+- The program: a pulse at w0, a chirp w0 -> w1 (165 samples, ending inside a clock), a
+  later pulse at w0, then a pulse at w1. The reference is one uninterrupted w0 tone from
+  the same start.
+- The path: player RTL -> the generator branch's `cand_gen_core` (SR = 1, RAMPS = 1;
+  bench `tb_replay.sv -d GENR`, records mapped field for field) -> DAC words, compared
+  with that branch's bit model `gen_model.py`.
+
+Results (measured, xsim 2024.1):
+
+| Ramp end | Records vs emulator | DAC words vs bit model | Later w0 pulse vs uninterrupted w0 tone (bit model and RTL) | Frame after the chirp |
+|---|---|---|---|---|
+| coherent (default) | match | 70/70, 0 samples differ | **identical, 64/64 samples** | unchanged |
+| toFrame | match | 70/70, 0 | 64 of 64 differ | moved by q = 0xa693e80b |
+| toFrameStart | match | 70/70, 0 | 64 of 64 differ | moved by q = 0x210803c2 |
+| (reference) | match | 70/70, 0 | - | - |
+
+During the chirp, in all three settings, the first sample has exactly the coherent w0
+phase, w0 t_abs + frame + phase, and its sample equals the reference's. After n samples
+the phase leads the w0 tone by floor(frate tri(n) / R), for all 165 samples. The ramp-end
+setting changes only the frame left for later pulses, never the chirp.
+
+**CHIRP build parameter.** `CHIRP = 0` ties frate, grate and ramp_end to 0 at the
+table read and forces the ramp products' inputs to 0, so synthesis removes the
+frequency and gain ramp multipliers, the ramp-end products and their pipeline
+registers. Pulse table words keep their width: the fields are ignored (synthesis trims
+the unused table bits, one RAMB18 fewer).
+
+**Out-of-context synthesis** (xczu49dr-2, 599.04 MHz, synthesis only, no place and route;
+measured 2026-11-30, niced, one run at a time):
+
+| Build | WNS (synthesis) | LUT | FF | DSP48E2 | BRAM tiles |
+|---|---|---|---|---|---|
+| Last round's RTL (reference, `c4a394fa`) | +0.071 ns | 9,777 | 10,835 | 21 | 12.5 |
+| This round, CHIRP = 1 (slot-late, three ramp ends) | +0.046 ns | 10,522 | 11,253 | **21** | 12.5 |
+| This round, CHIRP = 0 | +0.071 ns | 9,528 | 10,248 | **3** | 11.5 |
+| This round, CHIRP = 1, KE = 14 | +0.013 ns | 10,401 | 11,261 | 21 | 12.5 |
+
+What the numbers show:
+
+- **Three-way ramp end: no extra DSP** (21 = 21).
+- **The slot-late logic and the 2-bit ramp end** cost 745 LUT and 418 FF, and 25 ps of
+  synthesis slack. The worst path is the dispatcher's record-valid fan-out
+  (Rv -> R[0].S clock enable, 4 levels), not the new logic.
+- **Chirp off** drops 18 DSP, 994 LUT, 1,005 FF and one RAMB18. That is more than the
+  estimated "about 13 DSP": the 13 of the fifth and sixth versions already included the
+  ramp products of the old two-way ramp end. The 3 DSP left are the start-phase product
+  f x t_abs. What falls away: the frequency and gain ramp products (frate x sub,
+  tri(sub+1), sub x grate), the ramp-end products (frate x tri(dur), frate x dur,
+  dF x (t_abs + dur)), their pipeline registers, and the pulse-table bits of frate,
+  grate and ramp end.
+- **CHIRP = 0 replay:** the chirp-free cases (frate = grate = 0, from the r8 traces and
+  the examples) replay identically against the model's expectation: see "Checks".
+- **kE = 14 is not adopted.** It holds timing at synthesis only by +0.013 ns. The worst
+  path is the sequencer's rA -> bF decision (7 levels, two CARRY8), which kE moves.
+  Last round, routing cost 41 ps against synthesis (+0.071 -> +0.030), so 14 would
+  most likely fail after routing. **kE stays 16** (26.7 ns of slot-write and entry
+  lead). This is a synthesis-level judgement; kE = 14 was not placed and routed.
+- **Placed and routed (2026-11-30), CHIRP = 1, measured.** Out of context, niced, one
+  run at a time, started only when no other Vivado job was using CPU. Same flow as last
+  round (phys_opt AggressiveExplore after placement and after routing).
+
+  | Run | RTL | Synthesis | Placed | After phys_opt | **Routed** | Routed WHS |
+  |---|---|---|---|---|---|---|
+  | 1 | as committed in 7d5b533c..f64c1a8f | +0.046 | +0.007 | +0.007 | **-0.073** (122 endpoints) | +0.028 |
+  | 2 | fixes a-d below | -0.075 | stopped after synthesis | | | |
+  | 3 | fixes a, b, c, e (final) | +0.007 | -0.054 | -0.006 (2) | **+0.015** (0 failing) | +0.031 |
+
+  Final routed resources: **9,444 LUT** (1,365 as memory), **10,859 FF**, **21 DSP48E2**,
+  12.5 BRAM tiles, 0 URAM. Last round's routed build had 9,185 LUT and 11,205 FF.
+
+  Run 1 missed in four groups. The fixes are equivalent RTL; replay is identical after
+  each.
+  - (a) Block RAM -> 48-bit successor add `D_succ_r` (7 levels). `S_r` had become the
+    RAM's output register, so the add started at the RAM. Fix: the successor's length
+    in its own fabric register, `Slen_r` (dont_touch).
+  - (b) The hold counter of rule 20: `th_c <= xs - 1` put a second 48-bit chain after
+    the arrival's subtract. Fix: count one higher, `th_c <= xs`, last cycle at
+    `th_c == 2`.
+  - (c) The slot-index fan-out (`e5.sid`, fan-out 124) into the slot-sourced fields of
+    the entry pipeline. Fix: `max_fanout` on `e5`.
+  - (d) The dispatcher's record enables (`Rv[0]` fan-out 357, enable fan-out 333 per
+    record). `max_fanout` on `Rv` made synthesis restructure the enable into 5 levels
+    (run 2, -0.075 at synthesis), so it was withdrawn.
+  - (e) **The real fix for (d):** records leave the dispatcher in arrival order, so
+    their payload (everything but the start time S) now goes into its own LUT-RAM FIFO,
+    `pbuf`, depth 2 FIFO. Every good arrival writes it, every start reads it. The 4
+    record registers and the FIFO RAM keep S only (synthesis trims the rest). That
+    removed about 1,000 FF and the wide enables.
+
+  Run 3's worst routed path is the command queue's 49-bit countdown `cq_x` (8 levels).
+  This round did not change it. If a later change costs margin, the next fix is a
+  split counter: low 16 bits, and a high part stepped by a registered "low is zero"
+  flag.
+- Replay of the final RTL: 358 cases (r8 traces and the examples), 22,157 records,
+  identical. New examples `ex_slot_at_kE1`/`kE2` (a timed write held one and two
+  cycles) catch the "held write applied a cycle late" mutant directly; before, only
+  the random traces caught it.
+
+**Integration.** `qick2-player-integration.md`: the wrapper `qick2_player_axi`, the
+block-design option, the driver, and the bench of tProc port, player and generator
+(matched sample for sample, flags read back, with this tree's generator and the
+generator branch's latest; T_OFF = 20 measured).
+
+**Checks** (measured):
+
+| Check | Result |
+|---|---|
+| Lean `lake build` | proofs build, no sorry |
+| `player search 5000 SEED`, SEED 1..6 | 0 failures; 11,108 late timed writes, all flagged at arrival (model note, rule 20) |
+| Replay: r8 traces (seeds 101-104, 80 runs each, with timed writes and the third ramp end) and the examples | 353 cases, 22,065 records, 16,374 starts: identical; again with commands 9 early: identical |
+| New examples | `ex_slot_at_*` (kE ahead, early, 1 late, over a held write, mixed with untimed), `ex_chirp_start_freq`, `ex_queued_notice15/16/17` |
+| Emulator tests | 22 pass |
+| CHIRP = 0 (final RTL): replay of the chirp-free cases (frate = grate = 0) of the r8 traces and the examples | 184 cases, 16,587 records, 13,650 starts: identical |
+| Final RTL (after the routing fixes): replay of r8 traces and the examples | 358 cases, 22,157 records: identical |
+| Final RTL: `chirp_check.py` (the lab head's rule, through the generator branch's core) and `integ_check.py` (tProc port -> wrapper -> player -> `sg_b_top`) | as before: all DAC words equal; the later w0 pulse identical to the uninterrupted tone (coherent); integ_seq and integ_late 60/60 words, flags and counts agree |
+| Mutants | 37: 36 caught. The miss is "late compare on 8 bits of time", equivalent as before. Four are new: a timed write 1 cycle late not flagged, a write over a held one not flagged, a held write applied a cycle late, toFrameStart as toFrame. "An arrival due now not recorded as queued" was caught by the earlier random traces (4 cases) but not by the new ones. A directed example, `ex_queued_notice16` (a start with exactly kE of notice while a block runs), now catches it |
+
+## Sixth version: expander and dispatcher (2026-11-29)
+
+The coordinator's direction after the fifth version (his rule choices, recorded as such;
+the lab head can overrule them): stop deciding everything in step with absolute time.
+Two stages: an EXPANDER with no absolute time in its decisions, running ahead as far as
+a FIFO allows, and a trivial DISPATCHER at the full clock; every notice becomes "K cycles
+before the affected block's start"; synthesis-only passes (up to three), one full run
+only with +0.2 ns and at most 6 levels.
+
+**Structure** (one clock, `clk` = 599.04 MHz; model cycle t handled in clock cycle t+1):
+
+- *Sequencer* (expander, phases A and B): enters the iteration whose scheduled start is
+  B at cycle B - kE. Its only view of time is rA = end - kE - t, a 28-bit saturating
+  down-counter with "due" and "zero" registered a cycle ahead; each candidate next
+  iteration (repeat, successor, queue head) has its rA, end and last flag prepared a cycle
+  ahead, so entering is a choice between registers. Recurrences closed in one cycle:
+  rA (decrement), the running end D (one add, prepared ahead), loop counters and slot
+  accumulators (increment / add, prepared ahead), the next block address.
+- *Command queue* (8 slots): each slot keeps x = T - kE - t exactly (49 bits, decrement)
+  and a saturated copy for the head's candidate; the arrival's x = cmd_time - t_now is
+  formed at the input register, so short-notice and due tests are compares with
+  constants.
+- *Phase D* (lookup decision), one cycle later: reads the result bits when rA = DK - 1,
+  then the target table (LUT RAM), then the target's block word.
+- *Emitter*: a queue of 4 iteration descriptors; one record per cycle; 12-stage
+  pipeline (schedule read 2, pulse read 2, time offset and start time 2, sources
+  resolved from an 8-iteration slot snapshot ring, arrival compares) into the FIFO;
+  emits while fewer than FIFO = 32 records are outstanding (credit).
+- *Dispatcher*: 4 register slots, each with "S <= t" and "S <= t + 1" prepared ahead,
+  behind them a 32-deep LUT-RAM FIFO; pops the head when S <= t (late if S < t).
+  Underrun: the expander's *horizon* (the earliest start it could still emit: the head
+  descriptor's base, the iteration just handed over, the running block's end, or the
+  queue head's time) travels PIPE cycles behind it; no record at the head while the
+  horizon says one was due is a *gap*, late at that cycle. Choice of "horizon" over
+  explicit gap records: it needs no extra records (the FIFO holds pulses only) and it
+  covers the case where nothing is emitted at all (a command not yet started, a long
+  block with no entries), which a "next due" field on records cannot.
+- *Faults*: each source's faults of model cycle t delayed to stage 14, then the
+  first-fault latch one stage later (flags and first fault at t + 16; start records at
+  t + 15, unchanged for the generator).
+
+**Leads** (model `Cfg`; cycles, ns at 599.04 MHz):
+
+| Item | Cycles | ns |
+|---|---|---|
+| Entry lead kE (expander ahead of the start) | 16 | 26.7 |
+| **Lookahead K** = decision lead dlead = command notice cnotice | **24** | **40.1** |
+| Command word read (cnotice - kE) | 8 | 13.3 |
+| Pipeline (emission to FIFO) | 12 | 20.0 |
+| Minimum block length for fixed / loop links (lmin) | 6 | 10.0 |
+| Minimum lookup block length (dlead - kE) | 8 | 13.3 |
+| Slot write seen by iterations starting | >= 16 later | 26.7 |
+
+A result bit, command or slot write later than its lead: a late bit is a stale fault at
+the decision; a short-notice command a *short* record (late) at arrival, never started
+early; a late untimed slot write goes to the next iteration, not flagged (rule 19: a slot
+base is a value, not an event with a deadline). Since rule 20 a timed write
+(`slotAt`, with its deadline) is flagged when late: section "Seventh round". **Minimum gap after a
+branch: 0** (a lookup block of at least 8 cycles with its bits by end - 24); fixed chains
+are gapless and unlimited (searched, model note (c)). **Feedback cost** result bit to
+the first conditional DAC word: 24 + 40 = 64 cycles, 106.8 ns (gen_check offset 40,
+model cycle to DAC word).
+
+**Checks** (on the final RTL):
+
+| Check | Outcome |
+|---|---|
+| Lean: `lake build`; `player search 3000` incl. the new "no flag-free run differs from the intended schedule" | 0 failures (model note) |
+| Replay: 320 model runs (4 configurations, K = 20..30, FIFO 8..32, LW 0/2/4) and 27 examples | 347 cases, 22,391 records, 16,746 starts: identical (final RTL); again with every untimed command 9 cycles early: identical |
+| Candidate B driven by the player | gen_seq bit-exact (offset 40); gen_sub 48 samples differ (sub-clock start, as before) |
+| Emulator tests | 15 pass |
+| Mutants | 33 (all new for this structure, one for the new ramp-end rule): 32 of 33 caught on the final RTL. Five were first aimed at logic the registered decisions had made dead or check-only (boundary readiness `lrdy`, `dueA_r`, `rd_n`) or did not compile (`efin` used before its declaration); retargeted to `gAn`, `aFn`, `rdHn` (and the declaration moved) and rerun: all caught ("iteration entered one cycle early" also trips the self-check of the registered decision). "Start command does not clear the loop counters" was not caught by the 346 cases; a new example `ex_cmd_clears_counters` (a chain that stops inside a counted loop, then a second start) catches it. "Missing pulse not detected" is caught by the replay failing to parse the RTL's output (X values), not by a record difference. Not caught: "late compare on 8 bits of time", observationally equivalent (below) |
+
+**The uncaught mutant "late compare on 8 bits of time"** (`pr.late` compares S and t on
+their low 8 bits, so a start 256k cycles late would not set the late bit). Settled as
+observationally equivalent, by a searched property, not a proof: in every run of `player
+search 3000`, every late start (9186) is preceded, at a strictly earlier cycle, by a late
+fault of another record (`late starts preceded by an earlier late fault of another
+record: 0 not preceded`). So when a late start happens the sticky late bit is already
+set and the first-fault latch already holds an earlier fault; the start record itself
+(cycle, scheduled cycle, every field) does not depend on `pr.late`, and there is no late
+count. Why it holds (argument): a record due at S that starts at t > S was not at the FIFO head
+at cycle S. Either an earlier record held the head, and that one was late too (take the
+first late record), or the FIFO was empty at S with the record not yet arrived; then the
+expander's horizon, which the dispatcher sees PIPE cycles late, was at most S (the
+record was not yet emitted, and its S is at or after the horizon), so a gap is flagged
+at S at the latest, before t. The search confirms it, including the upstream causes
+(late boundary, late or queued command, order) that come earlier still. **Keep the compare:** it is the fault specification's definition of a late
+start (`Rec.faults`, used by `flags_iff`), it costs one 48-bit compare, and it is the
+only check that would catch a dispatcher bug that starts a record late without a gap.
+The mutant stays in the list, reported as not caught and why.
+
+**Synthesis only** (measured, post-synthesis, xczu49dr-ffvf1760-2-e, one clock at
+1.669 ns, default parameters):
+
+| Run | LUT | FF | DSP | BRAM tiles | WNS (ns) | Failing endpoints | Worst path |
+|---|---|---|---|---|---|---|---|
+| s1 | 9,610 | 11,074 | 13 | 13 | -1.445 | 3414 | 11: command-queue "queued now" priority loop -> first fault |
+| s2 | 9,861 | 11,438 | 13 | 13 | **-0.237** | 79 | 8: queue slot x -> head candidate (8:1 mux + saturation) |
+| s3 | 10,028 | 10,578 | 14 | 12.5 | -0.556 | 139 | 8: ramp product input (dur - 1 before the multiplier) |
+| s4 | 9,952 | 10,654 | 13 | 12.5 | **+0.074** | 0 | 4: FIFO register slots (shift enables, fanout) |
+
+s1 -> s2: the queued-command check registered and counted a cycle later; loop-condition
+fetch from its registered copy (successor word a cycle later, still inside lmin 6);
+first-fault latch one stage after the overlap compare; head candidate in two stages;
+dispatcher flags two cycles ahead with one-hot occupancy; credit compares from the
+register; descriptor "last entry" registered; phase D's record a cycle later.
+s2 -> s3: arrival x at the input register; per-slot saturated x; word facts per slot;
+target table in LUT RAM; phase A readiness registered; head-valid and descriptor
+counts in flip-flops. Two of these regressed (s3's two worst groups): dur(dur - 1)
+before the ramp multiplier (the fifth version's lesson, repeated: the product loses its
+input register) and the per-slot word facts written straight from the block RAM's
+output into LUT RAM. **Both were undone after s3** (the ramp as dur^2 - dur again; word
+facts a cycle later from a register) and the replays rerun (identical); that RTL is
+not synthesized: the three passes are used. The other s3 groups: -0.034 (7 levels:
+arrival x -> short-notice compare -> first fault), +0.02 to +0.06 (4 levels, fanout of
+the entry decision into the iteration registers), +0.08 (FIFO register slots). After s3
+the first gate (+0.2 ns, at most 6 levels) was not met; the coordinator then allowed a
+fourth pass and relaxed the gate for one full run (WNS >= -0.10 ns after synthesis, at
+most 8 levels, the rest fanout or muxes).
+
+**s4** (the coordinator's fourth pass, after the commit of s3): the s3 regressions
+undone; phases A and B decide a cycle ahead. An event in cycle t forbids one in t + 1
+(rule 18), so the next cycle's boundary and command decisions are formed from the next
+values of their inputs assuming no event now, gated by "no event now", and registered
+(`aF_r`, `bF_r`, max_fanout 48 so Vivado replicates them); each queue slot keeps "due"
+and "zero" two cycles ahead. A simulation check compares the registered decisions with
+the original expressions every cycle (never differed in any replay). The short-notice
+flag is registered and merged into the fault stream a stage later at the first place
+in the cycle's order, so no fault moves to another cycle: **no model, emulator or replay
+change**. Post-synthesis +0.074 ns; the top 1000 paths have at most 9 levels (a 49-bit
+subtract, 7 of them carry stages), the worst is the FIFO's register-slot enables.
+
+**Out-of-context place and route** (one run, niced, alone; `ooc.tcl`: opt_design,
+place_design, phys_opt_design -directive AggressiveExplore (replication included),
+route_design, phys_opt_design again; s4 RTL, default parameters, measured):
+
+| Stage | WNS (ns) | TNS (ns) | Failing endpoints |
+|---|---|---|---|
+| after synthesis | +0.074 | 0 | 0 |
+| after placement | -0.132 | -3.613 | 82 |
+| after phys_opt (replication) | -0.050 | -0.230 | 9 |
+| **after routing + phys_opt** | **-0.014** | -0.031 | 5 |
+
+Hold met (WHS +0.029 ns). Placed: 9,418 LUT, 11,208 FF, 13 DSP48E2, 12.5 BRAM tiles, 0
+URAM. The 5 failing endpoints are one path: the arriving start command's relative time
+(`i1.dx`, a register) minus (kE + 1) into the queue slot's x (`cq_x`), 49 bits, 7
+CARRY8 + 1 LUT, 1.664 ns. It is not a recurrence: it is written once per arrival, and
+the slot is not used for at least 4 cycles (the word read), so it can be formed at the
+input register as cmd_time - t_now - (kE + 1) or given a second cycle; not done (no
+further runs in this round). The design runs at 594 MHz as placed; at 599.04 MHz it
+misses by 14 ps on that one path.
+
+**Chirp ramp end changed.** `toFrame` now makes a later pulse at the chirp's *final*
+frequency continuous (model rule 12). The datapath forms two more products in the
+existing 2 MP stages: frate x dur (its top pw bits are dF) and dF x (t_abs + dur);
+q = floor(frate tri(dur) / R) - dF (t_abs + dur). No latency change; +8 DSP48E2
+(measured below; the 48 x 32 and 32 x 53 products are wider than one DSP). Replay
+identical on traces re-exported from the changed model (346 cases, again with commands
+9 early); gen_seq bit-exact.
+
+**The 14 ps path fixed.** The arriving command's x = cmd_time - t_now - (kE + 1) is
+formed at the input register (a second field beside cmd_time - t_now), so the queue
+slot is written from a register. No fault moves: no model change.
+
+**Second place and route** (final RTL, the coordinator's last run; niced, alone among
+place-and-route jobs; same script, measured):
+
+| Stage | WNS (ns) | Failing endpoints |
+|---|---|---|
+| after synthesis | +0.071 | 0 (LUT 9,777, FF 10,835, DSP 21, BRAM 12.5) |
+| after placement | +0.051 | 0 |
+| after phys_opt | +0.051 | 0 |
+| **after routing + phys_opt** | **+0.030** (WHS +0.030) | **0** |
+
+Placed: 9,185 LUT, 11,205 FF, 21 DSP48E2, 12.5 BRAM tiles, 0 URAM. Worst path: the
+queue head pointer into the horizon register (4 levels, a mux). The committed RTL differs from the
+measured one only by one declaration moved earlier in the file (`emit`, `efin`, for a
+mutant), which changes no logic; the replay was rerun on it. Fmax 609 MHz as placed
+(1.639 ns).
+
+## Fifth version: half-rate control (2026-11-29)
+
+The coordinator's direction after the fourth version (his rule choices, recorded as
+such; the lab head can overrule them): one clock domain or a phase-locked half-rate
+clock, no asynchronous crossing; the control handles two schedule entries per slow
+cycle; at most one block boundary per slow cycle; leads restated in fast cycles; model,
+emulator, proofs, replay and mutants change together; close the uncaught mutant.
+
+**Clock.** A phase-locked clock `clk2` at half the generator clock, rising with every
+other rising edge of `clk`, rather than a clock enable with multicycle constraints: a
+clock enable at 599 MHz would fan out to some 7,000 control flip-flops and the 2-cycle
+paths would have to be listed by hand (any path missed is either over-constrained or,
+worse, a real 1-cycle path relaxed by mistake). With two clocks Vivado times every
+`clk2 -> clk2` path at 3.338 ns and every crossing at one fast cycle, by itself.
+Constraints used in the out-of-context script (`slab/sim/qick2_player/ooc.tcl`):
+
+```
+create_clock -name clk  -period 1.669 [get_ports clk]
+create_clock -name clk2 -period 3.338 [get_ports clk2]
+set_input_delay -clock clk 0.2 [get_ports -filter {DIRECTION == IN && NAME != clk && NAME != clk2}]
+```
+
+In the system: both clocks from one MMCM (CLKOUT0 at 599.04 MHz, CLKOUT1 at 299.52 MHz,
+same phase), or `clk2` from a `BUFGCE_DIV` (BUFGCE_DIVIDE = 2) driven by the same MMCM
+output as `clk`'s `BUFGCE`. Vivado then derives both as generated clocks of the MMCM and
+times them as related: no `set_clock_groups`, no `set_false_path`, no multicycle between
+them. (`rst` must be held for at least 2 fast cycles.)
+
+**Pairs.** The pair (te, te + 1) is the two fast cycles that end at a `clk2` edge; its
+parity is not fixed. Inputs of te come from a register on `clk`, those of te + 1 straight
+from the ports; the pair is computed in the next slow cycle; its records and pulse
+tokens are serialised to the datapath in the slow cycle after that by a 2:1 choice
+between `clk2` registers into `clk` registers (`first` = a toggle on `clk2` against its
+copy on `clk`), so model cycle t enters the datapath at fast cycle t + 4 and the outputs
+come 4 cycles later than before (P_OUT = 20). Times are fast-cycle counts relative to te,
+stepped by 2 per pair (a slow count and a phase bit). With rule 18 a pair has at most one
+event; the pair's logic is: the even cycle's boundary, command and read from registers;
+the odd cycle's, from registers and the even cycle's read; and, for each candidate
+iteration (repeat, successor, queue head; entered at the even or at the odd cycle), its
+reads, decision, overrun and next window, in parallel; then one choice.
+
+**Memories.** All read on `clk2` with one port (block table three copies: control, even
+commands, odd commands; schedule two banks, even and odd addresses; target table), the
+pulse table on `clk`. A block word carries its first 8 schedule entries (HN = 8; was 4),
+so the stream (two entries per slow cycle from the pair after entry) is always ahead of
+the reads. Slot snapshots in two banks, chosen by an iteration-parity bit carried by
+each token: a new iteration's snapshot is summed in the pair after entry while the
+previous iteration's tokens are still in the datapath.
+
+**Leads** (model `Cfg`; fast cycles, ns at 599.04 MHz):
+
+| Lead | Fast cycles | ns | Why |
+|---|---|---|---|
+| Command notice CNOTICE | 6 | 10.0 | the command's word is read from its copy in its arrival pair, stored in the next, in the head register by the third pair after; arrival + 6 is in that pair or later for either parity (`pair_notice`; 5 is not) |
+| Decision lead D_LEAD | 8 | 13.4 | decision in pair p; target address p+1; target out p+2 and block-table read; word in the successor register for pair p+4 |
+| Minimum block length L_MIN (fixed / loop next) | 6 | 10.0 | successor read in the pair after entry, in its register two pairs later |
+| Time-offset lead TL | 6 | 10.0 | the iteration's snapshot is summed in the pair after entry; a time-offset slack needs it a pair before the entry is due |
+| Iteration length | >= 2 | 3.3 | rule 18 |
+
+**Feedback cost** (result bit to the chosen pulse's first DAC word): the bit must be
+written by D - 8, and the pulse's first DAC word leaves 45 fast cycles after its start
+cycle (measured by `gen_check.py`; 41 before, +4 for the serialiser): 53 cycles, 88.5 ns
+(fourth version 48 cycles, 80.1 ns).
+
+**Command notice: the uncaught mutant closed.** The fourth version's "command started
+before its word is read" is replaced by a rule and a structure that cannot miss: a
+command's word has its own block-table copy (one per half of the pair) read in its
+arrival pair at a fixed latency, so no other read can delay it. In the model a
+time-stamped command (`startAt`) is queued with its earliest start arrival + 6 and never
+starts before it (`startCmd_rdy`), and one that arrives with less notice makes a `short`
+record, a late fault, in its arrival cycle (`short_at_arrival`): never a silent early or
+late start. That 6 suffices for the RTL's word timing is `pair_notice` (proved, both
+parities). The RTL checks it on every start in simulation (`word_bad`, fatal), and two
+mutants (short notice not flagged; short-notice command started at its time) are caught.
+
+**Checks** (all on the final RTL):
+
+| Check | Outcome |
+|---|---|
+| Lean: `lake build` (rule 18 in Model, Spec, Proofs, Break, Gen, Main); `player search 20000` | 0 failures (numbers in the model note) |
+| Replay of 320 model runs (4 configurations; 93 runs with time-stamped commands, 106 short records; 268 events two cycles apart) and 25 examples (new: pair rule, notice 0/3/5/6/9 at both parities, dense 2-cycle blocks) | 345 cases, 20,842 records, 17,170 starts: identical, commands 6 and 9 cycles ahead |
+| Candidate B driven by the player | gen_seq bit-exact; gen_sub 48 samples differ (sub-clock start, as before) |
+| Emulator tests | 15 pass |
+| Mutants | 25 of 26 caught; the 26th (odd-cycle decision's ready count set one lower) is equivalent: a decision always lies 8 cycles before its block end (late ones extend the end), so the end has the decision's parity and only the same-parity readiness is ever read, which the change leaves at the same pair |
+
+**Synthesis only** (measured, post-synthesis, xczu49dr-2; WNS of `clk2` against 3.338 ns):
+
+| Run | LUT | FF | DSP | BRAM tiles | WNS clk2 | WNS clk | clk2 -> clk (serialiser) | Worst path |
+|---|---|---|---|---|---|---|---|---|
+| h1 | 18,076 | 12,953 | 14 | 26 | -1.515 | -0.288 | -0.153 | 17-18 levels: the even/odd event decision into the command-queue shift |
+| h2 | 22,211 | 13,056 | 14 | 26 | -1.198 | -0.206 | +0.365 | 16: lookup-ready compare -> events -> choice |
+| h3 | 22,207 | 13,023 | 13 | 26 | **-0.964** | -0.061 | **+0.330** | 15: the block's next-link type -> even and odd events -> candidate choice -> lookup decision |
+
+h1 -> h2: the next queue built for "no start" and "start" and chosen last; per-candidate
+windows, entries and addresses (no indexing of the chosen word); due flags registered a
+pair ahead; the serialiser's slot-value path fixed by moving dur - 1. h2 -> h3: the odd
+cycle's event computed as if the even had none and gated last; lookup readiness
+registered; dur(dur - 1) as dur^2 - dur so the second ramp product keeps its input
+register. The gate (positive slack with 0.3 ns to spare) is not met after three
+iterations, so no out-of-context implementation was run. 0 URAM.
+
+**Where the 0.96 ns is.** About 9 levels decide the pair's event (end due, next-link
+type, stop or miss, queue head, the odd cycle's event, its stop) and about 6 choose among
+six candidates and finish the fields that depend on the choice (the decision's target
+address and miss flag, the odd token). Per level the estimate is ~0.28 ns with routing,
+so 15 levels is ~4.3 ns. To close: register the event decision itself (the pair's event
+known one slow cycle early: the block's end and the queue head's time are known ahead,
+so "event at the even / at the odd / none" can be precomputed a pair before from the
+same registered relative times, leaving only the schedule-read dependency (more entries
+left) in the pair), and precompute the per-candidate decision fields. That removes
+roughly the first 6 levels.
+
+## Fourth version: one-port tables and fixed notice (2026-11-29)
+
+The coordinator's direction after the third version's miss (a rule choice of the
+coordinator, recorded as such; the lab head can overrule it): change the rules so no
+cycle has to do much, rather than only recoding.
+
+**Rules and leads** (model rule 17; `Cfg.lmin`, `Cfg.dlead`):
+
+| Lead | Cycles | ns at 599.04 MHz | Why |
+|---|---|---|---|
+| Command notice | 5 | 8.3 | the command's block word is read through the block table's one port into a word store before the command is due |
+| Decision lead D_LEAD | 7 | 11.7 | after the decision: target address register, target table (2-cycle read), block table (2-cycle read), into the successor register: 6; plus 1 because a decision due in the cycle an iteration is entered is taken one cycle later from the bits of that cycle |
+| Minimum block length L_MIN (fixed or loop next) | 4 | 6.7 | the successor's word is read the cycle after the block is entered and is in its register 3 cycles later. Shorter: late in the model, refused by the table builder |
+| Time-offset lead (slot wait) | 4 | 6.7 | unchanged (snapshot of the slots, 3 cycles) |
+
+**Feedback cost** (result bit to the first sample of the chosen pulse): a bit must be
+written by D - 7 (11.7 ns before the branch time), and the chosen pulse's first DAC word
+leaves 41 cycles after its start cycle (pipeline, unchanged in meaning). From bit to
+DAC: 7 + 41 = 48 cycles, 80 ns, of which 7 cycles (11.7 ns) are the decision lead the
+rules expose; the third version needed 3 (5.0 ns). The command notice went from 2 to 5.
+
+**RTL changes:**
+- all four tables (pulse, schedule, block, target) are block RAM with one read port and
+  a registered output; the block table's port is shared by fixed slots (the successor,
+  the cycle after a block is entered; a lookup target when it arrives) and, in the
+  free cycles, the oldest unread queued command, whose word goes into a store indexed by
+  command id mod CMDQ (checked by id on return); a simulation assertion fires if the
+  port is wanted twice;
+- the queue head's word and its "read" flag are registered;
+- the loop counters carry registered cnt+1 values, so the successor's loop test has no
+  adder;
+- accumulator sums are formed in parallel and selected after;
+- the slack of the next entry is computed for every source and selected after;
+- the frame stage's time compares are registered one stage early; `dur - 1` and the ramp
+  product have no logic between the multiplier and its registers;
+- the entry-time lookup decision is taken one cycle later (above), its record put back
+  into the entry cycle's record.
+
+**Checks** (fourth version, final RTL): Lean `lake build` with the new rule and proofs
+(dense chains need L_MIN-long fixed blocks), `player search 20000` 0 failures; 13 Python
+tests; replay 336 cases (320 model runs in 4 configurations with D_LEAD 7, 7, 9, 7 and
+LW 4, 2, 0, 4; 16 examples, new `ex_short_fixed`) identical with commands 5 and 9 cycles
+ahead; mutants 21 of 22 caught (new: minimum block length, the
+word store, the snapshot slack refresh, the two entry-time decision ones). **Not caught:
+"command started before its word is read"**: in no case is a command's word still
+unread when the command is due, so removing the wait changes nothing. The block-table
+port is taken from the command reads at most once per block entry (successor) and once
+per lookup (target); with notice 5 a command tolerates one such cycle. If a word is late
+the RTL waits and the start is flagged late, which the model would not do. A bound on
+port steals against the notice (or a case that breaks it) is open; candidate B 51 of 51 clocks bit-exact (`gen_seq`; `gen_sub` differs
+as before, sub-clock start).
+
+**Synthesis only, xczu49dr-2, 1.669 ns, one thread, niced (measured, post-synthesis
+estimates of wire delay):**
+
+| Run | Change | LUT | FF | DSP | BRAM tiles | URAM | WNS | worst path levels |
+|---|---|---|---|---|---|---|---|---|
+| third version | (multi-port tables) | 137,132 | 76,588 | 14 | 14 | 0 | -2.323 | 13 |
+| s1 | one-port tables, L_MIN, word store | 7,870 | 6,658 | 14 | 12 | 0 | -1.726 | 14 |
+| s2 | ramp product into DSP registers; registered cnt+1 | 8,207 | 6,875 | 14 | 12 | 0 | -1.061 | 11 |
+| s3 | deferred entry decision; parallel sums and slacks; early compares | 8,477 | 7,088 | 14 | 12 | 0 | **-0.859** | **12** |
+
+s3: 2029 failing endpoints of 17,183; of the 1000 worst endpoints 771 have 5-7 levels
+and 229 have 8-12. The groups still over 7 levels (counting CARRY8 as a level):
+- next-entry slack `sl_r` from the slot snapshot (12: 8 LUT + 4 CARRY8): a 35-bit
+  three-operand subtract behind the source select;
+- `el_r` and `D_r` (11): the iteration entered (`more_r`/`condC_r` -> phase A outcome
+  -> `ent`) selects which 35-48-bit sum is loaded; Vivado puts the select before the
+  adder;
+- the command queue's records from `t_now` (11): 48-bit due compares of the newly
+  queued command and the "still queued and due" scan;
+- pulse token (`tk1_base`, 9 LUT): the same `ent` / `goC` selection;
+- `dpend_r` from the queue head's length (9).
+The estimate of the estimate: even 6-level paths miss by about 0.6 ns at this stage
+(fanout-based wire delays), so reaching 7 levels would not by itself close 599 MHz.
+
+**No place and route was run**: the worst path is still over 7 levels after the three
+allowed synthesis iterations.
+
+**View: the player at half the generator clock, two schedule entries per cycle.** At
+299.52 MHz (3.34 ns) the s3 netlist's deepest paths (12 levels, ~2.5 ns before placement)
+would fit with room, and nothing in the rules changes: model time stays in generator
+cycles and the player handles cycles 2n and 2n+1 in one slow cycle. What it needs:
+- at most one boundary (phase A or a start) per slow cycle: implied by L_MIN >= 2 for
+  links, and a rule that a start lands on an even cycle or that a start and a boundary
+  are not in one slow cycle (a new rule, or a one-cycle wait flagged late);
+- two schedule reads per slow cycle (entries k, k+1 from heads or the stream; the
+  schedule BRAM's second port), two pulse-table reads (its second port), two tokens into
+  two datapath lanes or one lane at 599 MHz fed from a 2-entry FIFO (the datapath is
+  already pipelined to run at 599 MHz: only the control stage moves);
+- leads counted in slow cycles: command notice and decision lead stay about the same in
+  ns (5 and 7 fast cycles become 3 and 4 slow cycles; the decision gets a full 3.3 ns
+  cycle for its compare), L_MIN stays 4 fast cycles.
+Estimated cost: the control stage's comparisons double (two entries' due tests, about
++1-2k LUT), clock crossing is synchronous (2:1 from the same MMCM). I expect this to
+close where the single-rate control stage will not without a further restructuring
+(predicting the boundary one cycle ahead), and recommend it as the next step.
+
+## Lookup width: block word and LUT estimate (estimate, not measured)
+
+A block word is 113 bits of fields + 4 x 32 bits of entry copies + the lookup fields.
+Each 256-deep distributed-RAM read port costs about 4 LUT per bit.
+
+| LW | lookup fields | word (bits) | read ports | block table LUT |
+|---|---|---|---|---|
+| 4 | 5 + 8 + 16 + 3 = 32 | 273 | 7 | ~7.6k |
+| 2 | 3 + 8 + 8 + 2 = 21 | 262 | 7 | ~7.3k |
+| 0 | none (pruned) | 241 | 6 (no TW port, no target table) | ~5.8k |
+
+The lookup fields are a small part of the word. The four entry copies (128 bits) and the
+seven ports dominate. A shorter copy or fewer ports would save more (see below).
+
+## Estimated resources, second version (from the code, default parameters; no synthesis)
+
+Defaults: SPC 16, PW 32, RF 16, SW 32, F 2, S 4, L 3, TW 48, 256 pulses, 4096 schedule
+entries, 256 blocks, 256 targets, 16 bus bits, 8 queued commands.
+
+| Part | Estimate |
+|---|---|
+| Pulse table, 240-bit words | 256 deep: 4 RAMB36 (4096 deep: 4 URAM) |
+| Schedule, 32-bit entries (with the time-offset copy), two read ports | 4096: 1 URAM or 4 RAMB36 (32k entries: 8 URAM) |
+| Block table, 209 bits (two 32-bit entry copies; about 165 with the next-fields as a union), seven read ports | 256 deep in distributed RAM: ~840 LUT per port, ~5.9k LUT; or block RAM, 3 RAMB36 per two ports (~12 RAMB36) |
+| Target table 9 bits | ~40 LUT (registered read) |
+| Read-ahead registers: current, two successors, two command heads, target (6 block words), schedule ports | ~1.5k FF |
+| Control: bus validity (16 x 48-bit compares), queue (8 x 48-bit compares), end and start comparators, slot snapshot and steps (24 32-bit adders), muxes | ~3k LUT, ~2.7k FF (bus 0.8k, queue 0.45k, slots and steps 1k, descriptor and run state 0.3k) |
+| Datapath: snapshot and record pipeline, frame stage | ~1.5k FF, ~0.5k LUT |
+| Products: freq x t_abs (32 low bits), dur x (dur-1) and frate x tri (48 low bits) | ~12-14 DSP48E2 (the ramp-end product is needed only for `toFrame`; it could be shared or made sequential) |
+| Total per tone | ~9.5k LUT (block table in LUTs) or ~3.6k LUT + ~12 RAMB36 more, ~6k FF, ~13 DSP, 5 BRAM/URAM + block table |
+
+The block table's ports are the price of keeping fixed links gapless with registered
+reads: a block of one cycle needs its successor's word the next cycle, so the successors
+of every block are fetched when it is entered, from the word just entered. Ways to
+reduce them (not built): a narrower copy of the fields used in the first cycle, or a
+minimum block length of 2 for blocks followed by a fixed link or loop.
+
+For comparison, candidate B is 51 DSP, 7.2k LUT, 10 RAMB36, 8 URAM per channel.
+
+## Open points
+
+- (fourth version, closed in the fifth) The command notice now has dedicated table
+  copies and a proved timing (section "Fifth version").
+- (fifth version) Slow-clock timing: -0.96 ns after synthesis; the fix proposed above
+  (event decided a pair ahead) is not built.
+
+- **Clock rate.** Measured once: -2.32 ns after synthesis, from the serial A -> B -> C
+  decision chain, with the block table mapped to flip-flops. See "Out-of-context run"
+  for the fixes, not yet run.
+- Command queue depth, and flag clearing other than by reset.
+- Sample-resolution start and duration in the generator (table above): the player already
+  delivers sub-clock offset and duration in samples.
+
+## Next steps (not built)
+
+Mixing matrix; predistortion; readout player and the producer side of the result bus;
+conductor (tProc v2 first, proposal step 3); AXI register interface for tables, depths,
+flags and state; list-stepped slots (proposal 2b). Also: the generator front end for
+sample resolution and ramps; the control-stage arithmetic above.

@@ -467,6 +467,332 @@ Lean 4.36.0 was installed with elan in `~/.elan`.
   and the lab fix. Not fixed yet; the fix is clearing `push_r` on
   `core_rst`.
 
+## 2026-11-29: tone player: slot-late flag, third ramp end, CHIRP option, beside the tProc (branch `lab/qick2-player`)
+
+The coordinator's direction (his rule choices; the lab head can overrule them): flag a
+slot write too late for its iteration; a three-way ramp end if it costs no DSP; DSP as a
+build parameter; integration beside the tProc as the first conductor; kE lower only if
+the margin holds. No full-design build: the generator's in-design timing comes first,
+and builds run one at a time.
+
+- Rule 20. The coordinator's implicit definition ("the next iteration start of the block
+  using that slot") flags writes sent early on purpose, and it cannot tell which pass a
+  write is for. So the deadline is explicit: `slotAt s v T`, applied at T - kE. It is
+  late (flagged at arrival, applied at once) if T < arrival + kE or if a write of the
+  slot is already held. The untimed write stays and is never late.
+- Checks:
+  - model, spec, proofs;
+  - search with 6 seeds x 5000 x 2: 0 failures, 11,108 late timed writes, all flagged;
+  - emulator and tests (21);
+  - RTL replay: 353 cases identical;
+  - mutants: 36 of 37 caught.
+- Dead ends:
+  - The search RNG had a fixed seed, so repeated runs drew the same programs. Seeds are
+    now an argument.
+  - `Spec.idealS` compared pulses after a chain fault (1 in 3,000 draws). It was a
+    spec bug, now fixed.
+  - Mutant "arrival due now not queued" was caught only by chance in the old traces;
+    a directed example now catches it.
+- Third ramp end (continuous at the starting frequency) on the existing products;
+  CHIRP parameter.
+- The lab head's rule for the phase after a chirp: "what the phase would have been if
+  the starting frequency had been running the whole time, i.e. sin(w0 (t - t0))".
+  - It is the coherent ramp end, which is the default everywhere (the driver now
+    forwards `frate`/`grate`/`rampEnd`).
+  - Proved: `coherent_keeps_frame`, `chirp_start_phase`. Emulator test.
+  - `chirp_check.py`, through the player RTL and the generator branch's core with
+    ramps: a later w0 pulse equals an uninterrupted w0 tone in 64/64 samples. The DAC
+    matches the bit model in 70/70 words for all settings. The two frame-moving ends
+    differ in 64/64 samples.
+  - The chirp starts at the coherent w0 phase in every setting.
+- Out-of-context synthesis (synthesis only, measured):
+
+  | Build | WNS | LUT | FF | DSP |
+  |---|---|---|---|---|
+  | CHIRP = 1 | +0.046 ns | 10,522 | 11,253 | 21 |
+  | CHIRP = 0 | +0.071 ns | 9,528 | 10,248 | 3 |
+  | KE = 14 | +0.013 ns | 10,401 | 11,261 | 21 |
+
+  Against last round's +0.071 ns / 9,777 / 10,835 / 21:
+  - The three-way ramp end costs no DSP.
+  - Chirp off goes to 3 DSP, not the estimated 13: the 13 already held ramp products.
+  - kE stays 16. At 14 the synthesis margin of 13 ps would not survive routing (41 ps
+    lost last round).
+- Place and route, out of context, CHIRP = 1 (measured, one run at a time after the
+  readout job):
+  - Run 1 routed at -0.073 ns (122 endpoints) in four groups: block RAM -> 48-bit
+    successor add; the new hold counter's xs - 1; slot-index fan-out; the dispatcher's
+    330-bit record enables.
+  - Run 2 (`max_fanout` on the record valids) was worse at synthesis (-0.075 ns) and
+    was stopped.
+  - Run 3, after the fixes, routed at **+0.015 ns, WHS +0.031 ns**: 9,444 LUT,
+    10,859 FF, 21 DSP, 12.5 BRAM. The fixes: the record payload moved to its own
+    LUT-RAM FIFO (records leave in arrival order); the successor length in fabric; the
+    hold counter counts one higher; `max_fanout` on `e5`.
+  - Equivalent RTL: replay 358 cases identical; CHIRP = 0 replay of the chirp-free
+    cases identical.
+  - New examples `ex_slot_at_kE1`/`kE2` catch the held-write mutant directly.
+- Integration:
+  - `qick2_player_axi`: AXI-Lite tables and flags; the tProc's wave port 0 as its
+    command port, conf bit 15 marking player commands, today's words passed through;
+  - `make_bd.py --sg-b --player`;
+  - `qick.qick2.player_drv`;
+  - bench `integ_check.py`, tProc port -> player -> `sg_b_top`: 2 cases x 24 pulses,
+    60/60 DAC words equal, flags and first fault read back as the emulator, with this
+    tree's generator and the generator branch's latest; D = 4, T_OFF = 20.
+- Dead ends, bench:
+  - xsim ran for 12 minutes without output: a hang in the bench. The AXI-Lite tasks
+    waited for the slave's one-cycle bvalid/rvalid after it had already passed. The
+    tasks now sample it at the accepting edge. A watchdog and progress lines were
+    added.
+  - The passed word was first placed where it collided with a pulse's wave word:
+    dropped and flagged *wave lost*, as designed.
+
+## 2026-11-29: tone player, expander and dispatcher: timing met at 599.04 MHz (branch `lab/qick2-player`)
+
+The coordinator's direction (his rule choices; the lab head can overrule them): split
+the player into an expander with no absolute time in its decisions and a dispatcher
+that starts resolved records on time; every notice "K cycles ahead"; then a fourth
+synthesis pass and one full run with a relaxed gate; then the chirp ramp-end change.
+
+- Built: model rule 19 (Lean Model, Spec, Proofs, Break, Gen, Main; emulator; tests)
+  and the RTL rewritten on one clock. Leads (cycles / ns): kE 16 / 26.7, K = dlead =
+  cnotice 24 / 40.1, word read 8 / 13.3, pipeline 12 / 20.0, lmin 6 / 10.0, lookup
+  block >= 8 / 13.3. Minimum gap after a branch 0; fixed chains gapless. Feedback, bit
+  to DAC word: 64 cycles / 106.8 ns (fifth version 53 / 88.5).
+- Checks: `player search 3000` 0 failures, incl. new "no flag-free run differs from the
+  intended schedule" (1666 + 374 flag-free runs, 0 differing); (c) searched, no longer
+  proved (`every_cycle` was about the old machine). Replay 346 cases identical (also with
+  commands 9 early); gen_seq bit-exact; 16 emulator tests pass.
+- Synthesis only (xczu49dr-2, measured): s1 -1.445, s2 -0.237, s3 -0.556 (two self-made
+  regressions: dur - 1 in front of a multiplier, the fifth version's lesson again; a
+  block-RAM output written straight into LUT RAM), s4 +0.074 ns (decisions of phases A
+  and B registered a cycle ahead, legal by rule 18; short-notice flag merged a stage
+  later in the same cycle's order).
+- Place and route of s4, once, niced, alone (phys_opt with replication): -0.132 after
+  placement, -0.050 after phys_opt, **-0.014 ns after routing** (5 endpoints, one path:
+  arriving command's time minus kE + 1 into the queue slot, 49-bit subtract, not a
+  recurrence). 9,418 LUT, 11,208 FF, 13 DSP, 12.5 BRAM tiles. 594 MHz as placed.
+- Chirp `toFrame` now continuous at the FINAL frequency (q = floor(frate tri(dur)/R) -
+  dF (t_abs + dur)); model, emulator (new rf = 16 down-chirp test), RTL (two more
+  products); traces re-exported; replay identical.
+- That path fixed (x formed at the input register), then the final RTL (with the chirp)
+  placed and routed once more: **WNS +0.030 ns, WHS +0.030 ns, 0 failing endpoints at
+  599.04 MHz**; 9,185 LUT, 11,205 FF, 21 DSP (+8 for the chirp products), 12.5 BRAM
+  tiles. Post-synthesis +0.071 ns.
+- New searched property (Main `searchMisc`): every late start is preceded by a late
+  fault of another record at an earlier cycle (9186 late starts, 0 not preceded); it
+  settles the 8-bit late-compare mutant as observationally equivalent (argument in the
+  RTL note). The compare is kept: it is the spec's definition and the only check of a
+  dispatcher that starts late without a gap.
+- Mutants (final RTL, about 90 min niced): 32 of 33 caught after retargeting five that hit dead or
+  check-only logic (or did not compile) and adding `ex_cmd_clears_counters` for the loop-counter
+  clear; the 33rd (8-bit late compare) is observationally equivalent by the searched property.
+- Dead end: the first mutant run (on the s3 commit) was stopped after 10 of 32 to run
+  the place and route alone; the run on the final RTL replaces it.
+
+## 2026-11-29: tone player, half-rate control; three synthesis-only runs (branch `lab/qick2-player`)
+
+The coordinator's direction (his rule choices; the lab head can overrule them): the
+control at half rate, two schedule entries per slow cycle, one clock domain or a
+phase-locked half clock, at most one block boundary per slow cycle, leads in fast cycles,
+close the uncaught notice mutant; up to three synthesis-only runs, one full run only with
+0.3 ns to spare.
+
+- Built: model rule 18 and time-stamped commands (`startAt`, notice 6, `short` record at
+  arrival when less) in Lean (Model, Spec, Proofs, Break, Gen, Main) and the emulator;
+  RTL rewritten on `clk2` (phase-locked half clock; argued over a clock enable in the RTL
+  note) with a fast-clock serialiser. New Lean theorems `startCmd_rdy`,
+  `short_at_arrival`, `pair_notice` (6 suffices for either parity; 5 does not).
+- Leads (fast cycles / ns): decision 8 / 13.4, notice 6 / 10.0, minimum block (fixed,
+  loop) 6 / 10.0, time-offset 6 / 10.0, iteration >= 2 / 3.3. Feedback: bit to DAC 53
+  cycles / 88.5 ns (was 48 / 80.1); gen_check offset 45 (was 41).
+- Replay: 345 cases identical (93 runs with `startAt`, 106 short records, 268 events two
+  cycles apart); gen_seq bit-exact; 15 emulator tests pass; `player search 20000` 0
+  failures.
+- Synthesis only (xczu49dr-2, measured): h1 -1.515 / h2 -1.198 / h3 -0.964 ns on clk2;
+  h3 22,207 LUT, 13,023 FF, 13 DSP, 26 BRAM tiles, serialiser +0.330 ns, fast clock
+  -0.061 ns (a ramp DSP path). Gate not met, so no full run. Dead end noted: the
+  pair's event decision is 15 LUT levels; next would be to decide it a pair ahead.
+- Mutants: 25 of 26 caught (about 1.5 h, niced). Not caught: "odd-cycle decision's lead
+  counted from the even cycle" (`dlc` D_LEAD - 2 instead of - 1). Equivalent, by
+  argument not proof: the end is always decision + 8, so of the same parity, and for an
+  odd decision the odd readiness (dlc <= 1) is reached in the same pair either way.
+
+## 2026-11-29: tone player, one-port tables and fixed notice; three synthesis-only runs (branch `lab/qick2-player`)
+
+The coordinator's direction after the 2.3 ns miss (his rule choice; the lab head can
+overrule it): one registered read port per table, a minimum block length so successors
+are fetched during the block, lookup reads after the decision with whatever lead that
+needs, shallow registered decisions; synthesis-only iterations (up to three) gated on
+<= 7 logic levels before one full run.
+
+- **Model**: rule 17 (`Cfg.lmin` = 4: a fixed or loop link is taken no earlier than lmin
+  cycles after the last iteration was entered; shorter is late), dlead default 7.
+  Proofs: the dense-chain theorem now needs fixed blocks at least lmin long and carries
+  "went = base". `player search 20000`: 0 failures. Emulator: the same rule; the table
+  builder refuses short fixed/loop blocks. Tests 13 pass (new: minimum block length).
+- **RTL**: four one-port BRAM tables; block-table port shared by fixed slots and
+  command-word reads into a store by id; registered cnt+1; parallel sums; the
+  entry-time decision taken a cycle later (hence D_LEAD 7, not 6). Leads: command
+  notice 5 (8.3 ns), D_LEAD 7 (11.7 ns), L_MIN 4 (6.7 ns), slot wait 4 (6.7 ns).
+- **Checks**: replay 336 cases identical at command lead 5 and 9; mutants 21 of 22 caught; not caught: "command started before
+  its word is read" (no case has a word still unread at the command's time; a bound on
+  block-table port steals against the 5-cycle notice is open);
+  candidate B bit-exact (gen_seq).
+- **Synthesis only** (measured, post-synthesis): s1 7.9k LUT, WNS -1.73 ns, 14 levels
+  (successor loop test through the counters); s2 8.2k LUT, -1.06 ns, 11 (ramp product
+  out of the DSP registers fixed); s3 8.5k LUT, 7.1k FF, 14 DSP, 12 BRAM tiles, 0 URAM,
+  **-0.86 ns, 12 levels** (35-bit slack and elapsed-time sums behind the "entered"
+  select; 48-bit command compares against t). Over the 7-level gate after three
+  iterations, so no place and route. Reports stay in the scratch directory (they carry
+  the hostname).
+- **Dead end**: 6-level paths already miss by ~0.6 ns at this stage, so reaching 7 levels
+  would not close 599 MHz by itself. View recorded in the RTL note: run the control
+  stage at half the generator clock with two entries per cycle.
+
+## 2026-11-29: tone player, control counters, lookup width, first out-of-context run (branch `lab/qick2-player`)
+
+The coordinator asked for two things: control arithmetic no deeper than about 6 levels,
+and a lookup-width parameter. Then one out-of-context run.
+
+- **Model** (two new rules, plus `lw`):
+  - an entry with a time-offset slot starts no earlier than tlead = 4 cycles after its
+    iteration is entered;
+  - a lookup bit counts if written since the iteration was entered (it was: since its
+    scheduled start; this differs only for a late iteration);
+  - `lw` (0..4) is the lookup width; with lw = 0 a lookup stops the chain.
+  The proofs were rebuilt. The search (20000 draws) has 0 failures.
+- **Emulator and tests.** The emulator follows the model; traces were re-exported. A new
+  test covers the time-offset lead. The sweep test's minimum delay is now 3.
+- **RTL changes:**
+  - relative counters (`r = D - t - 1`, `el = t - base`, `rel = el - snap`) and per-candidate
+    precomputation;
+  - block RAM for the schedule (streamed, 4 entry copies in the block word) and the pulse
+    table;
+  - slot snapshot in 2 stages;
+  - pipelined products (P_OUT 16);
+  - `LW` parameter.
+- **Replay and mutants.** The replay of 320 runs at LW 4/2/0 plus 15 examples, with
+  commands 2 and 7 ahead, is all identical. All 17 mutants were caught. The
+  stream-queue mutant needed a new example, `ex_stream_wait`; random runs never fill the
+  queue.
+- **Generator check:** 768/768 bit-exact, offset 41.
+- **Out-of-context run (measured, after synthesis only):** 137k LUT, 77k FF, 14 DSP,
+  14 BRAM tiles, 0 URAM; **WNS -2.323 ns.**
+  - The block table (an array of structs) was built from 70k FF, not LUT RAM.
+  - The worst path is the serial phase chain A -> B -> C into the stream queue (13 LUT
+    levels), not arithmetic.
+  - Stopped at opt_design. Placing that would take hours and measure the wrong design.
+- **Next:** the block table as a plain vector; flatten the phase chain into registered
+  flags and final muxes. Then rerun.
+- The run used `scratchpad/ooc`, which the generator agent had used before. Its
+  `vivado.log` there was overwritten; its `.rpt` files are intact.
+
+## 2026-11-29: tone player, fixed decision lead and registered tables (branch `lab/qick2-player`)
+
+The coordinator chose this (the lab head can overrule it). A lookup is now decided
+`dlead` cycles before the block's scheduled end. It uses result bits written in
+[iteration start, decision]. If any bit is missing, stale is set at the decision; if the
+decision itself is late, late is set. Fixed links are unchanged.
+
+- **Model.** The decision is a new phase D, with `ready` for the boundary. `tri` gets a
+  compiled closed form through a proved `@[csimp]` lemma, so exports with 32-bit slots
+  now run. Changed files: Model, Spec, Proofs, Break (new examples) and Gen/Main (random
+  dlead from 1 to 4; RTL exports have no start command before cycle 2).
+- **Search.** 20000 draws with 0 failures (numbers in the model note).
+- **Emulator and tests.** Both follow the model; the trace file was re-exported. The
+  active-reset test now expects the decision at 37, and a test was added for the edge
+  case (written at 37 counts, at 38 is stale).
+- **RTL.** D_LEAD = 3, the smallest value that reads each table in its own stage:
+  result bits to target address, then the target table, then the block table. No table
+  is read and used in one cycle:
+  - entry words carry a copy of the pulse's time offset;
+  - block words carry copies of their first two entries;
+  - the schedule has two read ports;
+  - successors are read when a block is entered;
+  - the queued command words are read ahead.
+  A command must arrive 2 cycles before its time.
+- **Replay.** 334 cases (four configurations, including D_LEAD = 5 and SW = 32), with
+  commands 2 and 7 cycles ahead: all identical. The generator check is unchanged
+  (768/768 bit-exact). 13 of 13 mutants were caught.
+- **Cost.** 3 cycles (5.0 ns at 599 MHz) from result valid to the conditional pulse.
+- **Logic depth (estimates, not measured).** The table stages are about 3 levels each
+  and the successor reads about 6-7. The critical path is now the control stage's 48-bit
+  time arithmetic, about 12-16 levels.
+- **Resources.** The block table now needs 7 read ports, about 5.9k LUT in distributed
+  RAM.
+
+## 2026-11-29: QICK II tone player in SystemVerilog, simulation (branch `lab/qick2-player`)
+
+Proposal section 8 step 2. Note: `slab/notes/qick2-player-rtl.md`. xsim only; no synthesis.
+- `firmware/ip/qick2_player_v1/src/qick2_player.sv`: one tone, the model's rules cycle for
+  cycle. Control stage = model cycle t; start record, all records, flags and first fault at
+  t + 6. Schedule (synchronous, read one entry ahead) and pulse values (2-cycle read) are
+  registered memories; block table (with a copy of each block's first entry), lookup
+  targets and each pulse's time-offset field are asynchronous, because the model enters a
+  looked-up block and starts its first entry in the cycle of the decision.
+- Replay (`slab/sim/qick2_player/replay.py`), record for record and flag for flag:
+  320 Lean-model runs in 4 build configurations (13,751 records, 7,875 starts, 160 with a
+  flag) and 11 worked examples from the emulator (RB with a pulse on every clock for
+  10,000 cycles, active reset, nested sweep, chirps, flagged-when-due cases): all identical.
+  Same cases with every start command sent up to 7 cycles ahead with its time: all identical.
+- Mutants: eight one-line bugs in the RTL, replayed on 170 cases: seven caught at once
+  (7 to 35 failing cases each). The eighth, the late compare on 8 bits of time, passed
+  everything: a pulse late by a multiple of 256 with no earlier fault never occurred. A
+  directed example (`ex_late_256`: an entry pushed back exactly 256 cycles by the previous
+  entry's time-offset slot, inside the block) now catches it; the RTL passes it.
+- Differences found: none in the final replay. The model note's rule 5 said bits valid in
+  [base, D]; the model (and now the RTL) read them when the end is taken, so [base, t]:
+  note corrected. The export gained a mode with fixed build parameters and one start per
+  cycle (default export unchanged). The model cannot export slot durations near 2^32
+  (unary `tri` overflows the stack): the wide configuration uses SW = 12.
+- Into candidate B (`gen_check.py`, `cand_gen_core` behind a whole-clock adapter):
+  back-to-back pulses, four frequencies, a virtual Z, a phase offset: 768 of 768 samples
+  bit-exact against emulator records x `numerics.cand_rtl_output`, 31 cycles from control
+  stage to DAC word. A pulse at sub-clock offset 5, 40 samples: 48 samples differ, as the
+  generator plays whole clocks. B has no ramps (not compared). What it needs for sample
+  resolution and ramps, with estimates: the note's table.
+- Estimated (from the code) ~4.5k LUT, ~4.5k FF, ~13 DSP, 5 BRAM/URAM per tone. The
+  one-cycle lookup chain is long (rough 20-30 levels): the model's same-cycle lookup rule
+  probably cannot run at 600 MHz; options (decision lead, prefetched successors, slower
+  clock) are listed as an open point.
+
+## 2026-11-29: QICK II tone player, rules model and emulator (branch `lab/qick2-design`)
+
+Proposal section 8 step 1, including section 2a (ramps; slots stepped per loop level).
+Write-up: `slab/notes/qick2-player-model.md`. No hardware.
+- Lean 4.36 model of one tone player (`slab/verify/qick2-player/`): pulse table, schedule
+  with per-entry times, blocks with repeats, loop levels and next = stop / fixed / lookup
+  on up to 4 result bits / counted loop; frames; slots = base + per-level accumulated
+  steps; per-sample frequency and gain ramps; sticky late / overlap / stale / underrun
+  with the first fault latched. Rules the proposal leaves open are chosen and listed
+  (15 of them) in the note.
+- Proved (no sorry): flags exactly summarize the faults in the log; never early; at most
+  one start per cycle; a dense self-linked block starts a pulse on every cycle for ever
+  with no flag; the run depends only on loaded tables and inputs so far; start phase and
+  every sample of a ramp, with the per-clock additions equal to the closed form; slot
+  value = base + sum step x counter.
+- Searched against an independent "intended schedule" (20000 draws each of clean-biased and fault-injecting tables: 16885 fault-free schedules with no flag and identical starts, 22117 faulty with a flag at most 10 cycles after the intended fault, 0 failures; 2000 dense 1000-cycle runs with a start every cycle; 270030 pulses in the phase test).
+- Found by a diagnostic on the search: late block ends and late commands were flagged
+  only when they resolved, so a block waiting on an entry far past its end, or a command
+  behind an endless chain, was silent indefinitely. Now flagged when due.
+- Python emulator `qick.qick2.player_emu` replays 300 exported model runs record for
+  record; worked examples: 10000-cycle RB-like sequence with a pulse every clock, active
+  reset by lookup with no conductor, nested delay x frequency sweep with no commands, chirp
+  against the closed form.
+
+## 2026-11-29: QICK II proposal, draft 2 (branch `lab/qick2-design`)
+
+`slab/notes/qick2-proposal.md`. Written after reading Sandia's Octet papers
+(arXiv:2207.14357, 2305.02311, 2104.00759; gateware not public), FIREQ
+(arXiv:2608.29399; firmware repository private, only .bit/.hwh public), and the
+Zurich Instruments and Qblox sequencer documentation. Changes from draft 1: the
+unit is a tone with its own player (no channel grouping by qubit); three tables
+per tone (pulse, schedule, block); frame registers; branch by lookup on a result
+bus; channel kinds as build parameters; tProc v2 as the first conductor on the
+ZCU216. Nothing built.
+
 ## 2026-11-29: QICK II generator, baseline and candidates (branch `lab/qick2-generator`)
 
 Dave asked for the generators to be designed from scratch, with today's as the baseline.
@@ -545,6 +871,47 @@ Dave's direction: design the best core we can, without backwards compatibility a
 [notes/qick2-sequencer.md](notes/qick2-sequencer.md). Per-channel schedule players, RISC-V conductor(s) programmed in
 C with the standard toolchain, one time base, sticky late/lost flags, declarative sequences as the user layer, a
 Lean model as the reference for emulator and firmware. A proposal only; nothing built.
+## 2026-11-29: readout chain timing limits and trace capture (branch `lab/readout-limits`)
+
+Dave: many very fast readouts may hit buffer overflows or timing issues; and
+later, what an "oscilloscope mode" would take. Reading of the RTL and library
+for the stock and lab ZCU216 tProc v2 designs, plus an xsim bench of the
+buffers' capture FSMs (`slab/sim/readout_limits/`, ideal clocks 430.08 /
+307.2 MHz, trigger through the 2-flop synchroniser). Full write-up:
+`slab/notes/readout-limits.md`. Nothing run on a board.
+
+Simulated (`avg.sv`, `buffer.sv`):
+- A trigger while a window is open is ignored: the open window keeps exactly
+  L samples and its start; the second trigger leaves no entry and no flag.
+- Minimum spacing of rising edges L + 4 readout cycles (decimated L + 2). At
+  13.57 readout cycles for L = 10 (19 tProc cycles) every other trigger is
+  lost, because the readout-clock spacing alternates 13/14: the safe rule is
+  L + 5.
+- Memory full: both memories wrap and overwrite from address 0, silently
+  (20 windows into 16 entries; 100 samples into 64).
+- Latency: window sample 0 is 3 readout cycles after the readout edge following
+  the trigger's tProc edge, at all 28 phases of the common period.
+- A trigger held high 100 cycles gives one window.
+
+Read, not simulated: the streamer's overflow test precedes the DMA (an
+overwrite during the transfer is missed) and uses readout 0's size for every
+channel; `read_input` never checks the input port's "new" bit; readout
+configurations are not checked against open windows; the feedback FIFO path is
+independent of the host DMA; the DDR4 writer can drop samples under
+back-pressure (broadcasters without tready). Logged as B14-B18 in
+`UPSTREAM-LOG.md`.
+
+Traces today: decimated buffer 13.3 us (ro 0, 1), 26.7 or 107 us (PFB
+outputs); MR buffer 3.33 us at 2457.6 MS/s, ro 0 or 1 only; DDR4 buffer 4 GB,
+one readout at a time, one record per arming. `acquire_decimated` averages
+across rounds in software, one program run per round (estimated 1-3 ms on the
+board, 10-30 ms through Pyro). No multi-channel streaming-to-RAM firmware
+exists in this repository or on any upstream branch (searched all 19).
+
+Estimates to measure on a board first: streamer loop time (sets the
+sustained readout rate), `acquire_decimated` time per round, feedback latency,
+and whether any trigger phase is metastable on a given build (sweep the
+trigger time by single tProc cycles and look for a one-sample spread).
 
 ## 2026-11-28: frequency-planning module `qick.freqplan`
 

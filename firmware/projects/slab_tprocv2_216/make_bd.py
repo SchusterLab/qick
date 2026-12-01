@@ -34,6 +34,8 @@ Options (defaults in DEFAULTS):
   int_dac_mult      integer plan: {DAC tile: sample rate / B} for tiles 1-3 (16 only, for now)
   sg_b              generator channel 0 is axis_sg_b_v1 (QICK II candidate B), step 8 below.
                     --sg-b sets it on any variant and adds "-sgb" to the variant name.
+  player            the QICK II tone player in front of channel 0 (needs sg_b), step 9 below.
+                    --player sets it and adds "-player" to the variant name.
 
 Changes relative to stock, for every variant:
 1. Vivado 2024.1 (the version the lab can run).
@@ -61,6 +63,15 @@ Changes relative to stock, for every variant:
    reference) with the same ports, register map and wave word, plus the tProc
    time base (t_clk, t_time_abs) so its sample counter can start at tProc time
    zero. See slab/notes/qick2-generator.md.
+9. player (experimental, off by default, needs sg_b; from lab/qick2-player): the
+   QICK II tone player (firmware/ip/qick2_player_v1, axis_qick2_player_v1, a
+   module reference) sits between the tProc and channel 0: the tProc's wave
+   port 0, after its clock crossing (axis_cdcsync_v1_0/m0_axis), carries player
+   commands into the player, and the player's wave words go straight to
+   axis_sg_b_v1_0/s1_axis (sg_translator_0 and axis_register_slice_4 are
+   removed: the player's time offset T_OFF assumes no register slice). Its
+   AXI-Lite port (tables, flags) is a new ps8_0_axi_periph port. The tProc is
+   not modified. See slab/notes/qick2-player-integration.md.
 """
 import argparse
 import datetime
@@ -76,7 +87,8 @@ N_BUFFERS = 11
 VIVADO = "2024.1"
 
 DEFAULTS = dict(buffers="weighted", n_buf={}, n_wgt={}, pmem_aw=12, time_sync_period=28, rfb_gate=True,
-                clocks="stock", int_n=39, int_dac_mult={1: 16, 2: 16, 3: 16}, sg_b=False)
+                clocks="stock", int_n=39, int_dac_mult={1: 16, 2: 16, 3: 16}, sg_b=False,
+                player=False)
 VARIANTS = {
     # the lab image (NOTEBOOK 2026-11-28): 8192 program words, 16384-sample decimated buffers on readouts 0 and 1,
     # 8192 weights everywhere. The full weighted-large sizes need 99 % of the Block RAM on the RF-board design.
@@ -110,6 +122,9 @@ ap.add_argument("--variant", default="standard", choices=sorted(VARIANTS))
 ap.add_argument("--list", action="store_true", help="print the variants and their options, and exit")
 ap.add_argument("--info", metavar="FILE", help="also write the build description (JSON) to FILE")
 ap.add_argument("--sg-b", action="store_true", help="generator channel 0 becomes axis_sg_b_v1 (adds -sgb to the variant name)")
+ap.add_argument("--player", action="store_true", help="the QICK II player in front of channel 0 (needs sg_b; adds -player)")
+ap.add_argument("--player-t-off", type=int, default=None,
+                help="the player's T_OFF (default: the value measured by slab/sim/qick2_player/integ_check.py)")
 args = ap.parse_args()
 if args.list:
     for name in VARIANTS:
@@ -120,6 +135,11 @@ opt = variant_options(variant)
 if args.sg_b and not opt["sg_b"]:
     variant += "-sgb"
     opt["sg_b"] = True
+if args.player and not opt["player"]:
+    variant += "-player"
+    opt["player"] = True
+if opt["player"] and not opt["sg_b"]:
+    raise SystemExit("player needs sg_b (--sg-b)")
 weighted = opt["buffers"] == "weighted"
 assert opt["buffers"] in ("weighted", "plain")
 assert weighted or not opt["n_wgt"]
@@ -435,9 +455,14 @@ SG_B_SOURCES = ["ip/axis_sg_b_v1/src/axis_sg_b_v1.v", "ip/axis_sg_b_v1/src/sg_b_
                 "ip/axis_sg_b_v1/src/cand_gen_core.sv", "ip/axis_sg_b_v1/src/cand_gen_pkg.sv",
                 "ip/axis_signal_gen_v6/src/axi_slv_sg_v6.vhd", "ip/axis_signal_gen_v6/src/data_writer.vhd",
                 "ip/axis_signal_gen_v6/src/synchronizer_n.vhd", "hdl/fifo_xpm.sv", "hdl/fifo_dc_axi_xpm.sv"]
+PLAYER_SOURCES = ["ip/qick2_player_v1/src/axis_qick2_player_v1.v", "ip/qick2_player_v1/src/qick2_player_axi.sv",
+                  "ip/qick2_player_v1/src/qick2_player.sv"]
+# P_OUT + 1 + the issue delay of this tree's axis_sg_b_v1, measured by
+# slab/sim/qick2_player/integ_check.py (15 + 1 + 4); re-measure when the generator changes
+PLAYER_T_OFF = 20
 
 
-def add_sg_b(s):
+def add_sg_b(s, extra=()):
     old, new = "axis_signal_gen_v6_0", "axis_sg_b_v1_0"
     s = once(r"  set %s \[ create_bd_cell -type ip -vlnv QICK:QICK:axis_signal_gen_v6:1\.0 %s \]\n" % (old, old),
              "  set %s [ create_bd_cell -type module -reference axis_sg_b_v1 %s ]\n" % (new, new), s)
@@ -445,7 +470,7 @@ def add_sg_b(s):
              "  set_property -dict [list CONFIG.N {12} CONFIG.COMPAT_HALF {1} CONFIG.TIME_ZERO {1}] $%s\n" % new, s)
     s = re.sub(r"%s(?!\d)" % old, new, s)                    # every pin, net and address of the cell
     # its HDL must be in the project before the module reference is created
-    files = " \\\n".join('    [file normalize "$sgb_fw/%s"]' % f for f in SG_B_SOURCES)
+    files = " \\\n".join('    [file normalize "$sgb_fw/%s"]' % f for f in list(SG_B_SOURCES) + list(extra))
     s = once(r"(proc create_root_design \{ parentCell \} \{\n)", lambda m: (
         "# axis_sg_b_v1 sources (module reference)\n"
         "set sgb_fw [file normalize [file join [file dirname [info script]] ../..]]\n"
@@ -464,8 +489,55 @@ def add_sg_b(s):
     return s
 
 
+def net_of(text, pin):
+    return re.findall(r"  connect_bd_net -net (\S+) [^\n]*\[get_bd_pins %s\]" % re.escape(pin), text)[-1]
+
+
+def add_player(s, t_off, offset):
+    P, G = "axis_qick2_player_v1_0", "axis_sg_b_v1_0"
+    # the tProc word goes to the player, the player's word to the generator: translator 0
+    # and register slice 4 go
+    s = once(r"\[get_bd_intf_pins sg_translator_0/s_tproc_axis\]", "[get_bd_intf_pins %s/s_cmd_axis]" % P, s)
+    s = once(r"  connect_bd_intf_net -intf_net sg_translator_0_m_gen_v6_axis [^\n]*\n", "", s)
+    s = once(r"  connect_bd_intf_net -intf_net axis_register_slice_4_M_AXIS [^\n]*\n",
+             "  connect_bd_intf_net -intf_net %s_m_wave_axis [get_bd_intf_pins %s/m_wave_axis] [get_bd_intf_pins %s/s1_axis]\n" % (P, P, G), s)
+    for cell in ("sg_translator_0", "axis_register_slice_4"):
+        s = once(r"  # Create instance: %s, and set properties\n  set %s \[ create_bd_cell [^\n]*\]\n(?:  set_property [^\n]*\$%s\n)?\n"
+                 % (cell, cell, cell), "", s)
+        s = re.sub(r" \[get_bd_pins %s/[^\]]+\]" % cell, "", s)
+        s = re.sub(r"preplace (?:inst|netloc) %s[_ ][^\n]*\n" % cell, "", s)
+        assert cell + "/" not in s and "$" + cell not in s, cell
+    # the cell
+    s = once(r"(  set %s \[ create_bd_cell -type module -reference axis_sg_b_v1 %s \]\n)" % (G, G),
+             lambda m: m.group(1) + "  set %s [ create_bd_cell -type module -reference axis_qick2_player_v1 %s ]\n"
+             "  set_property -dict [list CONFIG.T_OFF {%d} CONFIG.TIME_ZERO {1} CONFIG.CHIRP {0}] $%s\n" % (P, P, t_off, P), s)
+    # clocks and resets: the generator's, the PS's, the tProc's time clock and time
+    s = extend_net(s, net_of(s, "%s/aclk" % G), ["%s/aclk" % P])
+    s = extend_net(s, net_of(s, "%s/aresetn" % G), ["%s/aresetn" % P])
+    s = extend_net(s, net_of(s, "%s/t_clk" % G), ["%s/t_clk" % P])
+    s = extend_net(s, "qick_processor_0_t_time_abs_o", ["%s/t_time_abs" % P])
+    # AXI-Lite: one more ps8_0_axi_periph port
+    m = re.search(r"set_property CONFIG\.NUM_MI \{(\d+)\} \$ps8_0_axi_periph\n", s); port = int(m.group(1))
+    s = s.replace(m.group(0), "set_property CONFIG.NUM_MI {%d} $ps8_0_axi_periph\n" % (port + 1))
+    k = s.rindex(marker)
+    s = s[:k] + ("  connect_bd_intf_net -intf_net ps8_0_axi_periph_M%02d_AXI [get_bd_intf_pins %s/s_axi] "
+                 "[get_bd_intf_pins ps8_0_axi_periph/M%02d_AXI]\n\n" % (port, P, port)) + s[k:]
+    s = extend_net(s, "zynq_ultra_ps_e_0_pl_clk0", ["%s/s_axi_aclk" % P, "ps8_0_axi_periph/M%02d_ACLK" % port])
+    s = extend_net(s, "rst_ps8_0_99M_peripheral_aresetn", ["%s/s_axi_aresetn" % P, "ps8_0_axi_periph/M%02d_ARESETN" % port])
+    first_ex = next(l for l in s.split("\n") if l.strip().startswith("exclude_bd_addr_seg"))
+    s = s.replace(first_ex, "  assign_bd_address -offset 0x%012X -range 0x00001000 -target_address_space "
+                  "[get_bd_addr_spaces zynq_ultra_ps_e_0/Data] [get_bd_addr_segs %s/s_axi/reg0] -force\n" % (offset, P)
+                  + first_ex, 1)
+    return s
+
+
 if opt["sg_b"]:
-    s = add_sg_b(s)
+    s = add_sg_b(s, PLAYER_SOURCES if opt["player"] else ())
+if opt["player"]:
+    t_off = args.player_t_off if args.player_t_off is not None else PLAYER_T_OFF
+    opt["player_t_off"] = t_off
+    addr["axis_qick2_player_v1_0"] = top + 0x10000 * len(axi_slaves)
+    s = add_player(s, t_off, addr["axis_qick2_player_v1_0"])
 
 out = "bd_2024-1_%s.tcl" % variant
 (here / out).write_text(s)
