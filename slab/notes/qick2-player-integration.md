@@ -175,3 +175,39 @@ What the columns mean:
   (1.6 ns, under that margin), and the snapshot's (5 ns).
 - Sample-resolution starts and ramps: the generator branch's build options need a wider
   word. Then CHIRP = 1 and the sub-clock offset pass through.
+
+## What carries over to a QICK II design without the tProc (2026-12-01)
+
+The lab head's direction (2026-12-01): QICK II is built as its own design from a
+configurator, not grafted into the tProc v2 lab design. From `lab/qick2-player-build`:
+
+Reusable as is:
+
+- **Player timing work** (`qick2_player.sv`, equivalent RTL, no wrapper dependence): the
+  command countdown split into a 16-bit low part and a high part stepped on a registered
+  "low is zero" (the 49-bit decrement was the worst path, +0.015 ns OOC); phase A's
+  `rA <= 1` registered beside rA; the emitter pipeline's ends kept out of SRLs. Checked by
+  the replay against the model (358 cases, 0 failures), the in-RTL split-counter checks and
+  `tb_split.sv` (commands up to 2^18 cycles ahead). OOC routed at 599.04 MHz with the
+  wrapper, CHIRP = 1: WNS +0.053 ns, WHS +0.014 ns (was +0.015 / +0.031 for the player
+  alone before the split).
+- **Crossing discipline for host-written tables**: stage the word, address and select in
+  the AXI domain, hold them while COMMIT is pending, take the commit in the fast domain
+  `CDLY` (4) cycles after its two-flop synchroniser, and bound the bus skew of the
+  quasi-static bits below that margin (`set_bus_skew` 1.6 ns at 599 MHz; 5 ns for the
+  snapshot read). `report_cdc` then shows only these quasi-static crossings (CDC-1/4,
+  "unknown circuitry", expected) and the synchronisers (CDC-3). With asynchronous clock
+  groups the paths are otherwise untimed; set_bus_skew is not overridden by the groups.
+  Lesson: filter the bus-skew endpoints with `IS_SEQUENTIAL` (a name regexp also matches
+  the LUTs named after a register and Vivado warns "not a valid endpoint"; harmless).
+- **Constant-ratio time conversion** (`qick2_tconv`), if a QICK II design keeps two time
+  bases: ceil(NUM T / DEN) digit-serially, 8 cycles for 39/28. Lesson from the first OOC
+  run (-4.9 ns): a function of a run-time value (`ctab(rem)`) is synthesised as a
+  divider; make such tables constants.
+- Driver pieces: `player_drv` (tables, command words, `Player` read-back, `info()`).
+
+Specific to the tProc v2 graft, not reusable: the command word in the tProc's 168-bit
+wave port (op/idx in conf, T in phase/env) and the pass-through of today's wave words;
+idx bit 11 as the tProc-time flag; `axis_cdcsync_v1` in front of the player and the
+`CMD_LAT` path built around it; `make_bd.py --player` (removing `sg_translator_0` and
+the register slice); the board script's A/B comparison with the tProc.
