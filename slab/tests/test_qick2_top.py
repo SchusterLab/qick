@@ -70,7 +70,18 @@ CASES = [
     (bad(captures=[{"adc": "20"}, {"adc": "20"}]), "already captured by captures[0]"),
     (bad(captures=["x"]), "each capture is a table"),
     (bad(captures__0__name="q0"), "names used twice"),
-    (bad(readouts=[{"adc": "20"}]), "step 3"),
+    (bad(readouts=["x"]), "each readout is a table"),
+    (bad(readouts=[{"adc": "2"}]), "two digits, ADC tile"),
+    (bad(readouts=[{"adc": "12"}]), "which has no card"),
+    (bad(readouts=[{"adc": "20"}, {"adc": "20"}]), "already read out by readouts[0]"),
+    (bad(readouts=[{"adc": "20", "kind": "ddc"}]), "candidate B"),
+    (bad(readouts=[{"adc": "20", "kind": "pfb"}]), "one of full-band, ddc"),
+    (bad(readouts=[{"adc": "20", "weight_clocks": 100}]), "256, 512, 1024, 2048 or 4096"),
+    (bad(readouts=[{"adc": "20", "templates": 5}]), "4, 8, 16, 32 or 64"),
+    (bad(readouts=[{"adc": "20", "results": 100}]), "512, 1024, 2048 or 4096."),
+    (bad(readouts=[{"adc": "20", "colour": 1}]), "readouts[0].colour: not a field"),
+    (bad(readouts=[{"adc": "20", "name": "q0"}]), "readout names used twice"),
+    (bad(readouts=[{"adc": "2%d" % (k % 4)} for k in range(17)]), "at most 16"),
     (bad(conductor=[{}, {}]), "one conductor per build"),
     (bad(conductor="riscq"), "a table"),
     (bad(conductor={"core": "ibex"}), "only \"riscq\""),
@@ -145,18 +156,63 @@ def test_cli(tmp_path):
     assert "channels[].dac" in r.stdout
 
 
-@pytest.mark.parametrize("script", ["q2t00_identify", "q2t01_tone", "q2t02_overlap", "q2t03_conductor"])
+GCC = os.path.join(os.environ.get("GCC_BIN", os.path.expanduser("~/.local/opt/xpack/xpack-riscv-none-elf-gcc-15.2.0-1/bin")),
+                   "riscv-none-elf-gcc")
+
+
+@pytest.mark.parametrize("script", ["q2t00_identify", "q2t01_tone", "q2t02_overlap", "q2t03_conductor", "q2t04_feedback"])
 def test_board_test_dry_runs(script, tmp_path):
-    cfg = "s2-bf1ch-cond.toml"
+    cfg = "s3-bf1-chip.toml"
     c, _ = schema.normalize(schema.load(os.path.join(Q2, "configs", cfg)))
     img = tmp_path / "img"
     gen.generate(c, str(img), uid=0x12345678)
     open(img / "s2_test.hex", "w").write("00000013\n" * 8)
+    if script == "q2t04_feedback":
+        if not os.path.exists(GCC):
+            pytest.skip("no RISC-V GCC to build the feedback program")
+        subprocess.run([os.path.join(Q2, "sw", "build.sh"), str(img / "s3_reset"), os.path.join(Q2, "sw", "s3_reset.c"),
+                        "16", f"-I{img}"], check=True)
     env = dict(os.environ, PYTHONPATH=os.path.join(REPO, "qick_lib"))
     r = subprocess.run([sys.executable, os.path.join(REPO, "slab", "board-tests", "qick2", script + ".py"),
                         "--image", str(img), "--dry-run", "--out", str(tmp_path / "out")],
                        capture_output=True, text=True, env=env, timeout=300)
     assert r.returncode == 0, r.stdout + r.stderr
+    if script == "q2t04_feedback":
+        r = subprocess.run([sys.executable, os.path.join(REPO, "slab", "board-tests", "qick2", script + ".py"),
+                            "--image", str(img), "--dry-run", "--out", str(tmp_path / "out"), "--thr", "0"],
+                           capture_output=True, text=True, env=env, timeout=300)
+        assert r.returncode == 0 and "emulator pushes as many words" in r.stdout, r.stdout + r.stderr
+
+
+def test_emulator_runs_feedback_program(tmp_path):
+    """The image emulator runs the feedback program of the configuration: a drive pulse exactly in
+    the rounds whose bit is 1, at T0 + i PERIOD + TFB (player time + offset)."""
+    if not os.path.exists(GCC):
+        pytest.skip("no RISC-V GCC")
+    sys.path.insert(0, os.path.join(REPO, "qick_lib"))
+    from qick.qick2 import top_emu, player_drv as drv
+    from qick.qick2.player_emu import Slot
+    c, _ = schema.normalize(schema.load(os.path.join(Q2, "configs", "s3-bf1-chip.toml")))
+    img = tmp_path / "img"
+    out = gen.generate(c, str(img), uid=1)
+    subprocess.run([os.path.join(Q2, "sw", "build.sh"), str(img / "s3"), os.path.join(Q2, "sw", "s3_reset.c"), "16",
+                    f"-I{img}"], check=True)
+    words = [int(x, 16) for x in open(img / "s3.hex").read().split()]
+    em = top_emu.Q2Emu(out["desc"])
+    cfg = drv.default_cfg()
+    ro = drv.compile_pulses([dict(t=0, freq=0x0A000000, gain=Slot(0), env=0, dur=1024)], cfg, length=72)
+    dr = drv.compile_pulses([dict(t=0, freq=0x0A3D70A4, gain=9000, env=1, dur=32)], cfg, length=8)
+    em.tables("drive", (cfg, dr))
+    em.tables("readout", (cfg, ro))
+    em.template("ro0", 0, 4 * 0x0A000000, 0, 127)
+    bits = [1, 0, 1, 1, 0, 0, 1, 0]
+    em.measure_with(lambda w: bits[w.seq])
+    r = em.run_aligned(words, dr[1] | (ro[1] << 8) | (8 << 16), 100000)
+    assert r.marks[0] == 100000
+    starts = sorted(e.t + r.tones["drive"].t0 for e in r.tones["drive"].pulses)
+    off = out["desc"]["timing"]["player_time_offset"]
+    assert starts == [100000 + 600 * i + 248 + off for i, b in enumerate(bits) if b]
+    assert not any(r.flags["drive"].values()) and len(r.windows) == 8
 
 
 def test_board_test_limits(tmp_path):

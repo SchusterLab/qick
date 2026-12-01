@@ -27,6 +27,8 @@ class FakeWindow:
         self.cap_start = {}
         self.cond = dict(run=0, done=0, nmark=0, mark=0, mode=0, laddr=0, ram={})
         self.writes = []
+        self.ro = {}              # per readout: queued fake results (seven words each)
+        self.ro_bits = None       # fake bits for windows, cycled (see push_window)
 
     def inject(self, tones):
         """Tones the fake captures will contain: [(f_MHz, amplitude_lsb)]."""
@@ -64,6 +66,15 @@ class FakeWindow:
             n = o // 4
             x = self._samples(k, 2 * n + 2)
             return (int(x[2 * n]) & 0xFFFF) | ((int(x[2 * n + 1]) & 0xFFFF) << 16)
+        if t == 'q2_ro':
+            q = self.ro.setdefault(r['readout'], dict(res=[]))
+            if o == top.RO_REGS['STATUS']:
+                return int(bool(q['res']))
+            if o == top.RO_REGS['NRES']:
+                return q.get('n', 0)
+            if top.RO_REGS['RES0'] <= o < top.RO_REGS['RES0'] + 28 and q['res']:
+                return q['res'][0][(o - top.RO_REGS['RES0']) // 4]
+            return 0
         if t == 'q2_cond':
             c, R = self.cond, top.COND_REGS
             if o == R['STATUS']:
@@ -94,6 +105,12 @@ class FakeWindow:
         if r['type'] == 'q2_capture' and o == top.CAP_REGS['CTRL'] and value & 1:
             self.cap_start[r['capture']] = self._now()
             self.mem.pop(('cap', r['capture']), None)
+        if r['type'] == 'q2_ro' and o == top.RO_REGS['CTRL'] and value & 1:
+            q = self.ro.get(r['readout'])
+            if q and q['res']:
+                q['res'].pop(0)
+        if r['type'] == 'q2_cmd_sw' and o == top.CMD_REGS['PUSH']:
+            self._cmd_push()
         if r['type'] == 'q2_cond':
             c, R = self.cond, top.COND_REGS
             if o == R['CTRL']:
@@ -111,3 +128,23 @@ class FakeWindow:
                 c['laddr'] += 4
             elif o == R['MODE']:
                 c['mode'] = value
+
+    def _cmd_push(self):
+        """A window pushed to a readout gets a fake result (noise-like I, Q; bit from ro_bits)."""
+        cmd = {o: v for (off, v) in self.writes[-8:] for o in [off]}
+        base = next(rr['addr'] - self.wb for rr in self.desc['regions'] if rr['type'] == 'q2_cmd_sw')
+        tgt = cmd.get(base + top.CMD_REGS['TARGET'])
+        nt = len(self.desc['tones'])
+        if tgt is None or tgt < nt:
+            return
+        k = tgt - nt
+        q = self.ro.setdefault(k, dict(res=[]))
+        q['n'] = q.get('n', 0) + 1
+        d0 = cmd.get(base, 0)
+        bit = 0
+        if self.ro_bits:
+            bit = self.ro_bits[(q['n'] - 1) % len(self.ro_bits)]
+        I = int(self.rng.normal(0, 1e4)) & ((1 << 48) - 1)
+        Q = int(self.rng.normal(0, 1e4)) & ((1 << 48) - 1)
+        q['res'].append([(d0 >> 16) | (bit << 31), q['n'] - 1, 0, (I & 0xFFFF) << 16, I >> 16, Q & 0xFFFFFFFF, Q >> 32])
+

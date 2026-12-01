@@ -66,7 +66,7 @@ Fields (`q2.py schema` prints this list with defaults):
 | `channels[]`: `name`, `dac`, `kind`, `tones[]` | a DAC; `kind` full-band (built) or band-limited / multi-tone (designed, refused with a hint) |
 | `tones[]`: `name`, `envelope_words` | one tone player + one full-band generator; 4096-word envelope (8 UltraRAM) |
 | `captures[]`: `name`, `adc`, `words` | a raw ADC snapshot of up to 4096 words of 8 samples |
-| `readouts[]` | step 3; refused with a hint for now |
+| `readouts[]`: `name`, `adc`, `kind`, `weight_clocks`, `templates`, `results` | a QICK II readout (full band built; `ddc` refused with a hint) |
 | `conductor`: `core`, `memory_kb`, `helper` | the RISC-Q conductor (one per build: A26) |
 
 Every check reports all problems at once, names the field, says what is wrong and what to
@@ -148,6 +148,7 @@ The shell's own IPs keep the stock addresses (RF data converter 0x4_0028_0000, R
 | 18 + 3k | | tone k envelope port | each write is one envelope sample {Q, I} |
 | 128 + 2c | | capture c | arm, start time, length, status, T0 (`hdl/q2_capture.sv`) |
 | 129 + 2c | | capture c data | the samples, two per 32-bit word |
+| 160 + r | | readout r | templates, weights, status and first fault, result FIFO (`hdl/q2_ro.sv`) |
 | other | | none | reads 0xDEADBEEF |
 
 ## Several tones on one DAC (the AC-Stark need)
@@ -189,6 +190,75 @@ generator amplitude at most 0.05 of full scale, RF Out card attenuation att1 + a
 room-temperature amplifiers at low attenuation). Each script sets both cards' attenuators and
 filters from its arguments, refuses values outside the limits (ABORT, before anything is
 driven), and on exit holds every player and sets the RF Out attenuators to maximum.
+
+## Readout (step 3)
+
+`[[readouts]]` puts a QICK II readout (`qick2_readout_v1`, the full-band kind: all 8 ADC samples
+of an R clock mixed and summed in the fabric, integration weights, 23 DSP; bit-exact to
+`slab/sim/qick2_readout/ro_model.py`, `slab/notes/qick2-readout.md`) behind `q2_ro`
+(`hdl/q2_ro.sv`), which adds what a build needs around it:
+
+- **Windows are commands.** A window is a word on the same command bus as the tone players
+  (target = the readout's index after the tones; the PS's command port and the conductor
+  both reach it). The word carries the time T (system time, G cycles), a sample offset
+  `sub` 0..3, a tag, and the number of a **template** written beforehand by software:
+  frequency word, phase, length in samples, weights on and their first address,
+  threshold. First ADC sample of the window: n0 = 4 T + sub. So the conductor pushes one
+  word per window, and frequencies and thresholds stay in tables, as for the players.
+- **Results** go two ways: a record {tag, sequence number, start clock, I, Q, bit, late,
+  overlap} into a FIFO the PS reads (1024 deep by default), and the bit with its tag onto
+  the result bus. In the core a collector puts the bit into bit tag[3:0] of the conductor's
+  result word and delivers the word when a window with tag[15] arrives: one readout or
+  several can feed one decision.
+- **Timing rules** are the readout's: a window reaching the readout less than 17 R clocks
+  before its start starts late, one that overlaps the previous window starts after it,
+  one that finds the queue (4 deep) full is dropped. Each sets the readout's sticky
+  flag, the first fault is kept (kind, time, tag), and each also sets the readout's bit
+  in the system FLAGS register (with the channels' clip flags), so one register says
+  whether anything in the image broke a timing rule.
+- **Time.** The readout runs in R with t_r = t_now / 2. For that q2_sys now starts time
+  so that every R clock samples an even t_now (a time zero waits at most one G cycle
+  more). Checked in the bench: every logged ADC word has an even system time.
+
+## Bias / flux line
+
+On the BF1 box the chip's bias goes out of **DAC 10 through the DC Out card** (slot 1,
+channel 0), not through the RF board's DAC11001 bias DACs (not used on BF1). In the
+configuration it is a channel on `dac = "10"` with one tone; a tone at frequency 0 plays its
+envelope times its gain as a level, so steps, flux pulses and slow ramps are pulses. The
+configurator warns (not refuses) that the slot holds a DC Out card. Limit: the generator
+returns to 0 between pulses (the player sets "zero when idle"), so a static level is a
+repeating program and the output is 0 after an image load until a program plays. A
+generator hold (the baseband build option of the candidate generator) is not exposed yet.
+The real-time DAC11001 bias player (`qick2_bias_player_v1`, `lab/qick2-bias`) is not in
+these builds: BF1 does not use those DACs; putting it in is a top-level splice between the
+shell's bias SPI pins and the output gate (no block-design change), listed as next.
+
+## The conductor's programs
+
+A program is C built with the standard RISC-V GCC (`sw/build.sh OUT SRC KB -I<build dir>`),
+against `sw/qick2.h` (registers, `q2_push`, `q2_start_at`, `q2_window`, `q2_wait_result`)
+and the build's generated `q2_build.h` (tone and readout indices by name, the player time
+offset, the conductor's RAM size). The top 2 KB of its RAM hold a **parameter block** (64
+words) the PS writes before a run (`Qick2Core.cond_params`), so one program serves the
+simulation and the fridge with different numbers.
+
+`sw/s3_reset.c` (active reset) takes every time from one start time T0 read once: round i at
+T0 + i PERIOD, its window WOFF later, its conditional drive pulse TFB after the round's
+start. The outputs then do not depend on how fast the conductor runs, and a result that is
+too late for TFB shows as the drive player's late flag (the strict-timing rule) instead of a
+moved pulse.
+
+## Emulator of the image (`qick.qick2.top_emu`)
+
+`Q2Emu(desc)` reads the same description file as the board library and runs the same
+inputs: per-tone tables, readout templates, PS commands and the conductor's .hex with its
+mode and parameter block. Tone players are the reference emulator (record for record equal
+to the RTL); the conductor is a functional RV32IM + Zicond interpreter with the q2_cond
+register map and a cycle model (used only for TIME reads; `run_aligned` puts the first MARK
+where the board or the RTL put it, after which a program in the T0 style is exact); windows
+follow the readout's rules; I, Q and the bit come from a measurement model (on the fridge:
+the measured bits; in the bench: the readout's bit model on the logged ADC words).
 
 ## Steps and results
 

@@ -9,5 +9,5 @@ SECTIONS {
   .bss : { *(.bss .bss.* .sbss .sbss.* COMMON) } > RAM
   _end = .;
   _stack_top = ORIGIN(RAM) + __ram_size - 16;
-  ASSERT(_end <= _stack_top - 1024, "program too large for the conductor RAM (memory_kb)")
+  ASSERT(_end <= ORIGIN(RAM) + __ram_size - 2048, "program too large for the conductor RAM (memory_kb; the top 2 KB hold the parameter block and the stack)")
 }

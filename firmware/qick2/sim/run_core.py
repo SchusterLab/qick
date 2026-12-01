@@ -24,6 +24,7 @@ are summed and saturated to 16 bits (q2_sum). The DAC words must equal them samp
 sample at one constant offset (the pipeline latency, reported). The player's flags and
 counts are read back and compared with the emulator's.
 """
+import json
 import os
 import shutil
 import subprocess
@@ -38,6 +39,8 @@ sys.path.insert(0, Q2)
 sys.path.insert(0, os.path.join(REPO, "qick_lib"))
 sys.path.insert(0, os.path.join(REPO, "slab", "sim", "qick2_generator"))
 import numerics as gm  # noqa: E402
+sys.path.insert(0, os.path.join(REPO, "slab", "sim", "qick2_readout"))
+import ro_model as rm  # noqa: E402
 from q2cfg import schema, gen  # noqa: E402
 from qick.qick2 import player_drv as drv  # noqa: E402
 from qick.qick2.player_emu import Player, Slot  # noqa: E402
@@ -67,6 +70,45 @@ def tone_program(k, big):
     f = (0x3B000000 + 0x01234567 * k) & 0xFFFFFFFF
     return cfg, drv.compile_pulses([dict(t=1, freq=f, phase=0x1000 * k, gain=min(32000, 8000 * g), env=0, dur=8 * L)],
                                    cfg, reps=1, length=10)
+
+
+RO_F = 0x0A000000            # readout tone, frequency word per DAC sample (374.4 MHz at 9584.64 MS/s)
+RO_DUR = 64                  # G clocks
+RO_ENV = 16000
+RO_PHASE = 0                 # template phase of the loop case's window (see loop_phase)
+RO_THR = 0
+
+
+def ro_tone_program():
+    cfg = drv.default_cfg()
+    return cfg, drv.compile_pulses([dict(t=0, freq=RO_F, gain=Slot(0), env=0, dur=RO_DUR * L)], cfg, reps=1,
+                                   length=RO_DUR + 8)
+
+
+def ro_word(tpl, T, sub, tag):
+    """readout window command (q2_ro): data = tag << 16 | sub, T = system time, idx = template"""
+    return ((tag & 0xFFFF) << 16) | (sub & 3) | ((T & ((1 << 48) - 1)) << 32) | (tpl << 152) | (1 << 164) | (1 << 167)
+
+
+def ro_template(v, base, idx, pinc, phase, nm1, wen=0, waddr=0, thr=0, trace=0):
+    v.w(base + 0x10, idx)
+    v.w(base + 0x14, pinc)
+    v.w(base + 0x18, phase)
+    v.w(base + 0x1C, nm1)
+    v.w(base + 0x20, (waddr & 0xFFFF) | (wen << 16) | (trace << 17))
+    v.w(base + 0x24, thr & 0xFFFFFFFF)
+    v.w(base + 0x28, (thr >> 32) & 0xFFFF)
+    v.w(base + 0x2C, 1)
+    v.p(base + 0x04, 10, 0)
+    return dict(pinc=pinc & 0xFFFFFFFF, phase=phase & 0xFFFFFFFF, nm1=nm1, wen=wen, waddr=waddr,
+                thr=thr & ((1 << 48) - 1), trace=trace)
+
+
+def ro_read_results(v, base, n):
+    for _ in range(n):
+        for off in range(0x40, 0x5C, 4):
+            v.r(base + off)
+        v.w(base + 0x00, 1)
 
 
 class Vec:
@@ -119,6 +161,15 @@ def main():
     progs = {}
     for case in ("overlap", "clip", "cond"):
         progs[case] = [tone_program(t["k"] if t["k"] == 0 else 1 + t["index"], case == "clip") for t in tones]
+    if P["readouts"]:
+        # readout cases: tone 0 the drive program, the other tones one readout pulse (gain from
+        # slot 0) with a constant envelope, so the looped-back pulse gives a steady I + jQ
+        for case in ("ro", "loop"):
+            progs[case] = [tone_program(0, False) if t["k"] == 0 else ro_tone_program() for t in tones]
+        for t in tones:
+            if t["k"] != 0:
+                envs[t["index"]][:NENV, :, 0] = RO_ENV
+                envs[t["index"]][:NENV, :, 1] = 0
     # load: per tone, envelope then tables of the first case; the second case's tables are
     # loaded after the first case has played
     for t in tones:
@@ -147,13 +198,14 @@ def main():
             v.w(reg[f"player{i}"] + drv.CTRL, 0)
 
     pushed = {t["index"]: [] for t in tones}
+    pushed_ro = {r["target"]: [] for r in P["readouts"]}
 
     def push(i, word):
         for k in range(6):
             v.w(reg["cmd"] + 4 * k, (word >> (32 * k)) & 0xFFFFFFFF)
         v.w(reg["cmd"] + 0x18, i)
         v.w(reg["cmd"] + 0x1C, 1)
-        pushed[i].append(word)
+        (pushed if i in pushed else pushed_ro)[i].append(word)
 
     load_tables("overlap")
     v.mark("timezero")
@@ -212,18 +264,24 @@ def main():
         v.w(reg[f"cap{k}"] + 0x00, 1)
         v.p(reg[f"cap{k}"] + 0x10, 2, 1)
         v.r(reg[f"cap{k}"] + 0x10)
+    ro = None
+    if P["readouts"]:
+        ro = ro_phase(c, P, v, reg, load_tables, progs, push, envs)
     cond = None
     if c.get("conductor"):
         cond = cond_phase(c, v, reg, load_tables, progs)
+    loop = None
+    if c.get("conductor") and P["readouts"]:
+        loop = loop_phase(c, P, v, reg, load_tables, progs, gdir)
     v.mark("end")
 
     # ---------------------------------------------------------------- bench files, simulation
     os.makedirs(work, exist_ok=True)
     with open(os.path.join(work, "vec.txt"), "w") as f:
         f.write("\n".join(v.lines) + "\n")
-    nd, na = len(P["dac_blocks"]), len(c["captures"])
+    nd, na = len(P["dac_blocks"]), len(P["adc_blocks"])
     conv = "".join(f", .dac{d}_tdata(dac[{k}])" for k, d in enumerate(P["dac_blocks"]))
-    conv += "".join(f", .adc{cp['adc']}_tdata(adc[{k}])" for k, cp in enumerate(c["captures"]))
+    conv += "".join(f", .adc{a}_tdata(adc[{k}])" for k, a in enumerate(P["adc_blocks"]))
     probes = []
     for t in tones:
         i = t["index"]
@@ -238,8 +296,18 @@ def main():
         u = "u_core.u_cond"
         probes.append(
             f"always @(posedge gclk) begin "
-            f"if ({u}.m_tvalid && {u}.m_tready) $fdisplay(fo, \"cpush %0d %h\", {u}.m_target, {u}.m_tdata); "
+            f"if ({u}.m_tvalid && {u}.m_tready) $fdisplay(fo, \"cpush %0d %h %0d\", {u}.m_target, {u}.m_tdata, u_core.u_sys.t_now); "
             f"if ({u}.acc && {u}.is_io && {u}.r_we && {u}.r_addr[5:2] == 4'd6) $fdisplay(fo, \"cmark %0d\", {u}.r_wdata); end")
+    for r in P["readouts"]:
+        k, u = r["index"], f"u_core.u_ro{r['index']}"
+        probes.append(
+            f"always @(posedge rclk) begin "
+            f"if ({u}.rec_valid) $fdisplay(fo, \"roarr {k} %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d\", {u}.t_r, "
+            f"{u}.rec_s, {u}.rec_sub, {u}.rec_nm1, {u}.rec_pinc, {u}.rec_phase, {u}.rec_wen, {u}.rec_waddr, "
+            f"{u}.rec_thr, {u}.rec_tag, {u}.rec_trace); "
+            f"if ({u}.res_valid) $fdisplay(fo, \"rores {k} %0d\", {u}.t_r); end "
+            f"always @(posedge gclk) if ({u}.rb_valid_g) $fdisplay(fo, \"rorb {k} %0d %0d %0d\", "
+            f"u_core.u_sys.t_now, {u}.rb_bit_g, {u}.rb_tag_g);")
     probes.append("always @(posedge gclk) if (u_core.u_sys.t_now == 1000) "
                   "$fdisplay(fo, \"delta %0d\", u_core.u_player0.t_now - u_core.u_sys.t_now);")
     with open(os.path.join(work, "tb_cfg.svh"), "w") as f:
@@ -251,7 +319,8 @@ def main():
     shutil.copy(os.path.join(HERE, "tb_q2core.sv"), work)
     vhd = [s for s in srcs if s.endswith(".vhd")]
     sv = [s for s in srcs if not s.endswith(".vhd")]
-    adclo, adchi = T_CAP - 100, T_CAP + 2 * CAP_LEN + 100
+    adclo, adchi = (T_CAP - 100, T_CAP + 2 * CAP_LEN + 100) if not P["readouts"] else (0, 1 << 40)
+    loopflag = 1 if P["readouts"] else 0
     script = (f"set -e; cd {work}; "
               f"xvhdl {' '.join(vhd)} > xvhdl.log 2>&1 || {{ grep ERROR xvhdl.log; exit 1; }}; "
               f"xvlog -sv -i {work} {' '.join(sv)} tb_q2core.sv $XILINX_VIVADO/data/verilog/src/glbl.v "
@@ -259,12 +328,106 @@ def main():
               "xelab -debug off tb_q2core glbl -L xpm -L unisims_ver -s core > xelab.log 2>&1 "
               "|| { grep ERROR xelab.log; exit 1; }; "
               f"xsim core -R -testplusarg VEC=vec.txt -testplusarg OUT=out.txt -testplusarg ADCLO={adclo} "
-              f"-testplusarg ADCHI={adchi} > xsim.log 2>&1 || {{ tail xsim.log; exit 1; }}")
+              f"-testplusarg ADCHI={adchi} -testplusarg LOOP={loopflag} > xsim.log 2>&1 || {{ tail xsim.log; exit 1; }}")
     with open(os.path.join(work, "sim.sh"), "w") as f:
         f.write(script + "\n")
     if "--nosim" not in sys.argv:
         subprocess.run(["nice", "-n", "15", VSH, "bash", os.path.join(work, "sim.sh")], check=True)
-    return check(c, P, desc, work, v, progs, pushed, envs, starts, T_CAP, cond)
+    return check(c, P, desc, work, v, progs, pushed, envs, starts, T_CAP, cond, ro, loop)
+
+
+def ro_phase(c, P, v, reg, load_tables, progs, push, envs):
+    """Readout case (PS only): templates and weights loaded through q2_ro's registers; the
+    readout tone played (looped back into the ADC by the bench); windows pushed through the
+    command port: a boxcar window on the pulse, a weighted one back to back with odd start
+    and length, two one-word-short ones back to back, then a late one, an overlapping one,
+    and five queued at once (the fifth is dropped). Every result is read from the FIFO."""
+    r0 = P["readouts"][0]
+    base, tgt = reg["ro0"], r0["target"]
+    rng = np.random.default_rng(11)
+    load_tables("ro")
+    v.mark("ro_load")
+    tpl = {}
+    tpl[0] = ro_template(v, base, 0, 4 * RO_F, RO_PHASE, 127, thr=RO_THR)
+    tpl[1] = ro_template(v, base, 1, 4 * RO_F + 0x123457, 0x4000_0000, 200, wen=1, waddr=5, thr=12345)
+    tpl[2] = ro_template(v, base, 2, 0x12345679, 0x0BAD_F00D, 7, thr=-5)
+    nwt = 64
+    wts = [int(x) for x in rng.integers(0, 1 << 32, nwt, dtype=np.uint64)]
+    v.w(base + 0x30, 0)
+    for wv in wts:
+        v.w(base + 0x34, wv)
+        v.p(base + 0x04, 10, 0)
+    v.r(base + 0x08)                                   # INFO
+    tr = P["tones"][[t["k"] for t in P["tones"]].index(1)]["index"] if len(P["tones"]) > 1 else 0
+    v.g(80000)
+    v.mark("ro_cmds")
+    T = 80000 + 2501                                   # odd: window starts at both lane halves
+    push(tr, drv.cmd_slot(0, 20000))
+    push(tr, drv.cmd_start_at(progs["ro"][tr][1][1], T + gen.TIMING["player_time_offset"]))
+    wins = [(0, T + 68, 0, 0x8001), (1, T + 100, 3, 0x0002), (2, T + 161, 1, 0x0003), (2, T + 165, 0, 0x0004)]
+    for tp, tw, sb, tg in wins:
+        push(tgt, ro_word(tp, tw, sb, tg))
+    v.g(T + 600)
+    for tg in (5, 6):                                  # late, then overlapping
+        push(tgt, ro_word(0, T + 200, 0, tg))
+    v.mark("ro_queue")
+    T3 = T + 9000
+    for q in range(5):                                 # five at once: the fifth is dropped (QD = 4)
+        push(tgt, ro_word(2, T3 + 40 * q, 0, 7 + q))
+    v.g(T3 + 600)
+    v.mark("ro_done")
+    for off in (0x04, 0x0C, 0x38, 0x3C):
+        v.r(base + off)
+    v.r(reg["sys"] + 0x20)
+    ro_read_results(v, base, 10)
+    v.r(base + 0x04)                                   # FIFO now empty
+    v.w(reg["sys"] + 0x10, 2)                          # clear the flags (also the readout's)
+    v.n(20)
+    v.mark("ro_clear")
+    v.r(base + 0x04)
+    v.r(reg["sys"] + 0x20)
+    return dict(tpl=tpl, wts=wts, T=T, wins=wins, tgt=tgt)
+
+
+def loop_phase(c, P, v, reg, load_tables, progs, gdir):
+    """Closed loop (step 3): the conductor runs sw/s3_reset.c, built against this build's
+    q2_build.h. Each round: a readout pulse (amplitude from the program's table), a window on
+    it, the window's bit through the result bus to the conductor, and the drive pulse only
+    when the bit is 1. The DAC is looped back to the ADC in the bench, so the bits follow the
+    amplitudes."""
+    kb = c["conductor"]["memory_kb"]
+    sw = os.path.join(Q2, "sw")
+    prefix = os.path.join(v.work, "s3_reset")
+    subprocess.run([os.path.join(sw, "build.sh"), prefix, os.path.join(sw, "s3_reset.c"), str(kb), f"-I{gdir}"], check=True)
+    words = [int(x, 16) for x in open(prefix + ".hex").read().split()]
+    cr, base = reg["cond"], reg["ro0"]
+    load_tables("loop")
+    v.mark("loop_load")
+    tpl0 = ro_template(v, base, 0, 4 * RO_F, RO_PHASE, 127, thr=RO_THR)
+    v.w(cr + 0x00, 0)
+    v.w(cr + 0x08, 0)
+    for w in words:
+        v.w(cr + 0x0C, w)
+        v.p(cr + 0x04, 2, 0)
+    blocks = [progs["loop"][i][1][1] for i in range(2)]
+    rounds = 8
+    v.w(cr + 0x20, blocks[0] | (blocks[1] << 8) | (rounds << 16))
+    v.mark("loop_run")
+    v.w(cr + 0x00, 1)
+    v.p(cr + 0x04, 1, 1)                 # DONE
+    v.n(300)
+    v.mark("loop_done")
+    for off in (0x04, 0x1C, 0x2C):
+        v.r(cr + off)
+    v.r(reg["sys"] + 0x20)
+    for i in range(2):
+        v.w(reg[f"player{i}"] + drv.SNAP, 1)
+        v.p(reg[f"player{i}"] + drv.STATUS, 1, 0)
+        for off in (drv.FLAGS, drv.NPULSE, drv.NCMD):
+            v.r(reg[f"player{i}"] + off)
+    v.mark("loop_results")
+    ro_read_results(v, base, rounds)
+    return dict(words=words, blocks=blocks, rounds=rounds, tpl0=tpl0)
 
 
 def cond_phase(c, v, reg, load_tables, progs):
@@ -343,6 +506,10 @@ def cond_check(c, P, g, reads, cond, progs, envs, arr_all, pushed, fails):
           f"{'agrees' if ok else 'DIFFERS'}")
     if not ok:
         fails.append("loader read-back")
+    lo = g["marks"].index("cond_run") + 1
+    hi = g["marks"].index("cond_done") + 1
+    sel = [k for k, (_, mk) in enumerate(g["cpush_t"]) if lo <= mk < hi]
+    g = dict(g, cpush=[g["cpush"][k] for k in sel], cmark=g["cmark"][:2])
     m = g["cmark"]
     b0, b1 = cond["blocks"]
     want = []
@@ -393,6 +560,266 @@ def cond_check(c, P, g, reads, cond, progs, envs, arr_all, pushed, fails):
     # conductor's own: the time from TIME read to the push of the last word is in the marks
 
 
+def ro_x(g, P, adc):
+    """{readout clock m: 8 signed samples} from the bench's ADC log (word logged at system time
+    2m belongs to readout clock m: q2_ro)"""
+    d = g["adc"].get(P["adc_blocks"].index(adc), {})
+    out = {}
+    for ts, wv in d.items():
+        if ts % 2:
+            return None                  # an odd sampled time: time zero not aligned to R
+        out[ts // 2] = [((wv >> (16 * j)) & 0xFFFF) - (65536 if (wv >> (16 * j)) & 0x8000 else 0) for j in range(8)]
+    return out
+
+
+def ro_model_run(xd, arrs, wts, t0, t1):
+    cfg = rm.Cfg(L=8, CPLX=0, W=1, NW=10, QD=4)
+    x = np.array([xd.get(t, [0] * 8) for t in range(t0, t1)], dtype=np.int64)
+    wmem = [0] * (1 << cfg.NW)
+    for k, wv in enumerate(wts):
+        wmem[k] = wv
+    arr = {a["t"]: dict(a) for a in arrs}
+    return rm.run(x, t0, arr, wmem, cfg, t1 - t0 - 40)
+
+
+def ro_results(rr):
+    """result records from the RES0..RES6 reads (seven per result)"""
+    out = []
+    for k in range(0, len(rr) - 6, 7):
+        w = [val for _, val in rr[k:k + 7]]
+        A = w[2] | ((w[3] & 0xFFFF) << 32)
+        I = (w[3] >> 16) | (w[4] << 16)
+        Q = w[5] | ((w[6] & 0xFFFF) << 32)
+        sx = lambda v: v - (1 << 48) if v >> 47 else v   # noqa: E731
+        out.append(dict(tag=w[0] & 0xFFFF, ovl=(w[0] >> 29) & 1, late=(w[0] >> 30) & 1, bit=(w[0] >> 31) & 1,
+                        seq=w[1], A=A, I=sx(I), Q=sx(Q)))
+    return out
+
+
+def ro_check(c, P, g, reads, ro, fails):
+    r0 = P["readouts"][0]
+    k = r0["index"]
+    xd = ro_x(g, P, r0["adc"])
+    if xd is None:
+        print("readout: the ADC log has an odd system time at an R edge: time zero is not R-aligned: FAIL")
+        fails.append("R alignment")
+        return
+    print(f"readout: every R edge sampled an even system time ({len(xd)} words logged): ok")
+    arrs = g.get("roarr", {}).get(k, [])
+    lo, hi = g["marks"].index("ro_cmds"), g["marks"].index("ro_done")
+    # the records the readout got, against the window commands (template + time conversion)
+    want = []
+    for tp, tw, sb, tg in ro["wins"] + [(0, ro["T"] + 200, 0, 5), (0, ro["T"] + 200, 0, 6)] + \
+            [(2, ro["T"] + 9000 + 40 * q, 0, 7 + q) for q in range(5)]:
+        t = ro["tpl"][tp]
+        want.append(dict(S=tw >> 1, sub=((tw & 1) << 2) | sb, nm1=t["nm1"], pinc=t["pinc"], phase=t["phase"],
+                         wen=t["wen"], waddr=t["waddr"] if t["wen"] else t["waddr"], thr=t["thr"], tag=tg,
+                         trace=t["trace"]))
+    got = [{kk: vv for kk, vv in a.items() if kk != "t"} for a in arrs[:len(want)]]
+    okr = got == want
+    print(f"readout: {len(arrs)} window records reached the readout; the first {len(want)} equal the commands "
+          f"(template, S = T / 2, sub = 4 (T mod 2) + sub): {'ok' if okr else 'FAIL'}")
+    if not okr:
+        fails.append("readout records")
+        for a, b in zip(got, want):
+            if a != b:
+                print("   got ", a, "\n   want", b)
+    ph = arrs[:len(want)]
+    t0, t1 = min(a["t"] for a in ph) - 4, max(a["t"] for a in ph) + 400
+    m = ro_model_run(xd, ph, ro["wts"], t0, t1)
+    res = ro_results(reads("ro_done")[5:5 + 70])
+    mres = [d for _, d in m["res"]]
+    okm = res == mres
+    print(f"readout: {len(res)} results from the FIFO, model {len(mres)}: tags {[d['tag'] for d in res]}, "
+          f"bits {[d['bit'] for d in res]}, late {[d['late'] for d in res]}, overlap {[d['ovl'] for d in res]}; "
+          f"equal to the model (I, Q, A, seq, bit, flags): {'ok' if okm else 'FAIL'}")
+    if not okm:
+        fails.append("readout results")
+        for a, b in zip(res, mres):
+            if a != b:
+                print("   got ", a, "\n   want", b)
+    rt = g.get("rores", {}).get(k, [])
+    mt = [t for t, _ in m["res"]]
+    okt = rt[:len(mt)] == mt
+    print(f"readout: result clocks equal the model's (last word + {rm.Cfg().lat('res')} R clocks): "
+          f"{'ok' if okt else 'FAIL ' + str(rt[:len(mt)]) + ' vs ' + str(mt)}")
+    if not okt:
+        fails.append("readout result times")
+    rr = reads("ro_done")
+    st, nres, fft, fftag, sysfl = (val for _, val in rr[:5])
+    want_ff = m["ff"]
+    okf = ((st >> 4) & 7) == (m["flags"][1] | (m["flags"][2] << 1) | (m["flags"][3] << 2)) and bool(st & 0x80) \
+        and ((st >> 8) & 3) == want_ff["kind"] and fft == (want_ff["time"] & 0xFFFFFFFF) and fftag == want_ff["tag"]
+    print(f"readout: STATUS 0x{st:X} (flags late/overlap/dropped {m['flags']}, first fault {want_ff}), "
+          f"FF_TIME {fft}, FF_TAG {fftag}, NRES {nres}: {'ok' if okf and nres == len(mres) else 'FAIL'}")
+    if not (okf and nres == len(mres)):
+        fails.append("readout flags")
+    bit = 1 << r0["flag_bit"] if "flag_bit" in r0 else 1 << (len(c["channels"]) + k)
+    okfl = bool(sysfl & bit)
+    print(f"readout: system FLAGS 0x{sysfl:X} has the readout's bit 0x{bit:X}: {'ok' if okfl else 'FAIL'}")
+    empty = reads("ro_done")[-1][1]
+    st2, sysfl2 = (val for _, val in reads("ro_clear"))
+    okc = not (empty & 1) and (st2 & 0xF0) == 0 and not (sysfl2 & bit)
+    print(f"readout: FIFO empty after the reads (STATUS 0x{empty:X}); after the flag clear STATUS 0x{st2:X}, "
+          f"system FLAGS 0x{sysfl2:X}: {'ok' if okc else 'FAIL'}")
+    if not okfl:
+        fails.append("readout system flag")
+    if not okc:
+        fails.append("readout clear")
+    rb = g.get("rorb", {}).get(k, [])
+    print(f"readout: result bus in G: {len(rb)} pulses so far; first at system time "
+          f"{rb[0][0] if rb else None} for the window ending at readout clock {m['starts'][0][0] if m['starts'] else None}")
+
+
+def loop_check(c, P, g, reads, loop, progs, envs, arr_all, pushed, fails):
+    r0 = P["readouts"][0]
+    k = r0["index"]
+    lo = g["marks"].index("loop_run") + 1
+    hi = g["marks"].index("loop_done") + 1
+    cp = [(g["cpush"][j], g["cpush_t"][j][0]) for j in range(len(g["cpush"])) if lo <= g["cpush_t"][j][1] < hi]
+    tg_ro = r0["target"]
+    arrs = g.get("roarr", {}).get(k, [])[-loop["rounds"]:]          # the loop is the last readout phase
+    xd = ro_x(g, P, r0["adc"])
+    t0, t1 = min(a["t"] for a in arrs) - 4, max(a["t"] for a in arrs) + 400
+    m = ro_model_run(xd, arrs, [], t0, t1)
+    mres = [d for _, d in m["res"]]
+    bits = [d["bit"] for d in mres]
+    print(f"loop: {loop['rounds']} rounds; model I per window {[d['I'] for d in mres]}; bits {bits}")
+    # pushes per round: slot (readout tone), startAt (readout tone), window, [startAt drive if bit]
+    seq, j, ok = [], 0, True
+    tr = 1
+    for i in range(loop["rounds"]):
+        grp = [w for w in cp[j:j + 3]]
+        j += 3
+        if len(grp) < 3 or grp[0][0][0] != tr or grp[1][0][0] != tr or grp[2][0][0] != tg_ro:
+            ok = False
+            break
+        drv_push = j < len(cp) and cp[j][0][0] == 0
+        if drv_push:
+            seq.append((i, grp[2][1], cp[j][1], cp[j][0][1]))
+            j += 1
+        if drv_push != bool(i < len(bits) and bits[i]):
+            ok = False
+    ok = ok and j == len(cp) and len(bits) == loop["rounds"]
+    print(f"loop: conductor pushes follow the bits (drive pulse exactly in rounds with bit 1: "
+          f"{[s[0] for s in seq]}): {'ok' if ok else 'FAIL'}")
+    if not ok:
+        fails.append("loop decisions")
+        for (tg, w), t in cp:
+            print(f"   push to {tg} at {t}: {w:042x}")
+        return
+    res = ro_results(reads("loop_results"))
+    okr = res == mres
+    print(f"loop: FIFO results equal the model: {'ok' if okr else 'FAIL'}")
+    if not okr:
+        fails.append("loop results")
+    # DAC: both tones, bit-exact, from the emulator on the logged arrivals
+    words = {i: [w for (tg, w), _ in cp if tg == i] for i in range(2)}
+    n_before = {i: len(pushed[i]) + sum(1 for (tg, _), (_, mk) in zip(g["cpush"], g["cpush_t"]) if tg == i and mk < lo)
+                for i in range(2)}
+    sched = {i: list(zip(arr_all[i][n_before[i]:], words[i])) for i in range(2)}
+    t0p = min(a for i in sched for a, _ in sched[i]) - 10
+    tend = max(a for i in sched for a, _ in sched[i]) + 600
+    exps = []
+    res_all = {}
+    for i in range(2):
+        cfg, (tb, b) = progs["loop"][i]
+        res_i = Player(tb).run(tend - t0p, drv.cmd_inputs(sched[i], cfg, t0p))
+        res_i.t0 = t0p
+        res_all[i] = res_i
+        exps.append(expected_tone(res_i, t0p, envs[i], tend))
+    sm = np.clip(np.sum(exps, axis=0), -32768, 32767)
+    dk = P["dac_blocks"].index(c["channels"][0]["dac"])
+    off = dac_compare("loop, channel 0 (readout pulses, drive pulses where the bit was 1)", sm,
+                      {t: wv for t, wv in g["dac"].get(dk, {}).items() if t >= t0p}, fails)
+    rr = reads("loop_done")
+    st, done_n, npush, sysfl = (val for _, val in rr[:4])
+    okp = True
+    kk = 4
+    for i in range(2):
+        fl, npulse, ncmd = rr[kk][1], rr[kk + 1][1], rr[kk + 2][1]
+        kk += 3
+        okp &= (fl & 0xFF) == 0 and npulse == len(res_all[i].pulses) and not res_all[i].flags.late
+        print(f"   tone {i}: flags 0x{fl & 0xFF:X}, pulses {npulse} (emulator {len(res_all[i].pulses)}), "
+              f"commands {ncmd}")
+    okp &= (st & 3) == 3 and sysfl == 0
+    print(f"loop: conductor STATUS 0x{st:X}, NPUSH {npush}; system FLAGS 0x{sysfl:X}; no player late: "
+          f"{'ok' if okp else 'FAIL'}")
+    if not okp:
+        fails.append("loop status")
+    # latencies, G cycles at the q2_core ports
+    rb = [x for x in g.get("rorb", {}).get(k, []) if x[2] & 0x8000][-loop["rounds"]:]
+    rows = []
+    for i, (A, d) in enumerate(zip([s[0] for s in m["starts"]], mres)):
+        q = (arrs[i]["sub"] + arrs[i]["nm1"]) >> 3
+        last_g = 2 * (A + q)                       # system time of the window's last ADC word
+        rbt = rb[i][0]
+        row = dict(round=i, bit=d["bit"], last_word=last_g, bit_at_conductor=rbt - last_g)
+        hit = [s for s in seq if s[0] == i]
+        if hit:
+            _, t_win, t_push, w = hit[0]
+            Tp = (w >> 32) & ((1 << 48) - 1)      # player time of the drive start
+            dac_first = Tp + off - gen.TIMING["player_time_offset"]
+            row.update(push_after_bit=t_push - rbt, start_minus_push=Tp - gen.TIMING["player_time_offset"] - t_push,
+                       dac_after_push=dac_first - t_push, total=dac_first - last_g)
+        rows.append(row)
+    for r in rows:
+        print("   " + ", ".join(f"{kk2} {vv}" for kk2, vv in r.items()))
+    emu_check(c, P, g, loop, progs, cp, bits, mres, res_all, xd, fails)
+    tot = [r["total"] for r in rows if "total" in r]
+    if tot:
+        print(f"loop latency (G cycles at the q2_core ports, last ADC word of the window to the first DAC word of "
+              f"the conditional pulse): {sorted(set(tot))}; of which ADC to bit at the conductor "
+              f"{sorted(set(r['bit_at_conductor'] for r in rows))}, bit to command pushed "
+              f"{sorted(set(r['push_after_bit'] for r in rows if 'push_after_bit' in r))}, command to DAC "
+              f"{sorted(set(r['dac_after_push'] for r in rows if 'dac_after_push' in r))}; the start time was "
+              f"{sorted(set(r['start_minus_push'] for r in rows if 'start_minus_push' in r))} G cycles after the push "
+              f"(the program's fixed TFB less the real latency: room to shorten TFB, minus the player's notice)")
+
+
+def emu_check(c, P, g, loop, progs, cp, bits, mres, res_all, xd, fails):
+    """The same program on the emulator of the image (qick.qick2.top_emu), from the same
+    configuration's description, with the readout's bit model on the bench's ADC words as the
+    measurement: pushes, bits and pulses must equal the RTL's."""
+    from qick.qick2 import top_emu
+    desc = json.load(open(os.path.join(g["gdir"], f"{c['name']}.q2.json")))
+    em = top_emu.Q2Emu(desc)
+    for i in range(2):
+        em.tables(i, progs["loop"][i])
+    t = loop["tpl0"]
+    em.template(P["readouts"][0]["name"], 0, t["pinc"], t["phase"], t["nm1"], t["wen"], t["waddr"], t["thr"])
+    cfg = rm.Cfg(L=8, CPLX=0, W=1, NW=10, QD=4)
+
+    def model(w):
+        rec = dict(w.template, S=w.S, sub=w.sub_r, tag=w.tag)
+        q = (w.sub_r + rec["nm1"]) >> 3
+        xw = np.array([xd[m] for m in range(w.A, w.A + q + 1)], dtype=np.int64)
+        I, Q, _ = rm.integrate(xw, w.A, rec, [0] * 1024, cfg)
+        return I, Q, int(I >= rm.wrap(rec["thr"], 48))
+    em.measure_with(model)
+    mode = loop["blocks"][0] | (loop["blocks"][1] << 8) | (loop["rounds"] << 16)
+    r = em.run_aligned(loop["words"], mode, g["cmark"][-1] if g["cmark"] else 0)
+    rtl = [(tg, w) for (tg, w), _ in cp]
+    emu = [(tg, w) for _, tg, w in r.pushes]
+    okp = rtl == emu
+    ebits = [w.bit for w in r.windows]
+    okb = ebits == bits and [(w.I, w.Q) for w in r.windows] == [(d["I"], d["Q"]) for d in mres]
+    okt = True
+    for i, name in enumerate(em.tone_names):
+        if name not in r.tones:
+            continue
+        a = [(e.t + r.tones[name].t0, e.freq, e.phase, e.gain, e.dur) for e in r.tones[name].pulses]
+        b = [(e.t + res_all[i].t0, e.freq, e.phase, e.gain, e.dur) for e in res_all[i].pulses]
+        okt &= a == b
+    dt = [te - tr for (te, _, _), (_, tr) in zip(r.pushes, cp)]
+    print(f"emulator (qick.qick2.top_emu, same description, program and templates): {len(emu)} pushes "
+          f"{'equal' if okp else 'DIFFER'}, bits and I/Q {'equal' if okb else 'DIFFER'}, every tone's pulses "
+          f"(time, frequency, phase, gain, length) {'equal' if okt else 'DIFFER'}; conductor speed model: push times "
+          f"off by {min(dt)}..{max(dt)} G cycles ({r.ninstr} instructions): {'ok' if okp and okb and okt else 'FAIL'}")
+    if not (okp and okb and okt):
+        fails.append("emulator agreement")
+
+
 def parse(path):
     g = dict(rd=[], dac={}, adc={}, arr={}, push={}, issue={}, marks=[], cpush=[], cmark=[], delta=[])
     for line in open(path):
@@ -411,6 +838,16 @@ def parse(path):
             g[f[0]].setdefault(int(f[1]), []).append(int(f[2]))
         elif f[0] == "cpush":
             g["cpush"].append((int(f[1]), int(f[2], 16)))
+            g.setdefault("cpush_t", []).append((int(f[3]), len(g["marks"])))
+        elif f[0] == "roarr":
+            k = int(f[1])
+            vals = [int(x) for x in f[2:]]
+            keys = ("t", "S", "sub", "nm1", "pinc", "phase", "wen", "waddr", "thr", "tag", "trace")
+            g.setdefault("roarr", {}).setdefault(k, []).append(dict(zip(keys, vals)))
+        elif f[0] == "rores":
+            g.setdefault("rores", {}).setdefault(int(f[1]), []).append(int(f[2]))
+        elif f[0] == "rorb":
+            g.setdefault("rorb", {}).setdefault(int(f[1]), []).append((int(f[2]), int(f[3]), int(f[4])))
         elif f[0] == "cmark":
             g["cmark"].append(int(f[1]))
         elif f[0] == "delta":
@@ -431,8 +868,9 @@ def expected_tone(res, t0, env, nclk):
     return exp
 
 
-def check(c, P, desc, work, v, progs, pushed, envs, starts, T_CAP, cond=None):
+def check(c, P, desc, work, v, progs, pushed, envs, starts, T_CAP, cond=None, ro=None, loop=None):
     g = parse(os.path.join(work, "out.txt"))
+    g["gdir"] = os.path.join(work, "gen")
     fails = []
     marks = g["marks"]
 
@@ -452,7 +890,10 @@ def check(c, P, desc, work, v, progs, pushed, envs, starts, T_CAP, cond=None):
         if not ok:
             fails.append(f"register 0x{a:06X}")
     info = rs.get(reg["cmd"] + 0x28)
-    print(f"cmd INFO NT = {info & 0xFF}: {'ok' if (info & 0xFF) == len(P['tones']) else 'FAIL'}")
+    ntt = len(P["tones"]) + len(P["readouts"])
+    print(f"cmd INFO targets = {info & 0xFF}: {'ok' if (info & 0xFF) == ntt else 'FAIL'}")
+    if (info & 0xFF) != ntt:
+        fails.append("cmd INFO")
     pinfo = rs.get(reg["player0"] + drv.INFO)
     t_off = pinfo & 0xFF
     print(f"player INFO: T_OFF {t_off}, cnotice {(pinfo >> 8) & 0xFF}, kE {(pinfo >> 16) & 0xFF}, CMD_LAT {pinfo >> 24}")
@@ -543,7 +984,7 @@ def check(c, P, desc, work, v, progs, pushed, envs, starts, T_CAP, cond=None):
         st, t0lo, t0hi = rr[0][1], rr[1][1], rr[2][1]
         T0 = t0lo | (t0hi << 32)
         data = [val for _, val in rr[3:3 + CAP_LEN * 4]]
-        adc = g["adc"].get(k, {})
+        adc = g["adc"].get(P["adc_blocks"].index(cp["adc"]), {})
         bad, miss = 0, 0
         for w in range(CAP_LEN):
             x = adc.get(T0 + 2 * w)
@@ -565,8 +1006,12 @@ def check(c, P, desc, work, v, progs, pushed, envs, starts, T_CAP, cond=None):
             fails.append(f"capture {k}")
         if not okl:
             fails.append(f"capture {k} late")
+    if ro is not None:
+        ro_check(c, P, g, reads, ro, fails)
     if cond is not None:
         cond_check(c, P, g, reads, cond, progs, envs, arr_all, pushed, fails)
+    if loop is not None:
+        loop_check(c, P, g, reads, loop, progs, envs, arr_all, pushed, fails)
     if g["delta"]:
         print(f"player time - system time: {g['delta'][-1]} G cycles (a startAt for system time t: T = t + this)")
     # latency: system time of the startAt to the first DAC word (offset found above)

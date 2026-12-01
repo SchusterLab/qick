@@ -2,9 +2,12 @@
 //
 // Time base. t_now (48 bits, G clock, the generator clock 599.04 MHz) counts G cycles since
 // the last time zero. Software writes CTRL bit 0: the request crosses to G (toggle, two
-// flops), t_now is held at 0 for HOLD cycles and then counts 1, 2, ... Every block that
-// follows the time base (players, generators, capture, conductor) sees t_now leave 0 in the
-// same G cycle. Before the first request t_now counts from the end of reset.
+// flops), t_now is held at 0 for HOLD cycles (and one more if needed, so that it steps to 1
+// at an R edge: then every R clock samples an even t_now, and t_now / 2 is the R-clock
+// time the readouts use) and then counts 1, 2, ... Every block that follows the time base
+// (players, generators, captures, readouts, conductor) sees t_now leave 0 in the same G
+// cycle. Before the first request t_now counts from the end of reset (also R-aligned).
+// A time zero also clears the sticky flags of the blocks (clr_g).
 //
 // Registers (32-bit, byte offsets; AXI clock):
 //   0x00 ID        r   0x51325450 ("Q2TP")
@@ -54,6 +57,7 @@ module q2_sys #(
    // G domain
    input  wire          gclk,
    input  wire          gresetn,
+   input  wire          r_ph,           // a register in R that toggles every R clock (R = G / 2, same root)
    output reg  [47:0]   t_now,
    input  wire [NF-1:0] flag_g,         // sticky sources in G (pulses or levels)
    output wire          clr_g           // one G cycle: clear the sticky flags of the blocks
@@ -112,22 +116,28 @@ end
 reg [3:0] hold = 4'd0;
 reg [31:0] ntz = 32'd0;
 reg [NF-1:0] fl = '0;
-reg clr_p = 1'b0;
-assign clr_g = clr_p;
+reg clr_p = 1'b0, tz_p = 1'b0;
+// R phase: r_ph changes just after each R edge, so its samples in G at edges e and e-1 are
+// equal exactly when e was an R edge. ph1 != ph2 now means the coming G edge is an R edge.
+reg ph1 = 1'b0, ph2 = 1'b0, run = 1'b0;
+assign clr_g = clr_p | tz_p;   // also at time zero
 always_ff @(posedge gclk) begin
    tz_s <= {tz_s[1:0], tz_tog};
    clr_s <= {clr_s[1:0], clr_tog};
    clr_p <= clr_s[2] ^ clr_s[1];
+   tz_p <= tz_s[2] ^ tz_s[1];
+   ph1 <= r_ph; ph2 <= ph1;
    if (!gresetn) begin
-      t_now <= 48'd0; hold <= 4'd0; ntz <= 32'd0; fl <= '0; g_ready <= 1'b0;
+      t_now <= 48'd0; hold <= 4'd0; ntz <= 32'd0; fl <= '0; g_ready <= 1'b0; run <= 1'b0;
    end else begin
       g_ready <= 1'b1;
       if (tz_s[2] ^ tz_s[1]) begin
-         t_now <= 48'd0; hold <= 4'(HOLD); ntz <= ntz + 1;
+         t_now <= 48'd0; hold <= 4'(HOLD); ntz <= ntz + 1; run <= 1'b0;
       end else if (hold != 0) begin
          hold <= hold - 1;
-      end else begin
-         t_now <= t_now + 1;
+      end else if (run || (ph1 != ph2)) begin
+         // the first step (0 -> 1) is taken at an R edge, so every R edge samples an even t_now
+         t_now <= t_now + 1; run <= 1'b1;
       end
       fl <= (clr_p || (tz_s[2] ^ tz_s[1])) ? '0 : (fl | flag_g);   // cleared by CTRL[1] and by time zero
    end

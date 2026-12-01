@@ -74,7 +74,7 @@ class Qick2Core:
         self.fs_dac = desc['clocks']['dac_fs_MSps']
         self.fs_adc = desc['clocks']['adc_fs_MSps']
         self.f_g = desc['clocks']['G_MHz']
-        self.player_offset = desc.get('player_offset', 20)
+        self.player_offset = desc.get('timing', {}).get('player_time_offset', 15)
 
     # ------------------------------------------------------------------ identity, time
     def info(self):
@@ -110,9 +110,13 @@ class Qick2Core:
                 raise TimeoutError('time zero not acknowledged')
 
     def flags(self):
-        """Sticky flags: {'clip<i>': bool} per channel."""
+        """Sticky flags since the last time zero or clear: {'clip<i>': bool} per channel (sum
+        beyond full scale), {'ro<k>': bool} per readout (a window late, overlapping, dropped,
+        or a result lost)."""
         f = self.sys.read(SYS_REGS['FLAGS'])
-        return {k: bool((f >> i) & 1) for i, k in enumerate(sorted(self.desc['flags'], key=lambda s: int(s[4:])))}
+        out = {'clip%d' % ch['index']: bool((f >> ch['flag_bit']) & 1) for ch in self.desc['channels']}
+        out.update({'ro%d' % r['index']: bool((f >> r['flag_bit']) & 1) for r in self.desc.get('readouts', [])})
+        return out
 
     def clear_flags(self):
         self.sys.write(SYS_REGS['CTRL'], 2)
@@ -157,12 +161,13 @@ class Qick2Core:
         p.load(tables)
         p.release()
 
-    def push(self, tone, word):
-        """A 168-bit player command word to `tone` through the software command port."""
+    def push(self, tone, word, target=None):
+        """A 168-bit command word to `tone` (or to command target `target`: a readout's
+        index is desc['readouts'][k]['target']) through the software command port."""
         c = self.regions['cmd']
         for k in range(6):
             c.write(CMD_REGS['DATA0'] + 4 * k, (word >> (32 * k)) & 0xFFFFFFFF)
-        c.write(CMD_REGS['TARGET'], self.tone(tone)['index'])
+        c.write(CMD_REGS['TARGET'], self.tone(tone)['index'] if target is None else target)
         c.write(CMD_REGS['PUSH'], 1)
         st = c.read(CMD_REGS['STATUS'])
         if st & 2:
@@ -172,6 +177,78 @@ class Qick2Core:
     def start_at(self, tone, block, t_sys):
         """Start `block` of `tone`'s tables at system time t_sys."""
         self.push(tone, drv.cmd_start_at(block, t_sys + self.player_offset))
+
+    # ------------------------------------------------------------------ readouts (q2_ro)
+    def readout(self, name_or_index):
+        for r in self.desc.get('readouts', []):
+            if r['index'] == name_or_index or r['name'] == name_or_index:
+                return r
+        raise KeyError('no readout %r; readouts: %s' % (name_or_index, [r['name'] for r in self.desc.get('readouts', [])]))
+
+    def _ro(self, ro):
+        return self.regions['ro%d' % self.readout(ro)['index']]
+
+    def ro_freq_word(self, f_mhz):
+        """Readout frequency word per ADC sample for f_mhz (the signal's alias in the ADC band)."""
+        return int(round(f_mhz / self.fs_adc * 2 ** 32)) & 0xFFFFFFFF
+
+    def ro_template(self, ro, idx, pinc, phase=0, nsamp=128, weights=False, waddr=0, thr=0, trace=False,
+                    timeout=0.1):
+        """Write window template idx: frequency word pinc, phase, length nsamp ADC samples,
+        weights on from waddr, threshold thr (bit = I >= thr, 48-bit signed)."""
+        r = self._ro(ro)
+        if not 1 <= nsamp <= 1 << 24:
+            raise ValueError('window length 1 .. 2^24 samples')
+        r.write(RO_REGS['TADDR'], idx)
+        r.write(RO_REGS['TPINC'], pinc)
+        r.write(RO_REGS['TPHASE'], phase)
+        r.write(RO_REGS['TNM1'], nsamp - 1)
+        r.write(RO_REGS['TCTL'], (waddr & 0xFFFF) | (int(bool(weights)) << 16) | (int(bool(trace)) << 17))
+        r.write(RO_REGS['TTHR_LO'], thr & 0xFFFFFFFF)
+        r.write(RO_REGS['TTHR_HI'], (thr >> 32) & 0xFFFF)
+        r.write(RO_REGS['TWRITE'], 1)
+        self._ro_wait(r, timeout)
+
+    @staticmethod
+    def _ro_wait(r, timeout):
+        t0 = time.time()
+        while r.read(RO_REGS['STATUS']) & (1 << 10):
+            if time.time() - t0 > timeout:
+                raise TimeoutError('readout loader busy')
+
+    def ro_weights(self, ro, wr, wi, addr=0, timeout=0.1):
+        """Integration weights (int16 arrays, one complex weight per R clock = 8 samples)."""
+        r = self._ro(ro)
+        r.write(RO_REGS['WADDR'], addr)
+        for a, b in zip(np.asarray(wr, dtype=np.int64), np.asarray(wi, dtype=np.int64)):
+            if abs(a) > 32767 or abs(b) > 32767:
+                raise ValueError('weights beyond 16 bits')
+            r.write(RO_REGS['WDATA'], ((int(b) & 0xFFFF) << 16) | (int(a) & 0xFFFF))
+            self._ro_wait(r, timeout)
+
+    def ro_window(self, ro, tpl, t_sys, sub=0, tag=0x8000):
+        """A window with template tpl whose first ADC sample is 4 t_sys + sub (system time,
+        G cycles). tag[3:0]: bit of the conductor's result word; tag[15]: completes the word."""
+        rr = self.readout(ro)
+        self.push(None, ro_word(tpl, t_sys, sub, tag), target=rr['target'])
+
+    def ro_status(self, ro):
+        st = self._ro(ro).read(RO_REGS['STATUS'])
+        return dict(nonempty=bool(st & 1), full=bool(st & 2), lost=bool(st & 4), badcmd=bool(st & 8),
+                    late=bool(st & 16), overlap=bool(st & 32), dropped=bool(st & 64),
+                    first_fault=((st >> 8) & 3) if st & 128 else None, busy=bool(st & 1024),
+                    nres=self._ro(ro).read(RO_REGS['NRES']))
+
+    def ro_results(self, ro, n=None):
+        """Pop up to n results (all available if None): dicts tag, seq, A (R clock of the first
+        word), I, Q, bit, late, overlap."""
+        r = self._ro(ro)
+        out = []
+        while (n is None or len(out) < n) and r.read(RO_REGS['STATUS']) & 1:
+            w = [r.read(RO_REGS['RES0'] + 4 * k) for k in range(7)]
+            r.write(RO_REGS['CTRL'], 1)
+            out.append(decode_result(w))
+        return out
 
     # ------------------------------------------------------------------ captures
     def capture(self, name_or_index):
@@ -233,6 +310,15 @@ class Qick2Core:
                 if got != w:
                     raise RuntimeError('conductor RAM word %d reads 0x%08X, wrote 0x%08X' % (k, got, w))
 
+    def cond_params(self, values):
+        """Write the parameter block (sw/qick2.h Q2_PARAMS: RAM end - 2 KB) while the conductor is held."""
+        r = self.regions['cond']
+        r.write(COND_REGS['CTRL'], 0)
+        r.write(COND_REGS['LADDR'], self.desc['conductor']['memory_kb'] * 1024 - PARAMS_OFFSET)
+        for v in values:
+            r.write(COND_REGS['LDATA'], int(v) & 0xFFFFFFFF)
+            self._cond_wait(r)
+
     @staticmethod
     def _cond_wait(r, timeout=0.1):
         t0 = time.time()
@@ -257,6 +343,25 @@ class Qick2Core:
     def cond_result(self, bits):
         """Give the conductor a result (until the readout does, step 3)."""
         self.regions['cond'].write(COND_REGS['RES'], bits & 0xFFFF)
+
+
+RO_REGS = dict(CTRL=0x00, STATUS=0x04, INFO=0x08, NRES=0x0C, TADDR=0x10, TPINC=0x14, TPHASE=0x18, TNM1=0x1C,
+               TCTL=0x20, TTHR_LO=0x24, TTHR_HI=0x28, TWRITE=0x2C, WADDR=0x30, WDATA=0x34, FF_TIME=0x38,
+               FF_TAG=0x3C, RES0=0x40)
+RO_WINDOW = 1
+PARAMS_OFFSET = 2048        # conductor parameter block: RAM end - 2 KB (firmware/qick2/sw/qick2.h)
+
+
+def ro_word(tpl, t_sys, sub=0, tag=0x8000):
+    """Readout window command word (q2_ro): T = system time, idx = template, data = tag << 16 | sub."""
+    return ((tag & 0xFFFF) << 16) | (sub & 3) | ((t_sys & ((1 << 48) - 1)) << 32) | (tpl << 152) \
+        | (RO_WINDOW << 164) | (1 << 167)
+
+
+def decode_result(w):
+    sx = lambda v: v - (1 << 48) if v >> 47 else v   # noqa: E731
+    return dict(tag=w[0] & 0xFFFF, overlap=(w[0] >> 29) & 1, late=(w[0] >> 30) & 1, bit=(w[0] >> 31) & 1, seq=w[1],
+                A=w[2] | ((w[3] & 0xFFFF) << 32), I=sx((w[3] >> 16) | (w[4] << 16)), Q=sx(w[5] | ((w[6] & 0xFFFF) << 32)))
 
 
 def read_hex(path):

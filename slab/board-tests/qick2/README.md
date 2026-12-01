@@ -8,7 +8,7 @@ hardware; all are checked offline with `--dry-run` (`slab/tests/test_qick2_top.p
 1. On the board, install this branch's library (`pip install -e .` in a clone of
    `lab/qick2-top`): it has `qick.qick2.top` and the lab `QickBoxSoc`.
 2. Copy the delivered build directory (`build/<name>/` of the lab checkout: `q2_<name>.bit`,
-   `.hwh`, `<name>.q2.json`, `build.json`, and for step 2 `s2_test.hex`) to the board.
+   `.hwh`, `<name>.q2.json`, `build.json`, and the conductor programs `s2_test.hex`, `s3_reset.hex`) to the board.
 3. Run as root from `slab/board-tests/qick2/`. Any script runs without a board with
    `--dry-run` (simulated numbers, said so in the result).
 
@@ -32,6 +32,7 @@ default on a board.
 | `q2t01_tone.py --image DIR --freq F` | step 1 | one tone out of DAC 00 through the fridge into the ADC 20 capture: peak at its ADC alias, >= 10 dB over the floor; delay from start time to onset | BF1 wiring |
 | `q2t02_overlap.py --image DIR --freq1 F1 --freq2 F2` | step 1 | drive and readout tone at the same time on one DAC (the AC-Stark case): both peaks; one peak goes when its tone is off; no clip | BF1 wiring |
 | `q2t03_conductor.py --image DIR --freq1 F1 --freq2 F2 [--result 0/1]` | step 2 | the conductor's C program plays both tones, waits for a result, starts the tone the result chooses | BF1 wiring |
+| `q2t04_feedback.py --image DIR --freq-r FR --freq-q FQ [--thr T]` | step 3 | closed loop: readout pulse, window, its bit to the conductor, drive pulse only on bit 1 (active reset). Without `--thr`: observe mode (I, Q of every window, no pulse played) to choose the threshold. Checks results, timing flags, one drive start per bit 1, and the image's emulator fed the measured bits | BF1 wiring |
 
 Example (step 1 on the fridge, attenuations at the script defaults, 0.02 of full scale):
 

@@ -1,0 +1,392 @@
+"""Emulator of a configurator-built QICK II image: the same configuration, tables, readout
+templates and conductor program as the board, so a measurement can be compared with a
+prediction (slab/notes/qick2-top.md, "Emulator").
+
+    from qick.qick2 import top_emu
+    em = top_emu.Q2Emu(desc)                      # the build's <name>.q2.json (dict or path)
+    em.tables("q0.drive", tables)                 # player_drv tables, per tone (name or index)
+    em.template("ro0", 0, pinc=..., phase=..., nm1=127, thr=0)
+    em.measure_with(model)                        # model(window) -> bit or (I, Q, bit)
+    r = em.run_conductor(hex_words, mode=..., until=...)
+    r.pushes, r.windows, r.tones["q0.drive"].pulses(), r.marks, r.flags
+
+What is exact and what is modelled:
+  * Tone players: the reference emulator (qick.qick2.player_emu, replayed record for record
+    against the RTL; the fast emulator qick.qick2.emu equals it) on the commands the conductor
+    and the PS push. Command
+    arrival = push time + CMD_DELAY (measured in the RTL simulation of the generated core).
+  * The conductor: a functional RV32IM + Zicond interpreter of the same .hex the image loads,
+    with the q2_cond register map. Its speed is modelled (cycles per instruction below,
+    calibrated against the RTL simulation); programs that take every time from one start time
+    (sw/s3_reset.c) give outputs that do not depend on it, and a prediction is aligned to a
+    measurement by the first MARK (``Result.shift_to(mark)``).
+  * Readout windows: start, late/overlap/drop rules and result latency as the RTL; I, Q and the
+    bit come from the measurement model (on a board: the physics; in the bench: the readout's
+    bit model on the logged ADC words).
+"""
+import json
+import struct
+
+import numpy as np
+
+from . import player_drv as drv
+from .player_emu import Player
+
+# measured in the RTL simulation of the generated core (firmware/qick2/sim/run_core.py)
+CMD_DELAY = 6          # conductor push (G cycle of the accepted word) to the player's arrival, G cycles
+RO_DLO = 16            # readout decision lead, R clocks (qick2_ro_tone)
+RO_RES_LAT = 12        # last input word to result, R clocks (full band, weights built)
+RO_RB_TO_G = 2         # result bus R -> G and the collector, G cycles (q2_ro, q2_core)
+RO_CMD_LAT = 3         # command word to the readout's record queue, R clocks (q2_ro)
+# conductor speed model: G cycles per instruction (RISC-Q, no predictors, registered bus)
+CPI = dict(alu=1, mul=2, branch_taken=3, branch=1, jump=3, load=3, store=2, io_read=6, io_write=4)
+
+RAM_BASE, IO_BASE = 0x80000000, 0x10000000
+PARAMS_OFFSET = 2048   # parameter block: RAM end - 2 KB (sw/qick2.h)
+
+
+def _sx(v, bits):
+    v &= (1 << bits) - 1
+    return v - (1 << bits) if v >> (bits - 1) else v
+
+
+class Halt(Exception):
+    pass
+
+
+class RV32:
+    """RV32IM + Zicond, functional; io(addr, value or None, size) for the register space."""
+
+    def __init__(self, words, ram_bytes, io):
+        self.mem = bytearray(ram_bytes)
+        for i, w in enumerate(words):
+            struct.pack_into("<I", self.mem, 4 * i, w & 0xFFFFFFFF)
+        self.x = [0] * 32
+        self.pc = RAM_BASE
+        self.io = io
+        self.cycles = 0
+        self.ninstr = 0
+
+    def _rd(self, a, n, signed):
+        if a >= RAM_BASE:
+            off = a - RAM_BASE
+            v = int.from_bytes(self.mem[off:off + n], "little")
+            self.cycles += CPI["load"]
+        else:
+            v = self.io(a, None, n)
+            self.cycles += CPI["io_read"]
+        return _sx(v, 8 * n) & 0xFFFFFFFF if signed else v
+
+    def _wr(self, a, v, n):
+        if a >= RAM_BASE:
+            off = a - RAM_BASE
+            self.mem[off:off + n] = (v & ((1 << (8 * n)) - 1)).to_bytes(n, "little")
+            self.cycles += CPI["store"]
+        else:
+            self.io(a, v & 0xFFFFFFFF, n)
+            self.cycles += CPI["io_write"]
+
+    def step(self):
+        off = self.pc - RAM_BASE
+        ins = struct.unpack_from("<I", self.mem, off)[0]
+        x = self.x
+        op, rd, f3 = ins & 0x7F, (ins >> 7) & 31, (ins >> 12) & 7
+        rs1, rs2, f7 = (ins >> 15) & 31, (ins >> 20) & 31, ins >> 25
+        a, b = x[rs1], x[rs2]
+        npc = (self.pc + 4) & 0xFFFFFFFF
+        res = None
+        M = 0xFFFFFFFF
+        if op == 0x37:
+            res = ins & 0xFFFFF000
+            self.cycles += CPI["alu"]
+        elif op == 0x17:
+            res = (self.pc + (ins & 0xFFFFF000)) & M
+            self.cycles += CPI["alu"]
+        elif op == 0x6F:
+            imm = _sx(((ins >> 31) << 20) | (((ins >> 12) & 0xFF) << 12) | (((ins >> 20) & 1) << 11)
+                      | (((ins >> 21) & 0x3FF) << 1), 21)
+            res, npc = npc, (self.pc + imm) & M
+            if imm == 0:
+                raise Halt()                # "j ." : the end of crt0
+            self.cycles += CPI["jump"]
+        elif op == 0x67:
+            res, npc = npc, (a + _sx(ins >> 20, 12)) & ~1 & M
+            self.cycles += CPI["jump"]
+        elif op == 0x63:
+            imm = _sx(((ins >> 31) << 12) | (((ins >> 7) & 1) << 11) | (((ins >> 25) & 0x3F) << 5)
+                      | (((ins >> 8) & 0xF) << 1), 13)
+            sa, sb = _sx(a, 32), _sx(b, 32)
+            take = {0: a == b, 1: a != b, 4: sa < sb, 5: sa >= sb, 6: a < b, 7: a >= b}[f3]
+            if take:
+                npc = (self.pc + imm) & M
+            self.cycles += CPI["branch_taken" if take else "branch"]
+        elif op == 0x03:
+            addr = (a + _sx(ins >> 20, 12)) & M
+            n, signed = {0: (1, True), 1: (2, True), 2: (4, False), 4: (1, False), 5: (2, False)}[f3]
+            res = self._rd(addr, n, signed)
+        elif op == 0x23:
+            addr = (a + _sx(((ins >> 25) << 5) | ((ins >> 7) & 31), 12)) & M
+            self._wr(addr, b, {0: 1, 1: 2, 2: 4}[f3])
+        elif op in (0x13, 0x33):
+            imm = _sx(ins >> 20, 12) & M
+            bb = b if op == 0x33 else imm
+            sh = bb & 31
+            self.cycles += CPI["alu"]
+            if op == 0x33 and f7 == 1:
+                sa, sbb = _sx(a, 32), _sx(b, 32)
+                self.cycles += CPI["mul"] - CPI["alu"]
+                if f3 == 0:
+                    res = (a * b) & M
+                elif f3 == 1:
+                    res = ((sa * sbb) >> 32) & M
+                elif f3 == 2:
+                    res = ((sa * b) >> 32) & M
+                elif f3 == 3:
+                    res = ((a * b) >> 32) & M
+                elif f3 == 4:
+                    res = M if sbb == 0 else (-(2 ** 31) & M if (sa == -(2 ** 31) and sbb == -1)
+                                              else int(abs(sa) // abs(sbb) * (1 if (sa < 0) == (sbb < 0) else -1)) & M)
+                elif f3 == 5:
+                    res = M if b == 0 else a // b
+                elif f3 == 6:
+                    res = a if sbb == 0 else (0 if (sa == -(2 ** 31) and sbb == -1)
+                                              else (abs(sa) % abs(sbb)) * (1 if sa >= 0 else -1) & M)
+                else:
+                    res = a if b == 0 else a % b
+            elif op == 0x33 and f7 == 7:              # Zicond
+                res = (0 if b == 0 else a) if f3 == 5 else (0 if b != 0 else a)
+            else:
+                alt = f7 == 0x20
+                if f3 == 0:
+                    res = (a - bb if (op == 0x33 and alt) else a + bb) & M
+                elif f3 == 1:
+                    res = (a << sh) & M
+                elif f3 == 2:
+                    res = int(_sx(a, 32) < _sx(bb, 32))
+                elif f3 == 3:
+                    res = int(a < (bb & M))
+                elif f3 == 4:
+                    res = a ^ bb
+                elif f3 == 5:
+                    res = ((_sx(a, 32) >> sh) & M) if alt else a >> sh
+                elif f3 == 6:
+                    res = a | bb
+                else:
+                    res = a & bb
+        elif op == 0x0F:
+            self.cycles += CPI["alu"]
+        else:
+            raise Halt(f"instruction 0x{ins:08x} at 0x{self.pc:08x} not modelled")
+        if res is not None and rd:
+            x[rd] = res & M
+        self.pc = npc
+        self.ninstr += 1
+
+
+class Window:
+    __slots__ = ("readout", "index", "T", "sub", "n0", "S", "sub_r", "tag", "template", "arrive_r", "A", "late",
+                 "ovl", "dropped", "I", "Q", "bit", "last_r", "bit_at_g", "seq")
+
+    def __init__(self, **kw):
+        for k in self.__slots__:
+            setattr(self, k, kw.get(k))
+
+    def as_dict(self):
+        return {k: getattr(self, k) for k in self.__slots__}
+
+
+class Result:
+    def __init__(self):
+        self.pushes = []          # (system time, target, word)
+        self.windows = []         # Window, in start order
+        self.marks = []
+        self.done = None
+        self.tones = {}           # name -> player_emu result
+        self.flags = {}
+        self.ninstr = 0
+
+    def shift_to(self, mark):
+        """Times relative to a measured first MARK (the conductor's speed then drops out)."""
+        return mark - self.marks[0] if self.marks else 0
+
+
+class Q2Emu:
+    def __init__(self, desc):
+        if isinstance(desc, str):
+            with open(desc) as f:
+                desc = json.load(f)
+        self.desc = desc
+        self.toff = desc["timing"]["player_time_offset"]
+        self.tone_names = [t["name"] for t in desc["tones"]]
+        self.ro_names = [r["name"] for r in desc["readouts"]]
+        self._tables = {}
+        self._tpl = {r["name"]: {} for r in desc["readouts"]}
+        self.model = None
+        self.ps_cmds = []          # (system time, target, word)
+
+    def _tone(self, t):
+        return t if isinstance(t, int) else self.tone_names.index(t)
+
+    def tables(self, tone, tables_and_cfg):
+        """tables_and_cfg: (cfg, (Tables, ...)) as returned by player_drv.compile_pulses, or (cfg, Tables)."""
+        cfg, tb = tables_and_cfg
+        if isinstance(tb, tuple):
+            tb = tb[0]
+        self._tables[self._tone(tone)] = (cfg, tb)
+
+    def template(self, ro, idx, pinc, phase=0, nm1=127, wen=0, waddr=0, thr=0, trace=0):
+        self._tpl[ro][idx] = dict(pinc=pinc & 0xFFFFFFFF, phase=phase & 0xFFFFFFFF, nm1=nm1, wen=wen, waddr=waddr,
+                                  thr=thr, trace=trace)
+
+    def measure_with(self, model):
+        self.model = model
+
+    def run_aligned(self, words, mode, mark, **kw):
+        """run_conductor with the start chosen so that the first MARK equals ``mark`` (a value read
+        from the board or the RTL): every time the program derives from it is then exact."""
+        r0 = self.run_conductor(words, mode=mode, t_run=0, **kw)
+        if not r0.marks:
+            raise ValueError("the program writes no MARK to align on")
+        return self.run_conductor(words, mode=mode, t_run=mark - r0.marks[0], **kw)
+
+    def ps_push(self, t, target, word):
+        self.ps_cmds.append((t, target, word))
+
+    # ------------------------------------------------------------------ the run
+    def run_conductor(self, words, mode=0, t_run=0, until=None, max_instr=2_000_000, params=None):
+        """Run a conductor program (the .hex words) from system time t_run; params: the words
+        the PS writes to the parameter block (sw/qick2.h Q2_PARAMS) before the run. Returns a Result."""
+        cd = self.desc["conductor"]
+        if cd is None:
+            raise ValueError("this build has no conductor")
+        R = Result()
+        st = dict(t=t_run, staged=[0] * 6, res_v=False, res_b=0, mode=mode, nres=[], tlat=0)
+        ro_state = {n: dict(queue=[], busy_until=-1, e_prev=None, seq=0) for n in self.ro_names}
+        pending = []               # windows whose bit is not yet at the conductor: (t_bit, bits)
+        nt = len(self.tone_names)
+
+        def now():
+            return t_run + cpu.cycles
+
+        def deliver(upto):
+            # result words reach the conductor in time order
+            pending.sort(key=lambda p: p[0])
+            while pending and pending[0][0] <= upto:
+                tb, word = pending.pop(0)
+                st["res_v"], st["res_b"] = True, word
+
+        acc = [0]
+
+        def window(target, word, t_push):
+            k = target - nt
+            name = self.ro_names[k]
+            T = (word >> 32) & ((1 << 48) - 1)
+            idx = (word >> 152) & 0xFFF
+            data = word & 0xFFFFFFFF
+            sub, tag = data & 3, data >> 16
+            tpl = self._tpl[name].get(idx)
+            if tpl is None:
+                raise ValueError(f"readout {name}: template {idx} was not written")
+            S, sub_r = T >> 1, ((T & 1) << 2) | sub
+            arrive = (t_push >> 1) + RO_CMD_LAT
+            rs = ro_state[name]
+            # the readout's rules (qick2_ro_tone): start at S if free and on time, else late/overlap
+            q = (sub_r + tpl["nm1"]) >> 3
+            earliest = max(arrive + RO_DLO + 1, rs["busy_until"] + 1)
+            late = ovl = 0
+            if S >= earliest:
+                A = S
+            else:
+                A = earliest
+                if rs["e_prev"] is not None and S <= rs["e_prev"]:
+                    ovl = 1
+                else:
+                    late = 1
+            rs["busy_until"], rs["e_prev"] = A + q, A + q
+            w = Window(readout=name, index=k, T=T, sub=sub, n0=4 * T + sub, S=S, sub_r=sub_r, tag=tag,
+                       template=dict(tpl), arrive_r=arrive, A=A, late=late, ovl=ovl, dropped=0,
+                       last_r=A + q, seq=rs["seq"])
+            rs["seq"] += 1
+            out = self.model(w) if self.model is not None else 0
+            if isinstance(out, tuple):
+                w.I, w.Q, w.bit = out
+            else:
+                w.I, w.Q, w.bit = None, None, int(out)
+            w.bit_at_g = 2 * (w.last_r + RO_RES_LAT) + RO_RB_TO_G
+            R.windows.append(w)
+            acc[0] = (acc[0] & ~(1 << (tag & 15))) | (int(w.bit) << (tag & 15))
+            if tag & 0x8000:
+                pending.append((w.bit_at_g, acc[0]))
+                acc[0] = 0
+
+        def io(addr, value, n):
+            o = addr - IO_BASE
+            t = now()
+            deliver(t)
+            if value is None:
+                if o == 0x00:
+                    return (int(st["res_v"]) << 31) | st["res_b"]
+                if o == 0x04:
+                    if not st["res_v"]:
+                        if not pending:
+                            raise Halt("RES_WAIT with no window outstanding: the program would wait forever")
+                        tb = min(p[0] for p in pending)
+                        cpu.cycles += max(0, tb - t)
+                        deliver(now())
+                    return st["res_b"]
+                if o == 0x08:
+                    st["tlat"] = t
+                    return t & 0xFFFFFFFF
+                if o == 0x0C:
+                    return (st["tlat"] >> 32) & 0xFFFF
+                if o == 0x18:
+                    return st["mode"]
+                if o == 0x3C:
+                    return len(R.pushes)
+                raise Halt(f"read of conductor register 0x{o:x} not modelled")
+            if o == 0x14:
+                st["res_v"] = False
+            elif o == 0x18:
+                R.marks.append(value)
+            elif o == 0x1C:
+                R.done = t
+            elif 0x20 <= o <= 0x34:
+                st["staged"][(o - 0x20) // 4] = value
+            elif o == 0x38:
+                word = sum(v << (32 * i) for i, v in enumerate(st["staged"]))
+                R.pushes.append((t, value, word))
+                if value >= nt:
+                    window(value, word, t)
+            else:
+                raise Halt(f"write of conductor register 0x{o:x} not modelled")
+            return 0
+
+        cpu = RV32(words, cd["memory_kb"] * 1024, io)
+        for k, wv in enumerate(params or []):
+            struct.pack_into("<I", cpu.mem, cd["memory_kb"] * 1024 - PARAMS_OFFSET + 4 * k, wv & 0xFFFFFFFF)
+        for (t, tg, w) in self.ps_cmds:
+            if tg >= nt:
+                window(tg, w, t)
+        try:
+            while cpu.ninstr < max_instr:
+                cpu.step()
+        except Halt as e:
+            if str(e):
+                raise RuntimeError(str(e))
+        R.ninstr = cpu.ninstr
+        # tone players on every command (PS and conductor), from their arrival times
+        until = until or (now() + 2000)
+        allcmd = [(t + CMD_DELAY, tg, w) for (t, tg, w) in self.ps_cmds + R.pushes if tg < nt]
+        for i, name in enumerate(self.tone_names):
+            if i not in self._tables:
+                continue
+            cfg, tb = self._tables[i]
+            sched = sorted((t + self.toff, w) for (t, tg, w) in allcmd if tg == i)
+            if not sched:
+                continue
+            t0 = sched[0][0] - 10
+            R.tones[name] = Player(tb).run(until + self.toff - t0, drv.cmd_inputs(sched, cfg, t0))
+            R.tones[name].t0 = t0
+        R.flags = {n: dict(late=r.flags.late, overlap=r.flags.overlap, stale=r.flags.stale, underrun=r.flags.underrun)
+                   for n, r in R.tones.items()}
+        return R

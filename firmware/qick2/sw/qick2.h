@@ -13,7 +13,7 @@
 #define Q2_MARK     0x18 /* write: marker for the PS; read: the PS's MODE word */
 #define Q2_DONE     0x1C
 #define Q2_CMD0     0x20 /* .. 0x34: the staged command word, least significant first */
-#define Q2_PUSH     0x38 /* push the staged word to tone player (written value) */
+#define Q2_PUSH     0x38 /* push the staged word to a target: tone player, or readout (q2_build.h) */
 #define Q2_PUSHED   0x3C
 
 /* player command operations (player_drv.OP_*) */
@@ -43,6 +43,18 @@ static inline void q2_push(uint32_t tone, uint32_t op, uint32_t idx, uint32_t da
   Q2_REG(Q2_CMD0 + 0x14) = ((idx >> 8) & 0xfu) | ((op & 7u) << 4) | 0x80u;
   Q2_REG(Q2_PUSH) = tone;
 }
+/* readout window (target = Q2_RO_<name> of q2_build.h): template tpl, first ADC sample
+   n0 = 4 T + sub (T: system time, G cycles; sub 0..3). tag bits [3:0]: the bit of the result
+   word the window's bit goes to; tag bit 15: this window completes the result word (the
+   conductor's RES_WAIT returns it). */
+#define Q2_RO_WINDOW 1
+static inline void q2_window(uint32_t ro, uint32_t tpl, uint64_t T, uint32_t sub, uint32_t tag) {
+  q2_push(ro, Q2_RO_WINDOW, tpl, (tag << 16) | (sub & 3u), T);
+}
+/* Parameter block: 64 words the PS writes through the loader before a run (RAM end - 2 KB,
+   below the stack's 1 KB; link.ld keeps the program below it). Q2_RAM_BYTES: q2_build.h. */
+#define Q2_PARAMS_OFFSET 2048u
+#define Q2_PARAMS(ram_bytes) ((volatile int32_t *)(0x80000000u + (ram_bytes) - Q2_PARAMS_OFFSET))
 /* start a block at a player time (player time = system time + the build's offset) */
 static inline void q2_start_at(uint32_t tone, uint32_t block, uint64_t T) {
   q2_push(tone, Q2_OP_START_AT, block, 0, T);

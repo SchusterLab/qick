@@ -22,8 +22,11 @@ BLOCKS = {
     "conductor": dict(res=(1777, 1736, 4.5, 0, 4),
                       src="measured, routed OOC as a system, rq_np_zicond_mulreg_rrr (slab/notes/qick2-conductor-cores.md)",
                       clock="G", slack=0.012),
-    "readout_fullband": dict(res=(4876, 5444, 5, 0, 23), src="measured, synthesis, candidate A (slab/notes/qick2-readout.md)",
+    "readout_fullband": dict(res=(4750, 5445, 5, 0, 23),
+                             src="measured, routed OOC at 307.2 MHz, candidate A, NW=10 (slab/notes/qick2-readout.md)",
                              clock="R", slack=0.954),
+    "readout_port": dict(res=(900, 1400, 0, 0, 0), src="est (q2_ro: templates, loaders, crossings; FIFO counted apart)",
+                         clock="R", slack=None),
 }
 
 
@@ -48,6 +51,12 @@ def estimate(c):
         r = BLOCKS["capture_4096"]["res"]
         f = cp["words"] / 4096
         rows.append((f"raw capture {cp['name']} ({cp['words']} words)", 1, (r[0], r[1], max(0.5, r[2] * f), 0, 0)))
+    for ro in c.get("readouts", []):
+        r, q = BLOCKS["readout_fullband"]["res"], BLOCKS["readout_port"]["res"]
+        wram = max(0.5, ro["weight_clocks"] / 1024 * 1.0) - 1.0      # 1 RAMB36 of weights in the measured block
+        fifo = 224 * ro["results"] / 36864.0                          # 224-bit result records
+        rows.append((f"readout {ro['name']} (full band, {ro['weight_clocks']} weight clocks, {ro['results']} results)", 1,
+                     (r[0] + q[0], r[1] + q[1], r[2] + wram + round(fifo + 0.49), 0, r[4])))
     if c.get("conductor"):
         r = BLOCKS["conductor"]["res"]
         mem = c["conductor"]["memory_kb"] / 16 * 4.5
@@ -67,6 +76,8 @@ def estimate(c):
         risks.append(("summing stage", "G 599.04 MHz", "low (est)", "one adder and a saturation per register stage"))
     if c.get("conductor"):
         risks.append(("conductor", "G 599.04 MHz", "high", "+0.012 ns out of context as a system (measured)"))
+    if c.get("readouts"):
+        risks.append(("readout", "R 299.52 MHz", "low", "+0.954 ns routed out of context at 307.2 MHz (measured)"))
     if c["captures"]:
         risks.append(("capture", "R 299.52 MHz", "low (est)", "block RAM write, compare of a 48-bit time"))
     names = ("LUT", "FF", "RAMB36", "URAM", "DSP")

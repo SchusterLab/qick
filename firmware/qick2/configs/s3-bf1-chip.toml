@@ -1,0 +1,41 @@
+# Step 3: one chip of the BF1 setup with the readout and the feedback loop. DAC 00 (RF Out,
+# slot 0) carries a drive tone and a readout tone that can play at once; ADC 20 (RF In,
+# slot 2) is read out (window integration with weights, a bit per window to the conductor)
+# and captured raw; the conductor closes the loop (active reset). DAC 10 (DC Out card, slot 1,
+# channel 0) is the chip's bias / flux line: a tone player at zero frequency, i.e. levels and
+# pulses from the envelope (no hold between pulses yet: a static level is a repeating program).
+name = "s3-bf1-chip"
+description = "step 3: DAC 00 drive + readout tone, DAC 10 bias, readout and raw capture on ADC 20, conductor"
+
+[clocks]
+N = 39
+
+[rf_board]
+present = true
+dac_slots = ["rf_out", "dc_out", "rf_out", "none"]
+adc_slots = ["rf_in", "none", "rf_in", "rf_in"]
+
+[[channels]]
+name = "q0"
+dac = "00"
+  [[channels.tones]]
+  name = "drive"
+  [[channels.tones]]
+  name = "readout"
+
+[[channels]]
+name = "q0flux"
+dac = "10"
+  [[channels.tones]]
+  name = "bias"
+
+[[readouts]]
+name = "ro0"
+adc = "20"
+
+[[captures]]
+name = "cap0"
+adc = "20"
+
+[conductor]
+memory_kb = 16

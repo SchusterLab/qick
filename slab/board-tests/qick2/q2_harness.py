@@ -133,6 +133,23 @@ class Q2Board:
         chain.enable_rf(att)
         self._filter(chain, filt)
 
+    def set_ro_card(self, readout, att, filt):
+        """The RF In card of readout `readout` (as set_adc_card for a capture)."""
+        rd = self.desc['readouts'][readout]
+        rb = rd['rf_board']
+        if rb is None or rb['card'] != 'rf_in':
+            raise Abort('readout %s is not on an RF In card (%r)' % (rd['name'], rb))
+        if att < self.limits['min_adc_att_db']:
+            raise Abort('ADC card attenuation %.2f dB is below %.1f dB: the RF In chain is overdriven'
+                        % (att, self.limits['min_adc_att_db']))
+        self.res.measure('ADC card port %d attenuation' % rb['port'], att, 'dB')
+        self.res.measure('ADC card port %d filter' % rb['port'], filt)
+        if self.fake:
+            return
+        chain = self.soc.adc_chains[rb['port']]
+        chain.enable_rf(att)
+        self._filter(chain, filt)
+
     @staticmethod
     def _filter(chain, filt):
         if filt == 'bypass':

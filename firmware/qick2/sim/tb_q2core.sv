@@ -16,6 +16,7 @@
 //   p ADDR BIT VAL     read ADDR until bit BIT equals VAL
 //   n N                wait N aclk cycles
 //   g T                wait until the system time (q2_sys t_now) is >= T
+// +LOOP=1: ADC ports carry DAC port 0, decimated (see below).
 // Output (+OUT): "rd ADDR VAL"; "dac K T HEX" (DAC port K's word at a gclk edge while
 // non-zero, T: player 0's time at that edge); "adc K TS HEX" (ADC port K's word at an
 // rclk edge, TS: system time sampled at that edge), for system times within +ADCWIN;
@@ -53,12 +54,28 @@ logic [47:0] tsys;
 assign tsys = u_core.u_sys.t_now;
 longint adcwin_lo = -1, adcwin_hi = -1;
 
-// ADC words: a fixed pseudo-random sequence per port, changed shortly after each rclk edge
-always @(posedge rclk) begin
+// ADC words: a fixed pseudo-random sequence per port, changed shortly after each rclk edge.
+// +LOOP=1: digital loopback instead: every ADC port gets DAC port 0 decimated by 4 (the
+// DAC runs at 4x the ADC rate: the 32 DAC samples of the last two G words give the 8 ADC
+// samples of one R word) plus small pseudo-random noise (+-64 LSB).
+int loopback = 0;
+logic [255:0] d1 = '0, d2 = '0;
+always @(posedge gclk) begin d1 <= dac[0]; d2 <= d1; end
+function automatic logic [15:0] prn(longint unsigned n, int k);
+   return 16'((n * 40503 + k * 7919) ^ (n >> 3));
+endfunction
+always @(posedge rclk) begin : adc_drive
+   logic [15:0] nz, dv;
    rcnt <= rcnt + 1;
    for (int k = 0; k < `NA; k++)
-      for (int j = 0; j < 8; j++)
-         adc[k][16*j +: 16] <= #100 16'((((rcnt + 1) * 8 + j) * 40503 + k * 7919) ^ ((rcnt + 1) >> 3));
+      for (int j = 0; j < 8; j++) begin
+         nz = prn((rcnt + 1) * 8 + j, k);
+         dv = (j < 4) ? d2[16*(4*j) +: 16] : d1[16*(4*(j-4)) +: 16];
+         if (loopback)
+            adc[k][16*j +: 16] <= #100 16'($signed(dv) + $signed({{9{nz[6]}}, nz[6:0]}));
+         else
+            adc[k][16*j +: 16] <= #100 nz;
+      end
 end
 initial for (int k = 0; k < `NA; k++) adc[k] = '0;
 always @(posedge rclk)
@@ -109,6 +126,7 @@ initial begin
    if (!$value$plusargs("OUT=%s", out)) $fatal(1, "OUT");
    void'($value$plusargs("ADCLO=%d", adcwin_lo));
    void'($value$plusargs("ADCHI=%d", adcwin_hi));
+   void'($value$plusargs("LOOP=%d", loopback));
    fd = $fopen(vec, "r");  fo = $fopen(out, "w");
    repeat (5) @(posedge aclk);
    aresetn = 1;

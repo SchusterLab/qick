@@ -44,7 +44,13 @@ SCHEMA = {
     "captures[].name": dict(type="str", doc="capture name (default cap<i>)"),
     "captures[].adc": dict(type="str", required=True, doc="converter: tile and block, e.g. \"20\""),
     "captures[].words": dict(type="int", default=4096, doc="words of 8 samples: 512..4096 (4096 = 32768 samples = 13.7 us at 2.396 GS/s)"),
-    "readouts": dict(type="list", default=[], doc="QICK II readouts (step 3; not built by this version)"),
+    "readouts": dict(type="list", default=[], doc="QICK II readouts (array of tables [[readouts]]): window integration with weights, a result per window, its bit on the result bus to the conductor"),
+    "readouts[].name": dict(type="str", doc="readout name (default ro<i>)"),
+    "readouts[].adc": dict(type="str", required=True, doc="converter: tile and block, e.g. \"20\" (may also be captured)"),
+    "readouts[].kind": dict(type="str", default="full-band", choices=READOUT_KINDS, doc="full-band: mix and integrate all 8 samples per R clock in the fabric (23 DSP). ddc: the converter's mixer (designed, not built)"),
+    "readouts[].weight_clocks": dict(type="int", default=1024, doc="integration-weight memory, R clocks (8 samples each): 256, 512, 1024, 2048 or 4096 (1024 = 3.4 us)"),
+    "readouts[].templates": dict(type="int", default=16, doc="window templates (frequency, phase, length, weights, threshold) a window command picks from: 4, 8, 16, 32 or 64"),
+    "readouts[].results": dict(type="int", default=1024, doc="result FIFO depth for the PS: 512, 1024, 2048 or 4096 results"),
     "conductor": dict(type="table", default=None, doc="the conductor processor (step 2): table with core, memory_kb"),
     "conductor.core": dict(type="str", default="riscq", choices=CONDUCTOR_CORES, doc="RISC-Q without predictors, multiplier operands registered, Zicond (slab/notes/qick2-conductor-cores.md)"),
     "conductor.memory_kb": dict(type="int", default=16, doc="program and data memory, KB (power of 2, 4..64)"),
@@ -155,8 +161,9 @@ def normalize(raw):
                     p.append(f"{where}.dac = {ch['dac']!r}: DAC tile {t} goes to DAC slot {t}, which has no card "
                              f"(rf_board.dac_slots). Use a DAC of a slot with a card, or correct dac_slots.")
                 elif card != "rf_out" and ch["kind"] == "full-band":
-                    w.append(f"{where}.dac = {ch['dac']!r}: slot {t} has a {card} card; a full-band channel normally "
-                             "goes to an RF Out card.")
+                    w.append(f"{where}.dac = {ch['dac']!r}: slot {t} has a {card} card: fine for a bias or flux line "
+                             "(tones at frequency 0 give levels and pulses; the output is 0 between pulses), "
+                             "otherwise a full-band channel goes to an RF Out card.")
         if ch["kind"] not in CHANNEL_KINDS:
             p.append(f"{where}.kind = {ch['kind']!r}: one of {', '.join(CHANNEL_KINDS)}.")
         elif ch["kind"] not in IMPLEMENTED_CHANNEL_KINDS:
@@ -188,7 +195,7 @@ def normalize(raw):
         p.append(f"channels: {ntone} full-band tones need {nuram} UltraRAMs for their envelopes; the device has "
                  f"{board.DEVICE['uram']} (at most {board.DEVICE['uram'] // 8} full-band tones of 4096 words). "
                  "Many tones per DAC need the multi-tone channel kind (designed, not built yet).")
-    if ntone == 0 and not c.get("captures"):
+    if ntone == 0 and not c.get("captures") and not c.get("readouts"):
         p.append("channels: the build has no DAC channel and no capture; add at least one [[channels]] table.")
 
     caps = c.setdefault("captures", [])
@@ -208,14 +215,7 @@ def normalize(raw):
                 p.append(f"{where}.adc = {cp['adc']!r}: already captured by captures[{used_adc[cp['adc']]}]; one capture "
                          "per ADC (a longer one: words = 4096).")
             used_adc[cp["adc"]] = i
-            t, b = int(cp["adc"][0]), int(cp["adc"][1])
-            slot, port = board.adc_slot(t, b)
-            if rb["present"]:
-                if slot is None:
-                    p.append(f"{where}.adc = {cp['adc']!r}: on the RF board only ADC tiles 1 and 2 reach the ADC slots.")
-                elif rb["adc_slots"][slot] == "none":
-                    p.append(f"{where}.adc = {cp['adc']!r}: ADC tile {t} block {b} goes to ADC slot {slot}, which has no "
-                             "card (rf_board.adc_slots).")
+            _adc_slot_check(cp["adc"], where, rb, p)
         if cp["words"] not in (512, 1024, 2048, 4096):
             p.append(f"{where}.words = {cp['words']!r}: 512, 1024, 2048 or 4096 (words of 8 samples; the readback "
                      "window is 64 KB).")
@@ -227,9 +227,44 @@ def normalize(raw):
         p.append(f"names used twice: {', '.join(map(str, dup))}. Give every channel, tone and capture its own name.")
 
     ros = c.setdefault("readouts", [])
-    if ros:
-        p.append("readouts: the QICK II readout is step 3 and is not generated by this version. Use [[captures]] "
-                 "(raw ADC capture) to see signals come back.")
+    used_ro = {}
+    for i, ro in enumerate(ros):
+        where = f"readouts[{i}]"
+        if not isinstance(ro, dict):
+            p.append(f"{where}: each readout is a table ([[readouts]]).")
+            continue
+        _unknown(ro, {"name", "adc", "kind", "weight_clocks", "templates", "results"}, where, p)
+        ro.setdefault("name", f"ro{i}")
+        ro.setdefault("kind", "full-band")
+        ro.setdefault("weight_clocks", 1024)
+        ro.setdefault("templates", 16)
+        ro.setdefault("results", 1024)
+        if ro["kind"] not in READOUT_KINDS:
+            p.append(f"{where}.kind = {ro['kind']!r}: one of {', '.join(READOUT_KINDS)}.")
+        elif ro["kind"] not in IMPLEMENTED_READOUT_KINDS:
+            p.append(f"{where}.kind = {ro['kind']!r}: designed (slab/notes/qick2-readout.md, candidate B) but not built "
+                     "by this configurator yet; use kind = \"full-band\".")
+        if not _cv(ro.get("adc")):
+            p.append(f"{where}.adc = {ro.get('adc')!r}: give the converter as two digits, ADC tile then block, e.g. adc = \"20\".")
+        else:
+            if ro["adc"] in used_ro:
+                p.append(f"{where}.adc = {ro['adc']!r}: already read out by readouts[{used_ro[ro['adc']]}]; one full-band "
+                         "readout per ADC (several tones on one ADC need the ddc kind).")
+            used_ro[ro["adc"]] = i
+            _adc_slot_check(ro["adc"], where, rb, p)
+        if ro["weight_clocks"] not in (256, 512, 1024, 2048, 4096):
+            p.append(f"{where}.weight_clocks = {ro['weight_clocks']!r}: 256, 512, 1024, 2048 or 4096 (R clocks of "
+                     "weights; 1024 covers a 3.4 us window).")
+        if ro["templates"] not in (4, 8, 16, 32, 64):
+            p.append(f"{where}.templates = {ro['templates']!r}: 4, 8, 16, 32 or 64.")
+        if ro["results"] not in (512, 1024, 2048, 4096):
+            p.append(f"{where}.results = {ro['results']!r}: 512, 1024, 2048 or 4096.")
+    names_ro = [ro.get("name") for ro in ros if isinstance(ro, dict)]
+    clash = sorted({n for n in names_ro if n in names or names_ro.count(n) > 1})
+    if clash:
+        p.append(f"readout names used twice or by another block: {', '.join(map(str, clash))}.")
+    if len(ros) > 16:
+        p.append(f"readouts: {len(ros)} readouts; the conductor's result word has 16 bits, so at most 16.")
 
     cd = c.get("conductor")
     if isinstance(cd, list):
@@ -256,6 +291,17 @@ def normalize(raw):
     if p:
         raise ConfigErrors(p)
     return c, w
+
+
+def _adc_slot_check(adc, where, rb, p):
+    t, b = int(adc[0]), int(adc[1])
+    slot, port = board.adc_slot(t, b)
+    if rb["present"]:
+        if slot is None:
+            p.append(f"{where}.adc = {adc!r}: on the RF board only ADC tiles 1 and 2 reach the ADC slots.")
+        elif rb["adc_slots"][slot] == "none":
+            p.append(f"{where}.adc = {adc!r}: ADC tile {t} block {b} goes to ADC slot {slot}, which has no "
+                     "card (rf_board.adc_slots).")
 
 
 def _unknown(d, known, where, p):
