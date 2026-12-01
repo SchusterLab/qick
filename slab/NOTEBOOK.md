@@ -3,6 +3,39 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-11-30: board-test runbook and scripts (branch `lab/board-tests`)
+
+Dave will run the board tests himself ("I'll run the board tests", IDEAS A25). Everything under
+"Needs a board" in `IDEAS.md` now has a script in `slab/board-tests/`, ordered in `README.md` so the
+no-cable tests and the ones that unblock the most come first: identify (each image), late flag, stale
+push, lost push, then candidate-B generator against v6 on DAC tile 0. Each script checks the image's
+sha256 against the manifest, loads it, reads the UID from `fw_uid_gpio` and stops before running
+anything if it differs; it may only touch the generators and readouts it names, and writes a JSON result
+(inputs, checks with expected values and rules, measured values, versions, firmware) plus a plot and the
+raw arrays.
+
+Nothing ran on hardware. Checked offline only: every script under `--dry-run` against mock
+configurations (`mock/soccfg_<image>.json`, a real ZCU216 tProc v2 configuration with each image's
+`.hwh` parameters) and a simulated board (`bt_fake.py`); 50 offline tests in
+`slab/tests/test_board_tests.py`, including one failure scenario per test that must turn its result to
+FAIL/ABORT/SKIP, the fake's methods against the real QickSoc/RFDC/tProc/RFQickSoc216V1 signatures, and
+(with `QICK_BUILD_DIR`) the manifest sha256s and the mock configurations against the three images' files.
+
+Found while writing them (all offline):
+- Triggering a readout needs `declare_readout()` even when nothing reads it (the v2 compiler refuses
+  "RO channel 0 is triggered but never declared").
+- A literal data-memory address in `write_dmem` must fit 11 bits (assembler: "16376 is bigger than
+  1023"); the feedback test uses address 1000.
+- The phase-slope delay fit needs the edge estimate to resolve whole turns when the frequency step is
+  coarse (150 MHz steps put a 3.34 ns delay at exactly 180 degrees per step); fixed in t04.
+- On this image a pulse every generator clock cannot be exercised: one tProc wave port dispatches at most
+  once per 3 tProc cycles (6.98 ns = 4.2 generator clocks). t04 tests gapless bursts of 5 and 8 clocks.
+
+Not runnable here: the F7 DC-offset variant (no DAC DC-offset control in the RF data converter or either
+generator); the F1 card inventory with `rfbox={'probe': True}` (lab/box-detect library not merged); the
+A21 update-mode, hold-at-start and cut-frame checks (lab/qick2-bias library); pin states during a load
+(scope procedure only).
+
 ## 2026-11-30: image 2026-11-30_standard-sgb: the candidate-B generator meets timing (branch `lab/box-firmware`)
 
 One full build of `make_bd.py --variant standard --sg-b` at commit `a1efa428` (the merge
