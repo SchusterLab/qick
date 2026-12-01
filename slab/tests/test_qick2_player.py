@@ -30,7 +30,7 @@ sys.path.insert(0, os.path.join(HERE, '..', '..', 'qick_lib'))
 
 from qick.qick2.player_emu import (  # noqa: E402
     Cfg, Tables, Player, Slot, Stop, Fixed, Lookup, Loop, Inp, Cmd, Ev, Entry, Block, tri,
-    tables_from_json, inputs_from_json, cfg_from_json)
+    tables_from_json, inputs_from_json, cfg_from_json, played, owner, Bounds, static_check)
 
 TRACES = os.path.join(HERE, 'data', 'qick2_player_traces.json.gz')
 C = Cfg().cnotice           # a start command at cycle 0 starts its block at C
@@ -536,3 +536,182 @@ def test_lab_head_phase_after_chirp():
         lead = [((ch.phase + ch.freq * n + ((frate * (n * (n - 1) // 2)) % cfg.emask >> cfg.rf))
                  - (ref.phase + w0 * (k + n))) % M for n in range(cdur)]
         assert lead == [(frate * (n * (n - 1) // 2)) % cfg.emask >> cfg.rf for n in range(cdur)]
+
+
+# --- the overlap rule (the lab head, 2026-11-30: an overlap is an error) -------------------
+
+def test_overlap_rule_against_lean_traces():
+    """The Lean export carries, per run, the samples each pulse plays (newer wins) and the
+    static check's verdict (slot values unbounded); the emulator agrees on every run. With
+    overlapOK off the flag is set exactly when some pulse was cut, and the sample-by-sample
+    owner gives each pulse exactly its played samples."""
+    cases = _load_traces()
+    acc = cut = 0
+    for case in cases:
+        tb = tables_from_json(case)
+        res = Player(tb).run(case['ncycles'], inputs_from_json(case))
+        exp = case['expect']
+        ps = res.pulses
+        assert res.played() == exp['played'], case['name']
+        assert (static_check(tb) == []) == exp['staticOK'], case['name']
+        acc += exp['staticOK']
+        full = res.played() == [e.dur for e in ps]
+        cut += not full
+        if not tb.cfg.overlapOK:
+            assert res.flags.overlap == (not full), case['name']
+        if ps and len(ps) < 40:
+            hi = max(e.tAbs + e.dur for e in ps)
+            cnt = {}
+            for n in range(hi):
+                o = owner(ps, n)
+                if o:
+                    cnt[o[0].tAbs] = cnt.get(o[0].tAbs, 0) + 1
+            assert [cnt.get(e.tAbs, 0) for e in ps] == res.played(), case['name']
+    assert 50 < acc < len(cases) - 50 and cut > 20
+
+
+def _ovl_tables(**kw):
+    cfg = Cfg(**kw)
+    return cfg, Tables(cfg)
+
+
+def test_overlap_zero_gap_is_legal():
+    # 20 samples, then the next pulse at sample 20 (cycle 1, sub 4): no gap, no overlap
+    cfg, tb = _ovl_tables()
+    a = tb.pulse(freq=1, gain=100, dur=20)
+    b = tb.pulse(freq=2, gain=100, dur=12)
+    b0 = tb.block([(a, 0, 0), (b, 1, 4)], length=2, reps=4)
+    assert static_check(tb) == []
+    res = Player(tb).run(80, {0: Inp(cmds=[Cmd.start(b0)])})
+    assert not res.flags.any() and len(res.pulses) == 8
+    assert res.played() == [e.dur for e in res.pulses]
+    # one sample earlier is an overlap, seen by the check and flagged at run time
+    tb.sched[1] = Entry(b, 1, 3)
+    assert static_check(tb) and 'entry 0' in static_check(tb)[0]
+    res = Player(tb).run(80, {0: Inp(cmds=[Cmd.start(b0)])})
+    assert res.flags.overlap and res.first.kind == 'overlap' and res.first.t == C + 1
+    assert res.played()[0] == 19
+
+
+def test_overlap_newer_wins_and_cut_pulse_is_not_resumed():
+    """A (160 samples) is cut at B's first sample; B plays in full; C, still inside A's
+    intended extent, plays in full too, and A does not come back between B and C."""
+    cfg, tb = _ovl_tables()
+    a = tb.pulse(freq=1, gain=100, dur=160)
+    b = tb.pulse(freq=2, gain=100, dur=16)
+    c = tb.pulse(freq=3, gain=100, dur=16)
+    b0 = tb.block([(a, 0), (b, 2), (c, 6)], length=12)
+    # the check compares consecutive entries: A with B (B with C is fine)
+    assert len(static_check(tb)) == 1 and 'entry 0' in static_check(tb)[0]
+    res = Player(tb).run(80, {0: Inp(cmds=[Cmd.start(b0)])})
+    pa, pb, pc = res.pulses
+    assert res.flags.overlap and res.first.kind == 'overlap' and res.first.t == pb.t
+    # the flag compares with the scheduled end of every earlier pulse: C is counted too
+    assert [f.t for f in res.faults() if f.kind == 'overlap'] == [pb.t, pc.t]
+    assert res.played() == [32, 16, 16]
+    t0 = pa.tAbs
+    assert owner(res.pulses, t0 + 31)[0] is pa and owner(res.pulses, t0 + 32) == (pb, 0)
+    assert owner(res.pulses, t0 + 60) is None     # idle: A is not resumed
+    assert owner(res.pulses, t0 + 100) == (pc, 4)
+
+
+def _branch_tables(spill):
+    """Block 0 ends in a lookup on bit 0: target 1 starts with a pulse at once, target 2
+    starts its pulse 2 cycles in. Block 0's pulse runs `spill` samples past its end."""
+    cfg, tb = _ovl_tables()
+    L = 10                                        # >= dlead - kE = 8
+    long = tb.pulse(freq=1, gain=100, dur=L * 16 + spill)
+    x = tb.pulse(freq=2, gain=100, dur=16)
+    b1 = 1; b2 = 2
+    tb.block([(long, 0)], length=L, next=Lookup((0,), (b2, b1)))
+    tb.block([(x, 0)], length=L)
+    tb.block([(x, 2)], length=L)
+    return cfg, tb
+
+
+def test_overlap_only_through_feedback():
+    """The overlap happens only if the result is 1. The static check sees it on the tables;
+    at run time it is flagged on that outcome only, deterministically (newer wins)."""
+    cfg, tb = _branch_tables(spill=8)
+    probs = static_check(tb)
+    assert len(probs) == 1 and 'into block 1' in probs[0]
+    for bit in (0, 1):
+        # block 0 is entered at C - kE = 8 and decided at C + 10 - dlead = 10
+        ins = {t: Inp(cmds=[Cmd.start(0)] if t == 0 else [], bus=[(0, bit == 1)] if t >= 8 else [])
+               for t in range(0, 12)}
+        res = Player(tb).run(90, ins)
+        assert res.flags.late is False and res.flags.stale is False, bit
+        assert res.flags.overlap == (bit == 1), bit
+        assert res.played() == ([168 - 8, 16] if bit else [168, 16]), bit
+        # same inputs, same output (P6)
+        assert Player(tb).run(90, ins).log == res.log
+    # with a spill of at most 32 samples (target 2 starts 2 cycles in) target 2 is safe
+    cfg, tb = _branch_tables(spill=0)
+    assert static_check(tb) == []
+
+
+def test_overlap_spill_through_empty_block_and_at_a_stop():
+    cfg, tb = _ovl_tables()
+    long = tb.pulse(freq=1, gain=100, dur=4 * 16 + 40)
+    x = tb.pulse(freq=2, gain=100, dur=16)
+    tb.block([(long, 0)], length=6, next=Fixed(1))   # 104 samples in 96: spill 8
+    tb.block([], length=6, next=Fixed(2))            # empty, 96 samples: room for it
+    tb.block([(x, 0)], length=2)
+    assert static_check(tb) == []
+    res = Player(tb).run(80, {0: Inp(cmds=[Cmd.start(0)])})
+    assert not res.flags.any() and res.played() == [104, 16]
+    # an empty block shorter than the spill is not enough
+    tb.blocks[1].len = 0
+    assert 'into block 1' in static_check(tb)[0]
+    # the same spill at a stop: a start command may begin the next chain at once
+    cfg, tb = _ovl_tables()
+    long = tb.pulse(freq=1, gain=100, dur=6 * 16 + 1)
+    tb.block([(long, 0)], length=6)
+    assert 'may stop' in static_check(tb)[0]
+
+
+def test_overlap_flat_top_and_ramp_segments():
+    """A flat-top is one pulse (rise + hold + fall in its duration). A chain of gain-ramp
+    segments is a chain of pulses, abutting by construction: zero gaps, accepted; a segment
+    one sample early is an overlap like any other."""
+    cfg, tb = _ovl_tables()
+    ft = tb.pulse(freq=1, gain=100, env=3, dur=16 * 9 + 5)          # one record
+    up = tb.pulse(freq=1, gain=0, grate=1 << 12, dur=24)
+    hold = tb.pulse(freq=1, gain=6, dur=40)
+    down = tb.pulse(freq=1, gain=6, grate=-(1 << 12), dur=24)
+    tb.block([(ft, 0)], length=10, next=Fixed(1))
+    tb.block([(up, 0, 0), (hold, 1, 8), (down, 4, 0)], length=6)    # 0-24, 24-64, 64-88
+    assert static_check(tb) == []
+    res = Player(tb).run(80, {0: Inp(cmds=[Cmd.start(0)])})
+    assert not res.flags.any() and res.played() == [149, 24, 40, 24]
+    tb.sched[2] = Entry(hold, 1, 7)
+    assert static_check(tb)
+    res = Player(tb).run(80, {0: Inp(cmds=[Cmd.start(0)])})
+    assert res.flags.overlap and res.played()[1] == 23
+
+
+def test_overlap_slot_duration_needs_bounds():
+    """A duration from a slot: unbounded, the check must reject; with the sweep's bounds it
+    accepts, and a run inside them is clean. A value outside the bounds breaks the check's
+    assumption: then the run-time flag catches it."""
+    cfg, tb = _ovl_tables()
+    a = tb.pulse(freq=1, gain=100, dur=Slot(1))
+    b = tb.pulse(freq=2, gain=100, dur=16)
+    tb.block([(a, 0), (b, 3)], length=4, reps=2)
+    assert static_check(tb)
+    assert static_check(tb, Bounds(hi={1: 48})) == []
+    for v, ovl in ((48, False), (49, True)):
+        res = Player(tb).run(80, {0: Inp(cmds=[Cmd.slot(1, v), Cmd.start(0)])})
+        assert res.flags.overlap == ovl, v
+
+
+def test_compile_pulses_refuses_overlap():
+    from qick.qick2 import player_drv as drv
+    cfg = drv.default_cfg()
+    drv.compile_pulses([dict(t=0, freq=5, gain=1, dur=32), dict(t=2, freq=7, gain=1, dur=16)], cfg)
+    with pytest.raises(ValueError, match="overlap"):
+        drv.compile_pulses([dict(t=0, freq=5, gain=1, dur=33), dict(t=2, freq=7, gain=1, dur=16)], cfg)
+    with pytest.raises(ValueError, match="overlap"):
+        drv.compile_pulses([dict(t=0, freq=5, gain=1, dur=Slot(0)), dict(t=2, freq=7, gain=1, dur=16)], cfg)
+    drv.compile_pulses([dict(t=0, freq=5, gain=1, dur=Slot(0)), dict(t=2, freq=7, gain=1, dur=16)],
+                       cfg, bounds=Bounds(hi={0: 32}))

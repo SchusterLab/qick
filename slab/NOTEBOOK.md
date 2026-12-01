@@ -3,6 +3,46 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-11-30: tone player: the overlap rule (branch `lab/qick2-player`)
+
+The lab head: "overlapping pulses should raise an error (probably a good property for
+the prover)". The coordinator asked for the rule in the model and in Lean first, with the
+RTL only on paper: another agent is editing `qick2_player.sv` for timing on
+`lab/qick2-player-build`. No RTL file was touched and no Vivado was run.
+
+- Statement: a pulse is one start record covering t_abs .. t_abs + dur - 1. Two pulses
+  of one tone overlap when the later one starts before the earlier one's end.
+  - A zero gap is legal.
+  - A stop or branch does not cut a pulse.
+  - Idle and hold samples are not pulses; a flat-top is one pulse.
+  - Ramp segments are pulses, abutting.
+  - Slot-sourced extents are taken at the compiler's bounds.
+- Output: newer wins. A start ends whatever is playing, the cut pulse is not resumed, and
+  nothing is summed. This is the generator's own rule, so it costs no hardware, and it
+  keeps the overlap compare out of the dispatcher's start decision.
+- Static check `staticOK` (Lean) and `static_check` (emulator), called by
+  `compile_pulses`.
+- Proved:
+  - `overlap_clear_plays_all`: with the flag clear, every pulse plays all its samples;
+  - `cut_sets_overlap`;
+  - `static_no_overlap`: accepted tables have no overlap on any path of the block graph,
+    for any slot values in bounds.
+- Searched: `lake exe player overlap 20000 SEED` for 6 seeds (120,000 runs). Accepted
+  programs never show an overlap fault before a late fault, flag ⇔ cut, and `owner`
+  agrees with `played`. Counts are in `qick2-player-model.md`, "The overlap rule".
+- Emulator:
+  - the trace file was re-exported with `played` and `staticOK`, and is otherwise
+    identical;
+  - 8 new tests; 30 pass.
+- RTL on paper: the compare already exists at stage FSD (`tabs < busy_r`), and nothing
+  needs adding. Recommended: drop `OVERLAP_OK`.
+  - In run 3's synthesis and routed reports no path touches `busy_r`. The synthesis list
+    goes down to +0.181 ns.
+  - So the +15 ps margin is not at risk.
+- Dead end: the first test assumed the check reports every overlapping pair. It compares
+  consecutive entries only, which is enough by monotonicity but reports only the first
+  pair.
+
 ## 2026-11-29: tone player: slot-late flag, third ramp end, CHIRP option, beside the tProc (branch `lab/qick2-player`)
 
 The coordinator's direction (his rule choices; the lab head can overrule them): flag a

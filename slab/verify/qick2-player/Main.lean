@@ -1,12 +1,14 @@
 /-
-    lake exe player search [N [SEED]]   -- random search of properties (b), (c), (d)
+    lake exe player search [N [SEED]]   -- random search of properties (b), (c), (d), overlap
+    lake exe player overlap N [SEED]    -- the overlap search alone
     lake exe player export N SEED FILE  -- N random runs with the model's results (JSON)
     lake exe player export N SEED FILE SPC PW F S OVERLAP_OK RF GW SW L KE PIPE FIFO DQ DLEAD LW LMIN CNOTICE
                                         -- the same with fixed build parameters and at most
                                         -- one start command per cycle (RTL replay)
 -/
 import QickPlayer.Gen
-open QickPlayer QickPlayer.Gen QickPlayer.Spec
+import QickPlayer.Overlap
+open QickPlayer QickPlayer.Gen QickPlayer.Spec QickPlayer.Overlap
 
 def pulsesOf (s : St) : List Ev := pulses s.log
 
@@ -210,6 +212,99 @@ def kinds (n : Nat) : IO Unit := do
         if s.first.isNone then IO.println (k.json "x")
     | _ => pure ()
 
+/-- Overlap search: make most programs pass the static check. Time offsets from slots are
+removed and durations made immediate and at most the room before the next entry (for a
+block's last entry: the block's end plus a random spill of up to two cycles); one pulse in
+five gets one to SPC samples more than its room (an overlap the static check should see). -/
+def fitCase (k : Case) : IO Case := do
+  let c := k.c
+  let tb := k.tables
+  let mut room : Array Nat := Array.replicate k.ps.length 1000000
+  for b in k.bs do
+    let es := ents tb b
+    let sp ← rnd 0 (2 * c.spc)
+    for j in [0:es.length] do
+      let e := es.getD j default
+      let st := e.dt * c.spc + e.sub % c.spc
+      let nx := match es[j+1]? with
+        | some e' => e'.dt * c.spc + e'.sub % c.spc
+        | none => b.len * c.spc + sp
+      if e.pulse < room.size then room := room.set! e.pulse (min room[e.pulse]! (nx - st))
+  let mut ps := #[]
+  for i in [0:k.ps.length] do
+    let p := k.ps.getD i default
+    let r := room[i]!
+    let d ← if (← chance 20) then do pure (r + (← rnd 1 c.spc)) else do pure (min r (← rnd 1 (3 * c.spc)))
+    ps := ps.push { p with dur := .imm d, toff := none }
+  return { k with ps := ps.toList }
+
+/-- Samples each pulse drives under `owner`, counted sample by sample (pulses keyed by
+their first sample, which is unique: starts strictly increase). -/
+def ownedCounts (ps : List Ev) : List Nat := Id.run do
+  let hi := ps.foldl (fun m e => max m (e.tAbs + e.dur)) 0
+  let mut cnt : Array Nat := Array.replicate ps.length 0
+  let keys := ps.map (·.tAbs)
+  for n in [0:hi] do
+    if let some (e, _) := owner ps n then
+      match keys.idxOf? e.tAbs with
+      | some j => cnt := cnt.set! j (cnt[j]! + 1)
+      | none => pure ()
+  return cnt.toList
+
+def searchO (n : Nat) : IO Unit := do
+  let mut runs := 0
+  let mut cutRuns := 0
+  let mut flagCut := 0        -- flag set <-> some pulse cut: disagreements
+  let mut ownerRuns := 0
+  let mut ownerFails := 0     -- owner (sample by sample) disagrees with played
+  let mut acc := 0
+  let mut accLook := 0        -- accepted runs that took a lookup
+  let mut accOvl := 0         -- accepted runs with the overlap flag
+  let mut accOvlNoLate := 0   -- ... and no late fault: a failure
+  let mut accOvlLateFirst := 0
+  let mut rej := 0
+  let mut rejOvl := 0
+  for i in [0:n] do
+    let c := { (← randCfg) with overlapOK := false }
+    let k0 ← randCase (i % 4 = 3) 60 400 (some c)
+    let k ← if i % 4 = 3 then pure k0 else fitCase k0
+    let s := k.run
+    let ps := pulsesOf s
+    runs := runs + 1
+    let cut := played ps != ps.map (·.dur)
+    if cut then cutRuns := cutRuns + 1
+    if s.flags.overlap != cut then
+      flagCut := flagCut + 1
+      if flagCut ≤ 2 then IO.println s!"  FAIL flag/cut: flag {s.flags.overlap}, cut {cut}"
+    if i % 4 = 0 then
+      ownerRuns := ownerRuns + 1
+      if ownedCounts ps != played ps then ownerFails := ownerFails + 1
+    if staticOK k.c (Bnd.full k.c) k.tables then
+      acc := acc + 1
+      if s.log.any (fun r => match r with | .decide _ _ _ _ => true | _ => false) then accLook := accLook + 1
+      if s.flags.overlap then
+        accOvl := accOvl + 1
+        if !s.flags.late then
+          accOvlNoLate := accOvlNoLate + 1
+          if accOvlNoLate ≤ 1 then IO.FS.writeFile "fail_overlap.json" (k.json "fail")
+        else
+          if (s.first.map (·.kind)) == some .late then accOvlLateFirst := accOvlLateFirst + 1
+          -- the first late fault is no later than the first overlap fault
+          let fs := allFaults k.c s.log
+          let tO := (fs.filter (·.kind == .overlap)).map (·.t) |>.foldl min 1000000000
+          let tL := (fs.filter (·.kind == .late)).map (·.t) |>.foldl min 1000000000
+          if tO < tL then
+            accOvlNoLate := accOvlNoLate + 1
+            if accOvlNoLate ≤ 1 then IO.FS.writeFile "fail_overlap.json" (k.json "fail")
+    else
+      rej := rej + 1
+      if s.flags.overlap then rejOvl := rejOvl + 1
+  IO.println s!"overlap: {runs} runs, {cutRuns} with a pulse cut short; flag set <-> some pulse cut: \
+    {flagCut} disagreements; sample-by-sample owner vs played: {ownerRuns} runs, {ownerFails} disagreements"
+  IO.println s!"overlap, static check: {acc} accepted ({accLook} took a lookup), {accOvl} of them with \
+    the overlap flag ({accOvlLateFirst} with late as the first fault), {accOvlNoLate} with the flag \
+    and no late fault at or before the first overlap (failures); {rej} rejected, {rejOvl} of them flagged at run time"
+
 def search (n : Nat) (seed : Nat := 20261129) : IO Unit := do
   IO.setRandSeed seed
   searchB n false
@@ -217,6 +312,7 @@ def search (n : Nat) (seed : Nat := 20261129) : IO Unit := do
   searchMisc n
   searchC (n / 10) 1000
   searchD n
+  searchO n
 
 def exportRuns (n seed : Nat) (file : String) (cfg? : Option Cfg := none) : IO Unit := do
   IO.setRandSeed seed
@@ -236,6 +332,8 @@ def main (args : List String) : IO Unit := do
   | ["search", n] => search n.toNat!
   | ["search", n, seed] => search n.toNat! seed.toNat!
   | ["kinds", n] => kinds n.toNat!
+  | ["overlap", n] => do IO.setRandSeed 20261130; searchO n.toNat!
+  | ["overlap", n, seed] => do IO.setRandSeed seed.toNat!; searchO n.toNat!
   | ["export", n, seed, file] => exportRuns n.toNat! seed.toNat! file
   | ["export", n, seed, file, spc, pw, nF, nS, ovl, rf, gw, sw, nL, ke, pp, ff, dq, dl, lw, lm, cn] =>
     -- fixed build parameters, one start command per cycle: runs for the RTL replay

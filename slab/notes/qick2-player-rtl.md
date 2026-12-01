@@ -1,6 +1,7 @@
 # QICK II tone player in SystemVerilog (proposal section 8, step 2)
 
-Status: 2026-11-30, seventh round: timed slot writes flagged when late (rule 20), three
+Status: 2026-11-30, seventh round (plus the overlap rule on paper: section "Overlap rule",
+no RTL change, nothing run): timed slot writes flagged when late (rule 20), three
 ramp ends (coherent, the lab head's rule, is the default), a CHIRP build option, and
 integration beside the tProc. **Timing met at 599.04 MHz, placed and routed out of
 context: WNS +0.015 ns, WHS +0.031 ns** (CHIRP = 1; 9,444 LUT, 10,859 FF, 21 DSP48E2,
@@ -347,6 +348,76 @@ What I would change next, in order:
 3. Then one more out-of-context run. The next deepest items, by estimate: the 16:1
    bus-bit selects, the queue's 48-bit due compares from `t_now + 1`, and the frame
    stage's 32-bit adds.
+
+## Overlap rule (2026-11-30): RTL on paper only
+
+The lab head's rule ("overlapping pulses should raise an error") is specified in
+`qick2-player-model.md`, "The overlap rule". Nothing was built: another agent is editing
+`qick2_player.sv` for timing on `lab/qick2-player-build`, so this section is a design
+on paper, with no Vivado run.
+
+**What the rule needs from the RTL, and what is already there:**
+
+- **The run-time compare exists.** At stage FSD the RTL has
+  `ovl = pr.v && !OVERLAP_OK && (tabs < busy_r)`. On every start, `busy_r` becomes
+  `max(busy_r, endp)`, with `endp = tabs + dur` formed one stage earlier. The width is
+  BUW = max(XW, DVW) + 1 bits.
+  - The flag `fl_overlap` is sticky and per player, which means per tone.
+  - The first-fault latch takes kind 1 with block and address, one stage later. It reads
+    the registered `lt_ovl`, not the compare.
+  - `ps_prev_end` carries `busy_r` with each start record. The replay compares it with the
+    model's `prevEnd` field by field: 358 cases identical on the routed RTL (73e9071c).
+  - The new rule keeps the model's definition of the flag (compare with the latest
+    scheduled end of all earlier pulses), so the model and this RTL still agree.
+- **The output rule needs nothing in the player.** The rule is "newer wins: a start ends
+  whatever the tone plays". That is already the generator's rule (`gen_model.py`, 9.1 in
+  `qick2-generator.md`: "A start ends whatever is playing from that sample on"). The
+  generator never summed two pulses of one tone. The `OVERLAP_OK` option's "sum" was
+  never built anywhere.
+- **The static check is software** (`player_emu.static_check`, which `compile_pulses`
+  calls). It has no RTL cost.
+
+**Recommended RTL change** (for whoever next edits `qick2_player.sv`): remove the
+`OVERLAP_OK` parameter, or tie it to 0. That removes one AND input from `ovl`, so the
+logic change is about 0 LUT and 0 FF. The model field `overlapOK` and the export column
+stay until then, so the RTL replays keep running.
+
+Optional extras, not needed by the rule:
+
+- A 16-bit overlap counter: about 16 LUT and 16 FF, off every critical path.
+- Making `busy_r` the last pulse's end instead of the maximum. This saves the BUW-bit
+  `endp > busy_r` compare and its mux, about 50 LUT. It changes the flag only after a
+  first overlap: a third pulse inside a cut pulse's scheduled extent would no longer be
+  counted. Not adopted, to keep the model and the RTL identical.
+
+**Where the compare goes, and the timing risk with +15 ps of margin.**
+
+- The compare stays in the datapath at FSD, six cycles after the dispatcher's start. It
+  does not move into the dispatcher.
+- The dispatcher's start decision (`start_p`) today selects precomputed `le` bits, one
+  LUT or two deep.
+- Moving the overlap compare into the start decision would add:
+  - a BUW-bit compare, about 7 CARRY8 plus a LUT, roughly 0.25 to 0.3 ns;
+  - a one-cycle recurrence. The start depends on `busy`, and `busy` depends on the
+    previous cycle's start, because pulses can start on every cycle.
+- That would be needed only if an overlap had to change *whether* a pulse starts: older
+  wins, so the newer pulse is dropped or held. This is one reason for newer wins: the
+  pulse starts regardless, and the flag is bookkeeping one stage behind.
+- At FSD the compare feeds only `lt_ovl` (a register) and the `busy_r` update. The
+  `busy_r` update (compare and load) is the same recurrence, and it exists today.
+- The worst routed paths of run 3 (73e9071c) are elsewhere:
+  - the command queue's `cq_x` countdown: +0.015 ns;
+  - the sequencer's `rA_r` to `bF_r`: +0.021 ns;
+  - the pulse-table read into the emitter's payload: +0.024 ns.
+- In run 3's reports no path starts or ends at `busy_r`:
+  - the synthesis timing report lists the 300 worst unique endpoints, all at or below
+    +0.181 ns;
+  - the routed report lists the worst 30, all at or below +0.062 ns.
+- So the overlap cone has more slack than every path listed (measured at synthesis and at
+  route).
+- The rule adds no logic, so its risk to the +15 ps margin is nil. If `OVERLAP_OK` is
+  removed, the cone only shrinks.
+- Not measured: the exact slack of the `busy_r` paths, which is beyond the reports kept.
 
 ## Seventh round: slot-late flag, third ramp end, CHIRP option, integration (2026-11-29)
 

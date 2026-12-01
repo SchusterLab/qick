@@ -15,7 +15,7 @@ the generator's sample counter / 16, restarted at tProc time zero (``T_OFF`` in 
 """
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
-from .player_emu import Cfg, Tables, Inp, Cmd
+from .player_emu import Cfg, Tables, Inp, Cmd, Bounds, static_check
 from .player_layout import Widths, tables_dict, table_images
 
 # register map (byte offsets)
@@ -41,7 +41,8 @@ def default_cfg() -> Cfg:
 # ----------------------------------------------------------------------------- tables
 
 def compile_pulses(pulses: Sequence[dict], cfg: Optional[Cfg] = None, reps: int = 1,
-                   length: Optional[int] = None, tables: Optional[Tables] = None) -> Tuple[Tables, int]:
+                   length: Optional[int] = None, tables: Optional[Tables] = None,
+                   bounds: Optional[Bounds] = None, check: bool = True) -> Tuple[Tables, int]:
     """One block from a pulse list; returns (tables, block index).
 
     Each pulse is a dict: ``t`` (start, cycles from the block's start), ``freq``, ``phase``,
@@ -55,7 +56,10 @@ def compile_pulses(pulses: Sequence[dict], cfg: Optional[Cfg] = None, reps: int 
     move the frame so that a later pulse continues the chirp's phase at its final / starting
     frequency instead.
     The block's length is ``length`` or the end of the last pulse (whole clocks); it plays
-    ``reps`` times. Pulses must not overlap (the player flags it)."""
+    ``reps`` times. Pulses must not overlap (the lab head's rule: an overlap is an error).
+    With ``check`` the block is put through ``player_emu.static_check`` (slot values within
+    ``bounds``; without bounds a duration or time offset from a slot can take any value)
+    and a ValueError lists what could overlap."""
     cfg = cfg or default_cfg()
     tb = tables if tables is not None else Tables(cfg)
     ents = []
@@ -68,6 +72,10 @@ def compile_pulses(pulses: Sequence[dict], cfg: Optional[Cfg] = None, reps: int 
         ents.append((i, p["t"], p.get("sub", 0)))
         end = max(end, p["t"] + (p.get("sub", 0) + dur + SPC - 1) // SPC)
     b = tb.block(ents, length=length or end, reps=reps)
+    if check:
+        probs = static_check(tb, bounds, blocks=[b])
+        if probs:
+            raise ValueError("pulses may overlap: " + "; ".join(probs))
     return tb, b
 
 

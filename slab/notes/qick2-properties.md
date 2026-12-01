@@ -26,6 +26,7 @@ a model; **sim** = shown in simulation of firmware; **board** = shown on hardwar
 | P7 | The carrier phase of a pulse depends only on its frequency, its programmed phase and its absolute scheduled time, not on what was played before. | Model; loopback measurement | model for one tone player: start phase and ramped phase per sample proved; independence from other pulses searched |
 | P8 | The delay from the end of a readout window to the earliest pulse that can depend on its result is a stated constant per feedback path. | Simulation; board | draft |
 | P9 | Clocks of all sequencing and signal blocks are in small integer ratios, with the common period stated. | By construction; board description | draft (`clock-plan.md`) |
+| P21 | Two pulses of one tone never overlap silently (the lab head, 2026-11-30: an overlap is an error). The compiler rejects every overlap its tables allow on any branch outcome; one reachable at run time sets a sticky per-tone overlap flag, and the output is defined: the newer pulse wins (a start ends whatever is playing), never a sum. A zero gap is legal. | Proof of the static check on every path of the block graph; proof that with the flag clear every pulse plays all its samples; search linking the two on the cycle model; replay | model for one tone player: proved and searched (`qick2-player-model.md`, "The overlap rule"); RTL flag exists, unchanged (`qick2-player-rtl.md`) |
 
 ## Readout
 
@@ -61,7 +62,7 @@ a model; **sim** = shown in simulation of firmware; **board** = shown on hardwar
 |---|---|---|---|
 | P13 | An emulator runs any program off-board and reports the same flags as the hardware, plus the margin by which each deadline was met. | Emulator and firmware replayed against the same model | draft |
 | P14 | The rules for time, commands, results and flags exist as one small formal model; emulator and firmware are tested against it automatically. | Build fails if a proof or a replay fails | model for the tProc v2 dispatcher; draft for QICK II |
-| P15 | The compiler refuses programs it can prove late, overlapping or beyond the stated limits. | Compiler tests | draft |
+| P15 | The compiler refuses programs it can prove late, overlapping or beyond the stated limits. | Compiler tests | overlap: static check in the emulator's compiler, proved sound in the model (P21); late and limits: draft |
 
 ## Lasting
 

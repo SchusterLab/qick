@@ -1,7 +1,7 @@
 # QICK II tone player: rules model and emulator (proposal section 8, step 1)
 
-Status: 2026-11-29, sixth version (expander and dispatcher, rule 19), with timed slot
-writes (rule 20) and a third ramp end (rule 12). Model, proofs,
+Status: 2026-11-30, sixth version (expander and dispatcher, rule 19), with timed slot
+writes (rule 20), a third ramp end (rule 12) and the overlap rule (rule 6, the lab head's). Model, proofs,
 random search and emulator; the RTL replays it record for record (`qick2-player-rtl.md`).
 Implements `qick2-proposal.md` draft 2 sections 2 and 2a for ONE tone player, the
 player's view of the result bus, and its flags.
@@ -11,6 +11,7 @@ player's view of the result bus, and its flags.
 | Lean 4 model (cycle by cycle) | `slab/verify/qick2-player/QickPlayer/Model.lean` |
 | Intended schedule, written without the cycle machine (for the search) | `QickPlayer/Spec.lean` |
 | Proofs | `QickPlayer/Proofs.lean` |
+| The overlap rule: output rule, static check, proofs | `QickPlayer/Overlap.lean` |
 | Kernel-checked small examples, one per fault kind | `QickPlayer/Break.lean` |
 | Random search and trace export | `QickPlayer/Gen.lean`, `Main.lean` (`lake exe player search N`, `lake exe player export N SEED FILE`) |
 | Python emulator with a table builder | `qick_lib/qick/qick2/player_emu.py` |
@@ -112,8 +113,15 @@ value used, pulse phase, t_abs, and where the previous pulses end. Sample n of a
    [base, t] until 2026-11-29; for a late iteration, which is already flagged, writes
    between base and went no longer count. The RTL keeps one "written since entered" bit
    per bus bit instead of a write time.)
-6. **Overlap** is a build option (`overlapOK`). With it off, a start whose first sample is
-   before the end of earlier pulses of the tone sets **overlap**; the pulse still plays.
+6. **Overlap is an error** (the lab head, 2026-11-30: "overlapping pulses should raise an
+   error (probably a good property for the prover)"; full statement, edge cases, proofs and
+   search in "The overlap rule" below). A start whose first sample is before the end of
+   earlier pulses of the tone sets the sticky **overlap** flag; the output is then
+   **newer wins**: a start ends whatever the tone plays, the cut pulse is not resumed,
+   nothing is summed. The compiler's static check rejects every overlap the tables allow
+   on any branch outcome. (Until 2026-11-30 overlap was a build option, `overlapOK`, with
+   "sum" as the allowed behaviour; the field stays in `Cfg` and in the exports so old
+   traces and the RTL's `OVERLAP_OK` parameter still replay, and must be off.)
 7. **Underrun** is any read past the loaded depth: a block, a schedule entry, a pulse, a
    lookup target. A missing entry or pulse is skipped (the read takes the cycle); a missing
    block or target stops the player. Schedules are stored, not streamed (proposal 9:
@@ -449,6 +457,173 @@ Checked:
 The third ramp end (rule 12) is `toFrameStart`: continuous at the starting frequency.
 The phase after the ramp continues the frame as if the ramp had not moved it:
 q = floor((frate tri(dur) mod 2^(pw+rf)) / 2^rf) is subtracted.
+
+## The overlap rule (2026-11-30)
+
+The lab head: "overlapping pulses should raise an error (probably a good property for
+the prover)". The choices below are the coordinator's reading of that rule, and the lab
+head can overrule any of them.
+
+### Statement
+
+A **pulse** is one start record of a tone player. It has a first sample t_abs and a
+duration of `dur` samples, as resolved from its iteration's slot snapshot. It covers
+samples t_abs .. t_abs + dur - 1, and its **end** is t_abs + dur.
+
+Two pulses of one tone **overlap** when the later one's first sample is before the
+earlier one's end, i.e. before its last sample + 1. The rule applies per tone player.
+Tones that share a DAC channel (multiplexed readout) are summed by design, and that is
+not an overlap.
+
+### Edge cases (decided)
+
+- **Zero gap is legal.** The next pulse may start at exactly the earlier one's end,
+  including inside the same clock with sample-resolution starts. The generator supports
+  this ("one pulse can end and the next begin inside the same clock").
+- **Stop and branch do not cut a pulse.** The player has no cut. A pulse plays its full
+  duration even when its block ends, branches or stops, and the next block's pulses (on
+  every branch) must start after it ends. Reasons:
+  - A cut that depends on control flow would make a pulse's length depend on a
+    measurement result.
+  - A cut would break "every emitted pulse plays all its samples".
+  - A shorter pulse is written as a shorter pulse.
+  - An abort or reset command, if one is ever added, ends everything outside this rule.
+- **Hold and idle words are not pulses.** The generator's samples after a pulse's end
+  are idle: zero, or the last sample held (`ev_hold`). A start during them is legal and
+  ends the hold.
+  - The hold segment of a **flat-top** is part of that one pulse. Its duration is rise +
+    hold + fall, and it is one record.
+  - A pulse with gain 0 is still a pulse. The player compares times only; it does not
+    look at envelopes or gains.
+  - A pulse with dur = 0 covers no sample. It overlaps the previous pulse only if it
+    starts before that pulse's end, and then it cuts it.
+- **Slot changes.** A pulse's extent uses the values it actually plays with: duration and
+  time offset from its iteration's snapshot. A slot write during the pulse does not
+  change it.
+  - The static check takes a slot-sourced duration or time offset at the bounds the
+    compiler knows (`Bnd`). Without bounds it takes 0 .. 2^sw - 1, which in practice
+    rejects a slot duration that is not the chain's last.
+  - A run whose slot values leave the declared bounds is outside the check's guarantee.
+    The run-time flag still catches it (test `test_overlap_slot_duration_needs_bounds`).
+- **Chains of ramp segments are chains of pulses.** Each segment of a parametric envelope
+  (a gain ramp per segment) is its own start record. Segments are made abutting, so
+  every gap is zero and the chain passes the check. A segment one sample early is an
+  overlap like any other. Nothing special is needed, and a chain is not treated as one
+  pulse.
+
+### What happens
+
+- **At run time** (no change to the model's flag):
+  - Each start record carries `prevEnd`, the latest end of all earlier pulses of the
+    tone, as scheduled.
+  - `tAbs < prevEnd` is an overlap fault: the sticky flag `overlap`, and the first-fault
+    latch (kind, cycle, block, address).
+  - Within one pulse, a late fault is latched before an overlap fault.
+- **The output: newer wins.** A start ends whatever the tone is playing, from its first
+  sample on. The cut pulse is not resumed, and nothing is summed.
+  - Sample n is driven by the last pulse started at or before n, if n is before that
+    pulse's end; otherwise the tone is idle (`Overlap.owner`, `player_emu.owner`).
+  - Pulse i plays min(dur_i, t_abs(i+1) - t_abs(i)) samples (`played`).
+  - A pulse started inside a cut pulse's scheduled extent is flagged too, because the
+    flag compares with scheduled ends. The flag is sticky, and the latch names the first
+    overlap.
+- **Why newer wins:**
+  1. It is the generator's existing rule (`qick2-generator.md` 9.1), so no hardware is
+     added.
+  2. Every start stays at its scheduled time with its own phase (P4, P7). Only the tail
+     of the earlier pulse is lost, and it is known exactly.
+  3. Older wins would have to drop the newer pulse (a lost event) or delay it (a timing
+     change), and would put the compare into the dispatcher's start decision
+     (`qick2-player-rtl.md`, "Overlap rule").
+  4. An overlap reachable only through feedback is usually the pulse the most recent
+     decision chose.
+  5. Summing is ruled out by the lab head's rule and could exceed full scale.
+- **Before running: `staticOK`** (`Overlap.lean`; `player_emu.static_check`, which
+  `player_drv.compile_pulses` calls). Per loaded block:
+  1. Inside an iteration, each entry's latest end is at or before the next entry's
+     earliest start (consecutive entries).
+  2. The last entry's spill past the iteration's end is at most the earliest start of the
+     first entry of every block that may follow, or the whole length of an empty
+     successor. The blocks that may follow are: the block itself if reps > 1, a fixed
+     link, every lookup target within the lookup width, and a loop's body and exit.
+  3. No spill out of a block after which the chain may stop, because a start command may
+     begin the next chain at once. A chain may stop at a stop, at a lookup with a missing
+     or `none` target or with lw = 0, and at a loop with no exit.
+  4. Everything the block refers to is loaded.
+  - The check is conservative: entries and successors are checked pairwise with
+    worst-case bounds.
+  - Start commands are inputs and are not checked. A command for an unloaded block is an
+    underrun.
+
+### Proved (Lean, `QickPlayer/Overlap.lean`; no sorry, no native_decide; axioms propext, Quot.sound, Classical.choice)
+
+- `overlap_clear_plays_all`: on the cycle model, for any tables and inputs, with
+  `overlapOK` off and the overlap flag clear, `played` = every pulse's `dur`. Every
+  emitted pulse plays all its samples.
+  - It rests on a new invariant (`OvInv`, through `cstep_busy`): `prevEnd` of every start
+    is at or after the end of every earlier start.
+- `cut_sets_overlap`: the same, read the other way. A pulse cut short always sets the
+  flag.
+- `static_no_overlap` (and `static_no_overlap_from_reset`): if `staticOK` accepts the
+  tables, then on every path through the block graph, each pulse starts at or after the
+  previous one's end, from reset or after any earlier pulse that ends by the first
+  iteration's admit point. The paths covered are:
+  - every branch outcome, every loop count, every repeat;
+  - every restart by a command after a possible stop;
+  - iterations at their scheduled times, or later at any boundary;
+  - any slot snapshots within the bounds.
+- `full_holds`: every snapshot the model takes is within `Bnd.full`.
+
+### Searched, not proved
+
+The link between the two parts, "a program accepted by the static check never sets the
+overlap flag on any branch outcome", is searched on the cycle model, not proved. It
+needs the cycle model's starts to equal the intended schedule. That is property (b),
+which is itself searched (`Spec.idealS`).
+
+As searched, the statement is: **accepted by the static check ⇒ on every run, no overlap
+fault before the first late fault**. Late is needed: a late start ends late, and the next
+pulse on time can then overlap it. That run is already flagged, and late comes first in
+the latch.
+
+`lake exe player overlap 20000 SEED`, seeds 1 to 6 (120,000 runs). Every program and bus
+history is random, overlapOK is off, and three in four programs are fitted to pass the
+check. Results:
+
+| Check | Outcome |
+|---|---|
+| flag set ⇔ some pulse cut (the ⇐ direction is proved) | 120,000 runs, 30,905 with a cut pulse: 0 disagreements |
+| sample-by-sample `owner` gives each pulse exactly its `played` samples | 30,000 runs: 0 disagreements |
+| accepted programs | 63,619 (18,261 took a lookup); 2,764 of them have an overlap fault, every one after a late fault (2,689 with late as the first fault, the rest stale or underrun first) |
+| accepted, overlap fault with no late fault at or before it | **0** |
+| rejected programs, flagged at run time | 56,381 rejected, 28,141 of them flagged (the check is conservative: about half the rejected programs never overlap on the branches the run took) |
+
+Also part of `lake exe player search` (searchO): `search 2000` with the default seed, 0 failures in every line, the other properties unchanged.
+
+### Emulator
+
+- `player_emu`: `played`, `owner`, `Bounds`, `static_check`, `Result.played()`.
+- The Lean export now carries `played` and `staticOK` per run, and the emulator matches
+  both on all 300 runs (`test_overlap_rule_against_lean_traces`, 149 accepted). The
+  trace file is the old one plus these two keys: the same seed draws the same runs.
+- Tests:
+  - zero gap legal, one sample less flagged;
+  - newer wins, and a cut pulse is not resumed;
+  - an overlap reachable only through a lookup: rejected statically, flagged only on
+    that outcome, deterministic;
+  - spill through an empty block, and at a stop;
+  - flat-top and ramp segments;
+  - slot durations with and without bounds;
+  - `compile_pulses` refuses overlaps.
+
+### Only argued
+
+- That `succs` and `mayStop` over-approximate the cycle model's successor choice
+  (`afterLast`, `target`). The search exercises it, with lookups taken in about 30% of
+  accepted runs.
+- That newer wins is what the generator plays sample for sample. That is the
+  generator's stated rule and its model (`gen_model.py`). No bench in this branch
+  drives two overlapping pulses through `cand_gen_core`.
 
 ## What the RTL player must match
 
