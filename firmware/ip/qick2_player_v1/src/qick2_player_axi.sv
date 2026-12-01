@@ -420,10 +420,24 @@ initial begin
    if (LAT != tconv_lat(NUM, DEN, TW, SPS)) $fatal(1, "qick2_tconv: latency function disagrees");
 end
 
-// ceil(NUM r / DEN), r < DEN
+// ceil(NUM r / DEN), r < DEN: a constant table (a function of a run-time argument
+// would be synthesised as a divider)
 function automatic logic [TW-1:0] ctab(input int r);
    return TW'((NUM * r + DEN - 1) / DEN);
 endfunction
+logic [TW-1:0] ctab_rom [DEN];
+generate for (genvar r = 0; r < DEN; r++) begin : G_ctab
+   assign ctab_rom[r] = ctab(r);
+end endgenerate
+// NUM q as two constant products, each from at most two of NUM's set bits (one adder each),
+// added with the table value in one three-input adder
+function automatic int nbits(input int x, input int odd);
+   int k = 0, v = 0;
+   for (int b = 0; b < 31; b++) if ((x >> b) & 1) begin if ((k % 2) == odd) v |= 1 << b; k++; end
+   return v;
+endfunction
+localparam int NUMA = nbits(NUM, 0), NUMB = nbits(NUM, 1);
+initial if ($countones(NUM) > 4) $warning("qick2_tconv: NUM %0d has more than 4 set bits; the product stage has more than one adder", NUM);
 
 logic [AWP-1:0] a_r [NST+1];      // digits not yet consumed (left-aligned)
 logic [AWP-1:0] q_r [NST+1];      // quotient so far
@@ -452,18 +466,18 @@ generate for (genvar k = 0; k < NST; k++) begin : G_div
 end endgenerate
 
 // Tp = DEN q + rem, rem = (r << S0) | lo
-logic [TW-1:0] q, m_r;
-logic [DW-1:0] rem, rem_r;
+logic [TW-1:0] q;
+logic [DW-1:0] rem;
 logic [XW-1:0] x1_r;
 always_comb begin
    q   = (DO > 1) ? TW'(q_r[NST]) : TW'(tin >> S0);
    rem = (DO > 1) ? DW'((int'(r_r[NST]) << S0) | ((S0 > 0) ? int'(lo_r[NST]) : 0))
                   : ((S0 > 0) ? DW'(tin[S0X-1:0]) : '0);
 end
-(* use_dsp = "no" *) logic [TW-1:0] mq;
-assign mq = q * NUM;
+(* use_dsp = "no" *) logic [TW-1:0] ma_r, mb_r;
+logic [TW-1:0] c_r;
 always_ff @(posedge clk) begin
-   m_r <= mq;  rem_r <= rem;  x1_r <= x_r[NST];
-   tout <= m_r + ctab(rem_r);  xout <= x1_r;
+   ma_r <= q * NUMA;  mb_r <= q * NUMB;  c_r <= ctab_rom[rem];  x1_r <= x_r[NST];
+   tout <= ma_r + mb_r + c_r;  xout <= x1_r;
 end
 endmodule
