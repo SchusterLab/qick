@@ -32,7 +32,8 @@ from typing import Dict, List, Optional, Sequence, Tuple, Union
 __all__ = [
     "Cfg", "Slot", "Pulse", "Entry", "Block", "Stop", "Fixed", "Lookup", "Loop",
     "Tables", "Cmd", "Inp", "Ev", "Fault", "Flags", "Result", "Player", "tri", "to_signed",
-    "tables_from_json", "inputs_from_json", "cfg_from_json",
+    "tables_from_json", "inputs_from_json", "cfg_from_json", "played", "owner", "Bounds",
+    "static_check",
 ]
 
 
@@ -45,7 +46,8 @@ class Cfg:
     pw: int = 32           # frequency / phase / frame word width (bits)
     nFrames: int = 2       # frame registers per tone; frame index taken mod this
     nSlots: int = 4        # parameter slots per tone; slot index taken mod this
-    overlapOK: bool = False  # build option: overlapping pulses sum without a flag
+    overlapOK: bool = False  # kept for old traces; must be False: an overlap is an error (the
+                             # lab head, 2026-11-30), the newer pulse wins, nothing is summed
     rf: int = 16           # fractional bits of the ramp rates
     gw: int = 16           # gain width (the gain rate is a signed (gw+rf)-bit word)
     sw: int = 32           # slot word width
@@ -395,6 +397,10 @@ class Result:
 
     def faults(self) -> List[Fault]:
         return [f for r in self.log for f in rec_faults(self.cfg, r)]
+
+    def played(self) -> List[int]:
+        """Samples each pulse plays under the newer-wins output rule (see :func:`played`)."""
+        return played(self.pulses)
 
 
 # ----------------------------------------------------------------------------- the player
@@ -783,6 +789,149 @@ class Player:
         for t in range(ncycles):
             self.step(get(t))
         return Result(self.log, self.flags, self.first, self.cfg)
+
+
+# ----------------------------------------------------------------------------- the overlap rule
+#
+# The lab head (2026-11-30): "overlapping pulses should raise an error". Two pulses of one
+# tone overlap when the second's first sample is before the first's end (its last sample
+# + 1); a zero gap is legal. At run time the sticky overlap flag is set (rec_faults) and the
+# output is defined by NEWER WINS: a start ends whatever the tone is playing, the cut pulse
+# is not resumed, nothing is summed. Before running, `static_check` rejects every overlap
+# the tables allow on any branch outcome. Same definitions as QickPlayer/Overlap.lean.
+
+def played(pulses: Sequence[Ev]) -> List[int]:
+    """Samples each pulse plays, pulses in start order: until its end or the next pulse's
+    first sample, whichever is first. All equal to ``dur`` exactly when no pulse was cut,
+    i.e. (with overlapOK off) exactly when the overlap flag is clear."""
+    out = []
+    for a, b in zip(pulses, list(pulses[1:]) + [None]):
+        out.append(a.dur if b is None else min(a.dur, max(0, b.tAbs - a.tAbs)))
+    return out
+
+
+def owner(pulses: Sequence[Ev], n: int) -> Optional[Tuple[Ev, int]]:
+    """The pulse driving absolute sample ``n`` and n's index in it, or None (idle): the last
+    pulse started at or before n, if n is before its end."""
+    last = None
+    for e in pulses:
+        if e.tAbs <= n:
+            last = e
+    if last is not None and n < last.tAbs + last.dur:
+        return last, n - last.tAbs
+    return None
+
+
+@dataclass
+class Bounds:
+    """Inclusive bounds the compiler knows for slot values (slot index -> value). Missing
+    slots: 0 .. 2^sw - 1 (nothing assumed)."""
+    lo: Dict[int, int] = field(default_factory=dict)
+    hi: Dict[int, int] = field(default_factory=dict)
+
+
+def static_check(tb: Tables, bounds: Optional[Bounds] = None,
+                 blocks: Optional[Sequence[int]] = None) -> List[str]:
+    """The static overlap check (``Overlap.staticOK``): the problems found, [] = accepted.
+
+    For each loaded block: (1) inside an iteration each entry's latest end is at or before
+    the next entry's earliest start; (2) the last entry's spill past the iteration's end
+    fits before the first entry of every block that may follow (another repeat, a fixed
+    link, every lookup target, a loop's body and exit), or within the whole iteration of an
+    empty successor; (3) no spill out of a block after which the chain may stop (a later
+    start command may begin at once); (4) everything it refers to is loaded. A time offset
+    or duration from a slot is taken at its bounds. Accepted tables have no overlap on any
+    path through the block graph (proved in Lean: ``static_no_overlap``); at run time an
+    overlap can then only follow a late fault (searched)."""
+    c = tb.cfg
+    bd = bounds or Bounds()
+    nS = c.nSlots
+    lo = lambda i: bd.lo.get(i % nS, 0)
+    hi = lambda i: bd.hi.get(i % nS, c.smask - 1)
+    nP = tb._depth(tb.nP, tb.pulses)
+    nSd = tb._depth(tb.nS, tb.sched)
+    nB = tb._depth(tb.nB, tb.blocks)
+
+    def pulse(i):
+        return tb.pulses[i] if i < len(tb.pulses) else Pulse()
+
+    def entry(a):
+        return tb.sched[a] if a < len(tb.sched) else Entry(0, 0, 0)
+
+    def block(i):
+        return tb.blocks[i] if i < len(tb.blocks) else Block(0, 0, 0)
+
+    def ent_lo(e):
+        p = pulse(e.pulse)
+        return (e.dt + (0 if p.toff is None else lo(p.toff))) * c.spc + e.sub % c.spc
+
+    def ent_hi(e):
+        p = pulse(e.pulse)
+        d = hi(p.dur.i) if isinstance(p.dur, Slot) else p.dur
+        return (e.dt + (0 if p.toff is None else hi(p.toff))) * c.spc + e.sub % c.spc + d
+
+    def ents(blk):
+        return [entry(blk.start + k) for k in range(blk.n)]
+
+    def spill(blk):
+        es = ents(blk)
+        return max(0, ent_hi(es[-1]) - blk.len * c.spc) if es else 0
+
+    def admit(blk):
+        es = ents(blk)
+        return ent_lo(es[0]) if es else blk.len * c.spc
+
+    def lkw(bits):
+        return min(len(bits), min(c.lw, 4))
+
+    def succs(b, blk):
+        out = [b] if blk.reps > 1 else []
+        nx = blk.next
+        if isinstance(nx, Fixed):
+            out.append(nx.b)
+        elif isinstance(nx, Lookup):
+            if c.lw:
+                out += [t for t in nx.tgt[:2 ** lkw(nx.bits)] if t is not None]
+        elif isinstance(nx, Loop):
+            out += [nx.body] + ([] if nx.exit is None else [nx.exit])
+        return out
+
+    def may_stop(blk):
+        nx = blk.next
+        if isinstance(nx, Stop):
+            return True
+        if isinstance(nx, Fixed):
+            return False
+        if isinstance(nx, Lookup):
+            k = 2 ** lkw(nx.bits)
+            return c.lw == 0 or len(nx.tgt) < k or None in nx.tgt[:k]
+        return nx.exit is None
+
+    probs = []
+    for b in (range(nB) if blocks is None else blocks):
+        blk = block(b)
+        es = ents(blk)
+        for k, (x, y) in enumerate(zip(es, es[1:])):
+            if ent_hi(x) > ent_lo(y):
+                probs.append(f"block {b}: entry {k} (address {blk.start + k}) may end at sample "
+                             f"{ent_hi(x)} of its iteration, after entry {k + 1} may start "
+                             f"({ent_lo(y)})")
+        sp = spill(blk)
+        for j in succs(b, blk):
+            if sp > admit(block(j)):
+                probs.append(f"block {b}: its last pulse may run {sp} samples past the "
+                             f"iteration's end, into block {j}, whose first pulse may start "
+                             f"{admit(block(j))} samples in")
+        if may_stop(blk) and sp:
+            probs.append(f"block {b}: its last pulse may run {sp} samples past the iteration's "
+                         f"end, and the chain may stop there (a start command may follow at once)")
+        for k in range(blk.n):
+            if blk.start + k >= nSd or entry(blk.start + k).pulse >= nP:
+                probs.append(f"block {b}: entry {k} or its pulse is not loaded")
+        for j in succs(b, blk):
+            if j >= nB:
+                probs.append(f"block {b}: successor {j} is not loaded")
+    return probs
 
 
 # ----------------------------------------------------------------------------- JSON (model export)

@@ -3,6 +3,7 @@ Random tables and inputs for the search, and JSON export of runs for the
 Python emulator's replay test.
 -/
 import QickPlayer.Spec
+import QickPlayer.Overlap
 
 namespace QickPlayer.Gen
 open QickPlayer
@@ -299,6 +300,8 @@ def Case.json (k : Case) (name : String) : String :=
       ("expect", jo [("log", jl (s.log.map Rec.json)),
         ("flags", jo [("late", jb s.flags.late), ("overlap", jb s.flags.overlap),
                       ("stale", jb s.flags.stale), ("underrun", jb s.flags.underrun)]),
-        ("first", match s.first with | some f => f.json | none => "null")])]
+        ("first", match s.first with | some f => f.json | none => "null"),
+        ("played", jl ((Overlap.played (pulses s.log)).map jn)),
+        ("staticOK", jb (Overlap.staticOK k.c (Overlap.Bnd.full k.c) k.tables))])]
 
 end QickPlayer.Gen
