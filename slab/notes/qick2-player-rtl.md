@@ -500,6 +500,7 @@ generator branch's latest; T_OFF = 20 measured).
 | Emulator tests | 22 pass |
 | CHIRP = 0 (final RTL): replay of the chirp-free cases (frate = grate = 0) of the r8 traces and the examples | 184 cases, 16,587 records, 13,650 starts: identical |
 | Final RTL (after the routing fixes): replay of r8 traces and the examples | 358 cases, 22,157 records: identical |
+| Final RTL: `chirp_check.py` (the lab head's rule, through the generator branch's core) and `integ_check.py` (tProc port -> wrapper -> player -> `sg_b_top`) | as before: all DAC words equal; the later w0 pulse identical to the uninterrupted tone (coherent); integ_seq and integ_late 60/60 words, flags and counts agree |
 | Mutants | 37: 36 caught. The miss is "late compare on 8 bits of time", equivalent as before. Four are new: a timed write 1 cycle late not flagged, a write over a held one not flagged, a held write applied a cycle late, toFrameStart as toFrame. "An arrival due now not recorded as queued" was caught by the earlier random traces (4 cases) but not by the new ones. A directed example, `ex_queued_notice16` (a start with exactly kE of notice while a block runs), now catches it |
 
 ## Sixth version: expander and dispatcher (2026-11-29)
