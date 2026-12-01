@@ -1023,6 +1023,295 @@ Classified from its routed checkpoint (`get_timing_paths`, every failing endpoin
   (4 levels). Worst path from or to a RAM: URAM out +0.279, URAM in +0.266, RAMB18 out
   +0.316, RAMB18 address +0.598, into a DSP +0.252.
 
+## 11. Parametric envelopes from the gain ramps
+
+Dave: "for the parametric baseband pulses perhaps the same logic could be used to generate
+parametric envelopes". Script: `slab/sim/qick2_generator/param_env.py` (`model`, `spectra`,
+`rtl`).
+
+### 11.1 Piecewise-linear envelopes with today's options (SR + RAMPS)
+
+A pulse is a chain of pulse starts, one per segment, all with outsel 1 (carrier only:
+x = round(32767 c, 17); on a baseband channel x = 1.0) and the same frequency and phase.
+Segment k starts at knot t_k, lasts N_k = t_{k+1} − t_k samples, starts at gain g_k and has
+grate = ceil((g_{k+1} − g_k) R / N_k) (`gen_model.ramp_rate_landing`). Its gain runs
+monotonically from g_k and reaches g_{k+1} exactly at sample N_k, which is the next
+segment's first sample, so the chain is continuous with no repeated or skipped value. A
+last one-sample entry carries the end knot (0 for a pulse). No new hardware is needed.
+
+**Checked (measured).** 19 chains, 161 starts, 350 clocks: flat-tops with linear edges (3
+entries plus the end entry), Gaussian and cosine pulses of 96-384 samples with 2-16 uniform
+or curvature-placed segments, a chain of 24 segments of 1-5 samples crossing clock
+boundaries, negative and full-scale knots.
+- Model (`param_env.py model`): `gen_model` output equals an independent closed form, one
+  carrier computed from absolute time times the piecewise-linear integer gain, for the
+  carrier and the baseband build. So the chain is gapless, phase-coherent across segments
+  (the carrier is that of a single long pulse), and lands on all 161 knots exactly. The
+  output is the same with a random and with an all-zero envelope memory: nothing is read.
+- RTL (measured, xsim, 11.5): bit-exact for the `full` and `bb` builds with random envelope memory.
+
+**Limits.**
+- One start per clock: consecutive segment starts must fall in different clocks. A segment
+  can be 1 sample long if it straddles a clock boundary, but on average a chain has at most
+  one segment per clock (16 samples, 1.67 ns). A 10 ns pulse (96 samples) gets at most 6-7
+  segments, 20 ns 13, 40 ns 25.
+- Entries: N segments take N + 1 pulse starts (table entries, or player words); a
+  flat-top takes 4. The pulse table holds 512.
+- The ramp scales whatever x is: with outsel 0 it multiplies the table envelope too (a
+  table pulse with a linear gain envelope on top, e.g. a stored DRAG shape whose amplitude
+  ramps).
+- The ramp is real: one gain on c I − s Q. A DRAG quadrature cannot be a second ramp today.
+  With outsel 0 and a constant (I, Q) = (1, β') envelope word the ratio Q/I is fixed per
+  pulse, not the derivative of I. A separate Q ramp needs the per-lane Q gain (the "DRAG
+  option" of §4: +1 DSP per lane) plus its own accumulator (11.3).
+- With RAMPS the generator also accepts a frequency ramp per segment; a chain with frate = 0
+  in every segment keeps the phase of one pulse. A chain of chirp segments is coherent only
+  if each segment's phase is the ramp-end phase of the previous one (toFrame).
+
+### 11.2 How many segments (model, `param_env.py spectra`)
+
+Envelope spectra (DAC rate 9.58464 GS/s, 2^18-point FFT) of the hardware's integer gain
+sequence against the sampled shape rounded to 16 bits. "Error peak": the peak of the
+spectrum of (PWL − ideal), relative to the pulse's spectral peak, worst over all
+frequencies. Max error in full scale. Uniform knots; curvature-placed knots (density
+∝ |f''|^½) are 2-3 dB better and halve the max error. Measured (model), rounded:
+
+| Shape | N = 4 | 8 | 16 | 32 |
+|---|---|---|---|---|
+| Gaussian 4σ, error peak | −24 dBc | −36 (−38 curv) | −48 (−51) | −60 (−62) |
+| Gaussian 4σ, max error | 0.093 FS | 0.032 (0.016) | 0.0088 (0.0043) | 0.0022 (0.0012) |
+| cosine (Hann), error peak | −20 (knots on a line) | −32 (−33) | −44 (−46) | −56 (−58) |
+| cosine, max error | 0.105 | 0.035 (0.026) | 0.0094 (0.0064) | 0.0024 (0.0017) |
+
+The numbers do not depend on the pulse length (10, 20, 40 ns give the same within 0.2 dB):
+the error falls as 1/N², 12 dB per doubling. What the length decides is the feasible N
+(one start per clock): 10 ns allows about 6, so −30 to −36 dBc; 20 ns allows 13 (about
+−45); 40 ns allows 25 (about −56).
+
+Level of the envelope spectrum at 100 / 200 / 300 MHz from the carrier (dBc, ideal | PWL),
+20 ns Gaussian: ideal −36.9 / −42.9 / −49.7; N = 8 uniform −35.3 / −42.9 / −54.9; N = 16
+−36.4 / −42.8 / −49.7. At these offsets the ideal pulse's own spectrum dominates once N ≥ 8.
+Far out, the PWL spectrum has a floor set by its corners (1/f² decay, the error-peak level
+above) where the smooth shape keeps falling: 40 ns cosine at 300 MHz is −102 dBc ideal and
+−81 dBc with N = 16.
+
+Flat-top, plateau 200 ns, raised-cosine edges against N linear segments per edge (error
+peak / max error, uniform knots; modelled):
+
+| Edge | N = 1 | 4 | 8 | 16 |
+|---|---|---|---|---|
+| 100 ns | −28.5 dBc / 0.105 | −41.0 / 0.035 | −53.1 / 0.0095 | −65.1 / 0.0024 |
+| 1 µs | −22.5 / 0.105 | −34.0 / 0.035 | −45.9 / 0.0095 | −57.9 / 0.0024 |
+
+Above 2/edge the PWL sidelobes are within about ±3 dB of the raised cosine's for N ≥ 8.
+For readout and flux edges of 100 ns to 1 µs, 8 segments per edge (about 1 % max error)
+cost 9 entries per edge; a time-domain flux requirement of 10⁻³ needs about 24.
+
+**Rule of thumb (modelled):** error peak ≈ −12 dB · log2(N) relative to the pulse's peak (Gaussian) and
+2-3 dB worse for cosine shapes; N = 8 for about −36 dBc, N = 16 for −48 dBc.
+
+### 11.3 Second-order ramp (piecewise-quadratic gain), estimated, not built
+
+gain(n) = floor((g R + grate n + gacc tri(n)) / R): the gain path gets the same structure the
+phase path already has for frequency ramps (Φ += K, K += 256 frate per clock; lane j adds
+j·F + tri(j)·frate).
+- **Cost per channel (estimate from the code):** per lane a tri(j)·gacc term (shift-adds,
+  3 adders of 54 bits, as `ta`/`tb`/`ts`): about 2.6 k LUT and 2.6 k FF over 16 lanes; the
+  per-clock K_g state and the start-value terms (tri(sub+1) gacc, sub·gacc) in the prepare
+  pipeline, about 0.5 k LUT and 1 k FF. About 3.2 k LUT, 4 k FF, 0 DSP, 0 RAM. Latency
+  +0 to +1 (the term fits the stages the phase's tri(j) term uses).
+- **Timing risk:** low to moderate: the same 54-bit adds as the linear gain ramp, which
+  met +90 ps in the everything-on out-of-context run (§9.4).
+- **Exact landing:** pick gacc (the curvature), then grate = ceil(((g1 − g0) R −
+  gacc tri(N)) / N). Then g0 R + grate N + gacc tri(N) lies in [g1 R, g1 R + N), so the gain
+  at sample N is g1 for N ≤ R, as for the linear rule. Monotonicity within a segment is
+  the compiler's job (the vertex of the parabola must lie outside the segment).
+- **Quality (model, DRAG Gaussian 4σ, 20 ns, β = 0.5 ns, complex error):** quadratic I with
+  linear Q against linear I with constant Q: N = 4 −42.6 against −22.7 dBc; N = 8 −57.1
+  against −34.3; N = 16 −70.8 against −46.1 (max error 8.2 × 10⁻⁴ against 1.4 × 10⁻² FS).
+  Quadratic segments gain about 20 dB at the same N, so 8 segments reach what 32 linear
+  ones do.
+- **DRAG quadrature as a ramp:** with I piecewise quadratic, Q = −β dI/dt is piecewise
+  linear: a second, linear gain accumulator for Q (about 2.6 k LUT, 3 k FF) and a per-lane
+  Q gain multiply (+16 DSP: 67 per channel, the §4 DRAG option). Q follows from I's
+  coefficients: the per-sample difference of I is (grate + gacc n)/R, so Q starts at
+  −β grate and ramps at −β gacc (R units). The compiler derives it, not the hardware.
+- **Against raised-cosine edges from the sine table:** an exact (1 − cos)/2 edge needs a
+  second table read per lane (both ports of today's RAMB18 are taken: +16 RAMB18 = 8 tiles),
+  its Taylor correction and lane phase adds (about 2-3 k LUT), and a multiply of the edge
+  value by the gain (+16 DSP), plus a per-segment phase increment 1/(2N) that the player
+  must supply. Estimate: +16 DSP, +8 tiles, about 3 k LUT, against 0 DSP / 0 RAM / 3.2 k
+  LUT for the quadratic ramp, which approximates a cosine edge to −57 dBc with 8 segments.
+  The quadratic ramp is the better buy unless an edge must be an exact cosine.
+
+### 11.4 What it saves and what it adds
+
+- **Envelope memory.** A drop-in channel holds 4096 words (6.8 µs): 8 URAM, or 64 RAMB36 in
+  v6's layout. Sixteen full-speed channels would need 128 URAM (the part has 80) or 1024
+  RAMB36 (the part has 1080, and the lab design already uses 94 %). Pulses made of ramps
+  need none. Channels that only play flat-tops, Gaussians, cosines and (with 11.3) DRAG can
+  be built with no envelope memory (a build option: the core reads the memory, but the
+  output does not depend on it for outsel 1), or with a small one for the few arbitrary
+  shapes.
+- **Uploads.** A Gaussian of 8 segments is 9 table entries of 32 bytes, against 96-384
+  samples of 4 bytes per shape and per length; the table is written once per program.
+- **Real-time parameters.** Each segment entry's duration, gain and gain rate are already
+  fields that the player model allows to come from slots (§3, player model rule 9):
+  - plateau length: the plateau entry's duration slot, exact;
+  - amplitude: every entry's gain and gain rate scale with it. The player needs a
+    multiply of both by one amplitude slot per start (2 DSP per player channel; 3 with
+    gacc, estimate). The rounded products land within 1 LSB of the target, not exactly.
+    Exact landing under any rate rounding needs a clamp in the generator: stop the ramp at
+    the target g_{k+1} (one 16-bit compare and select per lane, about 0.3 k LUT, estimate),
+    and then any rate rounded away from zero lands exactly.
+  - edge time: the rates scale with 1/N, which the player cannot compute per clock. Either
+    keep one chain per edge time in the table (a sweep steps a table index) or add a
+    reciprocal table. With the clamp, a rate stepped linearly in a sweep still lands
+    exactly.
+- **Player word / table.** Per segment entry: duration, start gain, gain rate (and gacc for
+  11.3; the 256-bit entry has 28 bits free and the 4 RAMB36 that hold 512 × 256 bits hold
+  288, so a 32-bit gacc fits without more memory), plus a "chained" start mode (start at
+  the previous entry's end sample) so a chain needs no per-segment time offsets, and the
+  amplitude slot above. The generator needs nothing new for 11.1.
+
+### 11.6 Segment order: linear, quadratic or cubic
+
+Dave asked whether cubic splines (as in Sandia's Octet) have a significant advantage over
+quadratic. Script `param_order.py` (model; the hardware numbers are estimates).
+
+**The recurrence, any order p.** Per segment the gain is a degree-p polynomial in the
+sample index, played by forward differences, additions only: v += d1; d1 += d2; d2 += d3,
+in integers of 2^-F gain LSB. Landing rule (generalises §9.1): round d2..dp, then
+d1 = ceil((g1 2^F − v0 − Σ_{m≥2} d_m C(N, m)) / N); v(N) lies in [g1 2^F, g1 2^F + N), so
+the segment ends exactly on g1 for N ≤ 2^F.
+
+**Integer check (measured, model):** with F = 16 / 32 / 46 for p = 1 / 2 / 3, segments
+of 6 to 2^16 samples: all 54 knots land exactly, and the integer sequence stays within
+1.24 LSB16 of the float polynomial (1 for the floor, 0.24 knot rounding). With F = 42 the
+cubic is 2.7 LSB16 off at 2^16 samples, with F = 38 15 LSB16: the fractional bits needed are
+about m log2 N − log2 m! + 1 for the term of order m.
+
+**(a) Segments needed** (uniform / optimised knots; optimised: density |f^(p+1)|^(1/(p+1));
+max error in 14-bit LSB = 4 LSB16; error peak as in 11.2). The counts do not depend on the
+pulse length, only on the shape, so one row covers 10, 20 and 40 ns. What the length sets
+is the most segments one start per clock allows: 6-7 at 10 ns, 13 at 20 ns, 25 at 40 ns.
+Measured (model):
+
+| Shape | Order | ≤ 1 LSB14 | ≤ 4 LSB14 | ≤ −40 dBc | ≤ −60 dBc | ≤ −80 dBc |
+|---|---|---|---|---|---|---|
+| Gaussian 4σ | 1 | > 90 | 51-94 | 10-11 | 28-33 | 69-102 |
+| | 2 | 16-20 | 10-12 | 3-4 | 7 | 14-16 |
+| | 3 | 11-12 | 8 | 4 | 6 | 10 |
+| cosine (Hann) | 1 | > 90 | 64-94 | 12-13 | 35-42 | 78-109 |
+| | 2 | 19-23 | 12-14 | 4 | 8-9 | 16-18 |
+| | 3 | 11-12 | 8 | 2 | 6 | 10-11 |
+| DRAG (I Gaussian, Q = −β dI/dt, β = 0.5 ns), complex | 1 | never (≤ 120) | never | 10-15 | 30-58 (> 120 at 10 ns) | never |
+| | 2 | 24-93 | 12-31 | 4-5 | 7-12 | 18-40 |
+| | 3 | 11-15 | 8-9 | 4 | 6-7 | 10-12 |
+| flat-top edge, raised cosine, 10-100 ns (per edge) | 1 | 58-95 | 29-47 | 3-5 | 6-15 | 18-48 |
+| | 2 | 9-11 | 6-7 | 2 | 2-4 | 4-8 |
+| | 3 | 6 | 4 | 1 | 1-3 | 3-5 |
+
+- Quadratic against linear: about 4-6 times fewer segments for −60 to −80 dBc, and the only
+  way to reach a 1-LSB14 envelope at all within the segment budget.
+- Cubic against quadratic: 1.3-1.8 times fewer for the same target (−80 dBc: 10 against
+  14-18; 1 LSB14: 11-12 against 16-23); for DRAG at 10 ns, 12 against 40 for −80 dBc.
+- Within the budget of one start per clock: at 10 ns (6-7 segments) both orders 2 and 3 reach
+  about −60 dBc, linear about −36. At 20 ns (13) −80 dBc needs cubic (10); quadratic needs
+  14-16. At 40 ns (25) both reach −80 dBc and 1 LSB14.
+
+**Slow ramps** (raised-cosine 0 → full scale, max error ≤ 1 LSB14, and ≤ ¼ LSB14 in
+brackets): order 1 72 (144) segments, order 2 11 (16), order 3 6 (8), independent of the
+ramp time. Long ramps hit the segment-length cap instead: 2^F for landing, and the mid-
+segment rounding term C(N, m)/2^F. With today's F = 16, linear segments are ≤ 2^16 samples
+(6.8 µs), so 1 ms needs 147 segments whatever the order. Segments of 2^20 samples need
+F ≥ 20 (linear), 40 (quadratic), 58 (cubic). For ramps of 10 µs and longer a cheaper way
+is to evaluate the polynomial once per clock (16 samples) and hold or linearly fill across
+lanes: at 10 µs a full-scale ramp moves 0.7 LSB14 per clock. This is what Octet does: its
+splines update parameters at 409.6 MHz, not per DAC sample.
+
+**(b) Smoothness of the DRAG quadrature** (Q = −β dI/dt is one order lower):
+- order 1: Q piecewise constant, a step at every knot. It never reaches 4 LSB14 within 120
+  segments.
+- order 2: Q piecewise linear. It is continuous only if I is C1 (a quadratic spline with
+  matched slopes); the C0 parabolas used above leave small steps in Q. Hence its spread at
+  10 ns (93 segments for 1 LSB14).
+- order 3 (Hermite, C1): Q piecewise quadratic and continuous; with a C2 (natural) cubic
+  spline Q is also C1.
+
+The quadrature needs the per-lane Q gain (+16 DSP) and an accumulator of order p − 1 whose
+coefficients the compiler derives from I's (11.3).
+
+**(c) Hardware per channel, 16 lanes (estimates from the code's structure, not built).**
+Lane j needs v + j d1 + C(j,2) d2 + C(j,3) d3 from the lane-0 state of its clock. These are
+constant multiplies by shift-adds (C(j,2) ≤ 105, C(j,3) ≤ 455: up to 3 and 4 adders),
+then the sum of the terms. The per-clock state update (v += 16 d1 + 120 d2 + 560 d3, ...) and
+the sub-sample start terms are per channel, not per lane.
+
+| | Order 1 (built) | Order 2 | Order 3 |
+|---|---|---|---|
+| F (exact landing, N ≤ 2^16, ≤ 1 LSB16 mid-segment) | 16 | 32 | 46 |
+| Accumulator width | 34 (54 in today's RTL, for N < 2^21) | 50 | 64 |
+| Adders per lane | 4 | 7 | 12 |
+| LUT, 16 lanes (adders × width × 16) | ~2.2 k | ~5.6 k | ~12.3 k |
+| FF (one register per adder level, plus state) | ~2.5 k | ~6 k | ~13 k |
+| Per-channel state and start terms | ~0.3 k LUT | ~0.6 k | ~1 k |
+| Pipelining at 599.04 MHz | as today (54-bit adds met +90 ps OOC) | one more adder level | 64-bit adds split into two 32-bit stages |
+| Added latency against today's ramps | 0 | +1 | +2 |
+| DSP | 0 | 0 | 0 |
+
+Against the channel (drop-in 8.2 k LUT measured; everything-on 20 k measured), quadratic
+adds about 3.5 k LUT over linear and cubic about 10 k. The cubic costs more than the rest of
+the drop-in channel.
+
+**(d) Pulse-table bits per segment** (start gain 16, then each difference 1 + 16 + F bits,
+duration 16):
+
+| Order | Bits | Fits the 256-bit entry with the carrier fields (pinc 32, phase 32, dc 16, flags ~8)? |
+|---|---|---|
+| 1 | 16 + 33 + 16 = 65 (today: gain 16, grate 32, dur 21) | yes |
+| 2 | 16 + 49 + 49 + 16 = 130 | yes (218 bits) |
+| 3 | 16 + 63 + 63 + 63 + 16 = 221 | no: 309 bits, a 320-bit entry (5 RAMB36 for 512 entries instead of 4) or two entries per segment |
+
+Octet's word is 4 × 40-bit coefficients plus a 40-bit duration (200 bits in a 256-bit
+packet), updated per clock, with no stated landing rule. 40-bit cubic coefficients would
+be enough per clock; per sample over 2^16 samples they would be off by thousands of LSB.
+
+**(e) How the compiler gets exact integers, and why the emulator stays bit-exact.**
+1. Fit the segment polynomial in s = n/N (any method: knots, Hermite slopes, spline).
+2. Convert it to forward differences at n = 0 in exact rationals:
+   d_m = Σ_k (a_k / N^k) m! S(k, m), with S the Stirling numbers of the second kind.
+3. Scale by 2^F; round d_m for m ≥ 2 to integers; set d1 by the landing rule (integer
+   ceiling division). The start value is g0 2^F with g0 the rounded knot.
+4. The generator and the emulator run the same integer recurrences (additions only), so the
+   emulator is bit-exact by construction, as for the linear ramp today.
+
+The end value is exact for N ≤ 2^F. The deviation from the float polynomial is at most
+1 LSB16 (floor) + ½ (knot) + Σ_m ½ C(N, m) / 2^F.
+
+**Recommendation.** Make the order a build parameter of the gain path (ORDER = 1, 2, 3),
+with **2 as the default**:
+- Quadratic is where most of the gain is: 4-6 times fewer segments than linear. It makes
+  −60 dBc possible at 10 ns, and −80 dBc and 1 LSB14 at 40 ns. It costs about 3.5 k LUT,
+  no DSP, +1 cycle, and fits today's 256-bit entry.
+- Cubic is a further 1.3-1.8 times. It matters where segments are scarce and the target is
+  high: −80 dBc on 20 ns pulses, DRAG at 10 ns, a continuous DRAG quadrature. It costs
+  about 10 k LUT more than linear (more than the rest of the channel), 64-bit adders split
+  over two stages, +2 cycles, and a wider table entry. As a build option on the few
+  channels that drive short DRAG pulses it is affordable. On sixteen channels it is about
+  160 k LUT, 38 % of the part.
+- Slow ramps (≥ 10 µs) should not use per-sample high-order lanes. Evaluate per clock and
+  fill the lanes linearly (Octet's choice), or use the linear lanes with a wider F.
+
+### 11.5 RTL check
+
+`param_env.py rtl WORK` (xsim, `cand_gen.sv` with the 2026-11-30 core, SR = 1, RAMPS = 1,
+envelope memory filled with random words, the 19 chains of 11.1). Measured: `full` 403/403
+output words equal the model run with an all-zero envelope (283 non-zero), latency 37;
+`bb` (BB = 1) 403/403 (283 non-zero), latency 37. So the RTL plays the chains bit-exactly
+and reads nothing from the envelope memory for outsel 1. (In `bb` the carrier is constant,
+so the time-offset search matches at every offset.)
+
 ## Open questions
 
 - Does the RF-DC truncate or round the two bits it drops? It changes the −1.5 LSB16 DC

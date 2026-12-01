@@ -17,6 +17,17 @@ Utilization against r31: LUT 161417 (+1551), FF 274674 (+2770), block RAM 949.5 
 clocks longer than in the 2026-11-29 image; the driver reads it as `latency_vs_v6` 2.
 Post-place it was −0.435 ns; post-place phys_opt brought it to +0.001 and the router
 held it.
+## 2026-11-30: parametric envelopes from the gain ramps; segment order 1/2/3 (branch `lab/qick2-generator`)
+
+Chains of SR + RAMPS pulse starts with outsel 1 play piecewise-linear envelopes with no
+envelope memory: gapless, phase-coherent, exact on every knot. Bit-exact in the model
+(19 chains, 161 knots) and in xsim (`full` and `bb`, 403/403 words, random envelope memory).
+Linear segments: error peak about −12 dB per doubling of N (−36 dBc at N = 8). Quadratic
+segments need 4-6 times fewer segments than linear, cubic 1.3-1.8 times fewer than
+quadratic (model). Recommendation: segment order as a build parameter, 2 by default. The
+hardware numbers are estimates. Scripts `param_env.py` and `param_order.py`; details in
+notes/qick2-generator.md §11. The full image with the fixed generator met timing on
+`lab/box-firmware` (2026-11-30_standard-sgb).
 
 ## 2026-11-29: axis_sg_b_v1 in-design timing fix (branch `lab/qick2-generator`)
 
