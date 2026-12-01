@@ -132,6 +132,25 @@ The same machine with capture windows instead of pulses.
 - Flags: window dropped, overlap, buffer overflow, result overwritten before it was read.
 - A window may also request a trace (full-rate samples) into shared trace memory.
 
+## 3a. Bias players (slow precision DACs) (added 2026-11-29; agreed by the lab head for current and future hardware)
+
+Study: `qick2-bias-realtime.md` on `lab/qick2-bias`.
+
+- The slow, high-resolution bias DACs are channels of the sequencer, not software-set
+  sources. A **bias player** in the fabric owns their serial bus: a fixed time slot per
+  DAC (deterministic update grid), a value register per DAC that ramps by addition in its
+  slot, timed set and ramp entries on the absolute time base, values stepped per loop
+  level, start by command or trigger.
+- A frame is sent only when a value changes, so a static bias causes no bus activity.
+- Safety: clip window and slew limit per DAC, settable only from Linux; on stop, abort,
+  restart or firmware load every output holds its value; nothing steps to zero. Linux
+  and the player hand the bus over only between slots; a write behind the player's back
+  sets a flag.
+- Flags: late update, value clipped, slew limit hit, bus conflict.
+- On today's box: 12 us grid per DAC (83 kHz), ramps to about 20 V/ms (set by the board's
+  3 kHz output filter, an estimate). On future hardware the same player with one bus per
+  DAC and a common update strobe; the board description states the grid and limits.
+
 ## 4. Result bus and conductor
 
 - **Result bus:** a set of bits with valid times, visible to every player. Readout
@@ -195,6 +214,8 @@ firmware are replayed against; channel kinds chosen in a configurator.
    channel given a player can be driven at full rate from today's library. First
    board-usable result.
 4. **Readout player and result bus**; active reset without the processor.
+   In parallel, small and independent: **the bias player** on today's box (simulation,
+   then a lab image), with the library changed to hold bias values at start.
 5. **RISC-V conductor and `qick2.h`**; the tProc becomes optional.
 6. **Declarative front end**, grown from the lab's standard experiments.
 7. Channel kinds (band-limited, multi-tone) and the configurator.
