@@ -597,6 +597,35 @@ and builds run one at a time.
     added.
   - The passed word was first placed where it collided with a pulse's wave word:
     dropped and flagged *wave lost*, as designed.
+## 2026-11-29: QICK II readout: baseline, candidates, prototype bit-exact and out of context (branch `lab/qick2-readout`)
+
+The coordinator's brief: redesign the readout from scratch, today's blocks as the
+baseline, with the generator study's method. Details in `notes/qick2-readout.md`.
+
+- Baseline (measured, routed lab build of 2026-11-27, hierarchical utilisation):
+  `axis_dyn_readout_v1` 157 DSP = FIR 122 + mixer 16 + 8 DDS 16 + control 3;
+  `axis_pfb_readout_v4` 221 DSP = polyphase FIRs 128 + FFT 21 + 8 outputs x 9.
+- Observation: the integrated result does not need the decimating FIR; a window sum is
+  itself a full-rate matched filter. The FIR adds soft edges and far stopband only.
+- Built `qick2_readout_v1`: full-rate absolute-time LO (the generator's carrier
+  tables), lane sum, per-clock complex weights, 48-bit accumulators, threshold bit,
+  window records with late, overlap and dropped flags and a first-fault latch.
+  Full band (L = 8 real) 23 DSP; converter DDC (L = 1 complex) 11 DSP per tone.
+- xsim: bit-exact against `ro_model.py` in configurations A, A0, B, B0, B2 (measured).
+  Mutants: first campaign 11 of 13 caught. One miss was a harness defect (X values
+  crashed the checker instead of failing it; fixed). The other needed a threshold exactly
+  at I (added). Rerun: 13 of 13 caught.
+- Out of context at 307.2 MHz, synthesis (measured): A WNS +1.191 ns, 4876 LUT, 23 DSP;
+  B with 8 tones WNS +1.223 ns, 10408 LUT, 88 DSP.
+  A placed and routed (measured): WNS +0.954 ns, WHS +0.025 ns, 4750 LUT, 5445 FF,
+  23 DSP, 5 BRAM tiles. 299.52 MHz follows (period 84 ps longer; not run).
+- Latency, last input word to result bit: 12 clocks (39.1 ns) for A, 10 (32.6 ns) for B
+  (pipeline, checked in the bench). Today about 0.3 us (estimate).
+- Numerics (model): gain error below 1 ppm, phase offset 3 urad (shared with the
+  generator's carrier), rounding noise as predicted; boxcar windows reject far
+  interferers 30-50 dB less than today's FIR, tapered weights recover it.
+- Found upstream: `ctrl_dyn_ro_v1.sv` stalls its configuration queue for 2^32 cycles
+  when a word has nsamp <= 2 (xsim reproduction; the library always sends 3).
 
 ## 2026-11-29: tone player, expander and dispatcher: timing met at 599.04 MHz (branch `lab/qick2-player`)
 
