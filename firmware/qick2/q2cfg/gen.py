@@ -66,6 +66,7 @@ SOURCES_CORE = [
     "ip/axis_signal_gen_v6/src/axi_slv_sg_v6.vhd",
 ]
 SOURCES_TOP = ["projects/slab_tprocv2_216/hdl/rfb_gate.v"]
+SHELL_IP = ["qick_vec2bit"]          # QICK IP cells in the shell (rfb_control)
 SOURCES_RO = ["ip/qick2_readout_v1/src/qick2_ro_pkg.sv", "ip/qick2_readout_v1/src/qick2_ro_tone.sv",
               "ip/qick2_readout_v1/src/qick2_readout.sv", "qick2/hdl/q2_ro.sv"]
 SOURCES_COND = ["qick2/hdl/q2_helper.sv", "qick2/hdl/riscq/rq_np_zicond_mulreg.v", "qick2/hdl/q2_cond.sv"]
@@ -768,6 +769,9 @@ create_project q2 $here/proj -part {board.DEVICE['part']} -force
 set_property board_part {board.DEVICE['board_part']} [current_project]
 set_property target_language Verilog [current_project]
 set_property enable_vhdl_2008 1 [current_project]
+# the QICK IP the shell's RF-board control uses (copied into ip/: the directory is self-contained)
+set_property ip_repo_paths [list $here/ip] [current_project]
+update_ip_catalog
 source $here/shell_{n}.tcl
 generate_target all [get_files q2_shell.bd]
 set_property synth_checkpoint_mode Hierarchical [get_files q2_shell.bd]
@@ -934,6 +938,8 @@ def generate(c, outdir, uid=None):
     if uid is None:
         uid = int.from_bytes(hashlib.sha256(ident.encode()).digest()[:4], "big")
     shell, seg = gen_shell(c, P)
+    need = set(re.findall(r"-vlnv QICK:QICK:(\w+):", shell))
+    assert need <= set(SHELL_IP), f"shell uses QICK IP {sorted(need - set(SHELL_IP))} not in SHELL_IP"
     files = {
         f"q2_core_{n}.sv": gen_core(c, P),
         f"q2_top_{n}.sv": gen_top(c, P),
@@ -944,6 +950,11 @@ def generate(c, outdir, uid=None):
     # the HDL is copied into OUTDIR/src: the build directory is self-contained (Vivado runs in
     # a container that sees only some directories) and records exactly what was built
     os.makedirs(os.path.join(outdir, "src"), exist_ok=True)
+    for ip in SHELL_IP:
+        dst = os.path.join(outdir, "ip", ip)
+        if os.path.exists(dst):
+            shutil.rmtree(dst)
+        shutil.copytree(os.path.join(FW, "ip", ip), dst)
     srcs = []
     for s in SOURCES_CORE + (SOURCES_RO if c.get("readouts") else []) + (SOURCES_COND if c.get("conductor") else []) + (SOURCES_TOP if c["rf_board"]["present"] else []):
         shutil.copy(os.path.join(FW, s), os.path.join(outdir, "src", os.path.basename(s)))

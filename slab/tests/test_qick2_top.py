@@ -242,3 +242,12 @@ def test_clock_path_tiles_enabled():
     assert P["dac_tiles"] == [0, 1, 2] and P["filler_dac"] == ["10", "20"]
     pr = gen.rfdc_props(c, P)
     assert pr["DAC_Slice10_Enable"] == "true" and pr["DAC1_Clock_Source"] == "6" and pr["DAC2_Clock_Dist"] == "1"
+
+
+def test_build_dir_has_shell_ip(tmp_path):
+    """The shell's QICK IP (qick_vec2bit in rfb_control) is copied into the build directory and
+    put on the IP repository path (else BD 5-390: IP definition not found)."""
+    c, _ = schema.normalize(schema.load(os.path.join(Q2, "configs", "s1-bf1ch.toml")))
+    gen.generate(c, str(tmp_path), uid=1)
+    assert (tmp_path / "ip" / "qick_vec2bit" / "component.xml").exists()
+    assert "ip_repo_paths [list $here/ip]" in open(tmp_path / "build_s1_bf1ch.tcl").read()
