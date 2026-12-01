@@ -28,6 +28,15 @@ class spi(SocIP):
     #SPI_TXFIFO_OR = 0x74  # 0x74 - RW - SPI Transmit FIFO Occupancy Register
     #SPI_RXFIFO_OR = 0x78  # 0x78 - RO - SPI Receive FIFO Occupancy Register
 
+    # Lab change: send_m waits for each transfer to finish on the wire (IPISR.DTR_Empty, set
+    # when the last bit has left and the TX FIFO is empty, PG153) before it changes the slave
+    # select, so a frame is never cut short however fast the caller is. Upstream raises the
+    # select without waiting. Set wait_done = False (on the class or an instance) to restore
+    # upstream behaviour.
+    wait_done = True
+    DTR_EMPTY = 1 << 2          # IPISR bit 2
+    WAIT_TIMEOUT = 0.1          # s; a 32-bit frame at 6.25 MHz takes 5.12 us
+
     def __init__(self, description, **kwargs):
         super().__init__(description)
         # Data width.
@@ -155,6 +164,17 @@ class spi(SocIP):
 
         return ch_en
 
+    def _clear_done(self):
+        # IPISR bits toggle on write: clear DTR_Empty if it is set
+        if self.IPISR.DTR_Empty:
+            self.IPISR = self.DTR_EMPTY
+
+    def _wait_done(self):
+        t0 = time.monotonic()
+        while not self.IPISR.DTR_Empty:
+            if time.monotonic() - t0 > self.WAIT_TIMEOUT:
+                raise RuntimeError("%s: SPI transfer did not finish within %g s" % (self.__class__.__name__, self.WAIT_TIMEOUT))
+
     # Send function.
     def send_m(self, data, ch_en, cs_t="pulse"):
         """
@@ -173,15 +193,21 @@ class spi(SocIP):
 
         # Standard CS at the beginning of transaction.
         if cs_t != "pulse":
+            if self.wait_done:
+                self._clear_done()
             self.SPI_SSR = ch_en
 
         # Send data.
         for word in data:
             # Send data.
+            if self.wait_done and cs_t == "pulse":
+                self._clear_done()
             self.SPI_DTR = word
 
             # LE pulse at the end.
             if cs_t == "pulse":
+                if self.wait_done:
+                    self._wait_done()
                 # Write SSR to enable channels.
                 self.SPI_SSR = ch_en
 
@@ -190,6 +216,8 @@ class spi(SocIP):
 
         # Bring CS to default value.
         if cs_t != "pulse":
+            if self.wait_done:
+                self._wait_done()
             self.SPI_SSR = ch_en_temp
 
     # Receive function.
@@ -344,9 +372,30 @@ class BiasDAC11001:
             'STATUS_REG'        : 0x05  ,
             'CONFIG2_REG'       : 0x06  }
 
+    # CONFIG1 (data sheet SLASEL0B, Table 7): LDACMODE = 0 (update at the 32nd SCLK falling
+    # edge, as the data sheet asks when LDAC is tied to ground, section 8.5.3.2; the QICK box
+    # main board grounds every LDAC pin), DSDO = 1 (SDO on, for readback), FSET = 1 (enhanced
+    # THD, the default), VREFVAL = 1000 (20 V span). Lab change: upstream writes 0x4e00
+    # (LDACMODE = 1, update on an LDAC falling edge). Set CONFIG1 = 0x4e00 to restore it.
+    CONFIG1 = 0x000e00
+
+
+    # CONFIG1 values that show the DAC was configured by a library (this one or upstream)
+    # since its last power-on; the power-on value is 0x004C80 (data sheet Table 7).
+    CONFIG1_KNOWN = (0x000e00, 0x004e00)
 
     # Constructor.
-    def __init__(self, spi_ip, ch_en, cs_t=""):
+    def __init__(self, spi_ip, ch_en, cs_t="", init="hold"):
+        """
+        init : str
+            "hold" (lab default): if the DAC was configured before (CONFIG1 reads a value a
+            library writes), keep its present code: no output changes when the library
+            starts. A DAC still in its power-on state has no value to hold (it sits at code 0,
+            -10 V, while its output switch is off) and is set to 0 V as before.
+            "zero": always write 0 V, as upstream does.
+        """
+        if init not in ("hold", "zero"):
+            raise ValueError("init must be 'hold' or 'zero', not %r" % (init,))
         # SPI.
         self.ch_en = ch_en
         self.cs_t = cs_t
@@ -355,11 +404,23 @@ class BiasDAC11001:
 
         logger.debug("{}: DAC Channel = {}.".format(self.__class__.__name__, self.ch_en))
 
-        # Initialize control register.
-        self.write_reg(reg="CONFIG1_REG", val=0x4e00)
+        # Lab change: read before writing, so that a restart does not step a live bias.
+        cfg1 = self.read_reg("CONFIG1_REG") if init == "hold" else None
 
-        # Initialize to 0 volts.
-        self.set_volt(0)
+        # Initialize control register.
+        self.write_reg(reg="CONFIG1_REG", val=self.CONFIG1)
+
+        if init == "hold" and cfg1 in self.CONFIG1_KNOWN:
+            self.code_at_start = self.read_reg("DAC_DATA_REG") >> 4
+            logger.info("%s %d: holding %.6f V (code 0x%05x)" % (self.__class__.__name__, ch_en,
+                        self._reg2volt(self.code_at_start << 4), self.code_at_start))
+        else:
+            if init == "hold":
+                logger.info("%s %d: CONFIG1 reads 0x%06x (not configured since power-on): setting 0 V"
+                            % (self.__class__.__name__, ch_en, cfg1))
+            # Initialize to 0 volts.
+            self.set_volt(0)
+            self.code_at_start = self._volt2reg(0) >> 4
 
     # Compute register value for voltage setting.
     def _volt2reg(self, volt):

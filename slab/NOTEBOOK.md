@@ -586,6 +586,56 @@ is history dependent.
   interlock compares the rs1/rs2 fields of every instruction, so an I/U/J-type whose
   immediate bits equal the previous rd stalls one clock (performance only).
 - Synthesis queued (one Vivado job at a time, after the other agents' builds).
+## 2026-11-30: emulator: vectorised measurement and batched feedback shots (branch `lab/qick2-emulator`)
+
+The coordinator's follow-on: sweeps of 10^6 windows in seconds, and feedback runs not
+dominated by the Python callback. Note: `slab/notes/qick2-emulator.md`.
+
+- `measure_all(W, ctx)`: every window of a run without feedback as one structured array
+  (record fields, last cycle, bit, valid-from, slot snapshot). Loop indices come from
+  index slots (a slot stepped by 1 at a level). 10^6 windows: 5 s (measured, load
+  about 150; per window in Python: 31 s).
+- `run_shots(n, until)`: independent shots, up to 1024 at once in C, one model call per
+  round. Seeding rule: shot k of seed S draws from the stream of seed (S, k), a
+  counter-based hash stream (or `default_rng((S, k))`), so a shot is identical to its
+  one-shot run. 10^5 RB shots with active reset: 14 s (measured, load about 150),
+  about the bit-stream speed; the callback is no longer the cost.
+- Differential: batched vs one-shot on random feedback systems (`diff.py shots`), and
+  `measure_all` vs per window, all backends: 0 differing (counts in the note).
+- Bugs found by the shots differential: the one-shot C lockstep path numbered windows in
+  measurement order, the Python one in creation order (C now numbers at creation); and
+  feedback (lockstep) runs did not measure a window started before `until` that ends at
+  or after it, while runs without feedback did (both lockstep loops now measure it).
+- Dead ends: a numpy Generator per shot cost 0.6 s per 10^4 shots and fresh C engines
+  per shot 0.5 s; replaced by counter-based streams and engines reset in place.
+
+## 2026-11-29: fast emulator of the QICK II sequencer (branch `lab/qick2-emulator`)
+
+The lab head's requirement: a fast emulator that simulates the processor faithfully and
+efficiently. Built on `lab/qick2-player` with `lab/qick2-bias` merged (conflicts only in
+the three log files, resolved by keeping both sides). Note: `slab/notes/qick2-emulator.md`.
+
+- Package `qick.qick2.emu`: event-driven tone-player engine (pure Python and a C99 core
+  through ctypes, compiled on first use; Python chosen automatically when no compiler),
+  closed-form loop iterations (exact, mod 2^64 arithmetic), a system layer (tones,
+  readout stand-ins with fixed result latency, result-bus feedback in lockstep in C,
+  measurement hook, bias stand-in), bit-exact generator samples.
+- Timing description `qick_lib/qick/qick2/qick2_timing.json` with `qick.qick2.timing`,
+  a generated SV package, and a test that the RTL, reference, driver and bias defaults
+  agree with it (they do).
+- Differential tests, all 0 differing (measured): 100,000 Lean-generated programs, 10,000
+  long random programs (103 M cycles), the 300 RTL-replayed traces and 36 examples,
+  directed cases for every fault kind.
+- Speeds (measured, loaded machine, one core): 10^5 RB shots with active reset and 100
+  gates in 10 to 20 s (C, reference about 20 min, estimated from its rate); a 10^9-cycle
+  2D sweep in 1 to 18 s; 1 s waits in microseconds; reference 6,000 to 470,000 cycles/s.
+- Dead ends and bugs found while building:
+  - closed-form bound on the iteration index one too large (phase D reads it one cycle
+    after the closing boundary), found by the long random set; fixed.
+  - C lockstep driven from Python was slower than pure Python (ctypes call per cycle);
+    the lockstep loop moved into C.
+  - C core first kept slot snapshots in malloc'd blocks and the FIFO as a shifted array:
+    replaced by a ring buffer with inline snapshots (speed-up not measured separately).
 
 ## 2026-11-29: tone player: slot-late flag, third ramp end, CHIRP option, beside the tProc (branch `lab/qick2-player`)
 
@@ -930,6 +980,57 @@ Write-up: `slab/notes/qick2-player-model.md`. No hardware.
   record; worked examples: 10000-cycle RB-like sequence with a pulse every clock, active
   reset by lookup with no conductor, nested delay x frequency sweep with no commands, chirp
   against the closed form.
+## 2026-11-29: bias player built and simulated (branch `lab/qick2-bias`)
+
+Dave approved the bias player for current and future hardware. Built for today's box in
+simulation only (xsim 2024.1; no synthesis, no board): `firmware/ip/qick2_bias_player_v1/`,
+model `qick.qick2.bias_emu`, bench `slab/sim/bias_player/`. Note section 7.
+
+- Grid: 8 DAC slots of 1.339 us plus a readback slot that carries both frames of a read at
+  13.44 MHz (FSDO = 0 allows 15 MHz on read): **16.07 us, 62.2 kHz per DAC**, not the 12.05 us
+  of the design. Without readback 10.71 us. One bus per DAC is a parameter change (2.08 us
+  with a 56-T slot, kept under the DAC's default 0.5 MHz update rate).
+- 17 cases pass; DAC updates (496), registers, flags and first faults agree exactly with the
+  model. Measured at the DAC models: SYNC high 111.6 ns between slots, every SPI minimum met
+  (tightest: read-out SCLK high/low 37.2 ns against 33 ns). Two deliberate RTL bugs and one model bug are caught.
+- Rules I had to choose: a DAC is driven only after adoption (readback or supervisor
+  declaration), so reset sends nothing; reset waits for a frame in flight; stop freezes,
+  program end lets ramps finish; handing the bus to Linux invalidates every DAC; grid counted
+  from the player's reset, with its absolute phase readable.
+- Estimated 7.3k FF, 3k LUT, 1 BRAM36 from the code (FFs dominated by per-DAC registers;
+  LUTRAM would cut it). Timing at 430 MHz not tried; the 44/48-bit stages will want splitting.
+- Library, three separate commits, unit-tested against a fake SPI, not run on a board:
+  CONFIG1 = 0x000E00; `send_m` waits for `IPISR.DTR_Empty`; bias start-up holds the present
+  code of a configured DAC (`bias_init='zero'` restores 0 V).
+- Dead end: `slab/sim/bias_player/numbers.py` shadows the standard `numbers` module for any
+  script run from that directory (numpy fails to import); `cases.py` drops its own directory
+  from `sys.path`.
+
+## 2026-11-29: real-time control of the 20-bit bias DACs (branch `lab/qick2-bias`)
+
+Dave (IDEAS A21): the bias DACs are used only as DC sources set from software; they should be
+rampable in real time. Desk study, no board: `slab/notes/qick2-bias-realtime.md`, arithmetic
+in `slab/sim/bias_player/numbers.py`. Sources: the TI DAC11001A data sheet (SLASEL0B, read in
+full), sheet 4 of the public main-board schematic (900 dpi), the public `qick_rf216_v2.hwh`,
+the rfbv2 block design, and the library.
+
+- Today: Linux drives `axi_quad_spi`, with SCLK 100 MHz / 16 = 6.25 MHz (from the hwh) and 32-bit
+  frames of 5.12 us. All eight DACs share one bus through 8:1 bus switches (S0-S2); LDAC is
+  grounded and CLR is a constant 1. Python latency was not measured.
+- The output stage is the real limit: 49.9 ohm plus the DG469 into 1.0 uF at each SMA, a 3 kHz
+  filter with tau = 53.5 us. The slope is limited by the amplifier current into 1 uF (about
+  10-30 V/ms; the current was not found). Switch off, or SWEN undriven (4.7 k pull-down), grounds
+  each output through about 100 ohm.
+- Proposed: a bias player on the tProc timing clock. 26.88 MHz SCLK, 36-SCLK slots, 8 DAC slots
+  plus 1 service slot, giving 83 kHz per DAC on a 12.05 us grid (747 kHz if one DAC gets every
+  slot); ramps by addition; clip and slew limits that only Linux can set; hold on stop; a frame
+  only when the code changes. Estimated cost: about 1.5k LUT, 2.5k FF, 2-4 BRAM.
+- Covered: flux sweeps, slow ramps, modulation to about 300 Hz (1 kHz with calibration),
+  drift feedback. Not covered: kHz-100 kHz raster lines and simultaneous updates. Those
+  became ten hardware requests.
+- Found: the library sets LDACMODE = 1 although LDAC is grounded (the data sheet asks for 0);
+  `spi.send_m` does not wait for the frame before raising chip select. Both are in
+  UPSTREAM-LOG as B22 and B23.
 
 ## 2026-11-29: QICK II proposal, draft 2 (branch `lab/qick2-design`)
 

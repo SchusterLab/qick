@@ -729,9 +729,13 @@ class RFQickSocMixin(ABC):
     Use this mixin class (or a subclass) in combination with QickSoc (or a subclass) to enable RF board support.
     """
     HAS_LO = True
-    def __init__(self, bitfile, clk_output=None, **kwargs):
+    def __init__(self, bitfile, clk_output=None, bias_init="hold", **kwargs):
         """
         A bitfile must always be provided, since the default bitstream will not work with the RF board.
+
+        bias_init: start-up of the ZCU216 box's bias DACs (lab change). "hold" (default) keeps
+        the present value of every DAC that was configured before; "zero" writes 0 V to all
+        eight, as upstream does. See BiasDAC11001.
 
         The ZCU111 RF board takes its LO reference from the ZCU111 clock output.
         So if clk_output is None, the clocks will be re-initialized every time.
@@ -740,6 +744,7 @@ class RFQickSocMixin(ABC):
         if clk_output is None and self.HAS_LO:
             clk_output = True
         super().__init__(bitfile=bitfile, clk_output=clk_output, **kwargs)
+        self._bias_init = bias_init
 
         # ADC signal chains.
         self.adc_chains = []
@@ -1116,7 +1121,7 @@ class RFQickSoc216V1Mixin(RFQickSocMixin):
 
         # Bias channels.
         for ii in range(8):
-            self.biases.append(BiasDAC11001(self.bias_spi, ch_en=ii))
+            self.biases.append(BiasDAC11001(self.bias_spi, ch_en=ii, init=self._bias_init))
 
         self.rfb_enable_bias()
 
