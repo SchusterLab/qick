@@ -18,11 +18,18 @@ converter has no DAC DC-offset control and neither generator type has one (see R
 
 Cabling: one coax cable, DAC output of --gen (default generator 1, DAC tile 0 block 1) to the ADC input
 of readout 0, optionally through up to 10 dB attenuation. The largest output is gain 0.5 (-6 dBFS).
+
+--board box --path fridge: the same sweep through RF Out -> cryostat feedline -> RF In (README, "Through
+the fridge"), at a frequency the path set-up chose away from resonances. Gains above the drive cap are
+dropped, so the sweep tops out at the cap (about -16 dBFS with the defaults) and "large" means the top
+three octaves of what is left (the top four on the loopback). Everything is relative to the large-gain slope, so the unknown path gain
+cancels; the floor in gain-register units is the result, as on the loopback.
 """
 import sys
 
 import numpy as np
 
+import bt_box
 import bt_harness as H
 from bt_harness import iq
 
@@ -40,27 +47,31 @@ def add_args(p):
     p.add_argument('--repeats-at-zero', type=int, default=5)
     p.add_argument('--decoder', choices=['both', 'current'], default='both',
                    help='also measure with the decoder in the other mode (default both)')
+    bt_box.add_path_args(p)
 
 
-def program(soccfg, g, ro, f, greg, reps):
+def program(soccfg, g, ro, f, greg, reps, delay=0.0):
+    """A const pulse and a 1 us window inside it; delay (us) shifts the window for a long path."""
     from qick.asm_v2 import AveragerProgramV2
     maxv = soccfg['gens'][g]['maxv']
     gain = greg / maxv
+    nqz = bt_box.nqz_for(soccfg, g, f)
+    plen, trig = 1.6 + delay, 0.5 + delay
 
     class P(AveragerProgramV2):
         def _initialize(self, cfg):
-            self.declare_gen(ch=g, nqz=1)
+            self.declare_gen(ch=g, nqz=nqz)
             self.declare_readout(ch=ro, length=1.0)
             self.add_readoutconfig(ch=ro, name='rc', freq=f, gen_ch=g)
-            self.add_pulse(ch=g, name='p', style='const', freq=f, phase=0, gain=gain, length=1.6)
+            self.add_pulse(ch=g, name='p', style='const', freq=f, phase=0, gain=gain, length=plen)
 
         def _body(self, cfg):
             self.send_readoutconfig(ch=ro, name='rc', t=0)
             self.reset_phases()
             self.pulse(ch=g, name='p', t=0.1)
-            self.trigger(ros=[ro], t=0.5)
-    plan = {'kind': 'loopback', 'gen': g, 'ro': ro, 'freq': f, 'gain': gain, 'pulse_t': 0.1, 'trig_t': 0.5,
-            'ro_len': 1.0, 'shape': 'const', 'reset_gen': True, 'segments': [(0.1, 1.6, gain)], 'greg': greg}
+            self.trigger(ros=[ro], t=trig)
+    plan = {'kind': 'loopback', 'gen': g, 'ro': ro, 'freq': f, 'gain': gain, 'pulse_t': 0.1, 'trig_t': trig,
+            'ro_len': 1.0, 'shape': 'const', 'reset_gen': True, 'segments': [(0.1, plen, gain)], 'greg': greg}
     return P(soccfg, reps=reps, final_delay=1.0, cfg={'plan': plan})
 
 
@@ -87,15 +98,15 @@ def dac_settings(board, blockname):
 def sweep(board, args, gains, label, res):
     vals = []
     for r in gains:
-        d = board.acquire(program(board.soc, args.gen, args.ro, args.freq, r, args.reps))
+        d = board.acquire(program(board.soc, args.gen, args.ro, args.freq, r, args.reps, args.delay))
         vals.append(iq(np.asarray(d[0]).reshape(-1, 2)[0]))
     zero = []
     for i in range(args.repeats_at_zero):
-        d = board.acquire(program(board.soc, args.gen, args.ro, args.freq, 0, args.reps))
+        d = board.acquire(program(board.soc, args.gen, args.ro, args.freq, 0, args.reps, args.delay))
         zero.append(iq(np.asarray(d[0]).reshape(-1, 2)[0]))
     vals = np.array(vals)
     zero = np.array(zero)
-    big = gains >= 1024
+    big = gains >= gains.max() / args.big_div
     ref = vals[big].sum()
     phi = np.angle(ref)
     proj = (vals * np.exp(-1j * phi)).real
@@ -109,7 +120,7 @@ def sweep(board, args, gains, label, res):
     res.measure('%s: readout units per gain unit' % label, float(k))
     res.measure('%s: floor (gain-register units, gains 1-32)' % label, floor)
     res.measure('%s: floor (fraction of full scale)' % label, floor / board.cfg['gens'][args.gen]['maxv'])
-    res.between('%s: linearity at gains >= 1024' % label, float(lin_err), 0.0, 0.01)
+    res.between('%s: linearity at gains >= %d' % (label, gains.max() // args.big_div), float(lin_err), 0.0, 0.01)
     res.between('%s: noise at gain 0 (gain-register units)' % label, noise, 0.0, 5.0)
     return {'proj': proj, 'k': k, 'floor': floor}
 
@@ -119,8 +130,24 @@ def body(board, args, res):
     board.allow(gens=[g], ros=[ro])
     blockname = board.cfg['gens'][g]['dac']
     gains = np.array([int(x) for x in args.gains.split(',')])
-    board.prompt('Cable from generator %d output (DAC %s) to readout %d input (ADC %s).'
-                 % (g, blockname, ro, board.cfg['readouts'][ro]['adc']))
+    args.delay = 0.0
+    args.big_div = 16
+    if args.path == 'fridge':
+        args.big_div = 8
+        board.prompt('The fridge input on the RF Out of generator %d (DAC %s); the fridge output into the RF In of '
+                     'readout %d (ADC %s).' % (g, blockname, ro, board.cfg['readouts'][ro]['adc']))
+        path = bt_box.maybe_fridge(board, args, res, gens=[g], ro=ro, ref_gen=g)
+        args.freq = path.freq
+        args.delay = path.delay_us
+        top = int(board.gain_cap * board.cfg['gens'][g]['maxv'])
+        kept = gains[gains <= top]
+        res.note('gains above the cap (%d register units) dropped: %s' % (top, gains[gains > top].tolist()))
+        gains = kept
+        if np.sum(gains >= gains.max() / args.big_div) < 3 or np.sum((gains >= 1) & (gains <= 32)) < 2:
+            raise H.Abort('too few gains under the cap for the fit: give --gains with more values below %d' % top)
+    else:
+        board.prompt('Cable from generator %d output (DAC %s) to readout %d input (ADC %s).'
+                     % (g, blockname, ro, board.cfg['readouts'][ro]['adc']))
     s0 = dac_settings(board, blockname)
     res.measure('DAC %s settings' % blockname, s0)
     mode0 = s0.get('DecoderMode')

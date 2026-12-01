@@ -33,11 +33,29 @@ No other output is driven. Nothing else may be connected to the ADC.
 --scope: instead of the loopback, play identical pulses on generators 0 and 1 together (with a 3.3 V
 trigger on PMOD0 pin 0) for --scope-seconds, and type the delay and amplitude you read on an oscilloscope
 of at least 4 GHz bandwidth: expected 3.34 ns and equal amplitude.
+
+Both modes also check amplitude tracking: B/v6 at gains g, g/2 and g/4 stays the same within 0.3 dB
+(each trace fitted as a multiple of the same generator's trace at g, so the path cancels).
+
+--board box --path fridge (README, "Through the fridge"): the same comparison through RF Out -> cryostat
+feedline -> RF In on a QICK box, after box_session.py start. The box is set up and restored by bt_box
+(bias never touched), the drive is capped, and the path is characterised first: a sweep picks a frequency
+away from resonances (or --fridge-freq), the delay is measured, the RF-ADC attenuator is lowered only as
+far as the SNR needs, and a +/-6 dB drive step must give +/-6 dB (the RF In chain is known to compress at
+low attenuation). Every criterion is relative, generator B against v6 at the same settings:
+  - the frequency points are f0 +/- --span/2;
+  - with --cabling combiner (default here: both RF Out chains into a two-way combiner in front of the
+    fridge input) the two generators are measured interleaved, alternating order at every point;
+  - delay, coherence (spread of the B - v6 phase difference), envelope, bursts and tracking as above;
+  - the absolute amplitude ratio includes the difference between RF Out chains 0 and 1 (attenuator
+    accuracy alone is +/-(0.3 dB + 7 %)), so its tolerance is --amp-tol-db (default 1.5 dB here);
+  - no time-zero reloads (a load resets the RF-ADC attenuator and closes the gate).
 """
 import sys
 
 import numpy as np
 
+import bt_box
 import bt_harness as H
 from bt_harness import iq, plateau, rising_edge, db, wrap_deg
 
@@ -48,18 +66,24 @@ def add_args(p):
     p.add_argument('--b-gen', type=int, default=0, help='generator with axis_sg_b_v1 (default 0)')
     p.add_argument('--v6-gen', type=int, default=1, help='v6 generator to compare with (default 1, same tile)')
     p.add_argument('--ro', type=int, default=0)
-    p.add_argument('--cabling', choices=['swap', 'combiner'], default='swap')
+    p.add_argument('--cabling', choices=['swap', 'combiner'], default=None,
+                   help='default swap (loopback) or combiner (fridge)')
     p.add_argument('--path-skew-ns', type=float, default=0.0,
                    help='combiner only: (path from B) - (path from v6), ns, subtracted from the delay')
     p.add_argument('--gain', type=float, default=0.3)
     p.add_argument('--fmin', type=float, default=400.0, help='MHz')
     p.add_argument('--fmax', type=float, default=1000.0, help='MHz')
     p.add_argument('--nf', type=int, default=21)
-    p.add_argument('--reps', type=int, default=20)
+    p.add_argument('--reps', type=int, default=None, help='shots per point (default 20, fridge 60)')
+    p.add_argument('--avg-rounds', type=int, default=None,
+                   help='rounds averaged for the envelope, burst and tracking traces (default 1, fridge 10)')
+    p.add_argument('--span', type=float, default=60.0, help='fridge: frequency span around the test frequency, MHz')
+    p.add_argument('--amp-tol-db', type=float, default=None, help='B/v6 amplitude tolerance (default 0.5, fridge 1.5)')
     p.add_argument('--trig-offset', type=float, default=0.0, help='readout window start after the pulse, us')
     p.add_argument('--reloads', type=int, default=2, help='bitstream reloads for the time-zero check (0 skips)')
     p.add_argument('--scope', action='store_true', help='oscilloscope mode (see above)')
     p.add_argument('--scope-seconds', type=float, default=60.0)
+    bt_box.add_path_args(p)
 
 
 # --------------------------------------------------------------------------------------------
@@ -69,40 +93,42 @@ PULSE_T = 0.1          # us after the phase reset
 RO_LEN = 0.8           # us readout window
 
 
-def make_program(soccfg, g, ro, f, kind, args, reps=None, burst_len=None):
+def make_program(soccfg, g, ro, f, kind, args, reps=None, burst_len=None, scale=1.0):
     """One shot: readout config, phase reset, the pulse(s) on generator g, one readout window."""
     from qick.asm_v2 import AveragerProgramV2
+    gain = args.gain * scale
+    nqz = bt_box.nqz_for(soccfg, g, f)
     gcfg = soccfg['gens'][g]
     t_gen = 1.0 / gcfg['f_fabric']                      # us per generator clock
     dt_disp = 3.0 / soccfg['tprocs'][0]['f_time']        # fastest dispatch on one wave port
-    plan = {'kind': 'loopback', 'gen': g, 'ro': ro, 'freq': f, 'gain': args.gain, 'pulse_t': PULSE_T,
+    plan = {'kind': 'loopback', 'gen': g, 'ro': ro, 'freq': f, 'gain': gain, 'pulse_t': PULSE_T,
             'trig_t': PULSE_T + args.trig_offset, 'ro_len': RO_LEN, 'shape': kind,
             'reset_gen': kind != 'timezero', 'segments': []}
     if kind in ('const', 'timezero'):
-        plan['segments'] = [(PULSE_T, 0.2, args.gain)]
+        plan['segments'] = [(PULSE_T, 0.2, gain)]
     elif kind == 'gauss':
         plan['sigma'] = 0.02
-        plan['segments'] = [(PULSE_T, 0.1, args.gain)]
+        plan['segments'] = [(PULSE_T, 0.1, gain)]
     elif kind == 'burst':
-        plan['segments'] = [(PULSE_T + k * dt_disp, burst_len * t_gen, args.gain * (1.0 if k % 2 == 0 else 0.5))
+        plan['segments'] = [(PULSE_T + k * dt_disp, burst_len * t_gen, gain * (1.0 if k % 2 == 0 else 0.5))
                             for k in range(16)]
         plan['burst_len'] = burst_len
 
     class P(AveragerProgramV2):
         def _initialize(self, cfg):
-            self.declare_gen(ch=g, nqz=1)
+            self.declare_gen(ch=g, nqz=nqz)
             self.declare_readout(ch=ro, length=RO_LEN)
             self.add_readoutconfig(ch=ro, name='rc', freq=f, gen_ch=g)
             if kind == 'gauss':
                 self.add_gauss(ch=g, name='env', sigma=0.02, length=0.1)
-                self.add_pulse(ch=g, name='p', style='arb', envelope='env', freq=f, phase=0, gain=args.gain)
+                self.add_pulse(ch=g, name='p', style='arb', envelope='env', freq=f, phase=0, gain=gain)
             elif kind == 'burst':
-                self.add_pulse(ch=g, name='hi', style='const', freq=f, phase=0, gain=args.gain,
+                self.add_pulse(ch=g, name='hi', style='const', freq=f, phase=0, gain=gain,
                                length=burst_len * t_gen)
-                self.add_pulse(ch=g, name='lo', style='const', freq=f, phase=0, gain=args.gain * 0.5,
+                self.add_pulse(ch=g, name='lo', style='const', freq=f, phase=0, gain=gain * 0.5,
                                length=burst_len * t_gen)
             else:
-                self.add_pulse(ch=g, name='p', style='const', freq=f, phase=0, gain=args.gain, length=0.2)
+                self.add_pulse(ch=g, name='p', style='const', freq=f, phase=0, gain=gain, length=0.2)
 
         def _body(self, cfg):
             self.send_readoutconfig(ch=ro, name='rc', t=0)
@@ -127,11 +153,11 @@ def shots(d):
     return iq(a)
 
 
-def measure_pulse(board, g, ro, f, kind, args, reps=None, burst_len=None):
-    prog = make_program(board.soc, g, ro, f, kind, args, reps=reps, burst_len=burst_len)
+def measure_pulse(board, g, ro, f, kind, args, reps=None, burst_len=None, scale=1.0, rounds=1):
+    prog = make_program(board.soc, g, ro, f, kind, args, reps=reps, burst_len=burst_len, scale=scale)
     late = None
     try:
-        d = board.acquire_decimated(prog)[0]
+        d = board.acquire_decimated(prog, rounds=rounds)[0]
     except RuntimeError as e:
         if 'late' not in str(e) and 'overflow' not in str(e):
             raise
@@ -150,28 +176,42 @@ def measure_pulse(board, g, ro, f, kind, args, reps=None, burst_len=None):
                                                     np.degrees(np.angle(mean_top)))))}, late
 
 
-def run_set(board, g, args, freqs, res, label):
-    """Everything measured on one generator with the cable on its output."""
-    out = {'const': [], 'gauss': None, 'burst': {}, 'repeat_phase': []}
-    for f in freqs:
-        m, late = measure_pulse(board, g, args.ro, f, 'const', args)
-        if m is None:
-            raise RuntimeError('generator %d, %.1f MHz: unexpected tProc flag: %s' % (g, f, late))
-        out['const'].append(m)
+def run_sets(board, pairs, args, freqs, res):
+    """Everything measured on the generators in pairs [(g, label)]. With two generators (combiner) they
+    are interleaved: at every point both are measured, the order alternating from point to point."""
+    outs = {lab: {'const': [], 'gauss': None, 'burst': {}, 'repeat_phase': [], 'track': {}} for _, lab in pairs}
+
+    def order(i):
+        return pairs if i % 2 == 0 else pairs[::-1]
+    for i, f in enumerate(freqs):
+        for g, lab in order(i):
+            m, late = measure_pulse(board, g, args.ro, f, 'const', args)
+            if m is None:
+                raise RuntimeError('generator %d, %.1f MHz: unexpected tProc flag: %s' % (g, f, late))
+            outs[lab]['const'].append(m)
     fmid = freqs[len(freqs) // 2]
     for i in range(10):
-        m, _ = measure_pulse(board, g, args.ro, fmid, 'const', args)
-        out['repeat_phase'].append(m['phase'])
-    out['gauss'], _ = measure_pulse(board, g, args.ro, fmid, 'gauss', args)
+        for g, lab in order(i):
+            m, _ = measure_pulse(board, g, args.ro, fmid, 'const', args)
+            outs[lab]['repeat_phase'].append(m['phase'])
+    nr = args.avg_rounds
+    for g, lab in pairs:
+        outs[lab]['gauss'], _ = measure_pulse(board, g, args.ro, fmid, 'gauss', args, rounds=nr)
     for L in (8, 5, 3):
-        m, late = measure_pulse(board, g, args.ro, fmid, 'burst', args, burst_len=L)
-        out['burst'][L] = (m, late)
-    res.store('%s_amp' % label, [m['amp'] for m in out['const']])
-    res.store('%s_phase_deg' % label, [m['phase'] for m in out['const']])
-    res.store('%s_edge_ns' % label, [m['edge_ns'] for m in out['const']])
-    res.store('%s_const_trace_fmid' % label, np.stack([out['const'][len(freqs) // 2]['z'].real,
-                                                       out['const'][len(freqs) // 2]['z'].imag], -1))
-    return out
+        for g, lab in pairs:
+            outs[lab]['burst'][L] = measure_pulse(board, g, args.ro, fmid, 'burst', args, burst_len=L, rounds=nr)
+    for k in (1.0, 0.5, 0.25):
+        for g, lab in pairs:
+            m, _ = measure_pulse(board, g, args.ro, fmid, 'const', args, scale=k, rounds=3 * nr)
+            outs[lab]['track'][k] = m['z']
+    for _, label in pairs:
+        out = outs[label]
+        res.store('%s_amp' % label, [m['amp'] for m in out['const']])
+        res.store('%s_phase_deg' % label, [m['phase'] for m in out['const']])
+        res.store('%s_edge_ns' % label, [m['edge_ns'] for m in out['const']])
+        res.store('%s_const_trace_fmid' % label, np.stack([out['const'][len(freqs) // 2]['z'].real,
+                                                           out['const'][len(freqs) // 2]['z'].imag], -1))
+    return outs
 
 
 def shift(z, ns, ts):
@@ -220,8 +260,19 @@ def scope_mode(board, args, res):
 
 
 def body(board, args, res):
+    fridge = args.path == 'fridge'
     if args.scope:
+        if fridge:
+            raise H.Abort('--scope is a bare-board mode')
         return scope_mode(board, args, res)
+    if args.cabling is None:
+        args.cabling = 'combiner' if fridge else 'swap'
+    if args.reps is None:
+        args.reps = 60 if fridge else 20
+    if args.avg_rounds is None:
+        args.avg_rounds = 10 if fridge else 1
+    if args.amp_tol_db is None:
+        args.amp_tol_db = 1.5 if fridge else 0.5
     gb, gv, ro = args.b_gen, args.v6_gen, args.ro
     cfg = board.cfg
     if cfg['gens'][gb]['type'] != 'axis_sg_b_v1' or cfg['gens'][gv]['type'] != 'axis_signal_gen_v6':
@@ -231,18 +282,36 @@ def body(board, args, res):
     t_gen_ns = 1e3 / cfg['gens'][gb]['f_fabric']
     expect_ns = lat_clocks * t_gen_ns
     res.measure('expected extra delay of B', expect_ns, 'ns')
-    freqs = np.linspace(args.fmin, args.fmax, args.nf)
+    if fridge:
+        board.allow(gens=[gv, gb], ros=[ro])
+        if args.cabling == 'combiner':
+            board.prompt('RF Out of generators %d and %d (DAC %s and %s) through a two-way combiner, equal cables, '
+                         'into the fridge input; the fridge output into the RF In of readout %d (ADC %s).'
+                         % (gb, gv, cfg['gens'][gb]['dac'], cfg['gens'][gv]['dac'], ro, cfg['readouts'][ro]['adc']))
+        else:
+            board.prompt('The fridge input cable on the RF Out of generator %d (DAC %s); the fridge output into '
+                         'the RF In of readout %d (ADC %s).' % (gv, cfg['gens'][gv]['dac'], ro, cfg['readouts'][ro]['adc']))
+        path = bt_box.maybe_fridge(board, args, res, gens=[gb, gv], ro=ro, ref_gen=gv)
+        args.gain = path.gain
+        args.trig_offset = path.trig_offset_us
+        if args.reloads:
+            res.note('time-zero reloads skipped on the fridge path')
+            args.reloads = 0
+        freqs = path.freq + np.linspace(-args.span / 2, args.span / 2, args.nf)
+        freqs = np.array([f for f in freqs if not path.avoid(f)])
+    else:
+        freqs = np.linspace(args.fmin, args.fmax, args.nf)
     res.store('freqs_MHz', freqs)
 
     if args.cabling == 'swap':
         board.allow(gens=[gv], ros=[ro])
-        board.prompt('Cable from generator %d output (DAC tile 0 block %s) to readout %d input (ADC %s).'
-                     % (gv, cfg['gens'][gv]['dac'], ro, cfg['readouts'][ro]['adc']))
-        v6 = run_set(board, gv, args, freqs, res, 'v6')
-        board.prompt('Move the cable\'s DAC end to generator %d output (DAC tile 0 block %s).'
-                     % (gb, cfg['gens'][gb]['dac']))
+        if not fridge:
+            board.prompt('Cable from generator %d output (DAC tile 0 block %s) to readout %d input (ADC %s).'
+                         % (gv, cfg['gens'][gv]['dac'], ro, cfg['readouts'][ro]['adc']))
+        v6 = run_sets(board, [(gv, 'v6')], args, freqs, res)['v6']
+        board.prompt('Move the cable to generator %d\'s output (DAC %s).' % (gb, cfg['gens'][gb]['dac']))
         board.allow(gens=[gb], ros=[ro])
-        b = run_set(board, gb, args, freqs, res, 'b')
+        b = run_sets(board, [(gb, 'b')], args, freqs, res)['b']
         tz = time_zero(board, args, res, freqs) if args.reloads else None
         board.prompt('Move the cable back to generator %d output (reseat check).' % gv)
         board.allow(gens=[gv], ros=[ro])
@@ -251,23 +320,32 @@ def body(board, args, res):
         first = v6['const'][len(freqs) // 2]
         reseat_db = db(again['amp'] / first['amp'])
         reseat_deg = float(wrap_deg(again['phase'] - first['phase']))
-        res.within('reseat: v6 amplitude repeats', reseat_db, 0.0, 0.3, 'dB')
-        res.within('reseat: v6 phase repeats', reseat_deg, 0.0, 5.0, 'deg')
+        res.within('reseat: v6 amplitude repeats', reseat_db, 0.0, 0.5 if fridge else 0.3, 'dB')
+        res.within('reseat: v6 phase repeats', reseat_deg, 0.0, 5.0, 'deg', required=not fridge)
     else:
         board.allow(gens=[gv, gb], ros=[ro])
-        board.prompt('Generators %d and %d outputs through a two-way combiner into readout %d input.' % (gb, gv, ro))
-        board.allow(gens=[gv], ros=[ro])
-        v6 = run_set(board, gv, args, freqs, res, 'v6')
-        board.allow(gens=[gb], ros=[ro])
-        b = run_set(board, gb, args, freqs, res, 'b')
+        if not fridge:
+            board.prompt('Generators %d and %d outputs through a two-way combiner into readout %d input.' % (gb, gv, ro))
+        outs = run_sets(board, [(gv, 'v6'), (gb, 'b')], args, freqs, res)
+        v6, b = outs['v6'], outs['b']
         tz = time_zero(board, args, res, freqs) if args.reloads else None
 
     # amplitude
     ratios = np.array([db(mb['amp'] / mv['amp']) for mb, mv in zip(b['const'], v6['const'])])
     res.store('amp_ratio_dB', ratios)
-    res.within('amplitude B/v6 (mean over frequency)', float(ratios.mean()), 0.0, 0.5, 'dB')
-    res.check('amplitude B/v6 at every frequency within 1 dB', bool(np.all(np.abs(ratios) <= 1.0)),
-              float(np.max(np.abs(ratios))), '<= 1', 'dB')
+    res.within('amplitude B/v6 (mean over frequency)', float(ratios.mean()), 0.0, args.amp_tol_db, 'dB')
+    res.check('amplitude B/v6 at every frequency within %g dB of its mean' % 0.5,
+              bool(np.all(np.abs(ratios - ratios.mean()) <= 0.5)), float(np.max(np.abs(ratios - ratios.mean()))),
+              '<= 0.5', 'dB')
+    # tracking: each generator's trace at g/2 and g/4 fitted as a multiple of its own trace at g (least
+    # squares over the whole window, so noise in single samples matters little); B against v6
+    def scale(z, ref):
+        return float(np.real(np.vdot(ref, z)) / np.real(np.vdot(ref, ref)))
+    track = {k: db(scale(b['track'][k], b['track'][1.0]) / scale(v6['track'][k], v6['track'][1.0]))
+             for k in (1.0, 0.5, 0.25)}
+    res.measure('amplitude B/v6 at gain x1, x1/2, x1/4, relative to x1', [track[k] for k in (1.0, 0.5, 0.25)], 'dB')
+    res.between('amplitude tracking: B/v6 the same at g, g/2, g/4 (spread)',
+                float(max(track.values()) - min(track.values())), 0.0, 0.3, 'dB')
 
     # delay: the pulse edges give a coarse value that resolves whole turns of phase; the phase slope
     # against frequency gives the fine value
@@ -285,11 +363,15 @@ def body(board, args, res):
     res.measure('phase intercept B - v6 (path and block difference)', float(wrap_deg(icpt)), 'deg')
     res.within('extra delay of B (pulse edges)', edge_ns, tau_ns, 1.5, 'ns')
 
-    # coherence
+    # coherence: in the fridge the path's own phase drifts, so only the B - v6 difference must hold still
     for lab, s in (('B', b), ('v6', v6)):
         std = float(np.std(wrap_deg(np.array(s['repeat_phase']) - s['repeat_phase'][0])))
-        res.between('phase spread over 10 runs, %s' % lab, std, 0.0, 1.0, 'deg')
+        res.between('phase spread over 10 runs, %s' % lab, std, 0.0, 1.0, 'deg', required=not fridge)
         res.measure('shot-to-shot phase spread within a run, %s' % lab, s['const'][0]['shot_phase_std'], 'deg')
+    if args.cabling == 'combiner':
+        dd = wrap_deg(np.array(b['repeat_phase']) - np.array(v6['repeat_phase']))
+        res.between('phase spread of B - v6 over 10 interleaved runs', float(np.std(wrap_deg(dd - dd[0]))),
+                    0.0, 1.0, 'deg')
 
     # envelope
     ts = b['gauss']['ts']

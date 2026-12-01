@@ -19,7 +19,9 @@ to 0 V and closes the gate again. Building the RF-board object initialises every
 library does, including the bias DACs (they may go to 0 V).
 
 Cabling: QICK box only. Nothing connected to any bias output except, for --scope, a high-impedance
-probe on --bias-ch. Bias outputs drive up to +/-10 V: never connect a device under test.
+probe on --bias-ch. Bias outputs drive up to +/-10 V: never connect a device under test. The script
+refuses to run without --bias-outputs-free, which states that nothing (no fridge line) is connected to
+any of the eight bias outputs. Never on BF1 while chips are cold.
 """
 import sys
 import time
@@ -37,6 +39,8 @@ def add_args(p):
     p.add_argument('--vmax', type=float, default=0.1, help='largest |V| set in readback/latency (default 0.1)')
     p.add_argument('--scope', action='store_true')
     p.add_argument('--step-v', type=float, default=1.0)
+    p.add_argument('--bias-outputs-free', action='store_true',
+                   help='required: nothing is connected to any bias output (this test drives them)')
 
 
 def rf_soc(board):
@@ -53,6 +57,9 @@ def body(board, args, res):
     res.measure('presence word', bin(g['word']))
     if not g['present']:
         raise H.Skip('no RF board seen on the presence lines: this test needs a QICK box')
+    if not args.bias_outputs_free:
+        raise H.Abort('this test drives the bias outputs and builds RFQickSoc216V1 (0 V on all eight): give '
+                      '--bias-outputs-free only if nothing is connected to any of them')
     if abs(args.vmax) > 1.0 or abs(args.step_v) > 2.0:
         raise H.Abort('refusing |vmax| > 1 V or |step| > 2 V in a test')
     ch = args.bias_ch

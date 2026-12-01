@@ -3,6 +3,51 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-12-01: board tests through the fridge on a QICK box (branch `lab/board-tests`)
+
+New information from Dave: testing on the real fridge is almost as easy as a loopback, since the
+sample is a feedline. He will probably test on BF1: a ZCU216 with RF board v2, RF In cards in ADC
+slots 0, 2 and 3, RF Out cards in DAC slots 0 and 2, DC Out in DAC slot 1, upstream qick 0.2.450, and
+three chips cold.
+
+Added:
+
+- `box_session.py start` and `end`. On the stock image, `start` loads nothing. It reads the box,
+  refuses nonzero bias setpoints, then makes the box safe for loads: RF In amplifiers off, RF Out
+  attenuators at 31.75 dB. `end` loads the stock image with a plain QickSoc and restores the readable
+  state.
+- A box guard in the harness.
+- `bt_box.py`: card set-up and restore through the library's own driver classes, without their
+  constructors. It never writes a bias DAC or the bias switch.
+- The drive cap, enforced on every program.
+- Characterisation of the fridge path before each test: off-resonance frequency, delay, SNR, and a
+  ±6 dB compression check.
+- `--board box --path fridge` modes in T04, T10 and T06, with relative criteria. T04 interleaves B and
+  v6 and adds a tracking check; the coherence check is on the B - v6 difference.
+- A byte-level fake of the cards. 19 new offline tests (153 in slab/tests pass) cover the full session and every way it should
+  refuse or fail. The README now opens with "First session on BF1".
+
+Findings while doing it (from reading code and notes; nothing run):
+
+- **The gate code is not in `lab/box-firmware`'s library.** The brief said the lab images' output
+  gate needs the library from `lab/box-firmware`. That library has the manifest and the UIDs only.
+  The gate-aware detection is on `lab/box-detect` (not merged). The test scripts open the gate
+  themselves through `rfb_gate_gpio`.
+- **A lab image disconnects the bias outputs.** The gate leaves SWEN undriven. Its 4.7 kΩ pull-down
+  opens the DG469s, and each output falls to 0 V through about 100 Ω. The DAC11001 setpoints survive
+  the load. With `RFQickSoc216V1` (upstream or ours) on a lab image, every card write goes nowhere and
+  `rfb_set_bias` appears to work while the outputs stay disconnected.
+- **The SPI driver asserts every slave select once.** Its constructor (`qick.drivers.hardware.spi`)
+  soft-resets the block and writes `SPI_SSR = 0` (commented "de-assert"; in the AXI Quad SPI, 0
+  asserts every select). This happens on every library start; the device constructors set 0xFF
+  afterwards. No clock edges follow, so no frame is written. Worth telling the maintainers if it is
+  confirmed on a scope.
+- **DAC_AVTT is not touched when switching between the stock image and a lab image:** both are 20 mA
+  designs (`DAC_Output_Current` left at its default in both tcl files).
+- **Generator numbering with upstream:** upstream `QickSoc` has no driver for `axis_sg_b_v1`, so on
+  sgb generator 0 would be missing from `soc.gens` and the indices would shift. This is from reading
+  `qick.py` and has not been run.
+
 ## 2026-11-30: board-test runbook and scripts (branch `lab/board-tests`)
 
 Dave will run the board tests himself ("I'll run the board tests", IDEAS A25). Everything under

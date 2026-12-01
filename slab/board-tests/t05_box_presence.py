@@ -66,7 +66,7 @@ def body(board, args, res):
 
 
 def main(argv=None):
-    return H.main('t05_box_presence', __doc__, IMAGES, 'r31', add_args, body, argv)
+    return H.main('t05_box_presence', __doc__, IMAGES, 'r31', add_args, body, argv, box_guard=False)
 
 
 if __name__ == '__main__':

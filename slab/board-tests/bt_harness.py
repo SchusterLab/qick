@@ -16,8 +16,13 @@ Every test script does the same things through this module:
 ``mock/soccfg_<image>.json``: programs are compiled against it and the analysis runs on simulated data.
 That is how the offline tests (``slab/tests/test_board_tests.py``) exercise every script.
 
-Exit codes: 0 PASS, 1 FAIL, 2 ERROR (the script or the board failed), 3 ABORT (wrong image),
-4 SKIP (the test does not apply, e.g. wrong image or missing library).
+On a QICK box (presence lines high) a test stops after the UID check unless ``box_session.py start``
+has recorded the box first (bt_box.guard_box). Tests that run through a cryostat (``--path fridge``)
+register a restore of the box that runs at the end however the test ends (``Board.cleanups``), and every
+program they run must declare gains within ``Board.gain_cap``.
+
+Exit codes: 0 PASS, 1 FAIL, 2 ERROR (the script or the board failed, or the fridge path was unfit),
+3 ABORT (wrong image, wrong library, refused setting), 4 SKIP (the test does not apply).
 """
 import argparse
 import datetime
@@ -59,6 +64,21 @@ class Skip(Exception):
 
 # ----------------------------------------------------------------------------------------------
 # images
+
+
+def require_lab_library():
+    """The scripts need this fork's library (lab manifest, tProc flag helpers, the sgb driver). On a board
+    whose installed qick is upstream's, run with PYTHONPATH=<checkout>/qick_lib (README, "Libraries")."""
+    import qick
+    where = os.path.dirname(os.path.abspath(qick.__file__))
+    try:
+        from qick import lab_release  # noqa: F401
+        from qick.helpers import tproc_late_dispatches  # noqa: F401
+    except ImportError:
+        raise Abort('qick %s from %s is not the lab library (no qick.lab_release / late-flag helpers). Run with '
+                    'PYTHONPATH=<this checkout>/qick_lib; do not pip-install over the board\'s own qick.'
+                    % (getattr(qick, '__version__', '?'), where))
+    return where
 
 
 def manifest_entry(alias):
@@ -268,7 +288,8 @@ def _fmt(v):
 
 def versions():
     import qick
-    v = {'qick': getattr(qick, '__version__', None), 'python': platform.python_version(),
+    v = {'qick': getattr(qick, '__version__', None), 'qick_path': os.path.dirname(os.path.abspath(qick.__file__)),
+         'python': platform.python_version(),
          'numpy': np.__version__, 'harness': os.path.basename(__file__)}
     try:
         import pynq
@@ -302,19 +323,22 @@ class Board:
         self.fake = fake
         self.gens = set()
         self.ros = set()
+        self.cleanups = []           # run last-in first-out at the end of the test, however it ends
+        self.gain_cap = None         # set by a fridge path: largest |gain| a program may declare
 
     # --- opening
     @classmethod
-    def open(cls, args, res, images):
+    def open(cls, args, res, images, box_guard=True):
         if args.image not in images:
             raise Skip("this test runs on image %s, not %s" % (' or '.join(images), args.image))
+        require_lab_library()
         entry = manifest_entry(args.image)
         res.firmware = {'image': entry['name'], 'manifest_uid': entry.get('uid'),
                         'manifest_status': entry.get('status')}
         res.versions = versions()
         if args.dry_run:
             import bt_fake
-            soc = bt_fake.FakeSoc.for_image(args.image, scenario=args.fake)
+            soc = bt_fake.FakeSoc.for_image(args.image, scenario=args.fake, out_dir=args.out)
             res.note('DRY RUN against %s (scenario %r): numbers are simulated'
                      % (os.path.basename(soc.cfg_path), args.fake))
             board = cls(soc, args, res, entry, fake=True)
@@ -326,6 +350,9 @@ class Board:
             soc = load_soc(bit)
             board = cls(soc, args, res, entry)
         board.verify_uid()
+        if box_guard:
+            import bt_box
+            bt_box.guard_box(board, args, res)
         return board
 
     def verify_uid(self):
@@ -345,6 +372,8 @@ class Board:
 
     def reload(self):
         """Load the image again (a fresh bitstream download) and check its UID."""
+        if self.gain_cap is not None:
+            raise Abort('no image reloads during a fridge-path test (a load resets the RF-ADC attenuator and the gate)')
         if self.fake:
             self.soc = self.soc.fake_reload()
         else:
@@ -372,6 +401,14 @@ class Board:
             raise Abort("program uses generators %s; this test may only use %s" % (sorted(gens), sorted(self.gens)))
         if not ros <= self.ros:
             raise Abort("program uses readouts %s; this test may only use %s" % (sorted(ros), sorted(self.ros)))
+        if self.gain_cap is not None and gens:
+            import bt_box
+            gains = bt_box.plan_gains(prog.cfg.get('plan', {}))
+            if not gains:
+                raise Abort('a program through the fridge must declare its gains (plan) so the cap can be checked')
+            if max(gains) > self.gain_cap * (1 + 1e-9):
+                raise Abort('program gain %.4g is above the cap %.4g (%.1f dBm at the fridge input)'
+                            % (max(gains), self.gain_cap, self.args.max_fridge_dbm))
         if hasattr(self.soc, 'fake_program'):
             self.soc.fake_program(prog)
 
@@ -458,7 +495,7 @@ class Board:
         return d
 
     def gate_control(self, enable=False, bypass=False):
-        """Write rfb_gate_gpio channel 1 (bit 0 enable, bit 1 presence bypass). Only t05 calls this."""
+        """Write rfb_gate_gpio channel 1 (bit 0 enable, bit 1 presence bypass)."""
         getattr(self.soc, 'rfb_gate_gpio').write(GPIO_CH[1], (1 if enable else 0) | (2 if bypass else 0))
 
     # --- RF data converter
@@ -522,7 +559,7 @@ def parser(test, doc, images, default_image):
     return p
 
 
-def main(test, doc, images, default_image, add_args, body, argv=None):
+def main(test, doc, images, default_image, add_args, body, argv=None, box_guard=True):
     """Parse arguments, open the board, run body(board, args, res), save, return the exit code."""
     p = parser(test, doc, images, default_image)
     if add_args is not None:
@@ -531,14 +568,16 @@ def main(test, doc, images, default_image, add_args, body, argv=None):
     res = Result(test, args, doc)
     print('=== %s on image %s%s' % (test, args.image, ' (dry run)' if args.dry_run else ''))
     board = None
+    import bt_box
     try:
-        board = Board.open(args, res, images)
+        board = Board.open(args, res, images, box_guard)
         body(board, args, res)
-        res.finish()
     except Abort as e:
         res.set_status('ABORT', str(e))
     except Skip as e:
         res.set_status('SKIP', str(e))
+    except bt_box.PathUnfit as e:
+        res.set_status('ERROR', 'fridge path unfit: %s' % e)
     except KeyboardInterrupt:
         res.set_status('ERROR', 'interrupted by the operator')
     except Exception as e:
@@ -551,6 +590,19 @@ def main(test, doc, images, default_image, add_args, body, argv=None):
                 board.soc.tproc.stop()
             except Exception:
                 pass
+            for fn in reversed(board.cleanups):
+                try:
+                    fn()
+                except Exception as e:
+                    res.notes.append('cleanup failed: %s' % traceback.format_exc())
+                    res.check('cleanup %s' % getattr(fn, '__name__', 'step'), False, '%s: %s' % (type(e).__name__, e),
+                              'done')
+                    if res.status in (None, 'PASS'):
+                        res.set_status('ERROR', 'cleanup failed: %s' % e)
+            if hasattr(board.soc, 'fake_save_box'):
+                board.soc.fake_save_box()
+    if res.status is None:
+        res.finish()
     files = res.save(args.out)
     print('=== %s: %s %s' % (test, res.status, res.reason))
     print('    result: %s' % files['json'])

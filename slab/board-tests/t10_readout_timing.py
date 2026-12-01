@@ -21,6 +21,11 @@ feedback latency, and how the readout window start depends on the trigger's phas
 Cabling: none for streamer and rounds (--no-loopback runs only those). For feedback and phase: one coax
 cable from generator --gen's output (default generator 1, DAC tile 0 block 1) to readout 0's input,
 optionally through up to 10 dB attenuation.
+
+--board box --path fridge: feedback and phase through RF Out -> cryostat feedline -> RF In (README,
+"Through the fridge"), at the frequency, gain and delay the path set-up found; every window moves by the
+path delay. The phase part looks at single shots: if the per-sample SNR through the fridge is below
+10 dB its checks are reported for information only (the averaged edge is still recorded).
 """
 import math
 import sys
@@ -28,6 +33,7 @@ import time
 
 import numpy as np
 
+import bt_box
 import bt_harness as H
 from bt_harness import iq, rising_edge
 
@@ -45,6 +51,7 @@ def add_args(p):
     p.add_argument('--fb-max-ns', type=float, default=300.0)
     p.add_argument('--fb-step', type=int, default=2, help='feedback sweep step, tProc cycles')
     p.add_argument('--fb-repeats', type=int, default=3)
+    bt_box.add_path_args(p)
 
 
 # ---------------------------------------------------------------------------------------- streamer
@@ -124,14 +131,15 @@ def rounds(board, args, res):
 W = 0.5                    # us, readout windows
 
 
-def feedback_program(soccfg, g, ro, f, gain, d_us, addr):
+def feedback_program(soccfg, g, ro, f, gain, d_us, addr, delay=0.0):
     from qick.asm_v2 import AveragerProgramV2
-    t1 = 0.3
+    t1 = 0.3 + delay
     t2 = t1 + W + 1.0
+    nqz = bt_box.nqz_for(soccfg, g, f)
 
     class P(AveragerProgramV2):
         def _initialize(self, cfg):
-            self.declare_gen(ch=g, nqz=1)
+            self.declare_gen(ch=g, nqz=nqz)
             self.declare_readout(ch=ro, length=W)
             self.add_readoutconfig(ch=ro, name='rc', freq=f, gen_ch=g)
             self.add_pulse(ch=g, name='p', style='const', freq=f, phase=0, gain=gain, length=W + 0.6)
@@ -158,7 +166,7 @@ def feedback(board, args, res):
     mags = np.zeros((args.fb_repeats, len(ticks)))
     for r in range(args.fb_repeats):
         for i, k in enumerate(ticks):
-            prog = feedback_program(board.soc, args.gen, args.ro, args.freq, args.gain, k / f_time, addr)
+            prog = feedback_program(board.soc, args.gen, args.ro, args.freq, args.gain, k / f_time, addr, args.delay)
             board.run(prog, wait_s=0.005)
             v = board.read_dmem(addr, 2).astype(np.int64)
             v = np.where(v >= 2 ** 31, v - 2 ** 32, v)       # 32-bit signed
@@ -197,15 +205,16 @@ def feedback(board, args, res):
 
 # ---------------------------------------------------------------------------------------- phase
 
-def phase_program(soccfg, g, ro, f, gain, k, shots):
+def phase_program(soccfg, g, ro, f, gain, k, shots, delay=0.0):
     from qick.asm_v2 import AveragerProgramV2
     f_time = soccfg['tprocs'][0]['f_time']
     t_p = 0.5
-    t_trig = t_p - 0.05 + k / f_time
+    t_trig = t_p - 0.05 + k / f_time + delay
+    nqz = bt_box.nqz_for(soccfg, g, f)
 
     class P(AveragerProgramV2):
         def _initialize(self, cfg):
-            self.declare_gen(ch=g, nqz=1)
+            self.declare_gen(ch=g, nqz=nqz)
             self.declare_readout(ch=ro, length=0.4)
             self.add_readoutconfig(ch=ro, name='rc', freq=f, gen_ch=g)
             self.add_pulse(ch=g, name='p', style='const', freq=f, phase=0, gain=gain, length=0.2)
@@ -226,7 +235,8 @@ def trigger_phase(board, args, res):
     tick = 1e3 / cfg['tprocs'][0]['f_time']
     edges = []
     for k in range(period):
-        d = board.acquire_decimated(phase_program(board.soc, args.gen, args.ro, args.freq, args.gain, k, 20))[0]
+        d = board.acquire_decimated(phase_program(board.soc, args.gen, args.ro, args.freq, args.gain, k, 20,
+                                                  args.delay))[0]
         z = iq(np.asarray(d, dtype=float).reshape(20, -1, 2))
         edges.append([rising_edge(zz, ts) for zz in z])
     edges = np.array(edges)                       # (period, shots), ns in window
@@ -236,8 +246,9 @@ def trigger_phase(board, args, res):
     res.measure('readout sample', ts, 'ns')
     res.measure('edge spread per phase (ns)', spread.tolist())
     res.measure('phases with shot-to-shot movement', moving)
-    res.between('largest shot-to-shot edge movement', float(np.nanmax(spread)), 0.0, 1.5 * ts, 'ns')
-    res.between('phases that move', moving, 0, math.ceil(period / 7))
+    res.between('largest shot-to-shot edge movement', float(np.nanmax(spread)), 0.0, 1.5 * ts, 'ns',
+                required=args.single_shot_ok)
+    res.between('phases that move', moving, 0, math.ceil(period / 7), required=args.single_shot_ok)
     # the edge plus the trigger offset should stay within one readout cycle (quantised window start)
     absolute = np.nanmean(edges, axis=1) + np.arange(period) * tick
     res.measure('edge + trigger offset, max - min (quantisation, about one readout cycle)',
@@ -254,13 +265,28 @@ def trigger_phase(board, args, res):
 def body(board, args, res):
     gens = [args.gen] if args.loopback else []
     board.allow(gens=gens, ros=[args.ro])
+    args.delay = 0.0
+    args.single_shot_ok = True
     streamer(board, args, res)
     rounds(board, args, res)
     if not args.loopback:
         res.note('feedback and phase parts skipped (--no-loopback)')
         return
-    board.prompt('Cable from generator %d output (DAC %s) to readout %d input (ADC %s).'
-                 % (args.gen, board.cfg['gens'][args.gen]['dac'], args.ro, board.cfg['readouts'][args.ro]['adc']))
+    if args.path == 'fridge':
+        board.prompt('The fridge input on the RF Out of generator %d (DAC %s); the fridge output into the RF In of '
+                     'readout %d (ADC %s).' % (args.gen, board.cfg['gens'][args.gen]['dac'], args.ro,
+                                               board.cfg['readouts'][args.ro]['adc']))
+        path = bt_box.maybe_fridge(board, args, res, gens=[args.gen], ro=args.ro, ref_gen=args.gen)
+        args.freq, args.gain, args.delay = path.freq, path.gain, path.delay_us
+        n = int(0.5 * board.cfg['readouts'][args.ro]['f_output'])
+        per_sample = path.snr - 10 * math.log10(n)
+        res.measure('fridge: per-sample SNR (estimate from the per-shot SNR)', per_sample, 'dB')
+        args.single_shot_ok = per_sample >= 10.0
+        if not args.single_shot_ok:
+            res.note('per-sample SNR %.1f dB < 10 dB: the single-shot phase checks are information only' % per_sample)
+    else:
+        board.prompt('Cable from generator %d output (DAC %s) to readout %d input (ADC %s).'
+                     % (args.gen, board.cfg['gens'][args.gen]['dac'], args.ro, board.cfg['readouts'][args.ro]['adc']))
     feedback(board, args, res)
     trigger_phase(board, args, res)
 

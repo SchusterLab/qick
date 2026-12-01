@@ -8,12 +8,20 @@ misspelt call cannot hide here.
 
 The simulated physics is deliberately simple and is not evidence about the hardware: a loopback with a
 fixed delay and gain, white noise, the generator B delayed by its documented 2 clocks, the output floor of
-B9, the tProc flags the notes predict. Scenarios (--fake NAME) break one thing each so the offline tests
-can check that the scripts report FAIL when they should.
+B9, the tProc flags the notes predict. Scenarios (--fake NAME, combined with '+') break one thing each so
+the offline tests can check that the scripts report FAIL when they should.
+
+For a QICK box (scenarios 'box' and 'fridge') FakeBox models the RF board's cards at the level of the SPI
+bytes the library's drivers send: card IDs and expander pins (MCP23S08), filters (ADMV8818), attenuators
+(PE43705), the bias DACs (DAC11001), the card-select GPIO and the bias switch. The box persists in
+<out>/fake_box.json between the scripts of one dry-run session, and a lab-image FakeSoc reaches it only
+while its rfb_gate is open. In 'fridge' the loopback becomes a feedline with resonators whose level
+follows the card settings.
 """
 import json
 import math
 import os
+import types
 
 import numpy as np
 
@@ -45,7 +53,236 @@ SCENARIOS = {
     'b11_absent': 'the tProc survives a DAC-tile rate change on r31',
     'stuck': 'the tProc never runs',
     'slow_streamer': 'the streamer overflows at 1 us',
+    'fridge': 'a QICK box laid out like BF1, the test path through a cryostat feedline with resonators',
+    'bias': 'bias output 3 is set to 0.25 V (box or fridge)',
+    'compressed': 'the RF In chain compresses at the default settings (fridge)',
+    'notflat': 'resonances 4 MHz apart across the whole band: no clean frequency (fridge)',
+    'others': 'another process using qick is running (box_session)',
 }
+# scenarios combine with '+', e.g. 'fridge+sgb_no_delay'
+
+
+# ------------------------------------------------------------------------------------------------ QICK box
+
+FRIDGE_US = 0.430          # RF Out -> feedline -> RF In, us
+FRIDGE_AMP = 1780.0        # readout units per unit gain at the default card settings (25+30, 30, DSA 27)
+RESONATORS = [5807.3, 6012.5, 6150.2, 6333.9, 6480.1, 6702.7, 6855.0, 7040.4, 7311.8]
+BF1 = {'dac': {0: 3, 1: 1, 2: 3, 3: 15}, 'adc': {0: 2, 1: 15, 2: 2, 3: 2}}   # card IDs per slot (15: empty)
+ZERO_V = (1 << 19) << 4    # DAC11001 register for 0 V
+
+
+class FakeBox:
+    """The RF board's chips, addressed by the bytes the library's drivers send."""
+
+    def __init__(self, flags=()):
+        self.ids = {k: dict(v) for k, v in BF1.items()}
+        self.out = {}          # (side, slot) -> expander output nibble
+        self.iodir = {}
+        self.filt = {}         # (side, slot, ch) -> [config_a, sw, filter]
+        self.att = {}          # (side, slot, address) -> dB
+        self.bias = [ZERO_V] * 8
+        self.dsa = {'20': 20.0, '22': 20.0, '10': 20.0}
+        self.bias_writes = []
+        self.switch_writes = []
+        self.selected = None
+        self._pending = None
+        for side in ('dac', 'adc'):
+            for slot, cid in self.ids[side].items():
+                if cid == 15:
+                    continue
+                self.iodir[(side, slot)] = 0xF0
+                # the measurement's state: RF In amplifiers on, RF Out rails on
+                self.out[(side, slot)] = 0b11 if cid in (2, 3) else 0
+                if cid in (2, 3):
+                    n = 4 if side == 'dac' else 2
+                    for ch in range(n):
+                        self.filt[(side, slot, ch)] = [0x3C, 0xD0, 0xA0] if side == 'adc' else [0x3C, 0xC0, 0x00]
+                        for st in ((0, 1) if side == 'dac' else (0,)):
+                            self.att[(side, slot, 2 * ch + st if side == 'dac' else ch)] = 10.0
+        if 'bias' in flags:
+            self.bias[3] = int(round((0.25 + 10) / 20 * 2 ** 20)) << 4
+
+    # persistence between the scripts of one dry-run session
+    KEYS = ('out', 'iodir', 'filt', 'att')
+
+    def save(self, out_dir):
+        doc = {k: {repr(kk): vv for kk, vv in getattr(self, k).items()} for k in self.KEYS}
+        doc.update(bias=self.bias, dsa=self.dsa, bias_writes=self.bias_writes, switch_writes=self.switch_writes)
+        os.makedirs(out_dir, exist_ok=True)
+        with open(os.path.join(out_dir, 'fake_box.json'), 'w') as f:
+            json.dump(doc, f)
+
+    @classmethod
+    def load(cls, out_dir, flags=()):
+        b = cls(flags)
+        path = os.path.join(out_dir, 'fake_box.json') if out_dir else None
+        if path and os.path.exists(path):
+            import ast
+            with open(path) as f:
+                doc = json.load(f)
+            for k in cls.KEYS:
+                setattr(b, k, {ast.literal_eval(kk): vv for kk, vv in doc[k].items()})
+            b.bias, b.dsa = doc['bias'], doc['dsa']
+            b.bias_writes, b.switch_writes = doc['bias_writes'], doc['switch_writes']
+        return b
+
+    def card(self):
+        if self.selected is None:
+            return None, None, 15
+        side = 'dac' if self.selected < 4 else 'adc'
+        slot = self.selected % 4
+        return side, slot, self.ids[side][slot]
+
+
+class FakeSpiIP:
+    """axi_quad_spi as qick.drivers.hardware.spi uses it."""
+
+    def __init__(self, kind, box, reach):
+        self.kind, self.box, self.reach = kind, box, reach
+        self.SPI_SSR = 0
+        self.configs = []
+
+    def config(self, lsb='lsb', msttran='enable', ssmode='ssr', rxfifo='rst', txfifo='rst', cpha='', cpol='high',
+               mst='master', en='enable', loopback='no'):
+        self.configs.append({'lsb': lsb, 'cpha': cpha})
+
+    def en_level(self, nch=4, chlist=[0], en_l='high'):
+        v = 0
+        for c in chlist:
+            v |= 1 << c
+        return v if en_l == 'high' else (2 ** nch - 1) & ~v
+
+    def send_receive_m(self, data, ch_en, cs_t='pulse'):
+        data = bytes(data)
+        if not self.reach():
+            return bytes(len(data))                       # nothing reaches the box: SDO reads low
+        return getattr(self, '_' + self.kind)(data, ch_en)
+
+    def _filter(self, data, ch_en):
+        b = self.box
+        side, slot, cid = b.card()
+        if cid == 15:
+            return bytes([0xFF] * len(data))
+        from bt_box import EXPANDER_CS
+        if ch_en == EXPANDER_CS[side]:                    # MCP23S08: opcode, register, value
+            op, reg, val = data
+            if op == 0x41:
+                v = {0x00: b.iodir[(side, slot)], 0x09: (cid << 4) | b.out[(side, slot)]}.get(reg, 0)
+                return bytes([0, 0, v])
+            if reg == 0x09:
+                b.out[(side, slot)] = val & 0xF & ~b.iodir[(side, slot)]
+            elif reg == 0x00:
+                b.iodir[(side, slot)] = val
+            return bytes(3)
+        key = (side, slot, ch_en)
+        if key not in b.filt:
+            return bytes(len(data))
+        f = b.filt[key]
+        addr = ((data[0] & 0x7F) << 8) | data[1]
+        if data[0] & 0x80:
+            sdo = f[0] == 0x3C
+            v = {0x000: f[0], 0x004: 0x18, 0x005: 0x88, 0x020: f[1], 0x021: f[2]}.get(addr, 0)
+            return bytes([0, 0, v if sdo else 0])
+        idx = {0x000: 0, 0x020: 1, 0x021: 2}.get(addr)
+        if idx is not None:
+            f[idx] = data[2]
+        return bytes(3)
+
+    def _attn(self, data, ch_en):
+        b = self.box
+        side, slot, cid = b.card()
+        if cid in (2, 3):
+            reg, address = data
+            b.att[(side, slot, address)] = reg * 0.25
+        return bytes(len(data))
+
+    def _bias(self, data, ch_en):
+        b = self.box
+        val = int.from_bytes(data[:3], 'little')
+        cmd = data[3]
+        if self._pending_read is not None:
+            reg, self._pending_read = self._pending_read, None
+            v = b.bias[ch_en] if reg == 0x01 else 0
+            out = v.to_bytes(3, 'little') + bytes(1)
+        else:
+            out = bytes(4)
+        if cmd & 0x80:
+            self._pending_read = cmd & 0x7F
+        elif cmd & 0x7F:
+            b.bias_writes.append([ch_en, cmd & 0x7F, val])
+            if cmd & 0x7F == 0x01:
+                b.bias[ch_en] = val
+        return out
+
+    _pending_read = None
+
+
+class FakeChannel:
+    def __init__(self, fn):
+        self.fn = fn
+
+    def write(self, val, mask):
+        self.fn(val, mask)
+
+
+class FakeGpioIP:
+    def __init__(self, fn):
+        self.channel1 = FakeChannel(fn)
+
+
+def fake_rfb_control(box, reach):
+    def sel(val, mask):
+        box.selected = (val & 7) if (val & 8) and reach() else None
+
+    def sw(val, mask):
+        box.switch_writes.append(val)
+    return types.SimpleNamespace(brd_sel_gpio=FakeGpioIP(sel), attn_spi=FakeSpiIP('attn', box, reach),
+                                 filter_spi=FakeSpiIP('filter', box, reach), bias_spi=FakeSpiIP('bias', box, reach),
+                                 bias_gpio=FakeGpioIP(sw))
+
+
+def s21(f, flags):
+    res = RESONATORS if 'notflat' not in flags else list(np.arange(5000.0, 9000.0, 4.0))
+    z = 1.0 + 0j
+    for fr in res:
+        z *= 1 - 0.9 / (1 + 2j * (f - fr) / 1.5)
+    return z * 10 ** (-(f - 6000.0) / 1000.0 / 20)
+
+
+class FakeStockSoc:
+    """The stock rfbv2 image as box_session sees it with download=False: no fw_uid, no gate; the RF
+    board's buses reach the box directly."""
+
+    def __init__(self, out_dir, scenario='box'):
+        self.flags = set(scenario.split('+'))
+        self.out_dir = out_dir
+        self.box = FakeBox.load(out_dir, self.flags)
+        with open(os.path.join(HERE, 'mock', 'soccfg_r31.json')) as f:
+            self._cfg = json.load(f)
+        self.rfb_control = fake_rfb_control(self.box, lambda: True)
+        self.rf = FakeRf(self)
+        self.calls = []
+
+    def __getitem__(self, k):
+        return self._cfg[k]
+
+    def get_cfg(self):
+        return self._cfg
+
+    def clear_interrupts(self, max_attempts=5, error_on_interrupt=False, error_on_persist=True, warn=True):
+        self.calls.append('clear_interrupts')
+        return True
+
+    def fake_adc_flags(self, adc):
+        return 0
+
+    def fake_save_box(self):
+        self.box.save(self.out_dir)
+
+    def fake_load(self):
+        """A download of the stock image: the RF-ADC attenuators go to 0 dB."""
+        for k in self.box.dsa:
+            self.box.dsa[k] = 0.0
 
 
 class FakeGpio:
@@ -142,7 +379,7 @@ class FakeRf:
                 tiles[key]['fs'] = fs
         img = self.soc.alias
         if dac_sample_rates and img in ('r31', 'sgb') and any(int(t) in (1, 2, 3) for t in dac_sample_rates) \
-                and self.soc.scenario != 'b11_absent':
+                and 'b11_absent' not in self.soc.flags:
             changed = any(abs(fs - self.orig['dac'][str(t) if str(t) in self.orig['dac'] else t]) > 1e-6
                           for t, fs in dac_sample_rates.items())
             if changed:
@@ -160,13 +397,25 @@ class FakeRf:
     def get_mixer_freq(self, blockname, blocktype='dac'):
         return 0.0
 
+    def _dsa(self):
+        box = getattr(self.soc, 'box', None)
+        return box.dsa if box is not None else self.blocks.setdefault('dsa', {})
+
+    def get_adc_attenuator(self, blockname):
+        return float(self._dsa().get(blockname, 0.0))
+
+    def set_adc_attenuator(self, blockname, attenuation):
+        self._dsa()[blockname] = float(np.round(attenuation))
+
 
 class FakeSoc(QickConfig):
     TPROC_VERSION = 2
 
-    def __init__(self, cfg_path, alias, scenario='good', reload_index=0):
-        if scenario not in SCENARIOS:
-            raise ValueError('unknown fake scenario %r; known: %s' % (scenario, ', '.join(SCENARIOS)))
+    def __init__(self, cfg_path, alias, scenario='good', reload_index=0, out_dir=None):
+        flags = set(scenario.split('+'))
+        for fl in flags:
+            if fl not in SCENARIOS:
+                raise ValueError('unknown fake scenario %r; known: %s' % (fl, ', '.join(SCENARIOS)))
         with open(cfg_path) as f:
             cfg = json.load(f)
         import qick
@@ -175,13 +424,23 @@ class FakeSoc(QickConfig):
         self.cfg_path = cfg_path
         self.alias = alias
         self.scenario = scenario
+        self.flags = flags
+        self.out_dir = out_dir
         self.reload_index = reload_index
         from bt_harness import manifest_entry
         uid = int(manifest_entry(alias)['uid'], 16)
         if scenario == 'wrong_uid':
             uid ^= 0x1
         self.fw_uid_gpio = FakeGpio({0x0: uid, 0x8: 1})
-        self.rfb_gate_gpio = FakeGateGpio(present=(scenario == 'box'), broken=(scenario == 'gate_broken'))
+        present = bool(flags & {'box', 'fridge'})
+        self.rfb_gate_gpio = FakeGateGpio(present=present, broken='gate_broken' in flags)
+        self.box = None
+        if present:
+            # a load: the gate is closed (outputs high-impedance) and the RF-ADC attenuators read 0 dB
+            self.box = FakeBox.load(out_dir, flags)
+            for k in self.box.dsa:
+                self.box.dsa[k] = 0.0
+            self.rfb_control = fake_rfb_control(self.box, self.fake_bus_open)
         self.tproc = FakeTproc(self)
         self.rf = FakeRf(self)
         self.calls = []
@@ -197,11 +456,33 @@ class FakeSoc(QickConfig):
         self._bias = {}
 
     @classmethod
-    def for_image(cls, alias, scenario='good', reload_index=0):
-        return cls(os.path.join(HERE, 'mock', 'soccfg_%s.json' % alias), alias, scenario, reload_index)
+    def for_image(cls, alias, scenario='good', reload_index=0, out_dir=None):
+        return cls(os.path.join(HERE, 'mock', 'soccfg_%s.json' % alias), alias, scenario, reload_index, out_dir)
 
     def fake_reload(self):
-        return FakeSoc(self.cfg_path, self.alias, self.scenario, self.reload_index + 1)
+        if self.box is not None:
+            self.box.save(self.out_dir)
+        return FakeSoc(self.cfg_path, self.alias, self.scenario, self.reload_index + 1, self.out_dir)
+
+    def fake_bus_open(self):
+        return bool(self.rfb_gate_gpio.ctrl & 1) and self.rfb_gate_gpio.present
+
+    def fake_save_box(self):
+        if self.box is not None and self.out_dir:
+            self.box.save(self.out_dir)
+
+    def clear_interrupts(self, max_attempts=5, error_on_interrupt=False, error_on_persist=True, warn=True):
+        self.calls.append('clear_interrupts')
+        return True
+
+    def fake_adc_flags(self, adc):
+        """Over range while an RF In amplifier feeding this ADC is on with the RF-ADC attenuator below 3 dB."""
+        if self.box is None:
+            return 0
+        t, b = int(adc[0]), int(adc[1])
+        slot, ch = 2 * (t - 1) + b // 2, b % 2
+        amp = (self.box.out.get(('adc', slot), 0) >> ch) & 1
+        return 0x08000000 if amp and self.box.dsa.get(adc, 0) < 3 else 0
 
     def fake_rfb(self):
         self.calls.append('RFQickSoc216V1')
@@ -252,7 +533,7 @@ class FakeSoc(QickConfig):
             self._running = True
         else:
             # a program after a stopped A: the stale entry survives only without the held-push fix
-            if self.scenario == 'stale_bug' and self._a_stopped:
+            if 'stale_bug' in self.flags and self._a_stopped:
                 self._stale = True
             self._a_stopped = False
             self._running = False
@@ -267,7 +548,7 @@ class FakeSoc(QickConfig):
     def _flags(self):
         p = self._plan
         case = p.get('case')
-        if self.scenario == 'no_flags' or p.get('kind') != 'flags':
+        if 'no_flags' in self.flags or p.get('kind') != 'flags':
             return 9
         port = self['readouts'][p.get('ro', 0)]['trigger_port']
         late = 9 | (1 << 11) | (1 << 23) | (port << 16)
@@ -302,12 +583,12 @@ class FakeSoc(QickConfig):
     # ---------------------------------------------------------------- readout data
     def _gen_delay_us(self, g):
         gcfg = self['gens'][g]
-        if gcfg['type'] == 'axis_sg_b_v1' and self.scenario != 'sgb_no_delay':
+        if gcfg['type'] == 'axis_sg_b_v1' and 'sgb_no_delay' not in self.flags:
             return gcfg.get('latency_vs_v6', 2) / gcfg['f_fabric']
         return 0.0
 
     def _gen_amp(self, g):
-        if self['gens'][g]['type'] == 'axis_sg_b_v1' and self.scenario == 'sgb_half':
+        if self['gens'][g]['type'] == 'axis_sg_b_v1' and 'sgb_half' in self.flags:
             return AMP / 2
         return AMP
 
@@ -340,7 +621,8 @@ class FakeSoc(QickConfig):
             return noise
         g = p['gen']
         f = p['freq']
-        d = LOOP_US + self._gen_delay_us(g)
+        fridge = 'fridge' in self.flags
+        d = (FRIDGE_US if fridge else LOOP_US) + self._gen_delay_us(g)
         t_win0 = math.ceil(p['trig_t'] / ts - 1e-9) * ts
         t = t_win0 + np.arange(nsamp) * ts
         env = np.zeros(nsamp)
@@ -359,7 +641,33 @@ class FakeSoc(QickConfig):
         if not p.get('reset_gen', True):
             phase += 0.7                  # phase from program start; 'good': the same after every load
         amp = self._gen_amp(g) * self._effective_gain(p, g)
+        if fridge:
+            lin, sat = self._fridge_gain(g, ch, f)
+            sig = lin * (amp / AMP) * env * np.exp(1j * phase)
+            sig = sig / np.sqrt(1 + (np.abs(sig) / sat) ** 2)
+            return sig + noise
         return amp * env * np.exp(1j * phase) + noise
+
+    def _fridge_gain(self, g, ro_ch, f):
+        """Complex path gain (readout units per unit generator gain) and the saturation level, from the
+        card settings in the fake box."""
+        b = self.box
+        t, k = [int(x) for x in self['gens'][g]['dac']]
+        rail = (b.out.get(('dac', t), 0) >> ((k + 1) % 2)) & 1
+        att = b.att.get(('dac', t, 2 * k), 31.75) + b.att.get(('dac', t, 2 * k + 1), 31.75)
+        adc = self['readouts'][ro_ch]['adc']
+        at, ab = int(adc[0]), int(adc[1])
+        rs, rc = 2 * (at - 1) + ab // 2, ab % 2
+        amp = (b.out.get(('adc', rs), 0) >> rc) & 1
+        rfin = b.att.get(('adc', rs, rc), 31.75)
+        dsa = b.dsa.get(adc, 0.0)
+        if not (rail and amp):
+            return 0.0, 1e9
+        lin = FRIDGE_AMP * 10 ** (-(att - 55) / 20) * 10 ** (-(rfin - 30) / 20) * 10 ** (-(dsa - 27) / 20)
+        sat = 1e9
+        if 'compressed' in self.flags or rfin < 28:
+            sat = 1.3 * FRIDGE_AMP * 0.0794
+        return lin * s21(f, self.flags), sat
 
     def _shots(self):
         return int(np.prod(self._prog.loop_dims)) if self._prog is not None else 1
@@ -392,7 +700,7 @@ class FakeSoc(QickConfig):
             return []
         self._stream = None
         period = self._plan.get('period')
-        limit = 1.5 if self.scenario == 'slow_streamer' else 0.5
+        limit = 1.5 if 'slow_streamer' in self.flags else 0.5
         if period is not None and period < limit:
             try:
                 raise RuntimeError('Overflowed the averages buffer (fake)')

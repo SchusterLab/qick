@@ -33,7 +33,8 @@ import bt_fake  # noqa: E402
 
 SCRIPTS = ['t00_identify', 't01_late_flag', 't02_stale_push', 't03_lost_push', 't04_sgb_vs_v6',
            't05_box_presence', 't06_output_floor', 't07_noise_floor', 't08_clock_plan', 't09_rate_override',
-           't10_readout_timing', 't11_bias']
+           't10_readout_timing', 't11_bias', 'box_session']
+import bt_box  # noqa: E402
 
 # arguments that keep the dry runs short; every script also gets --dry-run --yes --out
 FAST = {
@@ -91,11 +92,39 @@ def test_dry_run_passes(script, image, extra, tmp_path):
     assert doc['dry_run'] is True
 
 
+def session(step, tmp, fake='box', extra=()):
+    import box_session
+    code = box_session.main([step, '--stock-bit', 'stock.bit', '--dry-run', '--yes', '--out', str(tmp),
+                             '--fake', fake] + list(extra))
+    files = sorted(f for f in os.listdir(tmp) if f.startswith('session_' + step) and f.endswith('.json'))
+    with open(os.path.join(tmp, files[-1])) as f:
+        return code, json.load(f)
+
+
+def fake_box(tmp):
+    with open(os.path.join(tmp, 'fake_box.json')) as f:
+        return json.load(f)
+
+
 def test_box_parts(tmp_path):
+    code, doc = session('start', tmp_path)
+    assert doc['status'] == 'PASS', doc['reason']
     code, doc = run('t05_box_presence', 'r31', ['--expect', 'box', '--toggle-gate'], fake='box', tmp=tmp_path)
     assert doc['status'] == 'PASS', doc['reason']
-    code, doc = run('t11_bias', 'r31', ['--scope'], fake='box', tmp=tmp_path)
+    code, doc = run('t11_bias', 'r31', ['--scope', '--bias-outputs-free'], fake='box', tmp=tmp_path)
     assert doc['status'] == 'PASS', doc['reason']
+
+
+def test_box_needs_a_session_record(tmp_path):
+    """On a box, a lab image stops right after the UID check unless box_session start ran first."""
+    code, doc = run('t00_identify', 'r31', fake='fridge', tmp=tmp_path)
+    assert doc['status'] == 'ABORT' and 'box_session' in doc['reason']
+
+
+def test_t11_refuses_without_free_bias_outputs(tmp_path):
+    session('start', tmp_path)
+    code, doc = run('t11_bias', 'r31', [], fake='box', tmp=tmp_path)
+    assert doc['status'] == 'ABORT' and '--bias-outputs-free' in doc['reason']
 
 
 def test_plots_and_arrays_written(tmp_path):
@@ -172,6 +201,151 @@ def test_channel_guard(tmp_path):
         board.allow(gens=[99])
 
 
+# ------------------------------------------------------------------------------- QICK box and the fridge path
+
+FRIDGE = ['--board', 'box', '--path', 'fridge']
+FRIDGE_FAST = {
+    't04_sgb_vs_v6': ['--nf', '5', '--reps', '40'],
+    't06_output_floor': ['--gains', '0,1,2,4,8,16,32,256,512,1024,2048,4096', '--repeats-at-zero', '3'],
+    't10_readout_timing': [],
+}
+
+
+def test_fridge_session(tmp_path):
+    """start -> t04, t10, t06 through the fridge -> end: every step passes, the box ends as it began,
+    and nothing ever wrote a bias DAC or the bias switch."""
+    code, doc = session('start', tmp_path, 'fridge')
+    assert doc['status'] == 'PASS', doc['reason']
+    start = json.load(open(os.path.join(tmp_path, [f for f in os.listdir(tmp_path) if f.startswith('box_start_')][0])))
+    assert all(c['outputs'] & 3 == 0 for c in start['after_safe']['cards']['adc'].values() if c['kind'] == 'RF In')
+    for script, fast in FRIDGE_FAST.items():
+        code, doc = run(script, None, FRIDGE + fast, fake='fridge', tmp=tmp_path)
+        assert doc['status'] == 'PASS', (script, doc['reason'], failed(doc))
+        path = doc['measured']['path']['value']
+        assert min(abs(path['freq_MHz'] - r) for r in bt_fake.RESONATORS) > 10
+        assert path['nqz'] == 2 and abs(path['delay_us'] - bt_fake.FRIDGE_US) < 0.01
+        names = [c['name'] for c in doc['checks']]
+        assert any(n.startswith('box back to the state found') for n in names)
+        assert 'path: drive +6.02 dB gives +6.02 dB (not compressed)' in names
+        assert doc['measured']['drive: estimated power of the +6 dB step']['value'] <= -50
+    code, doc = session('end', tmp_path, 'fridge')
+    assert doc['status'] == 'PASS', (doc['reason'], failed(doc))
+    box = fake_box(tmp_path)
+    assert box['bias_writes'] == [] and box['switch_writes'] == []
+    # the measurement's state is back: amplifiers on, RF-ADC attenuators as found
+    assert box['out']["('adc', 2)"] == 3 and box['dsa'] == {'20': 20.0, '22': 20.0, '10': 20.0}
+
+
+BAD_FRIDGE = [
+    ('t04_sgb_vs_v6', 'fridge+sgb_no_delay', [], 'FAIL', 'extra delay of B (phase slope)'),
+    ('t04_sgb_vs_v6', 'fridge+sgb_half', [], 'FAIL', 'amplitude B/v6 (mean over frequency)'),
+    ('t04_sgb_vs_v6', 'fridge+compressed', [], 'ERROR', 'path: drive +6.02 dB gives +6.02 dB (not compressed)'),
+    ('t06_output_floor', 'fridge+notflat', [], 'ERROR', None),
+    ('t04_sgb_vs_v6', 'fridge', ['--drive-dbm', '-52'], 'ABORT', None),
+    ('t04_sgb_vs_v6', 'fridge', ['--max-fridge-dbm', '-20', '--drive-dbm', '-40'], 'ABORT', None),
+    ('t04_sgb_vs_v6', 'fridge', ['--fridge-freq', '6012.5'], 'ERROR', 'path: no resonance within 10 MHz of the test frequency'),
+    ('t10_readout_timing', 'fridge', ['--rfin-att', '20'], 'ERROR', 'path: drive +6.02 dB gives +6.02 dB (not compressed)'),
+]
+
+
+@pytest.mark.parametrize('script,fake,extra,status,check', BAD_FRIDGE,
+                         ids=['%s-%s-%d' % (b[0], b[1], i) for i, b in enumerate(BAD_FRIDGE)])
+def test_fridge_catches(script, fake, extra, status, check, tmp_path):
+    session('start', tmp_path, fake.split('+')[0])
+    before = fake_box(tmp_path)
+    code, doc = run(script, None, FRIDGE + FRIDGE_FAST[script] + extra, fake=fake, tmp=tmp_path)
+    assert doc['status'] == status, (doc['reason'], failed(doc))
+    if check is not None:
+        assert check in failed(doc)
+    after = fake_box(tmp_path)
+    assert after['bias_writes'] == [] and after['switch_writes'] == []
+    if status == 'ABORT':                 # refused before anything was written
+        assert after['att'] == before['att'] and after['out'] == before['out']
+    else:                                 # the restore ran however the test ended
+        assert after['out'] == before['out'] and after['filt'] == before['filt']
+        assert "box back to the state found at test start (readable settings: filters, amplifier and rail pins, " \
+               "RF-ADC attenuators)" in [c['name'] for c in doc['checks'] if c['ok']]
+
+
+def test_session_refuses_nonzero_bias(tmp_path):
+    code, doc = session('start', tmp_path, 'box+bias')
+    assert doc['status'] == 'ABORT' and 'nonzero' in doc['reason']
+    assert not bt_box.session_files(str(tmp_path))
+    assert fake_box(tmp_path)['out']["('adc', 2)"] == 3          # refused before the safe-for-load writes
+    code, doc = session('start', tmp_path, 'box+bias', ['--allow-nonzero-bias'])
+    assert doc['status'] == 'PASS'
+    code, doc = run('t10_readout_timing', None, FRIDGE, fake='fridge+bias', tmp=tmp_path)
+    assert doc['status'] == 'PASS', (doc['reason'], failed(doc))
+    box = fake_box(tmp_path)
+    assert box['bias_writes'] == [] and box['bias'][3] != bt_fake.ZERO_V
+
+
+def test_session_refuses_other_processes(tmp_path):
+    code, doc = session('start', tmp_path, 'box+others')
+    assert doc['status'] == 'ABORT' and 'other processes' in doc['reason']
+    code, doc = session('start', tmp_path, 'box+others', ['--others-ok'])
+    assert doc['status'] == 'PASS'
+
+
+def test_fridge_needs_box_and_session(tmp_path):
+    code, doc = run('t06_output_floor', None, ['--path', 'fridge'], fake='good', tmp=tmp_path)
+    assert doc['status'] == 'ABORT' and '--board box' in doc['reason']
+
+
+def test_gain_cap_enforced(tmp_path):
+    args = H.parser('x', 'x\n', ('r31',), 'r31').parse_args(['--dry-run', '--out', str(tmp_path)])
+    args.max_fridge_dbm = -50
+    res = H.Result('x', args)
+    board = H.Board.open(args, res, ('r31',))
+    board.allow(gens=[1], ros=[0])
+    board.gain_cap = 0.1
+    ok = bt_box.tone_program(board.soc, 1, 0, 6600.0, 0.1, 0.1, 1.0, 0.5, 0.5, 2)
+    board.check_prog(ok)
+    with pytest.raises(H.Abort, match='above the cap'):
+        board.check_prog(bt_box.tone_program(board.soc, 1, 0, 6600.0, 0.11, 0.1, 1.0, 0.5, 0.5, 2))
+    with pytest.raises(H.Abort, match='reload'):
+        board.reload()
+
+
+def test_filter_registers():
+    for h, l in [(None, None), (26, None), (25, 33), (0, 63), (None, 35)]:
+        sw, f = bt_box.encode_filter(h, l)
+        assert bt_box.decode_filter(sw, f) == {'hpf': h, 'lpf': l}
+    assert bt_box.encode_filter(26, None) == (0xD0, 0xA0)
+    assert bt_box.parse_filter('keep') is None and bt_box.parse_filter('bypass') == (0xC0, 0)
+
+
+def test_power_estimate():
+    import argparse
+    p = argparse.ArgumentParser()
+    bt_box.add_path_args(p)
+    a = p.parse_args([])
+    g = bt_box.gain_for(a, a.drive_dbm)
+    assert abs(bt_box.dbm_for(a, g) - a.drive_dbm) < 1e-9
+    assert abs(bt_box.dbm_for(a, 2 * g) - (a.drive_dbm + 6.02)) < 0.01
+    assert bt_box.dbm_for(a, 1.0) == a.rfout_max_dbm - 55
+
+
+def test_offline_driver_loader_leaves_no_stubs():
+    before = set(sys.modules)
+    hw = bt_box.hardware()
+    assert hw.BiasDAC11001.REGS['DAC_DATA_REG'] == 0x01
+    for m in ('qick.ip', 'qick.ipq_pynq_utils.ipq_pynq_utils', 'pynq', 'pynq.overlay'):
+        assert (m in sys.modules) == (m in before), m
+
+
+def test_run_all_box_plan():
+    import run_all
+    p = run_all.plan(types.SimpleNamespace(safe=False, board='box', path='fridge', with_rate_override=True,
+                                           bias_outputs_free=False))
+    assert ('t04_sgb_vs_v6', 'sgb') in [(s[0], s[1]) for s in p]
+    assert not [s for s in p if s[1] == 'intclk' or s[0] in ('t07_noise_floor', 't08_clock_plan',
+                                                             't09_rate_override', 't11_bias')]
+    p = run_all.plan(types.SimpleNamespace(safe=True, board='box', path='loopback', with_rate_override=False,
+                                           bias_outputs_free=False))
+    assert not [s for s in p if '--path' in s[2]]
+
+
 # ------------------------------------------------------------------------------- harness pieces
 
 def test_result_logic(tmp_path):
@@ -231,12 +405,12 @@ def test_run_all_safe_dry(tmp_path):
 
 def test_run_all_plan():
     import run_all
-    p = run_all.plan(types.SimpleNamespace(safe=True, board='bare', with_rate_override=False))
+    p = run_all.plan(types.SimpleNamespace(safe=True, board='bare', path='loopback', with_rate_override=False))
     names = [s[0] for s in p]
     assert 't04_sgb_vs_v6' not in names and 't09_rate_override' not in names and 't11_bias' not in names
-    p = run_all.plan(types.SimpleNamespace(safe=False, board='box', with_rate_override=True))
+    p = run_all.plan(types.SimpleNamespace(safe=False, board='bare', path='loopback', with_rate_override=True))
     names = [s[0] for s in p]
-    assert names[-1] == 't09_rate_override' and 't11_bias' in names and 't04_sgb_vs_v6' in names
+    assert names[-1] == 't09_rate_override' and 't04_sgb_vs_v6' in names
     for s in SCRIPTS:
         assert os.path.exists(os.path.join(BT, s + '.py'))
 
@@ -286,6 +460,8 @@ def params(cls):
     return out
 doc = {'QickSoc': params(qq.QickSoc), 'RFDC': params(qq.RFDC), 'tproc': params(tp.Axis_QICK_Proc),
        'tproc_src': inspect.getsource(tp.Axis_QICK_Proc)}
+import qick.drivers.hardware as hw
+doc['spi'] = params(hw.spi)
 try:
     import qick.rfboard as rb
     doc['RFQickSoc216V1'] = params(rb.RFQickSoc216V1)
@@ -320,6 +496,11 @@ def test_fake_matches_real_classes(real_classes, tmp_path):
     for name in ('stop', 'start', 'reset', 'get_start_src'):
         assert name in tproc, name
     assert "'queue_flags'" in real_classes['tproc_src'] and "'tproc_cfg'" in real_classes['tproc_src']
+    for name in ('get_adc_attenuator', 'set_adc_attenuator'):
+        assert name in rfdc and set(_params(getattr(bt_fake.FakeRf, name))) <= set(rfdc[name]), name
+    assert set(_params(bt_fake.FakeSoc.clear_interrupts)) <= set(qs['clear_interrupts'])
+    for name in ('config', 'en_level', 'send_receive_m'):
+        assert set(_params(getattr(bt_fake.FakeSpiIP, name))) <= set(real_classes['spi'][name]), name
     rf = real_classes['RFQickSoc216V1']
     assert rf is not None, 'qick.rfboard did not import'
     for name in ('rfb_set_bias', 'rfb_get_bias'):
