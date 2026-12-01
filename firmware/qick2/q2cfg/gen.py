@@ -647,6 +647,8 @@ def gen_xdc(c, P):
             "# the player wrapper's own bus-skew bounds (lab/qick2-player-build)",
             "set_bus_skew -from [get_cells -hier -regexp -filter {NAME =~ \".*u_player[0-9]+/(data_r|sel_r|addr_r)_reg.*\" && IS_SEQUENTIAL}] "
             "-to [get_cells -hier -regexp -filter {NAME =~ \".*u_player[0-9]+/(wd|wa|pt_we|st_we|bt_we|tt_we|sp_we|dp_we)_reg.*\" && IS_SEQUENTIAL}] 1.6",
+            "set_bus_skew -from [get_cells -hier -regexp -filter {NAME =~ \".*u_player[0-9]+/snap_r_reg.*\" && IS_SEQUENTIAL}] "
+            "-to [get_cells -hier -regexp -filter {NAME =~ \".*u_player[0-9]+/s_axi_rdata_reg.*\" && IS_SEQUENTIAL}] 5.0",
             "# PS pl_clk1 (2 MHz) drives only the gated TWOMHZ output: no timed path",
             "set_false_path -to [get_ports TWOMHZ_1V8_PWR_SYNC]" if rfb else "",
             "# asynchronous resets into the clock domains (synchronised in the design)",
