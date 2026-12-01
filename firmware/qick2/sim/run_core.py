@@ -76,6 +76,7 @@ RO_F = 0x0A000000            # readout tone, frequency word per DAC sample (374.
 RO_DUR = 64                  # G clocks
 RO_ENV = 16000
 RO_PHASE = 0                 # template phase of the loop case's window (see loop_phase)
+RO_BASE = 125000
 RO_THR = 0
 
 
@@ -145,9 +146,11 @@ def main():
     tones = P["tones"]
     NT = len(tones)
     rng = np.random.default_rng(7)
-    envs = [rng.integers(-23170, 23171, (NENV + 4, L, 2), dtype=np.int64) for _ in tones]
-    for e in envs:
-        e[NENV:] = 0
+    # readout tones (with readouts) get a constant envelope as long as the readout pulse
+    nenv = [RO_DUR if (P["readouts"] and t["k"] != 0) else NENV for t in tones]
+    envs = [rng.integers(-23170, 23171, (ne + 4, L, 2), dtype=np.int64) for ne in nenv]
+    for e, ne in zip(envs, nenv):
+        e[ne:] = 0
     # envelopes for the clip case: near full scale (the generator's envelope range)
     v = Vec()
     v.mark("sys")
@@ -168,8 +171,8 @@ def main():
             progs[case] = [tone_program(0, False) if t["k"] == 0 else ro_tone_program() for t in tones]
         for t in tones:
             if t["k"] != 0:
-                envs[t["index"]][:NENV, :, 0] = RO_ENV
-                envs[t["index"]][:NENV, :, 1] = 0
+                envs[t["index"]][:RO_DUR, :, 0] = RO_ENV
+                envs[t["index"]][:RO_DUR, :, 1] = 0
     # load: per tone, envelope then tables of the first case; the second case's tables are
     # loaded after the first case has played
     for t in tones:
@@ -177,7 +180,7 @@ def main():
         v.mark(f"env{i}")
         v.w(reg[f"gen{i}"] + 0x00, 0)
         v.w(reg[f"gen{i}"] + 0x04, 1)
-        for a in range(NENV):
+        for a in range(nenv[i]):
             for j in range(L):
                 e = envs[i]
                 v.w(reg[f"env{i}"], ((int(e[a, j, 1]) & 0xFFFF) << 16) | (int(e[a, j, 0]) & 0xFFFF))
@@ -359,9 +362,9 @@ def ro_phase(c, P, v, reg, load_tables, progs, push, envs):
         v.p(base + 0x04, 10, 0)
     v.r(base + 0x08)                                   # INFO
     tr = P["tones"][[t["k"] for t in P["tones"]].index(1)]["index"] if len(P["tones"]) > 1 else 0
-    v.g(80000)
+    v.g(RO_BASE)                                       # after the loads (they end near 92000 in s3)
     v.mark("ro_cmds")
-    T = 80000 + 2501                                   # odd: window starts at both lane halves
+    T = RO_BASE + 2501                                  # odd: window starts at both lane halves
     push(tr, drv.cmd_slot(0, 20000))
     push(tr, drv.cmd_start_at(progs["ro"][tr][1][1], T + gen.TIMING["player_time_offset"]))
     wins = [(0, T + 68, 0, 0x8001), (1, T + 100, 3, 0x0002), (2, T + 161, 1, 0x0003), (2, T + 165, 0, 0x0004)]
@@ -625,7 +628,8 @@ def ro_check(c, P, g, reads, ro, fails):
             if a != b:
                 print("   got ", a, "\n   want", b)
     ph = arrs[:len(want)]
-    t0, t1 = min(a["t"] for a in ph) - 4, max(a["t"] for a in ph) + 400
+    t0 = min(a["t"] for a in ph) - 4
+    t1 = max(max(a["t"], a["S"] + ((a["sub"] + a["nm1"]) >> 3)) for a in ph) + 400
     m = ro_model_run(xd, ph, ro["wts"], t0, t1)
     res = ro_results(reads("ro_done")[5:5 + 70])
     mres = [d for _, d in m["res"]]
@@ -680,7 +684,8 @@ def loop_check(c, P, g, reads, loop, progs, envs, arr_all, pushed, fails):
     tg_ro = r0["target"]
     arrs = g.get("roarr", {}).get(k, [])[-loop["rounds"]:]          # the loop is the last readout phase
     xd = ro_x(g, P, r0["adc"])
-    t0, t1 = min(a["t"] for a in arrs) - 4, max(a["t"] for a in arrs) + 400
+    t0 = min(a["t"] for a in arrs) - 4
+    t1 = max(max(a["t"], a["S"] + ((a["sub"] + a["nm1"]) >> 3)) for a in arrs) + 400
     m = ro_model_run(xd, arrs, [], t0, t1)
     mres = [d for _, d in m["res"]]
     bits = [d["bit"] for d in mres]

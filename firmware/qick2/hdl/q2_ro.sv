@@ -171,17 +171,25 @@ always_ff @(posedge aclk) begin
 end
 
 // ================================================================ R side: loaders
-(* ASYNC_REG = "TRUE" *) reg [2:0] t_s = 3'b000, w_s = 3'b000, ca_s = 3'b000;
+// The staged words (template, weight) are quasi-static: held while their toggle crosses.
+// A load is taken CDLY clocks after the two-flop synchroniser (as the player's commit,
+// lab/qick2-player-build): the data routes, bounded by the AXI-to-R maximum delay (5 ns),
+// then arrive well before the take even when data and toggle leave in the same cycle (WDATA).
+localparam int CDLY = 4, KS = 2 + CDLY;
+(* ASYNC_REG = "TRUE" *) reg [1:0] t_s = 2'b00, w_s = 2'b00;
+(* ASYNC_REG = "TRUE" *) reg [2:0] ca_s = 3'b000;
+reg [KS:2] t_d = '0, w_d = '0;
 reg [TW-1:0] tmem [0:(1<<TL)-1];
 reg w_we = 1'b0;
 always_ff @(posedge rclk) begin
-   t_s <= {t_s[1:0], t_tog}; w_s <= {w_s[1:0], w_tog}; ca_s <= {ca_s[1:0], clr_a_tog};
-   if (t_s[2] ^ t_s[1]) tmem[t_addr_q] <= t_data_q;         // staged data quasi-static
-   w_we <= w_s[2] ^ w_s[1];
+   t_s <= {t_s[0], t_tog}; w_s <= {w_s[0], w_tog}; ca_s <= {ca_s[1:0], clr_a_tog};
+   t_d <= {t_d[KS-1:2], t_s[1]}; w_d <= {w_d[KS-1:2], w_s[1]};
+   if (t_d[KS] ^ t_d[KS-1]) tmem[t_addr_q] <= t_data_q;     // staged data quasi-static
+   w_we <= w_d[KS] ^ w_d[KS-1];
 end
-// busy: a load has not been seen back (toggle round trip)
+// busy: a load has not been taken yet (toggle round trip from the take)
 (* ASYNC_REG = "TRUE" *) reg [1:0] tb_s = 2'b00, wb_s = 2'b00;
-always_ff @(posedge aclk) begin tb_s <= {tb_s[0], t_s[2]}; wb_s <= {wb_s[0], w_s[2]}; end
+always_ff @(posedge aclk) begin tb_s <= {tb_s[0], t_d[KS]}; wb_s <= {wb_s[0], w_d[KS]}; end
 assign busy_a = (tb_s[1] ^ t_tog) | (wb_s[1] ^ w_tog);
 
 // ================================================================ G side: command in
@@ -202,6 +210,7 @@ end
 
 // ================================================================ R side: time, records
 reg [47:0] t_r;
+reg        t_jump = 1'b1;
 reg        c_take = 1'b0, c_ok = 1'b0;
 reg [167:0] c_w;
 reg [TW-1:0] c_t;
@@ -215,6 +224,10 @@ always_ff @(posedge rclk) begin
    // at an edge where t_now = 2m was sampled with that t_now (as the capture records it),
    // so the readout's time for that cycle is m: t_r = t_now / 2 + 1 one cycle earlier.
    t_r <= (t_now >> 1) + 48'd1;
+   // The readout keeps its own decision time (t_now + DLO, counted from its reset), so a
+   // jump of time (a time zero, or time held while it aligns) resets it: windows queued
+   // before a time zero are dropped with it.
+   t_jump <= ((t_now >> 1) + 48'd1) != (t_r + 48'd1);
    fl_clr <= clr_g | clr_st;                            // the G pulse seen at either phase
    c_take <= 1'b0;
    if (!rresetn) begin
@@ -243,7 +256,7 @@ wire [15:0] res_tag, rb_tag;
 wire [31:0] res_seq;
 wire [47:0] res_a, res_i, res_q;
 qick2_readout #(.K(1), .L(L), .CPLX(0), .W(1), .NW(NW), .QD(4)) u_ro (
-   .clk(rclk), .rst(!rresetn), .t_now(t_r), .x_in(x),
+   .clk(rclk), .rst(!rresetn || t_jump), .t_now(t_r), .x_in(x),
    .rec_valid(rec_valid), .rec_s(rec_s), .rec_sub(rec_sub), .rec_nm1(rec_nm1),
    .rec_pinc(rec_pinc), .rec_phase(rec_phase), .rec_wen(rec_wen), .rec_waddr(rec_waddr), .rec_thr(rec_thr),
    .rec_tag(rec_tag), .rec_trace(rec_trace),

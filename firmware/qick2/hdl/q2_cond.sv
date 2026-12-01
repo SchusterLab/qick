@@ -134,15 +134,23 @@ assign ld_done_a = ack_a[2] ^ ack_a[1];
 assign l_busy_a = ld_tog ^ ack_a[1];
 
 // ================================================================ G side
-(* ASYNC_REG = "TRUE" *) reg [2:0] run_s = 3'b000, ld_s = 3'b000, res_s = 3'b000;
+// Loader word and PS result word are quasi-static while their toggle crosses; each is taken
+// CDLY clocks after its two-flop synchroniser (the player's commit rule), so their data
+// routes (AXI-to-G maximum delay 5 ns) land well before the take.
+localparam int CDLY = 4, KS = 2 + CDLY;
+(* ASYNC_REG = "TRUE" *) reg [2:0] run_s = 3'b000;
+(* ASYNC_REG = "TRUE" *) reg [1:0] ld_a = 2'b00, res_a = 2'b00;
+reg [KS:0] ld_s = '0, res_s = '0;
 always_ff @(posedge gclk) begin
    run_s <= {run_s[1:0], run_q};
-   ld_s  <= {ld_s[1:0], ld_tog};
-   res_s <= {res_s[1:0], res_tog};
+   ld_a  <= {ld_a[0], ld_tog};
+   res_a <= {res_a[0], res_tog};
+   ld_s  <= {ld_s[KS-1:0], ld_a[1]};
+   res_s <= {res_s[KS-1:0], res_a[1]};
 end
 reg rst = 1'b1;
 always_ff @(posedge gclk) rst <= !gresetn || !run_s[2];
-wire ld_ev  = ld_s[2] ^ ld_s[1];
+wire ld_ev  = ld_s[KS] ^ ld_s[KS-1];
 wire ld_req = ld_ev && rst;          // the loader reaches the RAM only while the core is held
 
 // core
@@ -190,7 +198,7 @@ logic [15:0] res_b;
 logic [31:0] io_rd, ram_rd, mark_g, nmark_g, npush_g;
 logic [15:0] t_hi;
 logic        done_g;
-wire         res_set = res_set_g | (res_s[2] ^ res_s[1]);
+wire         res_set = res_set_g | (res_s[KS] ^ res_s[KS-1]);
 wire  [15:0] res_bits = res_set_g ? res_bits_g : res_q;     // res_q: quasi-static (PS stand-in)
 
 // helper
