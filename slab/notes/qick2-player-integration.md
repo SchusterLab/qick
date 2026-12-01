@@ -46,9 +46,10 @@ dropped and sets *wave lost*.
 |---|---|---|
 | conf[15] | 167 | 1: player command |
 | conf[14:12] | 166:164 | op: 1 start (at arrival + cnotice), 2 startAt (at T), 3 slot (now), 4 slotAt (for iterations starting at or after T, rule 20), 5 frame, 6 result bits |
-| conf[11:0] | 163:152 | block, slot or frame index |
+| conf[11] | 163 | startAt / slotAt only: T is in tProc time (converted by the wrapper) |
+| conf[10:0] | 162:152 | block, slot or frame index (conf[11] too for the other ops) |
 | freq | 31:0 | value (slot, frame); result bits: write mask [15:0], values [31:16] |
-| phase, env[15:0] | 63:32, 79:64 | T = {env[15:0], phase}, player time in cycles |
+| phase, env[15:0] | 63:32, 79:64 | T = {env[15:0], phase}: player time in cycles, or tProc time with conf[11] |
 
 `player_drv.cmd_start`, `cmd_start_at`, `cmd_slot`, `cmd_slot_at`, `cmd_frame` and
 `cmd_bits` build the words. `tproc_wave_regs` splits a word into the values for the
@@ -66,8 +67,35 @@ cycle, and its phase rule (frequency x counter + word phase) gives the player's 
 phase, with word phase = frame + pulse phase. D is measured by the bench:
 **D = 4, T_OFF = 20** for this tree's `axis_sg_b_v1` and for the generator branch's
 latest (results table). `make_bd.py` sets T_OFF = 20; re-measure when
-the generator changes. A start command's T is in player time. A tProc program working
-in tProc time converts with the clock ratio and this offset (open point below).
+the generator changes.
+
+**tProc time (branch `lab/qick2-player-build`).** A startAt or slotAt with conf[11] set
+carries a tProc time Tp. The wrapper converts it to **player time ceil(NUM Tp / DEN)**,
+NUM / DEN = aclk / t_clk = 39 / 28 on the standard clock plan (4 / 3 on the integer
+plan), in `qick2_tconv` (digit-serial division by DEN's odd part, then the multiply and a
+remainder table: 8 cycles; `tb_tconv.sv`, 2e5 values per ratio, 0 wrong). T_OFF is
+not added: the player's start cycle S issues at generator cycle S, and the player's
+time zero is tProc time zero, so a pulse at tProc time Tp starts at the first generator
+clock at or after Tp. Every command now takes the same pipeline: `CMD_LAT` = 10 cycles
+from the port to the player (read-only register INFO = {CMD_LAT, KE, CNOTICE, T_OFF},
+TPRATIO = {DEN, NUM}). `player_drv.tproc_to_player`, `cmd_start_at(..., tproc=True)`.
+
+Latency (xsim, `integ_check.py`, the tProc port through `axis_cdcsync_v1` at 39 / 28,
+three phases of t_clk against aclk, measured):
+
+| From | To | aclk cycles | ns |
+|---|---|---|---|
+| tProc port, `start` command | its pulse's first DAC word | 91.5 - 92.0 | 152.7 - 153.6 |
+| tProc port, today's wave word (passed) | its first DAC word | 43.5 - 44.4 | 72.6 - 74.1 |
+| `startAt` tProc time Tp | first DAC word | 37.0 - 37.5 | 61.7 - 62.6 |
+| tProc port | arrival at the player (beyond T_OFF + ceil(39 Tp / 28)) | 12 - 13 | |
+
+The "first DAC word" is the generator's output port, so these include the generator's
+pipeline; on the board the RF-DAC's latency adds to every path alike. The difference
+start - wave word, about 48 cycles, is what `slab/board/player_ch0_check.py` expects. A
+startAt needs its command at the port at least about (T_OFF + CNOTICE + CMD_LAT +
+crossing) aclk cycles before Tp (`player_drv.min_lead_tproc`, an estimate: about 45
+tProc cycles); later, it is played late and sets *late*.
 
 ## Register map (AXI-Lite, 32-bit words)
 
@@ -137,15 +165,13 @@ What the columns mean:
 
 ## Open points
 
-- tProc time to player time: the clock ratio is 599.04 / the tProc's t_clk. With
-  `TIME_SYNC_PERIOD` = 28 both clocks restart on the common period, so the conversion
-  is exact up to the 28-cycle pattern. The driver should provide it once a tProc
-  program uses startAt; today's `start` (at arrival + cnotice) needs no conversion.
-- Clock-crossing constraints for the full build: the staged word, SEL and ADDR are
-  quasi-static, held by the driver while COMMIT is pending. They need
-  `set_max_delay -datapath_only` (or false-path) constraints in the project, like the
-  other QICK blocks' crossings. Not written yet: no full build in this round.
-- Block design: generated, not validated in Vivado. The module reference infers its
-  interfaces from the port names and the attributes in `axis_qick2_player_v1.v`.
+- tProc time to player time: done on `lab/qick2-player-build` (Time, above). The
+  assembler does not emit tProc-time commands yet; a program builds them with
+  `player_drv` and `add_raw_pulse`.
+- Clock crossings (`lab/qick2-player-build`): the project declares aclk, t_clk and the
+  AXI clock asynchronous, so the crossings are untimed. The staged word, SEL and ADDR
+  are quasi-static (held while COMMIT is pending); the commit is taken 4 aclk cycles
+  after its synchroniser, and `timing_standard-sgb-player.xdc` bounds their bus skew
+  (1.6 ns, under that margin), and the snapshot's (5 ns).
 - Sample-resolution starts and ramps: the generator branch's build options need a wider
   word. Then CHIRP = 1 and the sub-clock offset pass through.
