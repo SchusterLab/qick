@@ -1,0 +1,170 @@
+diff --git a/src/riscq/riscv/execute/BitExtPlugin.scala b/src/riscq/riscv/execute/BitExtPlugin.scala
+new file mode 100644
+index 0000000..5e39db0
+--- /dev/null
++++ b/src/riscq/riscv/execute/BitExtPlugin.scala
+@@ -0,0 +1,150 @@
++package riscq.riscv.execute
++
++import spinal.core._
++import spinal.lib._
++import spinal.lib.misc.pipeline.Payload
++import spinal.lib.misc.plugin.FiberPlugin
++import riscq.riscv.{Global, RiscqParam}
++import riscq.riscv.decode.{Decode, DecoderPlugin, Rv32i}
++import riscq.riscv.fetch.Fetch
++import riscq.riscv.misc.PipelinePlugin
++
++/** Lab addition (QICK II conductor study; MIT, as the rest of RISC-Q): optional Zicond, Zbs and
++ *  Zbb (RV32) in one plugin, each behind its own `RiscqParam` flag.
++ *
++ *  Placement: the result is computed at executeAt from the registered operands (RS1_DATA/RS2_DATA,
++ *  and the instruction word for the immediate forms) and handed to WriteBackPlugin as one extra rd
++ *  source, which is registered into regWriteAt. These ops are not in the srcA fast forward (they are
++ *  not ALU ADD-class), so a dependent instruction right behind one takes the existing one-cycle
++ *  interlock, like a shift. Nothing is added to the forward loop or the PC loop. */
++object BitExtPlugin extends AreaObject {
++  val SEL_BEXT = Payload(Bool())
++  val BEXT_OP  = Payload(Bits(5 bits))
++  val BEXT_RD_DATA = Payload(Bits(Global.XLEN bits))
++
++  object Op {
++    val CZERO_EQZ = 0; val CZERO_NEZ = 1
++    val BCLR = 2; val BSET = 3; val BINV = 4; val BEXT = 5           // register shift amount
++    val BCLRI = 6; val BSETI = 7; val BINVI = 8; val BEXTI = 9       // immediate
++    val ANDN = 10; val ORN = 11; val XNOR = 12
++    val CLZ = 13; val CTZ = 14; val CPOP = 15
++    val MAX = 16; val MAXU = 17; val MIN = 18; val MINU = 19
++    val SEXTB = 20; val SEXTH = 21; val ZEXTH = 22
++    val ROL = 23; val ROR = 24; val RORI = 25; val ORCB = 26; val REV8 = 27
++  }
++
++  val zicond = Seq(
++    M"0000111----------101-----0110011" -> Op.CZERO_EQZ,
++    M"0000111----------111-----0110011" -> Op.CZERO_NEZ)
++  val zbs = Seq(
++    M"0100100----------001-----0110011" -> Op.BCLR,
++    M"0010100----------001-----0110011" -> Op.BSET,
++    M"0110100----------001-----0110011" -> Op.BINV,
++    M"0100100----------101-----0110011" -> Op.BEXT,
++    M"0100100----------001-----0010011" -> Op.BCLRI,
++    M"0010100----------001-----0010011" -> Op.BSETI,
++    M"0110100----------001-----0010011" -> Op.BINVI,
++    M"0100100----------101-----0010011" -> Op.BEXTI)
++  val zbb = Seq(
++    M"0100000----------111-----0110011" -> Op.ANDN,
++    M"0100000----------110-----0110011" -> Op.ORN,
++    M"0100000----------100-----0110011" -> Op.XNOR,
++    M"011000000000-----001-----0010011" -> Op.CLZ,
++    M"011000000001-----001-----0010011" -> Op.CTZ,
++    M"011000000010-----001-----0010011" -> Op.CPOP,
++    M"0000101----------110-----0110011" -> Op.MAX,
++    M"0000101----------111-----0110011" -> Op.MAXU,
++    M"0000101----------100-----0110011" -> Op.MIN,
++    M"0000101----------101-----0110011" -> Op.MINU,
++    M"011000000100-----001-----0010011" -> Op.SEXTB,
++    M"011000000101-----001-----0010011" -> Op.SEXTH,
++    M"000010000000-----100-----0110011" -> Op.ZEXTH,
++    M"0110000----------001-----0110011" -> Op.ROL,
++    M"0110000----------101-----0110011" -> Op.ROR,
++    M"0110000----------101-----0010011" -> Op.RORI,
++    M"001010000111-----101-----0010011" -> Op.ORCB,
++    M"011010011000-----101-----0010011" -> Op.REV8)
++}
++
++class BitExtPlugin(p: RiscqParam) extends FiberPlugin {
++  import BitExtPlugin._
++
++  val encodings: Seq[(MaskedLiteral, Int)] =
++    (if (p.withZicond) zicond else Nil) ++ (if (p.withZbs) zbs else Nil) ++ (if (p.withZbb) zbb else Nil)
++
++  val logic = during setup new Area {
++    val pp    = host[PipelinePlugin]
++    val dec   = host[DecoderPlugin]
++    val wbp   = host[WriteBackPlugin]
++    val lock  = retains(pp.elaborationLock)
++    val dlock = retains(dec.elaborationLock)
++    val wlock = retains(wbp.elaborationLock)
++    awaitBuild()
++
++    dec.addDecodingDefault(SEL_BEXT, False)
++    dec.addDecodingDefault(BEXT_OP, B(0, 5 bits))
++    for ((enc, op) <- encodings) {
++      val isImm = !enc.value.testBit(5) // opcode 0010011 (OP-IMM) vs 0110011 (OP)
++      dec.addInstruction(enc, if (isImm) Rv32i.ImmType.I else Rv32i.ImmType.NONE)
++      dec.addDecoding(enc, SEL_BEXT, True)
++      dec.addDecoding(enc, BEXT_OP, B(op, 5 bits))
++    }
++    dlock.release()
++
++    wbp.addRdSource(SEL_BEXT, BEXT_RD_DATA)
++    wlock.release()
++
++    val c = pp.ctrl(p.executeAt)
++    val ex = new c.Area {
++      val op   = apply(BEXT_OP).asUInt
++      val a    = apply(Execute.RS1_DATA)
++      val b    = apply(Execute.RS2_DATA)
++      val word = apply(Fetch.WORD)
++      val shI  = word(24 downto 20).asUInt
++      val shR  = b(4 downto 0).asUInt
++      val imm  = op === Op.BCLRI || op === Op.BSETI || op === Op.BINVI || op === Op.BEXTI || op === Op.RORI
++      val sh   = imm ? shI | shR
++      val one  = (U(1, 32 bits) |<< sh).asBits
++      val r    = Bits(32 bits)
++      r := 0
++      if (p.withZicond) {
++        when(op === Op.CZERO_EQZ) { r := (b === 0) ? B(0, 32 bits) | a }
++        when(op === Op.CZERO_NEZ) { r := (b =/= 0) ? B(0, 32 bits) | a }
++      }
++      if (p.withZbs) {
++        when(op === Op.BCLR || op === Op.BCLRI) { r := a & ~one }
++        when(op === Op.BSET || op === Op.BSETI) { r := a | one }
++        when(op === Op.BINV || op === Op.BINVI) { r := a ^ one }
++        when(op === Op.BEXT || op === Op.BEXTI) { r := B(0, 31 bits) ## (a >> sh)(0) }
++      }
++      if (p.withZbb) {
++        val sa = a.asSInt; val sb = b.asSInt
++        val ua = a.asUInt; val ub = b.asUInt
++        when(op === Op.ANDN) { r := a & ~b }
++        when(op === Op.ORN)  { r := a | ~b }
++        when(op === Op.XNOR) { r := ~(a ^ b) }
++        when(op === Op.CLZ)  { r := B(CountLeadingZeroes(a).resize(32)) }
++        when(op === Op.CTZ)  { r := B(CountLeadingZeroes(a.reversed).resize(32)) }
++        when(op === Op.CPOP) { r := B(CountOne(a).resize(32)) }
++        when(op === Op.MAX)  { r := (sa < sb) ? b | a }
++        when(op === Op.MAXU) { r := (ua < ub) ? b | a }
++        when(op === Op.MIN)  { r := (sa < sb) ? a | b }
++        when(op === Op.MINU) { r := (ua < ub) ? a | b }
++        when(op === Op.SEXTB) { r := B(a(7 downto 0).asSInt.resize(32)) }
++        when(op === Op.SEXTH) { r := B(a(15 downto 0).asSInt.resize(32)) }
++        when(op === Op.ZEXTH) { r := B(0, 16 bits) ## a(15 downto 0) }
++        when(op === Op.ROL)  { r := a.rotateLeft(shR) }
++        when(op === Op.ROR || op === Op.RORI) { r := a.rotateRight(sh) }
++        when(op === Op.ORCB) {
++          for (i <- 0 until 4) r(8 * i + 7 downto 8 * i) := (a(8 * i + 7 downto 8 * i) =/= 0) ? B(0xff, 8 bits) | B(0, 8 bits)
++        }
++        when(op === Op.REV8) {
++          for (i <- 0 until 4) r(8 * i + 7 downto 8 * i) := a(8 * (3 - i) + 7 downto 8 * (3 - i))
++        }
++      }
++      BEXT_RD_DATA := r
++    }
++
++    lock.release()
++  }
++}
+diff --git a/src/riscq/riscv/test/RiscqProbe.scala b/src/riscq/riscv/test/RiscqProbe.scala
+index 38c0731..edb1511 100644
+--- a/src/riscq/riscv/test/RiscqProbe.scala
++++ b/src/riscq/riscv/test/RiscqProbe.scala
+@@ -51,7 +51,8 @@ class RiscqProbe(dut: Riscq, p: RiscqParam, hartId: Int = 0, kb: Option[konata.B
+     b.newCpuMemoryView(hartId, 16, 16)
+     // ISA string for Spike must match the enabled extensions, else it decodes them as illegal.
+     // The core is multiply-only (no divide), so the extension is Zmmul, not full M.
+-    val isa = s"RV${p.xlen}I" + (if (p.withMul) "_Zmmul" else "")
++    val isa = s"RV${p.xlen}I" + (if (p.withMul) "_Zmmul" else "") + (if (p.withZbb) "_Zbb" else "") +
++      (if (p.withZbs) "_Zbs" else "") + (if (p.withZicond) "_Zicond" else "")
+     b.newCpu(hartId, isa, "M", p.xlen, 0, hartId)
+     // RVLS/Spike treats every address as MMIO and faults on any fetch/load/store outside a
+     // declared region. riscq has a single flat RAM (the testbench's SparseMemory image), so

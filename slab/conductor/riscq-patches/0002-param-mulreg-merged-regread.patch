@@ -1,0 +1,92 @@
+diff --git a/src/riscq/riscv/RiscqParam.scala b/src/riscq/riscv/RiscqParam.scala
+index ba0d677..3a87e80 100644
+--- a/src/riscq/riscv/RiscqParam.scala
++++ b/src/riscq/riscv/RiscqParam.scala
+@@ -5,7 +5,7 @@ import riscq.riscv.misc.PipelinePlugin
+ import riscq.riscv.fetch.{FetchPlugin, PcPlugin}
+ import riscq.riscv.decode.DecoderPlugin
+ import riscq.riscv.regfile.RegFilePlugin
+-import riscq.riscv.execute.{SrcPlugin, IntAluPlugin, BranchPlugin, LsuPlugin, WriteBackPlugin, MulPlugin}
++import riscq.riscv.execute.{SrcPlugin, IntAluPlugin, BranchPlugin, LsuPlugin, WriteBackPlugin, MulPlugin, BitExtPlugin}
+ import riscq.riscv.csr.CsrPlugin
+ import riscq.riscv.prediction.{BtbPlugin, GSharePlugin}
+ 
+@@ -156,7 +156,18 @@ case class RiscqParam(
+     // CsrPlugin).
+     fetchPcWidth: Option[Int] = None,
+     // Sizes the SparseMemory image the testbenches preload (the core fetches/accesses over Tilelink).
+-    memWords: Int = 1 << 14
++    memWords: Int = 1 << 14,
++    // ---- Lab additions (QICK II conductor study) ----
++    // mulRegOperands: register the multiplier's operands before the DSP partial products, so the
++    //   forwarded-operand cone no longer feeds the DSPs in the same cycle. Multiply latency 3 -> 4.
++    mulRegOperands: Boolean = false,
++    // allowMergedRegRead: permit executeAt = decodeAt + 1 (register read in the decode stage), a
++    //   5-stage pipeline: one clock less per taken branch, for the half-rate design point.
++    allowMergedRegRead: Boolean = false,
++    // Optional extensions as plugins (lab): Zicond, Zbs, Zbb.
++    withZicond: Boolean = false,
++    withZbs: Boolean = false,
++    withZbb: Boolean = false
+ ) {
+   /** Width of the fetch PC / carried code addresses: the narrowed width when set, else full XLEN. */
+   def fetchPcW: Int = fetchPcWidth.getOrElse(xlen)
+@@ -187,7 +198,7 @@ case class RiscqParam(
+   // the old hard-wired indices behind.
+   require(fetchLatency >= 1, s"fetchLatency must be >= 1, got $fetchLatency")
+   require(decodeAt > fetchDataAt, s"decodeAt ($decodeAt) must be after fetchDataAt ($fetchDataAt)")
+-  require(executeAt >= decodeAt + 2,
++  require(executeAt >= decodeAt + (if (allowMergedRegRead) 1 else 2),
+     s"executeAt ($executeAt) must be >= decodeAt+2 ($decodeAt+2) so regReadAt sits between decode and execute")
+ 
+   /** Stage where the register file is read: one stage before `executeAt`, so the operands are
+@@ -232,5 +243,6 @@ case class RiscqParam(
+     new LsuPlugin(this),
+     new CsrPlugin(this),
+     new WriteBackPlugin(this)
+-  ) ++ (if (withMul) Seq(new MulPlugin(this)) else Nil)
++  ) ++ (if (withMul) Seq(new MulPlugin(this)) else Nil) ++
++    (if (withZicond || withZbs || withZbb) Seq(new BitExtPlugin(this)) else Nil)
+ }
+diff --git a/src/riscq/riscv/execute/MulPlugin.scala b/src/riscq/riscv/execute/MulPlugin.scala
+index 2bac9e1..6a42271 100644
+--- a/src/riscq/riscv/execute/MulPlugin.scala
++++ b/src/riscq/riscv/execute/MulPlugin.scala
+@@ -42,7 +42,7 @@ class MulPlugin(p: RiscqParam) extends FiberPlugin {
+ 
+   // How many cycles the execute stage is held while the internal multiply pipeline fills. The three
+   // register layers below (partial products, then the weighted sum split across two cycles) set this.
+-  val latency = 3
++  val latency = if (p.mulRegOperands) 4 else 3
+ 
+   val logic = during setup new Area {
+     val pp    = host[PipelinePlugin]
+@@ -89,9 +89,12 @@ class MulPlugin(p: RiscqParam) extends FiberPlugin {
+       val haltActive = isValid && sel
+       haltWhen(haltActive && busy)
+ 
+-      val first  = active && counter === 0 // capture operands (their bypass window is one cycle)
+-      val second = active && counter === 1 // partial products ready: start the weighted-sum tree
+-      val third  = active && counter === 2 // partial sums ready: fold into the final product
++      // mulRegOperands (lab): one more cycle; the operands are registered first.
++      val o = if (p.mulRegOperands) 1 else 0
++      val first  = active && counter === o     // partial products (from operands or their registers)
++      val second = active && counter === o + 1 // partial products ready: start the weighted-sum tree
++      val third  = active && counter === o + 2 // partial sums ready: fold into the final product
++      val capture = active && counter === 0    // operands' bypass window is one cycle
+ 
+       // ---- Operand sign handling. funct3 picks which operand is signed (MUL/MULH signed×signed,
+       //      MULHSU signed×unsigned, MULHU unsigned×unsigned); sign-extend each to 33-bit signed. ----
+@@ -100,8 +103,10 @@ class MulPlugin(p: RiscqParam) extends FiberPlugin {
+       val rs2Signed = !funct3(1)        // rs2 is unsigned for MULHSU/MULHU
+       val rs1 = apply(Execute.RS1_DATA)
+       val rs2 = apply(Execute.RS2_DATA)
+-      val op1 = (rs1Signed && rs1.msb) ## rs1 // 33-bit: {sign, rs1}
+-      val op2 = (rs2Signed && rs2.msb) ## rs2
++      val op1c = (rs1Signed && rs1.msb) ## rs1 // 33-bit: {sign, rs1}
++      val op2c = (rs2Signed && rs2.msb) ## rs2
++      val op1 = if (p.mulRegOperands) RegNextWhen(op1c, capture) else op1c
++      val op2 = if (p.mulRegOperands) RegNextWhen(op2c, capture) else op2c
+ 
+       // ---- Split each 33-bit operand into low (17b → 18b signed non-negative) and high (16b signed)
+       //      chunks, so every partial product fits one 27×18 DSP. `op = hi·2^17 + lo` exactly. ----

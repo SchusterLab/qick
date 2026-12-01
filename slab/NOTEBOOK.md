@@ -516,6 +516,76 @@ RTL only on paper: another agent is editing `qick2_player.sv` for timing on
 - Dead end: the first test assumed the check reports every overlapping pair. It compares
   consecutive entries only, which is enough by monotonicity but reports only the first
   pair.
+## 2026-11-30: conductor study: FPGA results (branch `lab/qick2-conductor`)
+
+OOC place-and-route on the ZCU216 part (`slab/sim/qick2_conductor/results/fpga.txt`).
+
+- RISC-Q as shipped: 554 MHz core-only; the multiplier takes forwarded operands straight
+  into its DSPs. With the operands registered (+1 clock per multiply): 624 MHz; with
+  Zicond as well: 610. Removing the forward network gains nothing; full Zbb drops to 541.
+- In a system the data port must be registered both ways (address from the execute
+  adder, load data into alignment): 449 MHz direct, 523 with the request registered, 618
+  (604 with Zicond) with request and response registered, at +2 clocks per load/store.
+  Margins 12-67 ps OOC.
+- Ibex reaches only 184-211 MHz in the same harness (fails 299.52); PicoRV32 369 MHz.
+- Recommendation in the note: RISC-Q without predictors, multiply operands registered,
+  Zicond, ratio 1 at 599.04 MHz, registered data port, helper registers: 15-22 ns for
+  routine (a), 38 ns for (c), timing reproduced exactly by the model.
+
+## 2026-11-30: conductor study: RISC-Q variants, extensions, helper registers (branch `lab/qick2-conductor`)
+
+Note `slab/notes/qick2-conductor-cores.md`. All measured in Verilator; FPGA jobs queued.
+
+- RISC-Q variants generated from patches (`slab/conductor/riscq-patches/`): multiply
+  operands registered (multiply +4 instead of +3), no distance-1 forward, 5 stages
+  (register read in decode), and a Zicond/Zbs/Zbb plugin. Each passes RISC-Q's RVLS
+  lock-step (43/43 riscv-tests + 7/7 of our ELFs) and riscv-arch-test 3.10.0 (43/43 I+M;
+  Zbb+Zbs 26/26, Zicond 2/2 on the extension build). Directed-random extension programs
+  pass lock-step after adding Zicond to SpinalHDL's Spike fork (patch kept).
+- Clocks per decision: the speed variants cost 0-3 clocks; the 5-stage one saves 1 (taken
+  branch +4 instead of +5). Zicond makes routine (c) branch-free and constant (19).
+- Helper registers (`rtl/q2_helper.sv`, `sw/qick2_helper.h`): masked extract, popcount,
+  parity, majority, 256-entry table, stalling reads and wait-until-time on a plain
+  request/grant bus. Halve (a) and (b) on every core (RISC-Q (a) 15-24 -> 6-10 clocks).
+  Self-checking bench passes in Verilator (the xsim run is still waiting for a Vivado slot).
+- Timing model extended (variant table, extensions, helper block): exact on 40 random
+  programs and 30 benchmark runs for each of five variants.
+- RISC-Q misaligned loads/stores neither trap nor work (silent wrong data).
+
+## 2026-11-29: conductor core candidates measured in simulation (branch `lab/qick2-conductor`)
+
+Bench `slab/sim/qick2_conductor/` (Verilator 5.054): one core on one-cycle block RAM and a
+register block (result bits, a stalling RES_WAIT read, command word with a time). Routines
+in C (`sw/bench.c`): (a) 3 bits, 8-way switch, one command; (b) 8 bits, table, parity,
+majority, two commands; (c) loop with a multiply, one command per pass. Clocks from
+result valid to the command store, measured. Each binary is run three ways on the same
+result values (results 20..60 or 100..300 clocks after the acknowledge, or 6000 with a
+pseudo-random branchy loop between trials); a trial whose clocks differ between the runs
+is history dependent.
+
+- History dependent: only RISC-Q with its predictors (BTB + GShare): up to 5 clocks, in 3
+  of 64 trials of (a) with GCC and 27 to 39 of 64 of (c). RISC-Q without predictors,
+  Ibex (no icache, no predictor) and PicoRV32: none, in every routine and compiler.
+- Clocks (GCC; clang mostly 2 to 9 more on (a)): RISC-Q 15-24 / 28 and 35 / 17-21; Ibex
+  maxperf 8-15 / 21 and 25 / 10; Ibex small 10-16 / 24 and 30 / 14-15; PicoRV32 33-62 /
+  93-102 and 115-124 / 47-50. RISC-Q without Zmmul pays libgcc's `__mulsi3` in (c): 118-122.
+- RISC-Q verification reproduced here: their `RvTestSim` passes 43/43 (rv32ui + the four
+  rv32um multiplies) with RVLS/Spike lock-step on, after building Spike (SpinalHDL fork)
+  and RVLS without root. The lock-step catches a mutated SRL (made arithmetic) at once
+  but not an OR made XOR, because no program ran OR on overlapping bits: it checks only
+  what the programs execute.
+- riscv-arch-test 3.10.0 on the generated Verilog in this bench (no Scala), against Spike's
+  signatures: 43/43 (I + mul) for the four RISC-Q configurations (39/39 without M). The
+  suite's macros pad with `c.nop` under `.option rvc`; on a core without C that misaligns
+  the code, so the runner uses a copy with `norvc`.
+- Soft division (libgcc, both compilers, `-march=rv32i_zmmul`; GCC picks the rv32i multilib
+  and clang links the same libgcc): 48 signed/unsigned cases correct, 39 to 780 clocks
+  depending on the operands. Ibex's divider: 7 or 42; PicoRV32's: 58 (measured here).
+- Timing model `model/rq_timing.py` (RISC-Q, no predictors): every data-bus request clock
+  agrees with the RTL on 40 random programs and the 24 benchmark runs. Found on the way: the
+  interlock compares the rs1/rs2 fields of every instruction, so an I/U/J-type whose
+  immediate bits equal the previous rd stalls one clock (performance only).
+- Synthesis queued (one Vivado job at a time, after the other agents' builds).
 
 ## 2026-11-29: tone player: slot-late flag, third ramp end, CHIRP option, beside the tProc (branch `lab/qick2-player`)
 
