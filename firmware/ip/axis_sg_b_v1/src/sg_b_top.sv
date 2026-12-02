@@ -128,10 +128,10 @@ wire        w_phrst  = fifo_dout[148];
 
 // act and lastc are kept as NCP identical copies, one per consumer group (one register
 // fanned out to the FIFO read and to every word register was a long route in the full
-// design); keep stops synthesis from merging them. Copy 0: FIFO read; 1: issue control;
+// design); keep and dont_touch stop synthesis and opt from merging them. Copy 0: FIFO read; 1: issue control;
 // 2: word registers; 3: sample count.
 localparam NCP = 4;
-(* keep = "true" *) reg [NCP-1:0] act_c = 0, lastc_c = 0;
+(* keep = "true", dont_touch = "true" *) reg [NCP-1:0] act_c = 0, lastc_c = 0;
 wire [NCP-1:0] done_c = ~act_c | lastc_c;
 wire        act = act_c[1], lastc = lastc_c[1];
 reg  [15:0] left;
