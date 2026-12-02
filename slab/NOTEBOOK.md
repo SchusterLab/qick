@@ -3,6 +3,25 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-12-02: generator timing, zero-latency changes (branch `lab/qick2-generator`)
+
+- Step 2 of the in-design margin plan (note §16.1), simulation only:
+  - the f t add split;
+  - precomputed pulse-end flags;
+  - kept copies of the valid bit, the output active bit and the held sample;
+  - a registered time-zero edge;
+  - copies of act/lastc.
+- Output byte-identical to the RTL before (c2015d2a) in all 15 `check_rtl.py`
+  configurations and the 4 v6 comparisons.
+- The new differential bench `tb_tzdiff.sv` (time-zero edges in issue and phase-reset
+  clocks, resets right after edges) gives 0 mismatches in 200000 clocks. Multi-tone checks
+  are unchanged.
+- Mutants: 29, 27 killed, 2 equivalent by argument. The cross-term mutants first survived
+  because no bench reached sample counts of 2^17; the bench now loads a large TZ_LOAD.
+- The next-word prefetch is not done: it delays a word that arrives at an empty FIFO.
+- Kept copies are to be counted in the next synthesis (queued).
+- Player half on lab/qick2-player-build (f0244a7b): replay identical in all 358 cases.
+
 ## 2026-12-02: multi-tone readout core meets 599.04 MHz out of context (branch `lab/qick2-generator`)
 
 - First OOC synthesis of mt_core (NT 6) failed in two places: the pulse-start sequencer

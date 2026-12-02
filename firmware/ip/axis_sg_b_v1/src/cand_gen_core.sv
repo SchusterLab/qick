@@ -192,15 +192,31 @@ end
 wire           n_v; wire [3:0] n_s; wire [DURW:0] n_end; wire [31:0] n_pinc; wire [47:0] n_fr;
 wire [31:0]    n_gr; wire [15:0] n_g, n_dc; wire [NE-1:0] n_w; wire [1:0] n_os; wire n_hold;
 assign {n_v, n_s, n_end, n_pinc, n_fr, n_gr, n_g, n_dc, n_w, n_os, n_hold} = pk[PD];
+// The same in cycle PD, computed from pk[PD-1] (no added latency): n_end != 0 and
+// n_end > 16, and copies of the valid bit for the groups of registers it selects
+// (one register fanned out to every lane-stage-0 select was a long route in the full
+// design). keep stops synthesis from merging the copies.
+wire [DURW:0] p_end = pk[PD-1][PW-1-1-4 -: (DURW+1)];
+// n_vr: [0..3] the lane-group registers zc_* (group g), [4] the pulse state c_*, [5] z_act
+// and zc_w. (No initial values, like pk.)
+localparam NG_V = 6;
+reg n_nz, n_gt16;
+(* keep = "true" *) reg [NG_V-1:0] n_vr;
+always @(posedge clk) begin
+   n_nz <= (p_end != 0);  n_gt16 <= (p_end > 16);
+   n_vr <= {NG_V{pk[PD-1][PW-1]}};
+end
 
 // f t + phase (32x32 -> low 32 bits from three 17x17 partial products), P2..P5
-reg [33:0] m0, m0r; reg [29:0] m1, m2, m1r, m2r; reg [31:0] phi_lo, phi_n5;
+// (the two cross terms are added in the stage that registers the products, so phi_lo is a
+// two-input add: the three-input add was a near-critical path in the full design)
+reg [33:0] m0, m0r; reg [29:0] m1, m2; reg [14:0] m12r; reg [31:0] phi_lo, phi_n5;
 always @(posedge clk) begin
    m0 <= p1_pinc[16:0]  * p1_t[16:0];
    m1 <= p1_pinc[31:17] * p1_t[16:0];
    m2 <= p1_pinc[16:0]  * p1_t[31:17];
-   m0r <= m0; m1r <= m1; m2r <= m2;
-   phi_lo <= m0r[31:0] + {m1r[14:0], 17'd0} + {m2r[14:0], 17'd0};
+   m0r <= m0; m12r <= m1[14:0] + m2[14:0];
+   phi_lo <= m0r[31:0] + {m12r, 17'd0};
 end
 // phase delayed P1 -> P4
 reg [31:0] phd2, phd3, phd4;
@@ -385,12 +401,12 @@ always @(posedge clk) begin
          z_act[jj] <= (n_v && (jj >= n_s)) ? (jj < n_end) : (c_act && (c_rem > jj));
       end else begin
          z_own[jj] <= 1'b0;
-         z_act[jj] <= n_v ? (n_end != 0) : c_act;
+         z_act[jj] <= n_vr[5] ? n_nz : c_act;
       end
    end
    // values of both states for this clock (SR = 0: one state, new if it starts)
    for (gq = 0; gq < NG; gq = gq + 1) begin
-      if (SR == 0 && n_v) begin
+      if (SR == 0 && n_vr[gq]) begin
          zc_phi[gq] <= n_phi0; zc_f[gq] <= n_f0; zc_fr[gq] <= n_fr; zc_g[gq] <= n_g0;
          zc_gr[gq] <= G2 ? n_d10 : n_gr; zc_gn[gq] <= n_g; zc_dc[gq] <= n_dc; zc_os[gq] <= n_os; zc_hold[gq] <= n_hold;
          zc_d2[gq] <= n_d2;
@@ -403,16 +419,16 @@ always @(posedge clk) begin
       zn_gr[gq] <= G2 ? n_d10 : n_gr; zn_gn[gq] <= n_g; zn_dc[gq] <= n_dc; zn_os[gq] <= n_os; zn_hold[gq] <= n_hold;
       zn_d2[gq] <= n_d2;
    end
-   if (SR == 0 && n_v) begin zc_w <= n_w; zc_s <= 4'd0; end
+   if (SR == 0 && n_vr[5]) begin zc_w <= n_w; zc_s <= 4'd0; end
    else begin zc_w <= c_w; zc_s <= c_s; end
    zn_w <= n_w;  zn_s <= n_s;
    // advance the current state by one clock, or take the new one (advanced past its start clock)
-   if (n_v) begin
+   if (n_vr[4]) begin
       c_phi <= n_phi1; c_f <= n_f1; c_k <= n_k1; c_fr <= n_fr; c_g <= n_g1; c_gr <= G2 ? n_d11 : n_gr;
       c_kg <= n_kg1; c_d2 <= n_d2;
       c_gn <= n_g; c_dc <= n_dc; c_os <= n_os; c_hold <= n_hold;
       c_w <= n_w + 1'b1; c_s <= n_s;
-      c_rem <= $signed({1'b0, n_end}) - 16;  c_act <= (n_end > 16);
+      c_rem <= $signed({1'b0, n_end}) - 16;  c_act <= n_gt16;
    end else begin
       c_phi <= (RAMPS != 0) ? (c_phi + c_k) : (c_phi + (c_f << 4));
       c_f <= c_f + (c_fr << 4);  c_k <= c_k + (c_fr << 8);
@@ -482,7 +498,6 @@ end endgenerate
 integer ii;
 initial for (ii = 0; ii < 256; ii = ii + 1) dkr[ii] = dkrom(ii);
 
-reg [15:0] last_r = 16'd0; reg last_h = 1'b0;
 wire [L*16-1:0] ysat_all; wire [L-1:0] hold_all;
 
 genvar j;
@@ -694,12 +709,21 @@ end endgenerate
 
 // ------------------------------------------------------------------ output (CA+8, or CA+11 with scan)
 generate if (!SC) begin : G_out
+   // One copy per lane of the held sample (last_r, last_h) and of the lane-active bit
+   // (with SR = 0 all 16 bits of dact are equal and synthesis would keep one register for
+   // all 256 output bits); keep stops synthesis from merging the copies.
+   (* keep = "true" *) reg [15:0] last_rl [0:L-1];
+   (* keep = "true" *) reg [L-1:0] last_hl = 0;
+   (* keep = "true" *) reg [L-1:0] dact_o;
    integer jo;
+   initial for (jo = 0; jo < L; jo = jo + 1) last_rl[jo] = 16'd0;
    always @(posedge clk) begin
-      for (jo = 0; jo < L; jo = jo + 1)
-         dout[16*jo +: 16] <= dact[CA+7][jo] ? ysat_all[16*jo +: 16] : (last_h ? last_r : 16'd0);
-      if (dact[CA+7][L-1]) begin last_r <= ysat_all[16*(L-1) +: 16]; last_h <= hold_all[L-1]; end
-      dvalid <= |dact[CA+7];
+      dact_o <= dact[CA+6];
+      for (jo = 0; jo < L; jo = jo + 1) begin
+         dout[16*jo +: 16] <= dact_o[jo] ? ysat_all[16*jo +: 16] : (last_hl[jo] ? last_rl[jo] : 16'd0);
+         if (dact_o[L-1]) begin last_rl[jo] <= ysat_all[16*(L-1) +: 16]; last_hl[jo] <= hold_all[L-1]; end
+      end
+      dvalid <= |dact_o;
    end
 end else begin : G_scan
    // idle lane = the sample of the nearest active lane below it (if its pulse holds), else

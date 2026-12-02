@@ -1921,14 +1921,15 @@ gives about 0.3-0.6 ns (the observed 1.5-1.8 ns 1-level nets come down toward th
 | fd7b → dk8b, dk9 → sp0-3, s0 → sp0 (−0.271 to −0.156) | carrier Taylor term | covered by the lane-input stage if the lane's cells stay together; else one register before the 2-bit products | 0 or +1 |
 | osd, pp2, c_gn, c_os → DSP inputs (−0.203 to −0.133) | wire into the DSP column | the DSP's second input register | +1 |
 | pk → dact, c_act, zc_f (−0.375, −0.209, −0.193) | prepare stage control | replicate pk's control fields | 0 |
-| tz_s2 → tcnt (−0.310, 28; 1 level, net 1.57) | time zero edge into the 32-bit count | register the edge; load the count one clock later with TZ_LOAD + 16 | 0 |
-| act, lastc, FIFO count → left, FIFO read, nsamp/phase/pinc (−0.288 to −0.146) | issue stage: next word read when this one ends | prefetch the next wave word into a register | 0 (+1 only when the FIFO was empty) |
-| m1r → phi_lo (−0.132; 3 levels) | three-input add of the f t partial products | two adds, one register between | 0 (parallel to the lane path) |
+| tz_s2 → tcnt (−0.310, 28; 1 level, net 1.57) | time zero edge into the 32-bit count | register the edge; load the count one clock later with TZ_LOAD + 16, and show TZ_LOAD to the core in the clock between | 0 |
+| act, lastc, FIFO count → left, FIFO read, nsamp/phase/pinc (−0.288 to −0.146) | issue stage: next word read when this one ends | copies of act and lastc per consumer group (done); a prefetch of the next word would delay a word that arrives at an empty FIFO by 1 clock, so it is not done | 0 |
+| m1r → phi_lo (−0.132; 3 levels) | three-input add of the f t partial products | add the two cross terms in the stage that registers the products | 0 |
 
 - Generator total: **+3 clocks on the lane path** (lane inputs, phase add, output), **+4
-  with the DSP input register**. That is 5.0-6.7 ns later than today. It is no longer equal
-  to axis_signal_gen_v6's latency, so the v6 drop-in would need its EXTRA_LAT meaning
-  changed. In the QICK II top, the player's per-channel time offset absorbs it.
+  with the DSP input register**. That is 5.0-6.7 ns later than today. The drop-in is
+  already 2 clocks later than axis_signal_gen_v6 (`AxisSgB.LAT_VS_V6`, §10); it would become
+  5 or 6, and the driver constant changes with it. In the QICK II top, the player's
+  per-channel time offset absorbs it.
 - The multi-tone block shares the carrier and output stages. The same changes cost it 0
   clocks on the tone side (7 clocks of slack under the envelope path) and +1 at the output.
 
@@ -1960,6 +1961,57 @@ new values.
 precomputed flags come first (no latency, no model change). Then the generator's three
 lane stages. Then the player's lead changes. 552.96 MHz remains the fallback; on its own
 it closes about 10 % of the listed paths.
+
+### 16.1 Step 2 built: the zero-latency changes (simulation only)
+
+Generator (`cand_gen_core.sv`, `sg_b_top.sv`):
+- **f t:** the two cross terms are added in the stage that registers the products
+  (`m12r`), so `phi_lo` is a two-input add.
+- **Pulse-end flags:** `n_end != 0` and `n_end > 16` come from registers computed from
+  pk[PD-1] (`n_nz`, `n_gt16`). The valid bit has 6 copies (`n_vr`): one per lane group of
+  zc_*, one for the pulse state c_*, one for z_act and zc_w.
+- **Output stage:** one copy per lane of the held sample and its flag (`last_rl`,
+  `last_hl`) and of the lane-active bit (`dact_o`). With SR = 0 the 16 active bits are
+  equal, and synthesis would otherwise keep one register for all 256 output bits.
+- **Time zero:** the edge is registered (`tze`). The count is loaded with TZ_LOAD + 16 one
+  clock later. The core's time input shows TZ_LOAD in the clock between, so the core sees
+  the same count in every clock, and a phase reset in the clock after the edge still wins.
+- **Issue stage:** 4 copies of act and lastc (FIFO read, issue control, word registers,
+  sample count).
+- **Not done: the prefetch of the next wave word.** A word that arrives at an empty FIFO
+  would start one clock later, so it changes word times. It is left for step 3.
+- **Kept copies:** every copy is `(* keep = "true" *)`, as the rotate copies of §10.
+  Vivado merges equivalent registers by default and keep stops that. Unlike dont_touch,
+  it leaves phys_opt free to replicate or move them. Whether they survive is counted in the
+  next synthesis (queued behind the control build).
+
+Checks (xsim):
+- `check_rtl.py`, all 15 configurations: bit-exact against the model, and output files
+  byte-identical to the RTL before the change (c2015d2a).
+- `v6_vs_b/run_compare.py`, COMPAT_HALF 0/1 × TIME_ZERO 0/1: output files byte-identical to
+  before.
+- `run_tzdiff.py` (new, `tb_tzdiff.sv`): the drop-in against the c2015d2a RTL on one
+  stimulus, every output word in every clock, 200000 clocks, 0 mismatches. The stimulus has:
+  - 69276 words and 8017 time-zero edges (2749 in a clock with an issue, 907 with a phase
+    reset);
+  - 219 resets, 185 of them in the clock after an edge;
+  - a large TZ_LOAD, so the count's high bits are used.
+- Multi-tone (`check_mt.py`, `check_axis_mt.py`, which use the same core): bit-exact,
+  latency 42.
+- Mutants (`mut_step2.py`, 29 on the changed logic): **27 killed** (13 by the model bench,
+  14 by the differential bench) and **2 equivalent** by argument. The first run had 6
+  survivors:
+  - Two cross-term mutants: no bench reached sample counts of 2^17 or more, so the second
+    cross term was always 0. The large TZ_LOAD now covers them.
+  - A missing reset of tze: covered by the resets after an edge.
+  - Three equivalent mutants, argued in the file. One was replaced by a stuck-copy mutant.
+
+Player (lab/qick2-player-build, `slab/notes/qick2-player-rtl.md`, "In-design margin,
+step 2"):
+- The rA countdown is an 8-bit low part and a high part with registered flags.
+- Copies of bF_r, ch_r, lk_r, run_r, qz_r, le_r[0] and lt_v, all marked keep.
+- Replay: 358 cases, cycle-for-cycle identical. KE, D_LEAD, CNOTICE and PIPE are unchanged.
+- The i1.xs → sbase_r flag is left for step 3: it would put a 49-bit compare on the inputs.
 
 ## Open questions
 
