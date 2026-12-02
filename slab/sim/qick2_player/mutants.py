@@ -166,6 +166,11 @@ MUTANTS = [
      "tio: NS'(1) << (tslot_idx % NS),"),
     ("timed write held when due now", "th_v[i] <= !i1.xsle;", "th_v[i] <= i1.xs >= 0;"),
     ("timed write applied now only when late", "if (i1.xsle) sbase_r[i] <= i1.td;", "if (i1.xs < 0) sbase_r[i] <= i1.td;"),
+    # --- step 4D: no reset on the accumulators; the block entry's clear is their only start
+    ("accumulators not cleared at a block entry (no reset either)", "if (bFa_r[i]) acc_r[i][j] <= '0;",
+     "if (1'b0) acc_r[i][j] <= '0;"),
+    ("accumulators of level 1 and up not cleared at a block entry", "if (bFa_r[i]) acc_r[i][j] <= '0;",
+     "if (bFa_r[i] && j == 0) acc_r[i][j] <= '0;"),
 ]
 
 # the copy-equality self-check of the RTL (simulation only) would stop every run of a mutated
@@ -177,7 +182,9 @@ COPY_CHECK = """      if (chW_r != ch_r || chX_r != ch_r || lkD_r != lk_r || lkA
 SPLIT_CHECK = """      if (rAlz_r != (rAl_r == 0) || rAhz_r != (rAh_r == 0) || rAhd_r != rAh_r - 1)
          $fatal(1, "qick2_player: split rA counter flags differ (t=%0d)", tm_r);
 """
-STEP3_CHECKS = ["""      if (i1.v && i1.xsle != (i1.xs <= 0)) $fatal(1, "qick2_player: slot-write flag xs <= 0 differs (t=%0d)", tm_r);
+STEP3_CHECKS = ["""      if (accx_on && acc_x[i][j] !== acc_r[i][j])
+         $fatal(1, "qick2_player: accumulator %0d/%0d differs from the reset one (t=%0d)", i, j, tm_r);
+""", """      if (i1.v && i1.xsle != (i1.xs <= 0)) $fatal(1, "qick2_player: slot-write flag xs <= 0 differs (t=%0d)", tm_r);
       if (i1.tio != (i1.tv ? NS'(1) << i1.ti : '0)) $fatal(1, "qick2_player: slot-write one-hot differs (t=%0d)", tm_r);
 """, """      for (int i = 0; i < NS; i++)
          if ((e3.v && trow_r[i] != ring_r[e3.sid][i]) || (e5.v && rrow_r[i] != ring_r[e5.sid][i]))

@@ -825,10 +825,10 @@ always_ff @(posedge clk) begin
       rAle1_r <= 1'b1;  dueA_r <= 1'b0;  zA_r <= 1'b0;  wc_r <= '0;  fw_r <= 1'b0;
       lk_r <= LK_IDLE;  lkD_r <= LK_IDLE;  lkA_r <= LK_IDLE;  condC_r <= 1'b0;  rs_r <= '0;  lb_r <= '0;  lbs_r <= '0;  lc_r <= '0;
       for (int j = 0; j < NL; j++) cnt_r[j] <= '0;
-      for (int i = 0; i < NS; i++) begin
-         sbase_r[i] <= '0;
-         for (int j = 0; j < NL; j++) acc_r[i][j] <= '0;
-      end
+      // the accumulators have no reset: they are read only while running (accS_r under aRep
+      // or aLast; sa_r/sb_r into the ring at a hand-over), and a run starts only with a block
+      // entry (bF), which clears every accumulator (bFa_r). Before that their value is unused.
+      for (int i = 0; i < NS; i++) sbase_r[i] <= '0;
    end
 end
 
@@ -1346,6 +1346,23 @@ assign st_run = run_r;  assign st_blk = cb_r;  assign st_pending = cqn_r;
 // pragma translate_off
 // the exact rA countdown (the 28-bit saturating rule the split counter replaces), for the checks
 logic signed [RW-1:0] rA_xref;
+// accumulators with the reset (as before), compared once a block entry has followed the reset
+logic [SW-1:0] acc_x [NS][NL], accS_x [NS][NL];  logic accx_on;
+always_ff @(posedge clk) begin
+   for (int i = 0; i < NS; i++) for (int j = 0; j < NL; j++) begin
+      accS_x[i][j] <= acc_x[i][j] + step_r[i][j];
+      if (bFa_r[i]) acc_x[i][j] <= '0;
+      else if (aRep && rs_r[j]) acc_x[i][j] <= accS_x[i][j];
+      else if (aLast && lb_r[j]) acc_x[i][j] <= lbs_r[j] ? step_r[i][j] : accS_x[i][j];
+      else if (aLast && lc_r[j]) acc_x[i][j] <= '0;
+      if (rst_i) acc_x[i][j] <= '0;
+      if (accx_on && acc_x[i][j] !== acc_r[i][j])
+         $fatal(1, "qick2_player: accumulator %0d/%0d differs from the reset one (t=%0d)", i, j, tm_r);
+   end
+   if (bF_r) accx_on <= 1'b1;
+   if (rst_i) accx_on <= 1'b0;
+   if (run_r && !accx_on) $fatal(1, "qick2_player: running without a block entry since reset (t=%0d)", tm_r);
+end
 always @(posedge clk) begin
    rA_xref <= (rA_xref[RW-1] && !rA_xref[RW-2]) ? rA_xref : rA_xref - 1'b1;
    if (aRep) rA_xref <= c_rep_r;
