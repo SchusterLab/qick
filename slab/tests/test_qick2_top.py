@@ -58,8 +58,8 @@ CASES = [
     (bad(channels__0__tones=[{}] * 9), "1 to 8 tones"),
     (bad(channels__0__tones=["x"]), "each tone is a table"),
     (bad(channels=["x"]), "each channel is a table"),
-    (bad(channels__0__tones__0__envelope_words=100), "4096 (6.8 us"),
-    (bad(channels__0__tones__0__envelope_words=8192), "only 4096 is built"),
+    (bad(channels__0__tones__0__envelope_words=100), "one of 32, 64, 128"),
+    (bad(channels__0__tones__0__envelope_words=8192), "only up to 4096 is built"),
     (bad(channels__0__tones__0__colour=1), "colour: not a field"),
     (bad(channels=[{"dac": "%d%d" % (t, b), "tones": [{}] * 4} for t in (0, 2) for b in range(3)]), "UltraRAMs"),
     (bad(channels=[], captures=[]), "no DAC channel and no capture"),
@@ -265,3 +265,22 @@ def test_floorplan_rows():
         assert f"u_core/u_player{i} u_core/u_gen{i}" in x
     c["floorplan"] = "none"
     assert "create_pblock" not in gen.gen_xdc(c, P)
+
+
+def test_small_envelopes(tmp_path):
+    """Small envelopes: LUT RAM up to 64 words, block RAM up to 512, no UltraRAM; a warning (the
+    generator builds UltraRAM only so far) and generate refuses; the estimate counts them."""
+    from q2cfg import board, estimate
+    assert [board.env_memory(w) for w in (32, 64, 128, 512, 1024, 4096)] == \
+        ["lutram", "lutram", "block", "block", "ultra", "ultra"]
+    raw = schema.load(os.path.join(Q2, "configs", "s3-bf1-chip.toml"))
+    raw["channels"][0]["tones"][1]["envelope_words"] = 64
+    c, w = schema.normalize(raw)
+    assert any("LUT RAM" in x and "generate` refuses" in x for x in w)
+    rows = estimate.estimate(c)["rows"]
+    r = [x for x in rows if "64 env words, LUT RAM" in x[0]]
+    assert r and r[0][2][3] == 0 and r[0][2][0] > 7239
+    if not gen.generator_memory_option():
+        with pytest.raises(schema.ConfigErrors):
+            gen.generate(c, str(tmp_path), uid=1)
+    assert "pb_tone1" not in gen.gen_xdc(c, gen.plan(c)) and "pb_tone2" in gen.gen_xdc(c, gen.plan(c))

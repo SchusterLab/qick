@@ -763,12 +763,12 @@ def floorplan(c, P):
     and away from the DAC-side logic (sum, readout, capture, shell); the summing stage's
     pipeline registers carry the words across. Only for up to 5 tones (5 rows have
     UltraRAM); larger builds are left to the placer."""
-    tones = P["tones"]
+    tones = [t for t in P["tones"] if board.env_memory(t["env_words"]) == "ultra"]   # only UltraRAM tones
     if not tones or len(tones) > 5 or c.get("floorplan", "tone-rows") == "none":
         return []
     out = ["# placement: one clock-region row per tone, X0 (UltraRAM) to X3 (q2cfg/gen.py floorplan)"]
-    for t in tones:
-        i, r = t["index"], 3 + t["index"]
+    for row, t in enumerate(tones):
+        i, r = t["index"], 3 + row
         out += [f"create_pblock pb_tone{i}",
                 f"resize_pblock pb_tone{i} -add {{CLOCKREGION_X0Y{r}:CLOCKREGION_X3Y{r}}}",
                 f"add_cells_to_pblock pb_tone{i} [get_cells [list u_core/u_player{i} u_core/u_gen{i}]]"]
@@ -975,7 +975,19 @@ def git(*a):
         return None
 
 
+def generator_memory_option():
+    """Whether this tree's generator (axis_sg_b_v1) takes the envelope-memory type as a
+    parameter (otherwise its envelope is UltraRAM only)."""
+    return "MEMORY_PRIMITIVE" in open(os.path.join(FW, "ip", "axis_sg_b_v1", "src", "sg_b_top.sv")).read().split(
+        "// ------------------------------------------------------------------ envelope memory")[0]
+
+
 def generate(c, outdir, uid=None):
+    small = [tn["name"] for ch in c["channels"] for tn in ch["tones"] if board.env_memory(tn["envelope_words"]) != "ultra"]
+    if small and not generator_memory_option():
+        raise schema.ConfigErrors([f"tones {', '.join(small)}: envelopes below 1024 words need the generator's "
+                                   "memory-type option (block RAM, LUT RAM), which this generator does not have "
+                                   "yet; use envelope_words = 4096 to build now."])
     os.makedirs(outdir, exist_ok=True)
     n = c["name"].replace("-", "_")
     P = plan(c)

@@ -25,6 +25,27 @@ PL_MAX_MHZ = 625.0
 
 # RF board v2: DAC tile t feeds DAC slot t (ports 4t..4t+3, one per block);
 # ADC tiles 1 and 2 feed ADC slots 0..3: slot = 2 (tile - 1) + block // 2, card channel block % 2.
+ENV_SIZES = (32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384)
+
+
+def env_memory(words):
+    """Where a generator's envelope (words of 16 samples, 512 bits) goes: LUT RAM up to 64
+    words, block RAM up to 512 (8 RAMB36 at 512 x 72 each), UltraRAM above (8 URAM288 per
+    4096 words: the 512-bit width needs 8 whatever the depth)."""
+    return "lutram" if words <= 64 else "block" if words <= 512 else "ultra"
+
+
+def env_cost(words):
+    """(LUT, RAMB36, URAM) of a generator's envelope memory of `words` words (estimate for
+    LUT RAM and block RAM; UltraRAM measured)."""
+    m = env_memory(words)
+    if m == "lutram":        # RAM32M16 (32 x 14 per 8 LUTs) or RAM64M8 (64 x 7 per 8 LUTs)
+        return ((512 + 13) // 14 * 8, 0, 0) if words <= 32 else ((512 + 6) // 7 * 8, 0, 0)
+    if m == "block":         # RAMB36 as 512 x 72 (simple dual port): 8 across 512 bits
+        return (0, 8, 0)
+    return (0, 0, 8 * max(1, words // 4096))
+
+
 def dac_slot(tile, block):
     return tile, block
 

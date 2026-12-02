@@ -75,7 +75,7 @@ def tone_program(k, big):
 RO_F = 0x0A000000            # readout tone, frequency word per DAC sample (374.4 MHz at 9584.64 MS/s)
 RO_DUR = 64                  # G clocks
 RO_ENV = 16000
-RO_PHASE = 0x80000000       # the looped-back readout pulse comes back at I < 0 (135 deg); pi turns it to I > 0
+RO_PHASE = 0                  # loopback: the pulse returns at 45 deg with the DAC latency 54 (it turns 90 deg per 2 G of latency; 52 needed pi)
 RO_BASE = 125000
 S3_GAIN = [20000, 0, 20000, 20000, 0, 0, 20000, 0]   # sw/s3_reset.c GAIN[] (defaults)
 RO_THR = 14_000_000           # half the I of a gain-20000 pulse (2.83e7): the bit follows the gain
@@ -691,7 +691,7 @@ def loop_check(c, P, g, reads, loop, progs, envs, arr_all, pushed, fails):
     seq0 = len(g.get("rores", {}).get(k, [])) - loop["rounds"]      # windows started before the loop
     mres = [dict(d, seq=d["seq"] + seq0) for _, d in m["res"]]
     bits = [d["bit"] for d in mres]
-    print(f"loop: {loop['rounds']} rounds; model I per window {[d['I'] for d in mres]}; bits {bits}")
+    print(f"loop: {loop['rounds']} rounds; model I, Q per window {[(d['I'], d['Q']) for d in mres]}; bits {bits}")
     want_bits = [int(g_ != 0) for g_ in S3_GAIN][:loop["rounds"]]
     okg = bits == want_bits
     print(f"loop: the bits follow the readout pulse's gain (s3_reset.c GAIN[]: {want_bits}): {'ok' if okg else 'FAIL'}")

@@ -191,6 +191,19 @@ room-temperature amplifiers at low attenuation). Each script sets both cards' at
 filters from its arguments, refuses values outside the limits (ABORT, before anything is
 driven), and on exit holds every player and sets the RF Out attenuators to maximum.
 
+**Readout phase depends on the path delay; choose phase and threshold on the board.** The
+readout's mixer and the generator's tone both run on absolute time, so the phase at which a
+readout pulse comes back is fixed by the total delay from player to window. In the bench
+(DAC looped straight into the ADC, readout tone at 0.039 of the DAC rate, 0.156 cycles per
+ADC sample) two more G cycles of DAC latency (52 -> 54, the summing-stage registers) turned
+the returning pulse by 90 degrees: the template phase that gave I > 0 at 52 gave I < 0 at
+54. On the fridge the cables, amplifiers and resonators add their own delay and phase, and
+any firmware change that moves the DAC or ADC latency moves the phase again. So the
+template phase and threshold are measured, never carried over: `q2t04_feedback.py` without
+`--thr` plays the readout pulses with the loop open and prints I and Q per window; set the
+template phase (or rotate in software) so the two states separate along I, and the
+threshold between them, then close the loop with `--thr`. Re-do this after every new image.
+
 ## Readout (step 3)
 
 `[[readouts]]` puts a QICK II readout (`qick2_readout_v1`, the full-band kind: all 8 ADC samples
@@ -219,6 +232,49 @@ of an R clock mixed and summed in the fabric, integration weights, 23 DSP; bit-e
 - **Time.** The readout runs in R with t_r = t_now / 2. For that q2_sys now starts time
   so that every R clock samples an even t_now (a time zero waits at most one G cycle
   more). Checked in the bench: every logged ADC word has an even system time.
+
+## Envelope memory per tone, and what fits
+
+`channels[].tones[].envelope_words` sets each generator's envelope memory (words of 16
+samples, 512 bits wide). The width alone needs 8 UltraRAMs, so any depth up to 4096 costs
+8 URAM; only 5 rows of 16 exist (80, column X0). Small envelopes fit elsewhere: up to 64
+words in LUT RAM (about 300-600 LUTs, estimate), 128-512 words in block RAM (8 RAMB36). A
+flat-top readout pulse needs only its edges in memory; the flat part plays from the
+generator's constant mode. Such tones are not tied to the UltraRAM column (the tone-rows
+floorplan places only UltraRAM tones).
+
+- **As is**, the generator (`axis_sg_b_v1`, `sg_b_top.sv`) takes any depth N but builds
+  the envelope as `MEMORY_PRIMITIVE("ultra")`: small depths save nothing. The configurator
+  accepts 32..512 for estimates and refuses to generate them.
+- **Needs a generator change** (generator agent's RTL): a memory-type parameter on that
+  `xpm_memory_sdpram` ("block", "distributed"), keeping READ_LATENCY_B = 3 and ENV_LAT = 6
+  so the timing and T_OFF stay as they are; to be checked there: byte-write on
+  distributed RAM, and timing of the read path from block RAM / LUT RAM. The configurator
+  passes it as soon as `sg_b_top.sv` has the parameter (`gen.generator_memory_option`).
+
+Estimate (2026-12-01, `q2.py estimate` per-block numbers; readout counted as 6 full
+readouts per chip, an upper bound for a 6-tone readout):
+
+| Build | LUT | FF | RAMB36 | URAM | DSP |
+|---|---|---|---|---|---|
+| 1 chip: 1 drive (4096) + 6 readout tones (64 words), 1 readout x 6, conductor | 160.5k (38 %) | 181k (21 %) | 199 (18 %) | 8 (10 %) | 646 (15 %) |
+| same with readout tones at 4096 words | 157k (37 %) | 181k (21 %) | 199 (18 %) | 56 (70 %) | 646 (15 %) |
+| 3 chips, readout tones 64 words | 465k (109 %) | 523k (61 %) | 588 (54 %) | 24 (30 %) | 1930 (45 %) |
+| 3 chips, readout tones 512 words | 454k (107 %) | 523k (61 %) | 732 (68 %) | 24 (30 %) | 1930 (45 %) |
+| 3 chips, readout tones 4096 words | refused: 168 URAM needed | | | | |
+
+So small envelopes solve UltraRAM but not logic: 21 tones with their own player and
+generator (about 16.6k LUT per tone, measured in the step-1 build) do not fit the device.
+The full BF1 setup needs the multi-tone channel kind (several readout tones from one
+player and one generator) or fewer players per DAC.
+
+**Static bias option (estimate only).** A channel kind that is one held 16-bit level per DAC
+(written by the PS through a register and by the conductor through a command-bus target,
+crossed to G as a quasi-static word, repeated on the 16 lanes): about 60 LUT and 120 FF,
+no block RAM, URAM or DSP, against about 16.6k LUT, 20 RAMB36, 8 URAM and 51 DSP for the
+tone at frequency 0 used now. It holds its level between pulses (the tone returns to 0).
+It cannot hold through an image load: the DAC outputs 0 until software writes the level.
+Combined with tones on one DAC it is one more input to the summing stage.
 
 ## Bias / flux line
 

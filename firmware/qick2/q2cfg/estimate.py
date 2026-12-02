@@ -41,9 +41,10 @@ def estimate(c):
         g = BLOCKS["generator"]["res"]
         for ch in c["channels"]:
             for tn in ch["tones"]:
-                k = tn["envelope_words"] // 4096
-                rows.append((f"generator {tn['name']} ({tn['envelope_words']} env words)", 1,
-                             (g[0], g[1], g[2], 8 * k, g[4])))
+                el, eb, eu = board.env_cost(tn["envelope_words"])
+                mem = board.env_memory(tn["envelope_words"]).replace("lutram", "LUT RAM").replace("block", "block RAM").replace("ultra", "UltraRAM")
+                rows.append((f"generator {tn['name']} ({tn['envelope_words']} env words, {mem})", 1,
+                             (g[0] + el, g[1], g[2] + eb, eu, g[4])))
         extra = sum(len(ch["tones"]) - 1 for ch in c["channels"])
         if extra:
             rows.append(("summing stage, per extra tone", extra, BLOCKS["sum_per_extra_tone"]["res"]))

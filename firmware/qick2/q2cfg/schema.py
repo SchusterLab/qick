@@ -40,7 +40,7 @@ SCHEMA = {
     "channels[].kind": dict(type="str", default="full-band", choices=CHANNEL_KINDS, doc="full-band: every tone computed at the DAC rate (16 samples per G clock). band-limited, multi-tone: not built yet"),
     "channels[].tones": dict(type="list", default=[{}], doc="tones summed on this DAC (array of tables [[channels.tones]]); each has its own player and generator"),
     "channels[].tones[].name": dict(type="str", doc="tone name (default <channel>.t<k>)"),
-    "channels[].tones[].envelope_words": dict(type="int", default=4096, doc="envelope memory, words of 16 samples: 4096 (6.8 us at 9.58 GS/s, 8 URAM; 8192 and 16384 are designed but not built)"),
+    "channels[].tones[].envelope_words": dict(type="int", default=4096, doc="envelope memory, words of 16 samples: 32-64 LUT RAM, 128-512 block RAM (8 RAMB36), 1024-4096 UltraRAM (8 URAM; 4096 = 6.8 us at 9.58 GS/s); below 1024 needs the generator's memory-type option (not yet: estimate only); 8192 and 16384 designed, not built"),
     "captures": dict(type="list", default=[], doc="raw ADC captures (array of tables [[captures]])"),
     "captures[].name": dict(type="str", doc="capture name (default cap<i>)"),
     "captures[].adc": dict(type="str", required=True, doc="converter: tile and block, e.g. \"20\""),
@@ -187,15 +187,22 @@ def normalize(raw):
             tn.setdefault("name", f"{ch['name']}.t{k}")
             tn.setdefault("envelope_words", 4096)
             ew = tn["envelope_words"]
-            if ew not in (4096, 8192, 16384):
-                p.append(f"{tw}.envelope_words = {ew!r}: the envelope sits in UltraRAM, 4096 words deep each; use "
-                         "4096 (6.8 us at 9.58 GS/s), 8192 or 16384.")
-            elif ew != 4096:
-                p.append(f"{tw}.envelope_words = {ew}: only 4096 is built and measured so far (generator N = 12); "
+            if ew not in board.ENV_SIZES:
+                p.append(f"{tw}.envelope_words = {ew!r}: one of {', '.join(map(str, board.ENV_SIZES))} (words of 16 "
+                         "samples; 4096 = 6.8 us at 9.58 GS/s). Up to 64 words go to LUT RAM, up to 512 to block "
+                         "RAM, more to UltraRAM (8 per 4096 words).")
+            elif ew > 4096:
+                p.append(f"{tw}.envelope_words = {ew}: only up to 4096 is built and measured so far (generator N = 12); "
                          "longer envelopes need a generator build that has not been timed.")
+            elif board.env_memory(ew) != "ultra":
+                w.append(f"{tw}.envelope_words = {ew}: the envelope would go to {board.env_memory(ew).replace('lutram', 'LUT RAM').replace('block', 'block RAM')} "
+                         "(no UltraRAM, so the tone is not tied to the UltraRAM column). The generator builds UltraRAM "
+                         "only so far: estimate only, `generate` refuses it until the generator has a memory-type "
+                         "option. A flat-top readout pulse needs only its edges in the envelope (the flat part "
+                         "plays from the generator's constant mode).")
             ntone += 1
-    nuram = 8 * sum(tn.get("envelope_words", 4096) // 4096 for ch in chans if isinstance(ch, dict)
-                    for tn in ch.get("tones", []) if isinstance(tn, dict) and isinstance(tn.get("envelope_words"), int))
+    nuram = sum(board.env_cost(tn["envelope_words"])[2] for ch in chans if isinstance(ch, dict)
+                for tn in ch.get("tones", []) if isinstance(tn, dict) and tn.get("envelope_words") in board.ENV_SIZES)
     if nuram > board.DEVICE["uram"]:
         p.append(f"channels: {ntone} full-band tones need {nuram} UltraRAMs for their envelopes; the device has "
                  f"{board.DEVICE['uram']} (at most {board.DEVICE['uram'] // 8} full-band tones of 4096 words). "
