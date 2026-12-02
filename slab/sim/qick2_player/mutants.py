@@ -151,6 +151,15 @@ MUTANTS = [
     ("queue room allows one too many", "cq_room_r <= qn1 < CMDQ;", "cq_room_r <= qn1 <= CMDQ;"),
     ("registered head: arrival not bypassed", "an = arr_ok && ctl_r == hn;", "an = 1'b0;"),
     ("registered head: pop not followed", "hn = ch_r + bF;", "hn = ch_r;"),
+    # --- step 3B: ring write registered, snapshot rows read a stage ahead
+    #     68 makes the record's sources X (a ring row not yet written); the replay stops on them
+    ("time-offset row read a cycle earlier (ring written a cycle later)",
+     "trow_r[i] <= ring_r[e2.sid][i];", "trow_r[i] <= ring_r[e1.sid][i];"),
+    ("source row read a cycle earlier", "rrow_r[i] <= ring_r[e4.sid][i];", "rrow_r[i] <= ring_r[e3.sid][i];"),
+    ("ring sum without the level steps", "ss_r[i] <= sa_r[i] + sb_r[i];", "ss_r[i] <= sa_r[i];"),
+    ("ring written a cycle early", "sp3_v <= sp2_v;  sp3_id <= sp2_id;", "sp3_v <= sp1_v;  sp3_id <= sp1_id;"),
+    ("time offset from slot 0", "e4.tof <= e.toff_en ? trow_r[e.toff % NS] : '0;", "e4.tof <= e.toff_en ? trow_r[0] : '0;"),
+    ("frequency source from the wrong slot", "PW'(rrow_r[p.freq[SIW-1:0] % NS])", "PW'(rrow_r[(p.freq[SIW-1:0] + 1) % NS])"),
 ]
 
 # the copy-equality self-check of the RTL (simulation only) would stop every run of a mutated
@@ -162,7 +171,10 @@ COPY_CHECK = """      if (chW_r != ch_r || chX_r != ch_r || lkD_r != lk_r || lkA
 SPLIT_CHECK = """      if (rAlz_r != (rAl_r == 0) || rAhz_r != (rAh_r == 0) || rAhd_r != rAh_r - 1)
          $fatal(1, "qick2_player: split rA counter flags differ (t=%0d)", tm_r);
 """
-STEP3_CHECKS = ["""      for (int i = 0; i < CMDQ; i++)
+STEP3_CHECKS = ["""      for (int i = 0; i < NS; i++)
+         if ((e3.v && trow_r[i] != ring_r[e3.sid][i]) || (e5.v && rrow_r[i] != ring_r[e5.sid][i]))
+            $fatal(1, "qick2_player: snapshot row read ahead differs from the ring (t=%0d)", tm_r);
+""", """      for (int i = 0; i < CMDQ; i++)
          if (cq_v[i] && cq_lz[i] && (cq_hm[i] != cq_hd[i] - 1 || cq_dz[i] != (cq_hd[i] == 0) || cq_deq[i] != (cq_hd[i] == XHB)
                                      || cq_dgt[i] != (cq_hd[i] > XHB) || cq_dlt[i] != (cq_hd[i] < -XHB)))
             $fatal(1, "qick2_player: command counter %0d steps with stale hi - 2 or flags (t=%0d)", i, tm_r);

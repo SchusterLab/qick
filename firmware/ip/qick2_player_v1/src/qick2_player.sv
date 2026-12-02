@@ -861,8 +861,8 @@ end
 
 // ---- slot snapshot of the iteration handed over in the previous cycle: base after the
 // writes of its entry cycle + every level's accumulated steps
-logic sp1_v, sp2_v; logic [SIDW-1:0] sp1_id, sp2_id;
-logic [SW-1:0] sa_r [NS], sb_r [NS];
+logic sp1_v, sp2_v, sp3_v; logic [SIDW-1:0] sp1_id, sp2_id, sp3_id;
+logic [SW-1:0] sa_r [NS], sb_r [NS], ss_r [NS];
 always_ff @(posedge clk) begin
    sp1_v <= hand;  sp1_id <= sq_r;  sq_r <= sq_r + hand;
    for (int i = 0; i < NS; i++) begin
@@ -872,8 +872,10 @@ always_ff @(posedge clk) begin
       sa_r[i] <= sbase_r[i] + acc_r[i][0];  sb_r[i] <= b;
    end
    sp2_v <= sp1_v;  sp2_id <= sp1_id;
-   if (sp2_v) for (int i = 0; i < NS; i++) ring_r[sp2_id][i] <= sa_r[i] + sb_r[i];
-   if (rst_i) begin sp1_v <= 1'b0; sp2_v <= 1'b0; sq_r <= '0; end
+   for (int i = 0; i < NS; i++) ss_r[i] <= sa_r[i] + sb_r[i];
+   sp3_v <= sp2_v;  sp3_id <= sp2_id;
+   if (sp3_v) for (int i = 0; i < NS; i++) ring_r[sp3_id][i] <= ss_r[i];
+   if (rst_i) begin sp1_v <= 1'b0; sp2_v <= 1'b0; sp3_v <= 1'b0; sq_r <= '0; end
 end
 
 // ===================================================================== emitter
@@ -948,6 +950,9 @@ typedef struct packed { logic v; logic good; logic [TW-1:0] t; logic le, le1, le
 // table's output ended there).
 (* srl_style = "reg_srl_reg" *) tok_t ep [6:PIPE];
 logic [TW-1:0] lstS_r; logic lstSv_r;
+// the snapshot row of the record's iteration, selected a stage before its fields are read
+// (E2 for the time offset in E3, E4 for the sources in E5): the field reads are NS-way
+logic [SW-1:0] trow_r [NS], rrow_r [NS];
 // emitter records (E5)
 logic [1:0] c_kind; logic [TW-1:0] c_t; logic [BAW-1:0] c_b; logic [SAW+1:0] c_idx; logic [TW-1:0] c_S;
 
@@ -958,6 +963,7 @@ endfunction
 
 always_ff @(posedge clk) begin
    e2 <= e1;  e2.mE <= e1.a >= ns_r;  e3 <= e2;
+   for (int i = 0; i < NS; i++) trow_r[i] <= ring_r[e2.sid][i];
    s_q1 <= smem[SAW'(e1.a)];  s_q2 <= s_q1;
    // E3
    begin
@@ -967,11 +973,12 @@ always_ff @(posedge clk) begin
       e4.v <= e3.v;  e4.mE <= e3.mE;  e4.mP <= !e3.mE && ({1'b0, e.pulse} >= np_r);
       e4.t <= e3.t;  e4.b <= e3.b;  e4.a <= e3.a;  e4.dend <= e3.dend;  e4.sid <= e3.sid;  e4.e <= e;
       e4.S <= e3.base + TW'(e.dt);
-      e4.tof <= e.toff_en ? snap(ring_r, e3.sid, e.toff) : '0;
+      e4.tof <= e.toff_en ? trow_r[e.toff % NS] : '0;
    end
    // E4
    pq2 <= pq1;
    e5 <= e4;  e5.S <= e4.S + TW'(e4.tof);
+   for (int i = 0; i < NS; i++) rrow_r[i] <= ring_r[e4.sid][i];
    // E5
    begin
       pulse_t p; rec_t r; logic good, bad; logic [SIDW-1:0] id;
@@ -979,13 +986,13 @@ always_ff @(posedge clk) begin
       good = e5.v && !e5.mE && !e5.mP;
       bad  = good && ((lstSv_r && e5.S <= lstS_r) || e5.dend <= e5.S);
       r.S = e5.S;  r.sub = SUBW'(e5.e.sub % SPC);  r.blk = e5.b;  r.a = e5.a;  r.pulse = e5.e.pulse;
-      r.freq  = p.freq_s  ? PW'(snap(ring_r, id, p.freq[SIW-1:0]))   : p.freq;
-      r.ph0   = p.phase_s ? PHVW'(snap(ring_r, id, p.phase[SIW-1:0])) : PHVW'(p.phase);
-      r.gain  = p.gain_s  ? GVW'(snap(ring_r, id, p.gain[SIW-1:0]))   : GVW'(p.gain);
-      r.dur   = p.dur_s   ? DVW'(snap(ring_r, id, p.dur[SIW-1:0]))    : DVW'(p.dur);
-      r.inc   = p.inc_s   ? PW'(snap(ring_r, id, p.inc[SIW-1:0]))     : p.inc;
-      r.frate = !CHIRP ? '0 : p.frate_s ? EPW'(snap(ring_r, id, p.frate[SIW-1:0]))  : p.frate;
-      r.grate = !CHIRP ? '0 : p.grate_s ? GRW'(snap(ring_r, id, p.grate[SIW-1:0]))  : p.grate;
+      r.freq  = p.freq_s  ? PW'(rrow_r[p.freq[SIW-1:0] % NS])   : p.freq;
+      r.ph0   = p.phase_s ? PHVW'(rrow_r[p.phase[SIW-1:0] % NS]) : PHVW'(p.phase);
+      r.gain  = p.gain_s  ? GVW'(rrow_r[p.gain[SIW-1:0] % NS])   : GVW'(p.gain);
+      r.dur   = p.dur_s   ? DVW'(rrow_r[p.dur[SIW-1:0] % NS])    : DVW'(p.dur);
+      r.inc   = p.inc_s   ? PW'(rrow_r[p.inc[SIW-1:0] % NS])     : p.inc;
+      r.frate = !CHIRP ? '0 : p.frate_s ? EPW'(rrow_r[p.frate[SIW-1:0] % NS])  : p.frate;
+      r.grate = !CHIRP ? '0 : p.grate_s ? GRW'(rrow_r[p.grate[SIW-1:0] % NS])  : p.grate;
       r.env   = p.env;  r.fi = FXW'(p.frame % NF);  r.when_ = p.when_;
       r.ramp_end = CHIRP ? p.ramp_end : 2'd0;
       ep[6] <= '{v: e5.v && !rst_i, good: good, t: e5.t, le: 1'b0, le1: 1'b0, le2: 1'b0, r: r};
@@ -1363,6 +1370,9 @@ always @(posedge clk)
                          || cq_hgt[i] != (cq_hi[i] > XHB) || cq_hlt[i] != (cq_hi[i] < -XHB)))
             $fatal(1, "qick2_player: split command counter %0d differs (t=%0d)", i, tm_r);
       if (rAle1_r != (rA_r <= 1)) $fatal(1, "qick2_player: registered rA <= 1 differs (t=%0d)", tm_r);
+      for (int i = 0; i < NS; i++)
+         if ((e3.v && trow_r[i] != ring_r[e3.sid][i]) || (e5.v && rrow_r[i] != ring_r[e5.sid][i]))
+            $fatal(1, "qick2_player: snapshot row read ahead differs from the ring (t=%0d)", tm_r);
       for (int i = 0; i < CMDQ; i++)
          if (cq_v[i] && cq_lz[i] && (cq_hm[i] != cq_hd[i] - 1 || cq_dz[i] != (cq_hd[i] == 0) || cq_deq[i] != (cq_hd[i] == XHB)
                                      || cq_dgt[i] != (cq_hd[i] > XHB) || cq_dlt[i] != (cq_hd[i] < -XHB)))
