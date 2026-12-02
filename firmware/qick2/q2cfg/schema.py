@@ -56,6 +56,10 @@ SCHEMA = {
     "conductor.core": dict(type="str", default="riscq", choices=CONDUCTOR_CORES, doc="RISC-Q without predictors, multiplier operands registered, Zicond (slab/notes/qick2-conductor-cores.md)"),
     "conductor.memory_kb": dict(type="int", default=16, doc="program and data memory, KB (power of 2, 4..64)"),
     "conductor.helper": dict(type="bool", default=True, doc="helper registers (q2_helper: masked extract, popcount, lookup table, stalling waits)"),
+    "channels[].band_MHz": dict(type="list", default=None, doc="optional [low, high] output band of the channel (MHz): checked against the DAC's Nyquist-zone edges"),
+    "readouts[].band_MHz": dict(type="list", default=None, doc="optional [low, high] band the readout must see (MHz), e.g. the resonators: checked against the ADC's Nyquist-zone edges (an edge inside folds the two sides onto each other)"),
+    "zone_guard_MHz": dict(type="float", default=50.0, doc="a declared band closer than this to a Nyquist-zone edge (n fs / 2) gets a warning"),
+    "conductor.clock": dict(type="str", default="G/2", choices=("G", "G/2"), doc="the conductor's clock: G/2 (the R clock, 299.52 MHz at N = 39; registered crossings to the players and from the readouts) or G (599.04 MHz: the RISC-Q core met it alone by 12 ps and fails inside the core in a full design)"),
 }
 
 
@@ -90,7 +94,7 @@ def normalize(raw):
         raise ConfigErrors(["the configuration must be a table of fields (see `q2cfg.py schema`)"])
     c = copy.deepcopy(raw)
     known_top = {"name", "description", "board", "clocks", "rf_board", "channels", "captures", "readouts",
-                 "conductor", "schema", "floorplan"}
+                 "conductor", "schema", "floorplan", "zone_guard_MHz"}
     for k in c:
         if k not in known_top:
             p.append(f"'{k}': not a field of the configuration. Known fields: {', '.join(sorted(known_top))}.")
@@ -148,7 +152,7 @@ def normalize(raw):
         if not isinstance(ch, dict):
             p.append(f"{where}: each channel is a table ([[channels]]).")
             continue
-        _unknown(ch, {"name", "dac", "kind", "tones"}, where, p)
+        _unknown(ch, {"name", "dac", "kind", "tones", "band_MHz"}, where, p)
         ch.setdefault("name", f"ch{i}")
         ch.setdefault("kind", "full-band")
         if not _cv(ch.get("dac")):
@@ -245,7 +249,7 @@ def normalize(raw):
         if not isinstance(ro, dict):
             p.append(f"{where}: each readout is a table ([[readouts]]).")
             continue
-        _unknown(ro, {"name", "adc", "kind", "weight_clocks", "templates", "results"}, where, p)
+        _unknown(ro, {"name", "adc", "kind", "weight_clocks", "templates", "results", "band_MHz"}, where, p)
         ro.setdefault("name", f"ro{i}")
         ro.setdefault("kind", "full-band")
         ro.setdefault("weight_clocks", 1024)
@@ -289,10 +293,13 @@ def normalize(raw):
             p.append("conductor: a table, e.g. [conductor] with core = \"riscq\".")
             cd = None
         else:
-            _unknown(cd, {"core", "memory_kb", "helper"}, "conductor", p)
+            _unknown(cd, {"core", "memory_kb", "helper", "clock"}, "conductor", p)
             cd.setdefault("core", "riscq")
             cd.setdefault("memory_kb", 16)
             cd.setdefault("helper", True)
+            cd.setdefault("clock", "G/2")
+            if cd["clock"] not in ("G", "G/2"):
+                p.append(f"conductor.clock = {cd['clock']!r}: \"G/2\" (the R clock, the default) or \"G\".")
             if cd["core"] not in CONDUCTOR_CORES:
                 p.append(f"conductor.core = {cd['core']!r}: only \"riscq\" is built.")
             if cd["memory_kb"] not in (4, 8, 16, 32, 64):
@@ -300,9 +307,47 @@ def normalize(raw):
             if ntone == 0:
                 p.append("conductor: a conductor needs at least one tone to command.")
     c["conductor"] = cd
+    zone_check(c, p, w)
     if p:
         raise ConfigErrors(p)
     return c, w
+
+
+def zone_edges_in(lo, hi, fs, guard):
+    """Nyquist-zone edges n fs / 2 inside [lo - guard, hi + guard] (MHz)."""
+    h = fs / 2
+    return [n * h for n in range(1, int((hi + guard) // h) + 2) if lo - guard <= n * h <= hi + guard]
+
+
+def zone_check(c, p, w):
+    """Declared bands (channels[].band_MHz, readouts[].band_MHz) against the converters' Nyquist
+    zones at this clock plan: a band across a zone edge folds its two sides onto each other."""
+    g = c.setdefault("zone_guard_MHz", 50.0)
+    N = c["clocks"]["N"]
+    if not isinstance(N, int) or not 35 <= N <= 40 or not isinstance(g, (int, float)) or g < 0:
+        if not isinstance(g, (int, float)) or g < 0:
+            p.append(f"zone_guard_MHz = {g!r}: a distance in MHz, 0 or more.")
+        return
+    plan = board.clock_plan("integer", N)
+    items = [(f"channels[{i}] ({ch.get('name')})", ch, plan["dac_fs_MSps"], "DAC") for i, ch in enumerate(c["channels"])
+             if isinstance(ch, dict)]
+    items += [(f"readouts[{i}] ({ro.get('name')})", ro, plan["adc_fs_MSps"], "ADC") for i, ro in enumerate(c["readouts"])
+              if isinstance(ro, dict)]
+    for where, d, fs, conv in items:
+        b = d.get("band_MHz")
+        if b is None:
+            continue
+        if not (isinstance(b, list) and len(b) == 2 and all(isinstance(x, (int, float)) for x in b) and 0 <= b[0] < b[1]):
+            p.append(f"{where}.band_MHz = {b!r}: give [low, high] in MHz, low < high.")
+            continue
+        edges = zone_edges_in(b[0], b[1], fs, g)
+        if edges:
+            alt = [n for n in range(35, 41) if not zone_edges_in(b[0], b[1], board.clock_plan("integer", n)[
+                "dac_fs_MSps" if conv == "DAC" else "adc_fs_MSps"], g)]
+            w.append(f"{where}.band_MHz = {b}: the {conv} at {fs:.2f} MS/s (clocks.N = {N}) has a Nyquist-zone edge at "
+                     f"{', '.join(f'{e:.2f}' for e in edges)} MHz inside the band or within {g:g} MHz of it, so signals "
+                     f"on either side fold onto each other. clocks.N values that keep the band in one zone: "
+                     f"{', '.join(map(str, alt)) if alt else 'none'}.")
 
 
 def _adc_slot_check(adc, where, rb, p):

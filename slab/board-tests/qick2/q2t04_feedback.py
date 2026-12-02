@@ -86,7 +86,8 @@ def body(board, args, res):
     pinc = q2.ro_freq_word(Q.alias_mhz(args.freq_r, fs_adc))
     q2.ro_template(ro['index'], 0, pinc, 0, nsamp, thr=thr)
     woff = int(round(args.woff_ns * g))
-    tfb = int(round(args.tfb_ns * g)) if args.tfb_ns is not None else woff + int(round((args.window_ns + 200) * g))
+    fb_ns = 200 if ((d.get('conductor') or {}).get('clock', 'G') == 'G') else 330   # bit to push: 53 G on G, 110 G on G/2
+    tfb = int(round(args.tfb_ns * g)) if args.tfb_ns is not None else woff + int(round((args.window_ns + fb_ns) * g))
     period = int(round(args.period_us * 1000 * g))
     if tfb + nq // 16 + 100 > period:
         raise Q.Abort('the round (TFB + drive pulse) does not fit in --period-us')

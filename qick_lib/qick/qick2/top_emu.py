@@ -34,11 +34,16 @@ from .player_emu import Player
 
 # measured in the RTL simulation of the generated core (firmware/qick2/sim/run_core.py)
 CMD_DELAY = 6          # conductor push (G cycle of the accepted word) to the player's arrival, G cycles
+# conductor on G/2 (conductor.clock = "G/2", q2_cond_cdc): extra G cycles of the command and
+# result crossings (measured in the same bench)
+CDC_CMD = dict(G=0, **{"G/2": 2})
+CDC_RES = dict(G=0, **{"G/2": 4})
 RO_DLO = 16            # readout decision lead, R clocks (qick2_ro_tone)
 RO_RES_LAT = 12        # last input word to result, R clocks (full band, weights built)
 RO_RB_TO_G = 2         # result bus R -> G and the collector, G cycles (q2_ro, q2_core)
 RO_CMD_LAT = 5         # command word to the readout's record queue, R clocks (q2_ro: toggle into R, word, template, record)
-# conductor speed model: G cycles per instruction (RISC-Q, no predictors, registered bus)
+# conductor speed model: conductor clocks per instruction (RISC-Q, no predictors, registered
+# bus); a conductor on G/2 takes two G cycles per clock
 CPI = dict(alu=1, mul=2, branch_taken=3, branch=1, jump=3, load=3, store=2, io_read=6, io_write=4)
 
 RAM_BASE, IO_BASE = 0x80000000, 0x10000000
@@ -260,13 +265,15 @@ class Q2Emu:
         if cd is None:
             raise ValueError("this build has no conductor")
         R = Result()
+        ck = cd.get("clock", "G")
+        div = 2 if ck == "G/2" else 1
         st = dict(t=t_run, staged=[0] * 6, res_v=False, res_b=0, mode=mode, nres=[], tlat=0)
         ro_state = {n: dict(queue=[], busy_until=-1, e_prev=None, seq=0) for n in self.ro_names}
         pending = []               # windows whose bit is not yet at the conductor: (t_bit, bits)
         nt = len(self.tone_names)
 
         def now():
-            return t_run + cpu.cycles
+            return t_run + div * cpu.cycles
 
         def deliver(upto):
             # result words reach the conductor in time order
@@ -277,7 +284,7 @@ class Q2Emu:
 
         acc = [0]
 
-        def window(target, word, t_push):
+        def window(target, word, t_push, extra=0):
             k = target - nt
             name = self.ro_names[k]
             T = (word >> 32) & ((1 << 48) - 1)
@@ -288,7 +295,7 @@ class Q2Emu:
             if tpl is None:
                 raise ValueError(f"readout {name}: template {idx} was not written")
             S, sub_r = T >> 1, ((T & 1) << 2) | sub
-            arrive = (t_push >> 1) + RO_CMD_LAT
+            arrive = ((t_push + extra) >> 1) + RO_CMD_LAT
             rs = ro_state[name]
             # the readout's rules (qick2_ro_tone): start at S if free and on time, else late/overlap
             q = (sub_r + tpl["nm1"]) >> 3
@@ -316,7 +323,7 @@ class Q2Emu:
             R.windows.append(w)
             acc[0] = (acc[0] & ~(1 << (tag & 15))) | (int(w.bit) << (tag & 15))
             if tag & 0x8000:
-                pending.append((w.bit_at_g, acc[0]))
+                pending.append((w.bit_at_g + CDC_RES[ck], acc[0]))
                 acc[0] = 0
 
         def io(addr, value, n):
@@ -331,7 +338,7 @@ class Q2Emu:
                         if not pending:
                             raise Halt("RES_WAIT with no window outstanding: the program would wait forever")
                         tb = min(p[0] for p in pending)
-                        cpu.cycles += max(0, tb - t)
+                        cpu.cycles += max(0, -(-(tb - t) // div))
                         deliver(now())
                     return st["res_b"]
                 if o == 0x08:
@@ -356,7 +363,7 @@ class Q2Emu:
                 word = sum(v << (32 * i) for i, v in enumerate(st["staged"]))
                 R.pushes.append((t, value, word))
                 if value >= nt:
-                    window(value, word, t)
+                    window(value, word, t, CDC_CMD[ck])
             else:
                 raise Halt(f"write of conductor register 0x{o:x} not modelled")
             return 0
@@ -376,7 +383,9 @@ class Q2Emu:
         R.ninstr = cpu.ninstr
         # tone players on every command (PS and conductor), from their arrival times
         until = until or (now() + 2000)
-        allcmd = [(t + CMD_DELAY, tg, w) for (t, tg, w) in self.ps_cmds + R.pushes if tg < nt]
+        allcmd = [(t + CMD_DELAY, tg, w) for (t, tg, w) in self.ps_cmds] + \
+                 [(t + CMD_DELAY + CDC_CMD[ck], tg, w) for (t, tg, w) in R.pushes if tg < nt]
+        allcmd = [x for x in allcmd if x[1] < nt]
         for i, name in enumerate(self.tone_names):
             if i not in self._tables:
                 continue

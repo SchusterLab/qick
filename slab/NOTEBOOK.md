@@ -3,6 +3,21 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-12-02 (later): conductor clock option, R-to-G rule, Nyquist-zone check (branch `lab/qick2-top`)
+
+- `conductor.clock` = "G/2" (default) or "G". On G/2 the conductor runs on R behind
+  `q2_cond_cdc` (registered crossings). Step-3 bench, s3_reset.c: bit to push 110 G (53 on G);
+  with the G default TFB (248) only 10 G were left before the start and the pulses started
+  late, so TFB is per clock (280 on G/2: start - push 42, loop 234 G = 391 ns; G: 66, 201 G).
+  Emulator, readout, time-jump and race checks pass in both modes; steps 1-2 pass.
+- R to G: `*_r2g` registers load only at R edges (`g_redge`, from G only), 2-G multicycle.
+  This replaces the four one-G hops that failed in the control build (r_ph, r_ack, result
+  toggle and tag).
+- Nyquist-zone check of declared bands (warning, names the clocks.N values that avoid it).
+  The 552.96 MHz fallback (N = 36) puts an ADC edge at 6635.52 MHz, inside a 6.5-7.05 GHz
+  readout band: not to be built.
+- Polish on the control build's routed checkpoint: see below when done.
+
 ## 2026-12-02: QICK II top, step-3 timing analysis and the fixes (branch `lab/qick2-top`)
 
 The step-3 one-chip build with tone-row pblocks (UID 0x2A4FC3AF) was stopped after routing:

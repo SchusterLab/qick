@@ -335,6 +335,56 @@ the measured bits; in the bench: the readout's bit model on the logged ADC words
   the step-1 build's worst paths decide whether the players need a pblock away from the
   DAC-clock datapath or one more pipeline stage (latency allows one: it moves T_OFF).
 
+### Rules for G and R (from the step-3 builds)
+
+- **One clock root, set in the XDC.** G and R (BUFGCE_DIV /1 and /2 of the DAC tile clock)
+  get `CLOCK_DELAY_GROUP` and `USER_CLOCK_ROOT` in the constraints, on the buffer output
+  nets. A `CLOCK_DELAY_GROUP` attribute written on the HDL nets is lost in synthesis (the
+  clock utilisation report shows no group); without it Vivado rooted G and R in different
+  regions and every G-R path carried 1.25 ns of skew.
+- **G to R:** register to register, no logic between the clocks (time copies through two G
+  registers per consumer; command words held in G until R acknowledges, under a 2-G
+  multicycle that the RTL honours and the bench asserts).
+- **R to G:** the G register loads only at G edges that are R edges (`g_redge`), and is
+  named `*_r2g`; the constraints give every path from R into `*_r2g` registers two G
+  periods. Even with one root the /1 and /2 buffers differ by about 0.4 ns, and a plain
+  one-G hop from R to G needed hold detours that made it fail (-0.059 ns, 4 endpoints).
+  `g_redge` itself comes from G only: a G toggle that R samples at every R edge always
+  reads the same value, which reaches G through a static synchroniser (false path), so
+  no per-cycle R-to-G path is left.
+
+### Conductor clock (`conductor.clock`)
+
+`"G/2"` (the default) runs the conductor on R (299.52 MHz at N = 39); `"G"` keeps it on G.
+On G/2, `q2_cond_cdc` carries time (two G registers, then R: the conductor reads the system
+time at each R edge, even values), results (G toggle and word, R registers, one R pulse)
+and commands (R output register latched with a toggle, taken into `*_r2g` registers at R
+edges, offered to the merge in G, acceptance toggled back). The C header gives
+`Q2_COND_CLK_DIV` and `Q2_S3_TFB`; the emulator takes the clock from the description.
+Measured in the step-3 bench (s3_reset.c, G cycles at the q2_core ports):
+
+| conductor | bit at conductor | bit to push | default TFB | start - push | loop total |
+|---|---|---|---|---|---|
+| G | 28 | 53 | 248 | 66 | 201 |
+| G/2 | 28 | 110 | 280 | 42 | 234 |
+
+The bit-to-push time doubles because the program (RES_WAIT, ack, branch, staging six
+words, PUSH) runs at half the rate. With TFB 248 the G/2 conductor left 10 G between push
+and start, less than the player's notice, and the pulses started late: the default TFB is
+per clock. Minimum loop (estimate: start - push down to about 32 G, the command delay plus
+the player's 24-G notice): about 165 G (275 ns) on G, about 224 G (374 ns) on G/2.
+
+### Nyquist zones of declared bands
+
+`channels[].band_MHz` and `readouts[].band_MHz` (optional, [low, high] MHz) are checked
+against the converters' zone edges n fs / 2 at the chosen clock plan; an edge inside a band
+or within `zone_guard_MHz` (default 50) gives a warning naming the edge and the clocks.N
+values that avoid it. At N = 39 the ADC's edges are 5990.40 and 7188.48 MHz; at N = 36
+(the 552.96 MHz fallback) 6635.52 MHz, which splits a 6.5-7.05 GHz readout band; N = 35
+(8601.6 MS/s, G 537.6 MHz, ADC 2150.4 MS/s, zone 6451.2-7526.4) keeps such a band in one
+zone but 48.8 MHz from the edge, inside the default guard, and buys about 0.19 ns.
+Noted, not built.
+
 ### What the step-3 tone-row build taught (routed checkpoint, measured)
 
 - **G and R did not share a clock root.** The `CLOCK_DELAY_GROUP` attribute written on the

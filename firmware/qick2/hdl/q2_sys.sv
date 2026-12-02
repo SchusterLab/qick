@@ -57,7 +57,7 @@ module q2_sys #(
    // G domain
    input  wire          gclk,
    input  wire          gresetn,
-   input  wire          r_ph,           // a register in R that toggles every R clock (R = G / 2, same root)
+   input  wire          g_redge,        // G: the coming G edge is an R edge (R = G / 2, same root; q2_core)
    output reg  [47:0]   t_now,
    input  wire [NF-1:0] flag_g,         // sticky sources in G (pulses or levels)
    output wire          clr_g           // one G cycle: clear the sticky flags of the blocks
@@ -117,16 +117,13 @@ reg [3:0] hold = 4'd0;
 reg [31:0] ntz = 32'd0;
 reg [NF-1:0] fl = '0;
 reg clr_p = 1'b0, tz_p = 1'b0;
-// R phase: r_ph changes just after each R edge, so its samples in G at edges e and e-1 are
-// equal exactly when e was an R edge. ph1 != ph2 now means the coming G edge is an R edge.
-reg ph1 = 1'b0, ph2 = 1'b0, run = 1'b0;
+reg run = 1'b0;
 assign clr_g = clr_p | tz_p;   // also at time zero
 always_ff @(posedge gclk) begin
    tz_s <= {tz_s[1:0], tz_tog};
    clr_s <= {clr_s[1:0], clr_tog};
    clr_p <= clr_s[2] ^ clr_s[1];
    tz_p <= tz_s[2] ^ tz_s[1];
-   ph1 <= r_ph; ph2 <= ph1;
    if (!gresetn) begin
       t_now <= 48'd0; hold <= 4'd0; ntz <= 32'd0; fl <= '0; g_ready <= 1'b0; run <= 1'b0;
    end else begin
@@ -135,7 +132,7 @@ always_ff @(posedge gclk) begin
          t_now <= 48'd0; hold <= 4'(HOLD); ntz <= ntz + 1; run <= 1'b0;
       end else if (hold != 0) begin
          hold <= hold - 1;
-      end else if (run || (ph1 != ph2)) begin
+      end else if (run || g_redge) begin
          // the first step (0 -> 1) is taken at an R edge, so every R edge samples an even t_now
          t_now <= t_now + 1; run <= 1'b1;
       end

@@ -33,7 +33,11 @@
 /* defaults (the simulation's loopback): */
 #define PERIOD 600   /* G cycles per round (1.0 us) */
 #define WOFF   (Q2_DAC_LATENCY + 16)   /* window start after the readout pulse's start */
+#ifdef Q2_S3_TFB
+#define TFB    Q2_S3_TFB   /* conditional pulse after the round's start: window end (WOFF + 32) + feedback (per conductor clock) */
+#else
 #define TFB    248   /* conditional pulse after the round's start: window end (WOFF + 32) + feedback */
+#endif
 
 static const int32_t GAIN[8] = {20000, 0, 20000, 20000, 0, 0, 20000, 0};
 

@@ -48,11 +48,17 @@ TIMING = dict(
     dac_latency=54,             # DAC word for player time T leaves q2_core at player time T + 54 (q2_sum PIPE 2)
     readout_lead_r=19,          # a window must reach q2_ro 19 R clocks before its first word (17 + 2 for the registered take)
     # closed loop, measured in the step-3 bench (q2_core ports, G cycles):
-    ro_bit_to_conductor=27,     # last ADC word of a window -> its bit in the conductor's result register (result crossing registered in G)
-    ro_bit_to_push=53,          # bit in the result register -> s3_reset.c's startAt leaves the conductor's output register
+    ro_bit_to_conductor=28,     # last ADC word of a window -> its bit in the result register (conductor on G; on G/2 the
+                                # bench counts to the same G-side register, the R crossing follows)
+    ro_bit_to_push=53,          # bit -> s3_reset.c's startAt leaves the conductor (conductor on G; see TIMING_COND)
     loop_adc_to_dac=201,        # last ADC word -> first DAC word of s3_reset.c's conditional pulse at the default TFB
-                                # (its start was 67 G after the push: TFB could be 67 G shorter less the player's notice)
+                                # (conductor on G: its start was 66 G after the push)
 )
+# per conductor clock (conductor.clock), measured in the same bench with s3_reset.c
+TIMING_COND = {
+    "G": dict(ro_bit_to_push=53, s3_tfb=248, loop_adc_to_dac=201),
+    "G/2": dict(ro_bit_to_push=110, s3_tfb=280, loop_adc_to_dac=234),
+}
 Q2_BASE = 0x4_0100_0000          # PS address of the QICK II window (16 MB, 256 regions of 64 KB)
 Q2_RANGE = 0x0100_0000
 
@@ -74,7 +80,8 @@ SOURCES_TOP = ["projects/slab_tprocv2_216/hdl/rfb_gate.v"]
 SHELL_IP = ["qick_vec2bit"]          # QICK IP cells in the shell (rfb_control)
 SOURCES_RO = ["ip/qick2_readout_v1/src/qick2_ro_pkg.sv", "ip/qick2_readout_v1/src/qick2_ro_tone.sv",
               "ip/qick2_readout_v1/src/qick2_readout.sv", "qick2/hdl/q2_ro.sv"]
-SOURCES_COND = ["qick2/hdl/q2_helper.sv", "qick2/hdl/riscq/rq_np_zicond_mulreg.v", "qick2/hdl/q2_cond.sv"]
+SOURCES_COND = ["qick2/hdl/q2_helper.sv", "qick2/hdl/riscq/rq_np_zicond_mulreg.v", "qick2/hdl/q2_cond.sv",
+                "qick2/hdl/q2_cond_cdc.sv"]
 
 # RF-board pins (ios.xdc). Outputs go through rfb_gate (in the order of its port list).
 RFB_OUT = ["DB_1V8_BRD_SEL", "DB_1V8_BRD_SEL_SEL0", "DB_1V8_BRD_SEL_SEL1", "DB_1V8_BRD_SEL_SEL2",
@@ -183,8 +190,14 @@ def gen_core(c, P):
     a("always @(posedge rclk or negedge aresetn) if (!aresetn) r_rs <= 4'd0; else r_rs <= {r_rs[2:0], 1'b1};")
     a("wire gresetn = g_rs[3];")
     a("wire rresetn = r_rs[3];")
-    a("reg r_ph = 1'b0;                     // toggles every R clock: q2_sys aligns time zero to R with it")
-    a("always @(posedge rclk) r_ph <= ~r_ph;")
+    a("// R phase in G without a per-cycle R-to-G path: gph toggles every G; R samples it at every R")
+    a("// edge (G to R, a plain register path) and always sees the same value, which reaches G through a")
+    a("// static synchroniser (false path). g_redge: the coming G edge is an R edge.")
+    a("reg gph = 1'b0, r_gph = 1'b0;")
+    a("(* ASYNC_REG = \"TRUE\" *) reg [2:0] gph_s = 3'd0;")
+    a("always @(posedge gclk) begin gph <= ~gph; gph_s <= {gph_s[1:0], r_gph}; end")
+    a("always @(posedge rclk) r_gph <= gph;")
+    a("wire g_redge = gph == gph_s[2];")
     a("")
     a("// ---------------------------------------------------------------- AXI split")
     region_param = "".join("8'd%d, " % r["region"] for r in reversed(regs)).rstrip(", ")
@@ -229,7 +242,7 @@ def gen_core(c, P):
       f".GCLK_KHZ(32'd{ghz_khz}), .NF({NF})) u_sys (")
     a(f"   .aclk(aclk), .aresetn(aresetn), {axi(idx['sys'], prefix='s_')},")
     a("   .uid(uid), .uid_valid(uid_valid), .r_ready(rresetn),")
-    a("   .gclk(gclk), .gresetn(gresetn), .r_ph(r_ph), .t_now(t_now), .flag_g(flag_g), .clr_g(clr_g));")
+    a("   .gclk(gclk), .gresetn(gresetn), .g_redge(g_redge), .t_now(t_now), .flag_g(flag_g), .clr_g(clr_g));")
     a("")
     if NTT:
         a("// ---------------------------------------------------------------- command port (software)")
@@ -249,10 +262,24 @@ def gen_core(c, P):
             a("// (a word from software waits in q2_cmd_sw's output register while the conductor's passes).")
             a(f"wire [167:0] c_tdata; wire [7:0] c_target; wire [{NTT}-1:0] c_onehot; wire c_bad, c_tvalid, c_tready;")
             a("wire res_set_g; wire [15:0] res_bits_g;")
-            a(f"q2_cond #(.AW({aw}), .NT({NTT}), .HELPER({int(bool(cd['helper']))})) u_cond (.aclk(aclk), .aresetn(aresetn),")
-            a(f"   {axi(idx['cond'], prefix='s_')},")
-            a("   .gclk(gclk), .gresetn(gresetn), .t_now(t_now), .res_set_g(res_set_g), .res_bits_g(res_bits_g),")
-            a("   .m_tdata(c_tdata), .m_target(c_target), .m_sel(c_onehot), .m_bad(c_bad), .m_tvalid(c_tvalid), .m_tready(c_tready));")
+            if cd["clock"] == "G/2":
+                a("// on the R clock (conductor.clock = \"G/2\"): time, results and commands cross in q2_cond_cdc")
+                a("wire [47:0] t_c; wire res_set_c; wire [15:0] res_bits_c;")
+                a(f"wire [167:0] cc_tdata; wire [7:0] cc_target; wire [{NTT}-1:0] cc_onehot; wire cc_bad, cc_tvalid, cc_tready;")
+                a(f"q2_cond #(.AW({aw}), .NT({NTT}), .HELPER({int(bool(cd['helper']))})) u_cond (.aclk(aclk), .aresetn(aresetn),")
+                a(f"   {axi(idx['cond'], prefix='s_')},")
+                a("   .gclk(rclk), .gresetn(rresetn), .t_now(t_c), .res_set_g(res_set_c), .res_bits_g(res_bits_c),")
+                a("   .m_tdata(cc_tdata), .m_target(cc_target), .m_sel(cc_onehot), .m_bad(cc_bad), .m_tvalid(cc_tvalid), .m_tready(cc_tready));")
+                a(f"q2_cond_cdc #(.NT({NTT})) u_ccdc (.gclk(gclk), .g_redge(g_redge), .rclk(rclk), .t_now(t_now), .t_c(t_c),")
+                a("   .res_set_g(res_set_g), .res_bits_g(res_bits_g), .res_set_c(res_set_c), .res_bits_c(res_bits_c),")
+                a("   .s_tdata(cc_tdata), .s_sel(cc_onehot), .s_bad(cc_bad), .s_tvalid(cc_tvalid), .s_tready(cc_tready),")
+                a("   .m_tdata(c_tdata), .m_sel(c_onehot), .m_bad(c_bad), .m_tvalid(c_tvalid), .m_tready(c_tready));")
+                a("assign c_target = cc_target;   // (for the bench; the merge uses the one-hot select)")
+            else:
+                a(f"q2_cond #(.AW({aw}), .NT({NTT}), .HELPER({int(bool(cd['helper']))})) u_cond (.aclk(aclk), .aresetn(aresetn),")
+                a(f"   {axi(idx['cond'], prefix='s_')},")
+                a("   .gclk(gclk), .gresetn(gresetn), .t_now(t_now), .res_set_g(res_set_g), .res_bits_g(res_bits_g),")
+                a("   .m_tdata(c_tdata), .m_target(c_target), .m_sel(c_onehot), .m_bad(c_bad), .m_tvalid(c_tvalid), .m_tready(c_tready));")
             a(f"wire [{NTT}-1:0] c_sel;")
             a("genvar gi;")
             a(f"generate for (gi = 0; gi < {NTT}; gi++) begin : g_merge")
@@ -317,7 +344,7 @@ def gen_core(c, P):
         a(f"// ---------------------------------------------------------------- readout {k}: {r['name']}, ADC {r['adc']} (command target {r['target']})")
         a(f"q2_ro #(.NW({r['nw']}), .TL({r['tl']}), .FD({r['fd']})) u_ro{k} (.aclk(aclk), .aresetn(aresetn),")
         a(f"   {axi(idx['ro%d' % k], prefix='s_')},")
-        a(f"   .gclk(gclk), .gresetn(gresetn), .t_now(t_now), .clr_g(clr_g),")
+        a(f"   .gclk(gclk), .g_redge(g_redge), .gresetn(gresetn), .t_now(t_now), .clr_g(clr_g),")
         a(f"   .s_tdata(pc_tdata[168*{r['target']} +: 168]), .s_tvalid(pc_tvalid[{r['target']}]), .s_tready(pc_tready[{r['target']}]),")
         a(f"   .rb_valid_g(ro{k}_rbv), .rb_bit_g(ro{k}_bit), .rb_tag_g(ro{k}_tag), .fault_g(ro{k}_fault),")
         a(f"   .rclk(rclk), .rresetn(rresetn), .x(adc{r['adc']}_tdata));")
@@ -750,6 +777,14 @@ def gen_xdc(c, P):
             "# PS pl_clk1 (2 MHz) drives only the gated TWOMHZ output: no timed path",
             "set_false_path -to [get_ports TWOMHZ_1V8_PWR_SYNC]" if rfb else "",
             ] + ([
+            "# R to G: registers named *_r2g load only at G edges that are R edges (g_redge), so a path into",
+            "# them from R has two G periods; nothing else crosses from R to G except the static R phase.",
+            "set_multicycle_path 2 -setup -end -from $clk_r -to [get_cells -hier -filter {NAME =~ *_r2g_reg* && IS_SEQUENTIAL}]",
+            "set_multicycle_path 1 -hold -end -from $clk_r -to [get_cells -hier -filter {NAME =~ *_r2g_reg* && IS_SEQUENTIAL}]",
+            ] if (P["readouts"] or (c.get("conductor") or {}).get("clock") == "G/2") else []) + [
+            "# the R phase seen in R is the same at every R edge (static after start-up): synchronised, untimed",
+            "set_false_path -from [get_cells -hier -filter {NAME =~ *r_gph_reg}] -to [get_cells -hier -filter {NAME =~ *gph_s_reg*}]",
+            ] + ([
             "# q2_ro: the command word g_w (G) is taken in R one R clock after its toggle was registered there",
             "# (tog_r), and changes only after the take was acknowledged: 2 G cycles of setup are honoured",
             "# (the bench asserts it: q2_ro.sv). The template table is written and read in R: no exception.",
@@ -959,7 +994,7 @@ def gen_description(c, P, seg, uid):
         sys=reg["sys"]["addr"], cmd=reg["cmd"]["addr"] if (P["tones"] or P["readouts"]) else None,
         tones=tones, channels=chans, captures=caps, readouts=ros,
         flags=flags,
-        timing=dict(TIMING),
+        timing=dict(TIMING, **(TIMING_COND[c["conductor"]["clock"]] if c.get("conductor") else {})),
         rf_board=c["rf_board"],
         conductor=dict(c["conductor"], regs=reg["cond"]["addr"]) if c.get("conductor") else None,
         config=c)
@@ -979,6 +1014,8 @@ def gen_c_header(c, P):
          f"#define Q2_NTONE {len(P['tones'])}", f"#define Q2_NREADOUT {len(P['readouts'])}"]
     if c.get("conductor"):
         L.append(f"#define Q2_RAM_BYTES {c['conductor']['memory_kb'] * 1024}u")
+        L.append(f"#define Q2_COND_CLK_DIV {2 if c['conductor']['clock'] == 'G/2' else 1}      /* conductor clock = G / this; its TIME reads stay in G cycles */")
+        L.append(f"#define Q2_S3_TFB {TIMING_COND[c['conductor']['clock']]['s3_tfb']}       /* s3_reset.c's default feedback time for this conductor clock (G cycles) */")
     for t in P["tones"]:
         ch = c["channels"][t["channel"]]
         nm = t["name"] if t["name"].startswith(ch["name"]) else f"{ch['name']}_{t['name']}"

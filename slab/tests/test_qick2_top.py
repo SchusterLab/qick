@@ -212,7 +212,8 @@ def test_emulator_runs_feedback_program(tmp_path):
     assert r.marks[0] == 100000
     starts = sorted(e.t + r.tones["drive"].t0 for e in r.tones["drive"].pulses)
     off = out["desc"]["timing"]["player_time_offset"]
-    assert starts == [100000 + 600 * i + 248 + off for i, b in enumerate(bits) if b]
+    tfb = out["desc"]["timing"]["s3_tfb"]
+    assert starts == [100000 + 600 * i + tfb + off for i, b in enumerate(bits) if b]
     assert not any(r.flags["drive"].values()) and len(r.windows) == 8
 
 
@@ -278,6 +279,47 @@ def test_clock_root_and_crossings():
     assert x.count("u_ro*/g_w_reg*") == 2 and "set_multicycle_path 2 -setup -start" in x
     c1, _ = schema.normalize(schema.load(os.path.join(Q2, "configs", "s1-bf1ch.toml")))
     assert "g_w_reg" not in gen.gen_xdc(c1, gen.plan(c1))
+
+
+def test_nyquist_zone_check():
+    """A declared band across an ADC or DAC Nyquist-zone edge (n fs / 2, within the guard) gets a
+    warning naming the edge and the clocks.N values that avoid it; a clean band gets none."""
+    raw = schema.load(os.path.join(Q2, "configs", "s3-bf1-chip.toml"))
+    raw["clocks"]["N"] = 39                                   # ADC 2396.16 MS/s: edges 5990.4, 7188.48
+    raw["readouts"][0]["band_MHz"] = [6100, 7100]
+    c, w = schema.normalize(raw)
+    assert not [x for x in w if "Nyquist" in x]
+    raw["readouts"][0]["band_MHz"] = [6100, 7150]             # 38.48 MHz from 7188.48
+    c, w = schema.normalize(raw)
+    z = [x for x in w if "Nyquist" in x]
+    assert len(z) == 1 and "7188.48" in z[0] and "readouts[0]" in z[0]
+    raw["readouts"][0]["band_MHz"] = [6100, 7100]
+    raw["zone_guard_MHz"] = 100
+    assert [x for x in schema.normalize(raw)[1] if "Nyquist" in x]
+    raw["zone_guard_MHz"] = 50
+    raw["channels"][0]["band_MHz"] = [4000, 5000]             # DAC 9584.64 MS/s: edge 4792.32
+    z = [x for x in schema.normalize(raw)[1] if "Nyquist" in x]
+    assert len(z) == 1 and "4792.32" in z[0] and "DAC" in z[0]
+    raw["channels"][0]["band_MHz"] = [5000, 4000]
+    with pytest.raises(schema.ConfigErrors):
+        schema.normalize(raw)
+
+
+def test_conductor_clock():
+    """conductor.clock: G/2 (default) puts the conductor on R with q2_cond_cdc; G keeps it on G."""
+    raw = schema.load(os.path.join(Q2, "configs", "s3-bf1-chip.toml"))
+    c, _ = schema.normalize(raw)
+    assert c["conductor"]["clock"] == "G/2"
+    v = gen.gen_core(c, gen.plan(c))
+    assert "q2_cond_cdc" in v and ".gclk(rclk), .gresetn(rresetn), .t_now(t_c)" in v
+    assert "#define Q2_COND_CLK_DIV 2" in gen.gen_c_header(c, gen.plan(c))
+    raw["conductor"]["clock"] = "G"
+    cg, _ = schema.normalize(raw)
+    vg = gen.gen_core(cg, gen.plan(cg))
+    assert "q2_cond_cdc" not in vg and ".gclk(gclk), .gresetn(gresetn), .t_now(t_now), .res_set_g" in vg
+    raw["conductor"]["clock"] = "G/4"
+    with pytest.raises(schema.ConfigErrors):
+        schema.normalize(raw)
 
 
 def test_small_envelopes(tmp_path):

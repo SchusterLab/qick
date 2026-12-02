@@ -74,6 +74,7 @@ module q2_ro #(
    input  wire            s_rready,
    // G: commands in, result bus and fault pulse out
    input  wire            gclk,
+   input  wire            g_redge,       // G: the coming G edge is an R edge (q2_core)
    input  wire            gresetn,
    input  wire [47:0]     t_now,
    input  wire            clr_g,         // system flag clear (one G pulse)
@@ -201,7 +202,9 @@ assign busy_a = (tb_s[1] ^ t_tog) | (wb_s[1] ^ w_tog);
 // ================================================================ G side: command in
 reg [167:0] g_w;
 reg g_tog = 1'b0, g_pend = 1'b0;
-reg r_ack = 1'b0;                     // R: last toggle taken (read in G: synchronous)
+reg r_ack = 1'b0;                     // R: last toggle taken
+reg r_ack_r2g = 1'b0;                 // r_ack in G, loaded at R edges only (see the result bus below)
+always_ff @(posedge gclk) if (g_redge) r_ack_r2g <= r_ack;
 reg clr_st = 1'b0;
 assign s_tready = !g_pend;
 always_ff @(posedge gclk) begin
@@ -210,7 +213,7 @@ always_ff @(posedge gclk) begin
       g_pend <= 1'b0;
    end else begin
       if (s_tvalid && !g_pend) begin g_w <= s_tdata; g_tog <= ~g_tog; g_pend <= 1'b1; end
-      else if (g_pend && (r_ack == g_tog)) g_pend <= 1'b0;
+      else if (g_pend && (r_ack_r2g == g_tog)) g_pend <= 1'b0;
    end
 end
 
@@ -369,11 +372,14 @@ always_ff @(posedge rclk) begin
 end
 // Into G through one register stage each (toggle and data together, R to G register to
 // register), then used: the data was launched with its toggle and is held for an R clock.
-reg rb_seen = 1'b0, f_seen = 1'b0, rb_tog_g = 1'b0, f_tog_g = 1'b0, rb_b_g; reg [15:0] rb_t_g;
+// R to G: *_r2g registers load only at G edges that are R edges (g_redge), so these paths
+// have two G periods (a 2-G multicycle in the constraints): the toggle and the data launched
+// together at an R edge are taken together at the next one.
+reg rb_seen = 1'b0, f_seen = 1'b0, rb_tog_r2g = 1'b0, f_tog_r2g = 1'b0, rb_b_r2g; reg [15:0] rb_t_r2g;
 always_ff @(posedge gclk) begin
-   rb_tog_g <= rb_tog; rb_b_g <= rb_b; rb_t_g <= rb_t; f_tog_g <= f_tog;
+   if (g_redge) begin rb_tog_r2g <= rb_tog; rb_b_r2g <= rb_b; rb_t_r2g <= rb_t; f_tog_r2g <= f_tog; end
    rb_valid_g <= 1'b0; fault_g <= 1'b0;
-   if (rb_seen != rb_tog_g) begin rb_seen <= rb_tog_g; rb_valid_g <= 1'b1; rb_bit_g <= rb_b_g; rb_tag_g <= rb_t_g; end
-   if (f_seen != f_tog_g) begin f_seen <= f_tog_g; fault_g <= 1'b1; end
+   if (rb_seen != rb_tog_r2g) begin rb_seen <= rb_tog_r2g; rb_valid_g <= 1'b1; rb_bit_g <= rb_b_r2g; rb_tag_g <= rb_t_r2g; end
+   if (f_seen != f_tog_r2g) begin f_seen <= f_tog_r2g; fault_g <= 1'b1; end
 end
 endmodule

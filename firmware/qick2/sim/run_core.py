@@ -304,8 +304,9 @@ def main():
             f"$fdisplay(fo, \"arr {i} %0d\", {pl}.t_now); end")
     if c.get("conductor"):
         u = "u_core.u_cond"
+        cclk = "rclk" if c["conductor"].get("clock") == "G/2" else "gclk"
         probes.append(
-            f"always @(posedge gclk) begin "
+            f"always @(posedge {cclk}) begin "
             f"if ({u}.m_tvalid && {u}.m_tready) $fdisplay(fo, \"cpush %0d %h %0d\", {u}.m_target, {u}.m_tdata, u_core.u_sys.t_now); "
             f"if ({u}.acc && {u}.is_io && {u}.r_we && {u}.r_addr[5:2] == 4'd6) $fdisplay(fo, \"cmark %0d\", {u}.r_wdata); end")
     for r in P["readouts"]:
