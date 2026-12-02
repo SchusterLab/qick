@@ -1826,8 +1826,8 @@ tone path (27 at NT = 6).
 
     | Configuration | Killed |
     |---|---|
-    | edges | 41 |
-    | random | 6 |
+    | edges | 40 |
+    | random | 5 |
     | loud | 4 |
     | fall | 2 |
 
