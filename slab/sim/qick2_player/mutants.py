@@ -46,7 +46,7 @@ MUTANTS = [
     ("loop test without the block's own level clear",
      "c = (cd_r.lvl_en && (cd_r.lvl % NL) == (cd_r.l_lvl % NL)) ? '0 :", "c = (1'b0) ? '0 :"),
     ("lookup decided one cycle late",
-     "(rA_r <= DK - 1);", "(rA_r < DK - 1);"),
+     "rA_le(DK - 1);", "rA_le(DK - 2);"),
     ("boundary does not wait for the target word",
      "gAn = !last_r || (isLook ? (dec_e && lrn) :", "gAn = !last_r || (isLook ? dec_e :"),
     ("minimum block length not waited for",
@@ -54,9 +54,9 @@ MUTANTS = [
     ("time offset left out of the start time",
      "e5.S <= e4.S + TW'(e4.tof);", "e5.S <= e4.S;"),
     ("iteration entered one cycle early",
-     "(rA_r <= 1) && roomn", "(rA_r <= 2) && roomn"),
+     "rAle1_r <= rA_le(2);", "rAle1_r <= rA_le(3);"),   # (retargeted 2026-12-02: the pattern was stale)
     ("command started one cycle early",
-     "cq_due2[i] <= cq_x[i] <= 2;", "cq_due2[i] <= cq_x[i] <= 3;"),
+     "(cq_hz[i] && cq_lo[i] <= 2);", "(cq_hz[i] && cq_lo[i] <= 3);"),   # (retargeted 2026-12-02: the pattern was stale)
     ("command block word not waited for",
      "rdHn  = arrH ? (1 >= CR) : (cq_age[ch_r] + 1 >= CR);", "rdHn  = 1'b1;"),
     ("command start in the cycle after a boundary",
@@ -91,13 +91,67 @@ MUTANTS = [
     ("late boundary not flagged",
      "la = aF && !zA_r;", "la = 1'b0;"),
     ("start command does not clear the loop counters",
-     "if (bF) cnt_r[j] <= '0;\n      else if", "if (1'b0) cnt_r[j] <= '0;\n      else if"),
+     "if (bFa_r[0]) cnt_r[j] <= '0;\n      else if", "if (1'b0) cnt_r[j] <= '0;\n      else if"),
+    # --- split rA counter (step 2 of the in-design margin plan, 2026-12-02)
+    ("rA: low-part zero flag one count early",
+     "rAlz_r <= rAl_r == RL'(1);", "rAlz_r <= rAl_r == RL'(2);"),
+    ("rA: high part not decremented at the low part's wrap",
+     "if (rAlz_r) begin rAh_r <= rAhd_r;", "if (rAlz_r) begin rAh_r <= rAh_r;"),
+    ("rA: high-part zero flag not updated at the wrap",
+     "rAhz_r <= rAhd_r == 0; end", "rAhz_r <= rAhz_r; end"),
+    ("rA: high part - 1 not stepped at the wrap",
+     "rAhd_r <= rAhd_r - 1'b1;", "rAhd_r <= rAhd_r;"),
+    # Not caught by the replay (its runs are far shorter than the 2^(RW-2) cycles to reach
+    # the saturation); caught by tb_split.sv at LENW = 14, where the player idles for more
+    # than 2^16 cycles and the exact-countdown self-check (rA_xref) stops it at cycle 65541.
+    ("rA: saturation does not hold",
+     "if (!(rAh_r[RW-RL-1] && !rAh_r[RW-RL-2])) begin", "if (1'b1) begin"),
+    ("rA: load sets high part - 1 to the high part",
+     "rAhd_r <= c[RW-1:RL] - 1'b1;", "rAhd_r <= c[RW-1:RL];"),
+    ("rA: load never sets the low-part zero flag",
+     "rAlz_r <= c[RL-1:0] == 0;", "rAlz_r <= 1'b0;"),
+    ("rA: load never sets the high-part zero flag",
+     "rAhz_r <= c[RW-1:RL] == 0;", "rAhz_r <= 1'b0;"),
+    ("rA <= k ignores a negative high part",
+     "return rAh_r[RW-RL-1] || (rAhz_r && rAl_r <= RL'(k));", "return rAhz_r && rAl_r <= RL'(k);"),
+    ("rA = k ignores the high part",
+     "return rAhz_r && rAl_r == RL'(k);", "return rAl_r == RL'(k);"),
+    # --- replicated registers: each copy stale or stuck (the copy-equality self-check is
+    #     removed for every mutant run, so these are caught by the replay's records)
+    ("head-word index copy not advanced", "chW_r <= chW_r + bF;", "chW_r <= chW_r;"),
+    ("head-x index copy not advanced", "chX_r <= chX_r + bF;", "chX_r <= chX_r;"),
+    ("successor select copy (D, base) stale", "lkD_r <= lk_n;", "lkD_r <= lkD_r;"),
+    ("successor select copy (rA, rem, last) stale", "lkA_r <= lk_n;", "lkA_r <= lkA_r;"),
+    ("horizon's run copy stale", "runH_r <= bEnt || (runH_r && !(aLast && !aSucc));", "runH_r <= runH_r;"),
+    ("queued-flag copy for qb cleared",
+     "qzb_r[i] <= i1.v && cq_v[i] && cq_z[i] && !(bF && QIW'(i) == ch_r);", "qzb_r[i] <= 1'b0;"),
+    ("queued-flag copy for qT cleared",
+     "qzT_r[i] <= i1.v && cq_v[i] && cq_z[i] && !(bF && QIW'(i) == ch_r);", "qzT_r[i] <= 1'b0;"),
+    ("command-decision copies never set (slot accumulators not cleared)",
+     "bFa_r  <= {NS{bFn}};", "bFa_r  <= '0;"),
+    ("start copy of the front flag stale",
+     "if (k == 0) le0p_r <= at[0] ? A.le1 : (popR ? le1_r[1] : le1_r[0]);", "if (k == 0) le0p_r <= le0p_r;"),
+    ("first-fault valid copy stuck at 0", "ltf_v <= s.v;", "ltf_v <= 1'b0;"),
 ]
+
+# the copy-equality self-check of the RTL (simulation only) would stop every run of a mutated
+# copy at once; mutants are judged on the replay's records, so it is removed for them
+COPY_CHECK = """      if (chW_r != ch_r || chX_r != ch_r || lkD_r != lk_r || lkA_r != lk_r || runH_r != run_r
+          || qzb_r != qz_r || qzT_r != qz_r || bFa_r != {NS{bF_r}} || le0p_r != le_r[0] || ltf_v != lt_v)
+         $fatal(1, "qick2_player: a replicated register differs from its original (t=%0d)", tm_r);
+"""
+SPLIT_CHECK = """      if (rAlz_r != (rAl_r == 0) || rAhz_r != (rAh_r == 0) || rAhd_r != rAh_r - 1)
+         $fatal(1, "qick2_player: split rA counter flags differ (t=%0d)", tm_r);
+"""
 
 def main():
     work = os.path.abspath(sys.argv[1])
     os.makedirs(work, exist_ok=True)
     src = open(SRC).read()
+    for chk in (COPY_CHECK, SPLIT_CHECK):
+        if src.count(chk) != 1:
+            raise SystemExit("self-check block not found once")
+        src = src.replace(chk, "")
     only = os.environ.get("MUTANTS")        # e.g. MUTANTS=6 to rerun one
     caught = ran = 0
     for k, (name, old, new) in enumerate(MUTANTS):

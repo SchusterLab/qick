@@ -3,6 +3,19 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-12-02: player, in-design margin step 2 (zero-latency changes; branch `lab/qick2-player-build`)
+
+- rA countdown split into an 8-bit low part and a high part with precomputed high - 1 and
+  zero flags; seven high-fanout registers replicated as explicit copies with
+  `(* keep = "true" *)`. No lead or latency changed. Details:
+  `slab/notes/qick2-player-rtl.md`, "In-design margin, step 2".
+- Replay (358 cases, and with early commands) identical; integ_check, chirp_check,
+  tb_split pass; gen_check does not elaborate before or after (stale bench).
+- Mutants: 57, 55 caught by the replay, 1 by tb_split (saturation), 1 not caught
+  (the known observationally equivalent one). Two mutant patterns were already stale and
+  were retargeted.
+- Not synthesised yet (Vivado slot held for the one-chip control build).
+
 ## 2026-12-01: QICK II player in the full ZCU216 build: stopped, timing not met (branch `lab/qick2-player-build`)
 
 Goal: the player (`lab/qick2-player`) driving `axis_sg_b_v1` on channel 0 in the lab

@@ -933,6 +933,69 @@ minimum block length of 2 for blocks followed by a fixed link or loop.
 
 For comparison, candidate B is 51 DSP, 7.2k LUT, 10 RAMB36, 8 URAM per channel.
 
+## In-design margin, step 2: zero-latency changes (2026-12-02)
+
+From the step-3 in-design build (one-chip image, tone-row pblocks), where the player's
+failing paths were mostly wire (mean net 1.32 ns; 1-level paths with 1.5-1.8 ns of net).
+Only changes that keep the cycle behaviour; KE, D_LEAD, CNOTICE, PIPE, L_MIN and P_OUT
+unchanged. Plan and the latency-changing steps: `slab/notes/qick2-generator.md` §16 on
+`lab/qick2-generator`.
+
+- **rA countdown split** (paths rA_r to rA_r, rAle1_r, dlate_r, zA_r, didx_r; worst
+  -0.379 ns): rA is kept as an 8-bit low part (`rAl_r`) and a high part (`rAh_r`) with
+  `rAhd_r` = high - 1 and the flags "low = 0" (`rAlz_r`) and "high = 0" (`rAhz_r`)
+  registered beside it, as the command queue's x. The hot loop is an 8-bit decrement; the
+  high part steps on the registered "low = 0". rA <= k and rA = k (k = 1, 2, DK - 1) are
+  an 8-bit compare and the two flags (`rA_le`, `rA_eq`). The saturation (top bits 10)
+  is unchanged. rA_r = {rAh_r, rAl_r} still feeds the candidates' adds.
+- **Replicated registers**, each an explicit copy with its own update and the
+  attribute `(* keep = "true" *)`, so synthesis does not merge equivalent registers
+  (Vivado merges them by default; `keep` holds the copy's net and register, and unlike
+  `dont_touch` still lets phys_opt replicate or move it):
+
+  | Original | Copies | For |
+  |---|---|---|
+  | bF_r (already `max_fanout = 48`) | bFa_r[NS] | the slot accumulators' and loop counters' clears |
+  | ch_r | chW_r, chX_r | the head word / head x selects |
+  | lk_r | lkD_r, lkA_r | the successor's D/base load; its rA/rem/last load |
+  | run_r | runH_r | the horizon's select |
+  | qz_r | qzb_r, qzT_r | the qb / qT selects |
+  | le_r[0] | le0p_r | start_p and the payload read pointer |
+  | lt_v | ltf_v | the first-fault registers |
+
+- **Simulation self-checks added:** every copy equals its original every cycle; the split
+  counter's flags agree with its parts; an exact 28-bit countdown with the original
+  saturating rule (`rA_xref`) equals {rAh_r, rAl_r}, and rA <= 1, <= 2, <= DK - 1, = 1,
+  = DK - 1 agree with it, every cycle (rA also counts down while idle, so every run
+  checks low-part wraps with a negative high part).
+- **Not done here:** the slot-write flag (i1.xs <= 0 into sbase_r, -0.417 ns). Computing it
+  in the stage that forms i1 puts a 49-bit subtract and compare on the input ports; it
+  goes with step 3.
+
+**Checks** (xsim, final RTL):
+- Replay, 358 cases (22,157 records): identical; again with every untimed start 9 cycles
+  early: identical. No self-check fired.
+- `integ_check.py` and `chirp_check.py` pass. `tb_split.sv` passes at LENW 14 (262k
+  cycles, rA saturates while idle) and 24.
+- `gen_check.py` does not elaborate, on the unchanged RTL as well (its bench uses ports
+  that `cand_gen_core` no longer has); not changed here.
+- **Mutants** (57; 20 new: 10 for the counter split, 10 for the copies; 4 retargeted).
+  Run on the replay with the copy and flag self-checks removed:
+  - 55 caught by the replay (54 by the records alone, before the exact-countdown check
+    existed; the 55th below);
+  - "rA: saturation does not hold" caught by `tb_split.sv` at LENW 14 (cycle 65541),
+    not reachable in the replay's runs;
+  - "late compare on 8 bits of time": not caught, observationally equivalent (above).
+  - Retargeted: "iteration entered one cycle early" and "command started one cycle early"
+    (their patterns were already stale before this change), "lookup decided one cycle
+    late" (now `rA_le(DK - 1)`), and the loop-counter clear (now `bFa_r[0]`).
+  - "rA = k ignores the high part" is caught only through the exact-countdown check
+    (37 cases); without it the replay's records do not differ (the flags are read only
+    while running, within 256 cycles of a load).
+- Synthesis: not run (the slot was held for the control build). That the copies
+  survive is to be checked in the next synthesis by counting the copy registers
+  (`get_cells -hier -filter {NAME =~ *chW_r*}` etc.).
+
 ## Open points
 
 - (fourth version, closed in the fifth) The command notice now has dedicated table
