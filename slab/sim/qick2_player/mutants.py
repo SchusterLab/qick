@@ -160,6 +160,12 @@ MUTANTS = [
     ("ring written a cycle early", "sp3_v <= sp2_v;  sp3_id <= sp2_id;", "sp3_v <= sp1_v;  sp3_id <= sp1_id;"),
     ("time offset from slot 0", "e4.tof <= e.toff_en ? trow_r[e.toff % NS] : '0;", "e4.tof <= e.toff_en ? trow_r[0] : '0;"),
     ("frequency source from the wrong slot", "PW'(rrow_r[p.freq[SIW-1:0] % NS])", "PW'(rrow_r[(p.freq[SIW-1:0] + 1) % NS])"),
+    # --- step 3C: timed slot write's flags formed in the input register
+    ("timed write due flag is xs < 0", "- $signed({2'b0, t_now}) - (KE + 1) < 0,", "- $signed({2'b0, t_now}) - KE < 0,"),
+    ("timed write one-hot ignores valid", "tio: tslot_valid ? NS'(1) << (tslot_idx % NS) : '0,",
+     "tio: NS'(1) << (tslot_idx % NS),"),
+    ("timed write held when due now", "th_v[i] <= !i1.xsle;", "th_v[i] <= i1.xs >= 0;"),
+    ("timed write applied now only when late", "if (i1.xsle) sbase_r[i] <= i1.td;", "if (i1.xs < 0) sbase_r[i] <= i1.td;"),
 ]
 
 # the copy-equality self-check of the RTL (simulation only) would stop every run of a mutated
@@ -171,7 +177,9 @@ COPY_CHECK = """      if (chW_r != ch_r || chX_r != ch_r || lkD_r != lk_r || lkA
 SPLIT_CHECK = """      if (rAlz_r != (rAl_r == 0) || rAhz_r != (rAh_r == 0) || rAhd_r != rAh_r - 1)
          $fatal(1, "qick2_player: split rA counter flags differ (t=%0d)", tm_r);
 """
-STEP3_CHECKS = ["""      for (int i = 0; i < NS; i++)
+STEP3_CHECKS = ["""      if (i1.v && i1.xsle != (i1.xs <= 0)) $fatal(1, "qick2_player: slot-write flag xs <= 0 differs (t=%0d)", tm_r);
+      if (i1.tio != (i1.tv ? NS'(1) << i1.ti : '0)) $fatal(1, "qick2_player: slot-write one-hot differs (t=%0d)", tm_r);
+""", """      for (int i = 0; i < NS; i++)
          if ((e3.v && trow_r[i] != ring_r[e3.sid][i]) || (e5.v && rrow_r[i] != ring_r[e5.sid][i]))
             $fatal(1, "qick2_player: snapshot row read ahead differs from the ring (t=%0d)", tm_r);
 """, """      for (int i = 0; i < CMDQ; i++)

@@ -342,7 +342,10 @@ typedef struct packed {
    logic signed [TW:0] xm;             // x1 - 2^(XLW+1): its high part is x1's high part - 2
    logic [NS-1:0]    swe; logic [NS*SW-1:0] swd;
    logic             tv;  logic [SIW-1:0] ti;  logic [SW-1:0] td;
+   logic [NS-1:0]    tio;              // tv ? 1 << ti : 0 (decoded before the register)
    logic signed [TW:0] xs;             // tslot_time - t - KE: cycles until it applies
+   logic             xsle;             // xs <= 0: the sign of tslot_time - t - (KE + 1), a carry
+                                       // chain beside xs's (no compare of xs after the register)
    logic [NBUS-1:0]  bwe, bwd;
 } inp_t;
 inp_t i1, i2;
@@ -355,7 +358,9 @@ always_ff @(posedge clk) begin
                 xm: $signed({1'b0, cmd_time}) - $signed({1'b0, t_now}) - (KE + 1) - (TW+1)'(2 << XLW),
                 swe: slot_we, swd: slot_wdata,
                 tv: tslot_valid, ti: tslot_idx % NS, td: tslot_data,
+                tio: tslot_valid ? NS'(1) << (tslot_idx % NS) : '0,
                 xs: $signed({1'b0, tslot_time}) - $signed({1'b0, t_now}) - KE,
+                xsle: $signed({2'b0, tslot_time}) - $signed({2'b0, t_now}) - (KE + 1) < 0,
                 bwe: bus_we, bwd: bus_wdata};
    i2 <= rst ? '0 : i1;
 end
@@ -488,8 +493,8 @@ logic             sl_r;  logic [SIW-1:0] sl_j;  logic sll_r;
 assign tl_arr = i1.v && i1.tv && (i1.xs < 0 || th_v[i1.ti]);
 always_ff @(posedge clk) begin
    for (int i = 0; i < NS; i++) begin
-      if (i1.tv && i1.ti == SIW'(i)) begin
-         th_v[i] <= i1.xs > 0;  th_d[i] <= i1.td;
+      if (i1.tio[i]) begin                       // (i1.tv && i1.ti == i)
+         th_v[i] <= !i1.xsle;  th_d[i] <= i1.td;
          th_c[i] <= TW'(i1.xs);  th_z[i] <= i1.xs == 1;
       end else if (th_v[i] && th_z[i]) th_v[i] <= 1'b0;
       else if (th_v[i]) begin th_c[i] <= th_c[i] - 1'b1;  th_z[i] <= th_c[i] == TW'(2); end
@@ -799,8 +804,8 @@ always_ff @(posedge clk) begin
       if (i1.swe[i]) sbase_r[i] <= i1.swd[i*SW +: SW];
       // timed writes (after the untimed ones): a new one applies now if due or late, or is
       // held (replacing a held one); a held one applies when its count runs out
-      if (i1.tv && i1.ti == SIW'(i)) begin
-         if (i1.xs <= 0) sbase_r[i] <= i1.td;
+      if (i1.tio[i]) begin
+         if (i1.xsle) sbase_r[i] <= i1.td;       // (i1.xs <= 0)
       end else if (th_v[i] && th_z[i]) sbase_r[i] <= th_d[i];
    end
    // iterations outstanding (handed, minus finished two cycles or more ago)
@@ -1370,6 +1375,8 @@ always @(posedge clk)
                          || cq_hgt[i] != (cq_hi[i] > XHB) || cq_hlt[i] != (cq_hi[i] < -XHB)))
             $fatal(1, "qick2_player: split command counter %0d differs (t=%0d)", i, tm_r);
       if (rAle1_r != (rA_r <= 1)) $fatal(1, "qick2_player: registered rA <= 1 differs (t=%0d)", tm_r);
+      if (i1.v && i1.xsle != (i1.xs <= 0)) $fatal(1, "qick2_player: slot-write flag xs <= 0 differs (t=%0d)", tm_r);
+      if (i1.tio != (i1.tv ? NS'(1) << i1.ti : '0)) $fatal(1, "qick2_player: slot-write one-hot differs (t=%0d)", tm_r);
       for (int i = 0; i < NS; i++)
          if ((e3.v && trow_r[i] != ring_r[e3.sid][i]) || (e5.v && rrow_r[i] != ring_r[e5.sid][i]))
             $fatal(1, "qick2_player: snapshot row read ahead differs from the ring (t=%0d)", tm_r);
