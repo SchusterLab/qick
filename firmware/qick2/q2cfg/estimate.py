@@ -71,7 +71,7 @@ def estimate(c):
     if ntone:
         risks.append(("generator", "G 599.04 MHz", "high",
                       "+0.169 ns out of context; +0.003 ns in the tProc v2 lab design (measured)"))
-        risks.append(("player", "G 599.04 MHz", "high", "+0.053 ns out of context with its AXI wrapper (measured)"))
+        risks.append(("player", "G 599.04 MHz", "high", "+0.053 ns out of context with its AXI wrapper; players and generators -0.111 ns routed in the step-1 QICK II build, not closed (measured)"))
     if any(len(ch["tones"]) > 1 for ch in c["channels"]):
         risks.append(("summing stage", "G 599.04 MHz", "low (est)", "one adder and a saturation per register stage"))
     if c.get("conductor"):

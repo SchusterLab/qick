@@ -3,6 +3,30 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-12-01: QICK II top from the configurator, steps 1-3 (branch `lab/qick2-top`)
+
+The configurator (`firmware/qick2/q2.py`: one TOML file -> SV top, block-design shell,
+constraints, address map, build script with the UID, description JSON, C header) now
+builds a one-chip BF1 design with everything in it: drive + readout tone on DAC 00, bias on
+DAC 10 (DC Out), readout with weights and a raw capture on ADC 20, conductor (RISC-Q) with a
+closed feedback loop. Details and every number: `slab/notes/qick2-top.md`.
+
+- Step-3 simulation (measured): all checks ok, including the closed loop (bits follow the
+  readout pulse's gain, drive pulse exactly on bit 1, 3870/3870 DAC words equal) and the
+  image emulator `qick.qick2.top_emu` run from the same description and program (28
+  pushes, bits, I/Q and pulses equal). Loop latency 201 G cycles (336 ns) from the
+  window's last ADC word to the conditional pulse's first DAC word: 26 readout to
+  conductor, 52 program, 123 push to DAC.
+- Step-1 build (measured): 10720 s wall; G 599.04 MHz WNS -0.111 ns, 848 failing
+  endpoints, WHS +0.010 ns. Not met; inside players and generators, routing-dominated.
+  Polish was interrupted. Next: the step-3 image with a placement region for players and
+  generators (and the build script's automatic polish rounds); 552.96 MHz only as fallback.
+- Found and fixed on the way: the readout core keeps its own decision time from reset, so a
+  time zero left every window 18974 R clocks off (q2_ro now resets it on a time jump);
+  loaders now take their word 4 clocks after the synchroniser (the player build's rule);
+  the RF data converter refuses a DAC tile fed through a disabled tile (tiles on the clock
+  path are now enabled); the shell's QICK IP is copied into the build directory.
+
 ## 2026-11-30: board-test runbook and scripts (branch `lab/board-tests`)
 
 Dave will run the board tests himself ("I'll run the board tests", IDEAS A25). Everything under

@@ -281,4 +281,44 @@ the measured bits; in the bench: the readout's bit model on the logged ADC words
 
 ## Steps and results
 
-(Filled in below as each step is built.)
+Every number is measured (simulation: `sim/run_core.py CONFIG WORKDIR`, xsim 2024.1 on the
+generated q2_core; builds: Vivado 2024.1 reports) unless marked estimate.
+
+**Step 1 (`s1-bf1ch`: DAC 00, drive + readout tone, raw capture on ADC 20).**
+Simulation: tone players, summing stage and generators bit-exact against the emulator and
+the generator's bit model (22/22 DAC words in the overlap and clip cases, 14 saturated
+samples flagged as clip), clip flag, capture start (T0 = asked + 2 G after the R
+alignment), late capture, player - system time 15 G, DAC latency T + 52 G.
+Build (UID 0x92F5C318, sources at commit `ab9c423e`): wall time 10720 s (shell 284 s,
+synthesis 42 min, implementation 2 h 4 min); routed G 599.04 MHz WNS -0.111 ns (848
+failing endpoints), WHS +0.010 ns; R +0.414 / +0.041 ns; AXI +1.092 / +0.012 ns. **Timing
+not met**; the failing paths are inside the players and generators (dispatcher payload
+mux, ring adders, generator lane adders), 75-83 % routing delay, clock skew -0.005 ns:
+placement spread, the same kind the grafted build met. One post-route phys_opt changed
+nothing; the polish rounds were stopped (session restart) before the first finished.
+Not delivered.
+
+**Step 2 (`s2-bf1ch-cond`: + conductor).** Simulation: a 94-word C program pushes the 4
+words it means (player_drv encodings), 9075/9075 DAC words equal, marks and status read
+back. Not built separately (step 3 contains it).
+
+**Step 3 (`s3-bf1-chip`: one BF1 chip: DAC 00 drive + readout, DAC 10 bias, readout with
+weights and capture on ADC 20, conductor).** Simulation, all checks ok:
+- readout: 19 window records equal the commands; 10 results from the FIFO equal the
+  readout's bit model (I, Q, start clock, sequence, bit, late, overlap) including a late,
+  an overlapping and a dropped window; first fault, sticky flags, system FLAGS bit, clear;
+  result times = last word + 12 R; every R edge samples an even system time;
+- closed loop (`sw/s3_reset.c`, DAC looped back to the ADC in the bench): 8 rounds, the
+  bits follow the readout pulse's gain (1,0,1,1,0,0,1,0), a drive pulse exactly in the
+  rounds with bit 1, 3870/3870 DAC words equal, no player late flag, conductor DONE;
+- latency (G cycles at the q2_core ports): last ADC word of the window to the bit in the
+  conductor 26; bit to the startAt pushed 52 (the program); push to the first DAC word
+  123, of which the program's fixed TFB left 71 G of the start ahead of the push; total
+  201 G = 336 ns from the window's last sample to the conditional pulse's first;
+- emulator (`qick.qick2.top_emu`, same description file, program and templates; the
+  readout's bit model on the bench's ADC words as the measurement): the 28 pushes, every
+  bit and I/Q, every pulse (time, frequency, phase, gain, length) equal to the RTL. Its
+  conductor cycle model puts pushes 6-17 G early; outputs do not depend on it (T0 style).
+
+Estimate for step 3 (`q2.py estimate`, per-block measured numbers summed): 64.9k LUT
+(15.3 %), 76k FF, 98.5 RAMB36, 24 URAM (30 %), 243 DSP. Not built yet.

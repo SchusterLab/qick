@@ -47,6 +47,11 @@ TIMING = dict(
     player_time_offset=15,      # player time - system time: startAt for system time t carries T = t + 15
     dac_latency=52,             # DAC word for player time T leaves q2_core at player time T + 52
     readout_lead_r=17,          # a window must reach its readout 17 R clocks before its first word
+    # closed loop, measured in the step-3 bench (q2_core ports, G cycles):
+    ro_bit_to_conductor=26,     # last ADC word of a window -> its bit in the conductor's result register
+    ro_bit_to_push=52,          # bit in the result register -> s3_reset.c's startAt pushed (program: wait, ack, branch, push)
+    loop_adc_to_dac=201,        # last ADC word -> first DAC word of s3_reset.c's conditional pulse at the default TFB
+                                # (its start was 71 G after the push: TFB could be 71 G shorter less the player's notice)
 )
 Q2_BASE = 0x4_0100_0000          # PS address of the QICK II window (16 MB, 256 regions of 64 KB)
 Q2_RANGE = 0x0100_0000
