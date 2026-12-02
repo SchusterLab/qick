@@ -389,7 +389,11 @@ pulse's start grows by them. The step-3 bench fails if
 the DAC latency it finds differs from the description, and turns the loopback readout
 template by 16 RO_F per added cycle so that the bits still follow the gains. Build H uses
 pipe_in, pipe_ph and pipe_out (the groups that failed in build F: zc_f -> f1, ph2 -> th,
-y -> dout): DAC latency 57.
+y -> dout) and pipe_dsp = 2 (ia1 -> DSP, still failing in build G): DAC latency 58. Measured in
+steps 1-3 with these options: loop total 234 G on G/2 and 201 G on G, push-to-start room 38 and
+62 G. `q2_sum` (same commit) now registers the sum straight from its last plain register and
+saturates in the next clock, with the clip flag registered per lane first (its pulse one clock
+later; it only feeds the sticky flag); the data latency stays PIPE + 2.
 
 ### Nyquist zones of declared bands
 

@@ -12,11 +12,13 @@ description = "step 3: DAC 00 drive + readout tone, DAC 10 bias, readout and raw
 floorplan = "none"
 
 # generator pipeline options (build H): the three register groups that failed in build F
-# (y -> dout, ph2 -> th, zc_f -> f1); +3 G of DAC latency
+# (y -> dout, ph2 -> th, zc_f -> f1) and the carrier x envelope multiply's input (ia1 -> DSP,
+# still failing in build G); +4 G of DAC latency
 [generator]
 pipe_in = 1
 pipe_ph = 1
 pipe_out = 1
+pipe_dsp = 2
 
 [clocks]
 N = 39
