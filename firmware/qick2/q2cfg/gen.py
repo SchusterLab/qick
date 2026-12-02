@@ -59,6 +59,23 @@ TIMING_COND = {
     "G": dict(ro_bit_to_push=53, s3_tfb=248, loop_adc_to_dac=201),
     "G/2": dict(ro_bit_to_push=110, s3_tfb=280, loop_adc_to_dac=234),
 }
+
+
+def timing(c):
+    """The image's timing: TIMING, the conductor clock's numbers, and the generator pipeline
+    options (each adds a G cycle between the player and the DAC: dac_latency follows; the player's
+    time offset and T_OFF do not, the options sit after the issue stage). loop_adc_to_dac does not
+    change: s3_reset.c places its window at Q2_DAC_LATENCY + 16 after the readout pulse, so the
+    window's last ADC word moves with the DAC (measured: 233 G on G/2, 202 G on G with 3 added
+    cycles, within the 1 G of R-phase alignment); the room between push and start shrinks by the
+    added cycles instead (42 -> 38 on G/2, 66 -> 64 on G)."""
+    t = dict(TIMING, **(TIMING_COND[c["conductor"]["clock"]] if c.get("conductor") else {}))
+    n = schema.gen_pipe_clocks(c)
+    t["gen_pipe_clocks"] = n
+    t["dac_latency"] += n
+    return t
+
+
 Q2_BASE = 0x4_0100_0000          # PS address of the QICK II window (16 MB, 256 regions of 64 KB)
 Q2_RANGE = 0x0100_0000
 
@@ -292,6 +309,7 @@ def gen_core(c, P):
         else:
             a("assign pc_tdata = cmd_tdata; assign pc_tvalid = cmd_tvalid; assign cmd_tready = pc_tready;")
         a("")
+    gpp = c.get("generator") or {k: 0 for k in schema.GEN_PIPE}
     for t in tones:
         i = t["index"]
         a(f"// ---------------------------------------------------------------- tone {i}: {t['name']} "
@@ -308,7 +326,8 @@ def gen_core(c, P):
         a(f"   .t_clk(gclk), .t_time_abs(t_now));")
         a(f"q2_axil_stream u_env{i} (.aclk(aclk), .aresetn(aresetn), {axi(idx['env%d' % i], prefix='s_')},")
         a(f"   .m_tdata(env{i}_tdata), .m_tvalid(env{i}_tvalid), .m_tready(env{i}_tready));")
-        a(f"axis_sg_b_v1 #(.N({t['env_log2']}), .COMPAT_HALF(0), .TIME_ZERO(1), .TZ_LOAD(0), .EXTRA_LAT(0)) u_gen{i} (")
+        a(f"axis_sg_b_v1 #(.N({t['env_log2']}), .COMPAT_HALF(0), .TIME_ZERO(1), .TZ_LOAD(0), .EXTRA_LAT(0), "
+          f".PIPE_IN({gpp['pipe_in']}), .PIPE_PH({gpp['pipe_ph']}), .PIPE_DSP({gpp['pipe_dsp']}), .PIPE_OUT({gpp['pipe_out']})) u_gen{i} (")
         a(f"   .s_axi_aclk(aclk), .s_axi_aresetn(aresetn), {axi(idx['gen%d' % i], aw=6, prot=True)},")
         a(f"   .s0_axis_aclk(aclk), .s0_axis_aresetn(aresetn), .s0_axis_tdata(env{i}_tdata), .s0_axis_tvalid(env{i}_tvalid), .s0_axis_tready(env{i}_tready),")
         a(f"   .aclk(gclk), .aresetn(gresetn), .s1_axis_tdata(wave{i}_tdata), .s1_axis_tvalid(wave{i}_tvalid), .s1_axis_tready(wave{i}_tready),")
@@ -994,7 +1013,7 @@ def gen_description(c, P, seg, uid):
         sys=reg["sys"]["addr"], cmd=reg["cmd"]["addr"] if (P["tones"] or P["readouts"]) else None,
         tones=tones, channels=chans, captures=caps, readouts=ros,
         flags=flags,
-        timing=dict(TIMING, **(TIMING_COND[c["conductor"]["clock"]] if c.get("conductor") else {})),
+        timing=timing(c),
         rf_board=c["rf_board"],
         conductor=dict(c["conductor"], regs=reg["cond"]["addr"]) if c.get("conductor") else None,
         config=c)
@@ -1009,7 +1028,8 @@ def gen_c_header(c, P):
          "#ifndef Q2_BUILD_H", "#define Q2_BUILD_H",
          f"#define Q2_CFG_HASH 0x{cfg_hash(c):08X}u",
          f"#define Q2_PLAYER_OFFSET {TIMING['player_time_offset']}  /* player time = system time + this */",
-         f"#define Q2_DAC_LATENCY {TIMING['dac_latency']}     /* player time T leaves q2_core at T + this */",
+         f"#define Q2_DAC_LATENCY {timing(c)['dac_latency']}     /* player time T leaves q2_core at T + this */",
+         f"#define Q2_GEN_PIPE {timing(c)['gen_pipe_clocks']}        /* generator pipeline options: extra G cycles in Q2_DAC_LATENCY */",
          f"#define Q2_RO_LEAD_G {2 * TIMING['readout_lead_r']}       /* a window must reach its readout this many G cycles ahead */",
          f"#define Q2_NTONE {len(P['tones'])}", f"#define Q2_NREADOUT {len(P['readouts'])}"]
     if c.get("conductor"):

@@ -49,6 +49,24 @@ LAT_VS_V6 = 2
 MOD_LATENCY = {"basem": 26, "halfm": 26, "fullm": 30, "bbm": 30}   # measured, check_rtl.py:
 # 26 + 1 with RAMPS (lane phase one stage later) + 3 with SR or BB (output hold scan)
 
+# Pipeline options of cand_gen_core.sv for in-design timing (PIPE_IN, PIPE_PH, PIPE_DSP,
+# PIPE_OUT): each adds clocks to every latency above and changes nothing else (the samples
+# are those of the same rules, later). PIPE_DSP counts one clock per bit set.
+def pipe_clocks(pipe=None):
+    p = dict(pipe or {})
+    return (int(p.get("PIPE_IN", 0)) + int(p.get("PIPE_PH", 0)) + int(p.get("PIPE_OUT", 0)) +
+            bin(int(p.get("PIPE_DSP", 0)) & 3).count("1"))
+
+def latency(cfgname, pipe=None):
+    return LATENCY[cfgname] + pipe_clocks(pipe)
+
+def mod_latency(cfgname, pipe=None):
+    return MOD_LATENCY[cfgname] + pipe_clocks(pipe)
+
+def lat_vs_v6(pipe=None):
+    """Clocks by which the axis_sg_b_v1 drop-in is later than axis_signal_gen_v6."""
+    return LAT_VS_V6 + pipe_clocks(pipe)
+
 R = 1 << 16
 M32, M48 = (1 << 32) - 1, (1 << 48) - 1
 L = 16

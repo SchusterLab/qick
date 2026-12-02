@@ -3,6 +3,10 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-12-02 QICK II top: player 78d5371f, generator 6e41b8d7 and its pipeline options
+
+Copied the player at `78d5371f` and the generator at `6e41b8d7`. New `[generator]` table: pipe_in, pipe_ph, pipe_dsp, pipe_out, passed to every generator; `timing.dac_latency` and `Q2_DAC_LATENCY` follow (new `Q2_GEN_PIPE`), and the step-3 bench now fails if the DAC latency differs from the description. `configs/s3-bf1-chip.toml` sets pipe_in = pipe_ph = pipe_out = 1 for build H. Steps 1-3 with these options, conductor on G/2 and on G: all RESULT ok; DAC latency 57 in every case (54 + 3); tones summed on one DAC equal to the model at one offset (alignment unchanged); T_OFF unchanged. Loop total 233 G on G/2, 202 G on G (the window follows Q2_DAC_LATENCY); push-to-start room 38 and 64 G (was 42 and 66).
+
 ## 2026-12-02 QICK II top: build F (conductor on G/2) and polish result
 
 Polish of the control build stopped after round 1 (-0.334 -> -0.340 ns, 8567 -> 8216 failing): it does not recover a design failing everywhere at -0.25..-0.33 ns. Build F (0xBA40FB2C, conductor on R, R-to-G at R edges): G WNS -0.192 ns, 2512 failing (control 8563), R-to-G +0.776, R +0.348, WHS +0.001; 1.93 h. Timing not met; the remaining paths are inside the players and the generators. Build G (F plus the zero-latency copies) started 10:06.

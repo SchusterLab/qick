@@ -142,6 +142,10 @@ class Vec:
 def main():
     cfgpath, work = sys.argv[1], os.path.abspath(sys.argv[2])
     c, _ = schema.normalize(schema.load(cfgpath))
+    # generator pipeline options delay the loopback by gen_pipe_clocks G (16 RO_F of phase per G):
+    # turn the readout template with it so that the bits still follow the gains
+    global RO_PHASE
+    RO_PHASE = (RO_PHASE - 16 * RO_F * schema.gen_pipe_clocks(c)) & 0xFFFFFFFF
     gdir = os.path.join(work, "gen")
     out = gen.generate(c, gdir, uid=UID)
     P, desc = out["plan"], out["desc"]
@@ -1189,6 +1193,8 @@ def check(c, P, desc, work, v, progs, pushed, envs, starts, T_CAP, cond=None, ro
         for ci in range(len(c["channels"])):
             print(f"latency, case {case}: DAC word for player time T appears at player time T + "
                   f"{results[('off', case, ci)]} at the DAC port of q2_core")
+            if results[('off', case, ci)] != desc["timing"]["dac_latency"]:
+                fails.append(f"DAC latency {results[('off', case, ci)]}, description says {desc['timing']['dac_latency']}")
     print("RESULT", "ok" if not fails else "FAIL: " + "; ".join(fails))
     return 1 if fails else 0
 

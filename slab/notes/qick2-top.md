@@ -374,6 +374,23 @@ and start, less than the player's notice, and the pulses started late: the defau
 per clock. Minimum loop (estimate: start - push down to about 32 G, the command delay plus
 the player's 24-G notice): about 165 G (275 ns) on G, about 224 G (374 ns) on G/2.
 
+### Generator pipeline options (`[generator]`)
+
+`pipe_in`, `pipe_ph`, `pipe_out` (0 or 1) and `pipe_dsp` (0..3, one bit per multiply) are the
+generator's PIPE_* build parameters (`lab/qick2-generator` 6e41b8d7), one setting for every
+tone so that tones summed on one DAC stay aligned. Each adds one G cycle after the issue
+stage: the DAC latency (`timing.dac_latency`, `Q2_DAC_LATENCY`) grows by `Q2_GEN_PIPE`; the
+player's time offset and T_OFF do not change. The loop total, measured from the window's last
+ADC word, does not change either, because `s3_reset.c` places its window at Q2_DAC_LATENCY + 16
+after the readout pulse: with 3 added cycles it measured 233 G on G/2 (234 before) and 202 G on G
+(201), within the 1 G of R-phase alignment. The added cycles come out of the room between the
+push and the start (42 -> 38 G on G/2, 66 -> 64 G on G), and the round trip from the readout
+pulse's start grows by them. The step-3 bench fails if
+the DAC latency it finds differs from the description, and turns the loopback readout
+template by 16 RO_F per added cycle so that the bits still follow the gains. Build H uses
+pipe_in, pipe_ph and pipe_out (the groups that failed in build F: zc_f -> f1, ph2 -> th,
+y -> dout): DAC latency 57.
+
 ### Nyquist zones of declared bands
 
 `channels[].band_MHz` and `readouts[].band_MHz` (optional, [low, high] MHz) are checked

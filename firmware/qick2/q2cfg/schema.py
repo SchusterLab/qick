@@ -59,6 +59,11 @@ SCHEMA = {
     "channels[].band_MHz": dict(type="list", default=None, doc="optional [low, high] output band of the channel (MHz): checked against the DAC's Nyquist-zone edges"),
     "readouts[].band_MHz": dict(type="list", default=None, doc="optional [low, high] band the readout must see (MHz), e.g. the resonators: checked against the ADC's Nyquist-zone edges (an edge inside folds the two sides onto each other)"),
     "zone_guard_MHz": dict(type="float", default=50.0, doc="a declared band closer than this to a Nyquist-zone edge (n fs / 2) gets a warning"),
+    "generator": dict(type="table", default={}, doc="generator (axis_sg_b_v1) build options, the same for every tone: table with pipe_in, pipe_ph, pipe_dsp, pipe_out"),
+    "generator.pipe_in": dict(type="int", default=0, doc="0 or 1. 1: a per-lane register of the lane inputs (+1 G of DAC latency; F's zc_f -> f1 paths)"),
+    "generator.pipe_ph": dict(type="int", default=0, doc="0 or 1. 1: the phase add split in two with its carry registered (+1 G; F's ph2 -> th paths)"),
+    "generator.pipe_dsp": dict(type="int", default=0, doc="0..3. bit 0: second input register of the y multiply, bit 1: of the carrier x envelope multiply (+1 G per bit)"),
+    "generator.pipe_out": dict(type="int", default=0, doc="0 or 1. 1: register the saturated sample before the output mux (+1 G; F's y -> dout paths)"),
     "conductor.clock": dict(type="str", default="G/2", choices=("G", "G/2"), doc="the conductor's clock: G/2 (the R clock, 299.52 MHz at N = 39; registered crossings to the players and from the readouts) or G (599.04 MHz: the RISC-Q core met it alone by 12 ps and fails inside the core in a full design)"),
 }
 
@@ -87,6 +92,16 @@ def _cv(s):
     return isinstance(s, str) and re.fullmatch(r"[0-3][0-3]", s) is not None
 
 
+GEN_PIPE = {"pipe_in": (0, 1), "pipe_ph": (0, 1), "pipe_dsp": (0, 1, 2, 3), "pipe_out": (0, 1)}
+
+
+def gen_pipe_clocks(c):
+    """Extra generator latency (G cycles) of the configured pipeline options (lab/qick2-generator
+    6e41b8d7: latency = base + PIPE_IN + PIPE_PH + PIPE_OUT + popcount(PIPE_DSP))."""
+    g = c.get("generator") or {}
+    return g.get("pipe_in", 0) + g.get("pipe_ph", 0) + g.get("pipe_out", 0) + bin(g.get("pipe_dsp", 0)).count("1")
+
+
 def normalize(raw):
     """Defaults filled in, every field checked. Returns (config, warnings); raises ConfigErrors."""
     p, w = [], []          # problems, warnings
@@ -94,7 +109,7 @@ def normalize(raw):
         raise ConfigErrors(["the configuration must be a table of fields (see `q2cfg.py schema`)"])
     c = copy.deepcopy(raw)
     known_top = {"name", "description", "board", "clocks", "rf_board", "channels", "captures", "readouts",
-                 "conductor", "schema", "floorplan", "zone_guard_MHz"}
+                 "conductor", "schema", "floorplan", "zone_guard_MHz", "generator"}
     for k in c:
         if k not in known_top:
             p.append(f"'{k}': not a field of the configuration. Known fields: {', '.join(sorted(known_top))}.")
@@ -306,6 +321,16 @@ def normalize(raw):
             if ntone == 0:
                 p.append("conductor: a conductor needs at least one tone to command.")
     c["conductor"] = cd
+    gp = c.get("generator", {})
+    if not isinstance(gp, dict):
+        p.append("generator: a table, e.g. [generator] with pipe_out = 1.")
+        gp = {}
+    _unknown(gp, set(GEN_PIPE), "generator", p)
+    for k, ch in GEN_PIPE.items():
+        gp.setdefault(k, 0)
+        if gp[k] not in ch:
+            p.append(f"generator.{k} = {gp[k]!r}: one of {', '.join(map(str, ch))}.")
+    c["generator"] = gp
     zone_check(c, p, w)
     if p:
         raise ConfigErrors(p)

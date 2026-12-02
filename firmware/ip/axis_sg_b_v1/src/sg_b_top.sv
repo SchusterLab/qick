@@ -21,7 +21,11 @@ module sg_b_top #(
    parameter TIME_ZERO   = 0,
    parameter TZ_LOAD     = 0,    // sample count loaded at tProc time zero
    parameter EXTRA_LAT   = 0,    // output delay: 0 matches axis_signal_gen_v6 (wave push to DAC word)
-   parameter ENV_MEM     = "auto" // envelope memory: auto (by depth), ultra, block, distributed
+   parameter ENV_MEM     = "auto", // envelope memory: auto (by depth), ultra, block, distributed
+   parameter PIPE_IN     = 0,    // core pipeline options for in-design timing (cand_gen_core.sv);
+   parameter PIPE_PH     = 0,    // each adds clocks of latency (PIPE_DSP: one per bit set)
+   parameter PIPE_DSP    = 0,
+   parameter PIPE_OUT    = 0
 )(
    input  wire               aresetn,
    input  wire               aclk,
@@ -200,7 +204,8 @@ wire [31:0] t_core = tze ? TZ_LOAD : tcnt;
 // envelope read: ENV_LAT cycles (above)
 wire [255:0] core_dout; wire core_dvalid;
 wire [L*N-1:0] env_raddr_c;
-cand_gen_core #(.L(L), .NE(N), .ENV_LAT(ENV_LAT), .COMPAT_HALF(COMPAT_HALF), .SR(0), .RAMPS(0), .BB(0)) core (
+cand_gen_core #(.L(L), .NE(N), .ENV_LAT(ENV_LAT), .COMPAT_HALF(COMPAT_HALF), .SR(0), .RAMPS(0), .BB(0),
+              .PIPE_IN(PIPE_IN), .PIPE_PH(PIPE_PH), .PIPE_DSP(PIPE_DSP), .PIPE_OUT(PIPE_OUT)) core (
    .clk(aclk), .t(t_core), .ev_valid(ev_v), .ev_sub(4'd0),
    .ev_dur({(nsamp0 == 16'd0), nsamp0, 4'd0}), .ev_pinc(pinc_a), .ev_phase(phase_a),
    .ev_gain(gain_a), .ev_grate(32'd0), .ev_gacc(28'd0), .mod_freq(32'd0), .mod_phase(32'd0), .mod_amp(16'd0), .ev_frate(48'd0), .ev_dc(16'd0), .ev_addr(addr0),

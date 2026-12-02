@@ -11,6 +11,13 @@ description = "step 3: DAC 00 drive + readout tone, DAC 10 bias, readout and raw
 # full and their tone paths failed at -0.41 ns, against -0.11 ns without them in step 1).
 floorplan = "none"
 
+# generator pipeline options (build H): the three register groups that failed in build F
+# (y -> dout, ph2 -> th, zc_f -> f1); +3 G of DAC latency
+[generator]
+pipe_in = 1
+pipe_ph = 1
+pipe_out = 1
+
 [clocks]
 N = 39
 

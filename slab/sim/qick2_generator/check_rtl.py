@@ -40,6 +40,12 @@ L, NE, NT, NC = 16, 12, 9, 1500
 rng = np.random.default_rng(11)
 work = os.path.abspath(sys.argv[1])
 names = sys.argv[2:] or list(CONFIGS)
+# pipeline options (cand_gen_core.sv PIPE_*), from the environment, e.g. GEN_PIPE="PIPE_IN=1 PIPE_DSP=3";
+# the expected latencies follow them (gen_model.latency)
+PIPE = dict(kv.split("=") for kv in os.environ.get("GEN_PIPE", "").split())
+PIPE = {k: int(v) for k, v in PIPE.items()}
+assert set(PIPE) <= {"PIPE_IN", "PIPE_PH", "PIPE_DSP", "PIPE_OUT"}, PIPE
+if PIPE: print(f"pipeline options {PIPE}: +{gm.pipe_clocks(PIPE)} clocks")
 os.makedirs(work, exist_ok=True)
 
 # ------------------------------------------------------------------ schedule
@@ -215,7 +221,7 @@ def run(cfgname):
         subprocess.run(["cp", f"{work}/{fn}", d], check=True)
     subprocess.run(["cp", f"{work}/{'modz' if MOD == 2 else 'mod'}.hex", f"{d}/mod.hex"], check=True)
     gen = " ".join(f"-generic_top {k}={v}" for k, v in
-                   dict(SR=SR, RAMPS=RAMPS, BB=BB, COMPAT_HALF=HALF, GORD=GORD, MOD=int(MOD > 0), NC=NC).items())
+                   dict(SR=SR, RAMPS=RAMPS, BB=BB, COMPAT_HALF=HALF, GORD=GORD, MOD=int(MOD > 0), NC=NC, **PIPE).items())
     script = (f"set -e; cd {d}; xvlog -sv cand_gen_pkg.sv cand_gen_core.sv cand_gen.sv tb_cand_gen.sv > xvlog.log; "
               f"xelab -debug off {gen} tb_cand_gen -s tb > xelab.log; xsim tb -R > xsim.log")
     for attempt in range(2):
@@ -238,7 +244,7 @@ def run(cfgname):
         return same
     if MOD == 1:
         # latency from the input to the output word: search (T0 from the pulse-only search)
-        D = gm.LATENCY[{"basem": "base", "fullm": "full", "bbm": "bb", "halfm": "half"}[cfgname]]
+        D = gm.latency({"basem": "base", "fullm": "full", "bbm": "bb", "halfm": "half"}[cfgname], PIPE)
         def modarr(LM):
             k = np.arange(K) + D - LM
             ok_ = (k >= 0) & (k < NC)
@@ -254,8 +260,8 @@ def run(cfgname):
             if best[0] == n: break
         ok, T0, D, y, q, LM = best
         print(f"    modulation latency (input value to the output word it affects): {LM} clocks")
-        if LM != gm.MOD_LATENCY.get(cfgname):
-            print(f"    MOD_LATENCY {LM} differs from gen_model.MOD_LATENCY[{cfgname!r}] = {gm.MOD_LATENCY.get(cfgname)}")
+        if LM != gm.mod_latency(cfgname, PIPE):
+            print(f"    MOD_LATENCY {LM} differs from gen_model.mod_latency({cfgname!r}) = {gm.mod_latency(cfgname, PIPE)}")
         stepok = stepcheck(y, D, LM, T0, cfg, modarr, BB)
     else:
         for T0 in range(-6, 7):
@@ -300,10 +306,10 @@ def run(cfgname):
         if errs:
             return False
     if MOD:
-        return len(bad) == 0 and qgot == q and LM == gm.MOD_LATENCY.get(cfgname) and stepok
-    if D != gm.LATENCY[cfgname]:
-        print(f"    LATENCY {D} differs from gen_model.LATENCY[{cfgname!r}] = {gm.LATENCY[cfgname]}")
-    return len(bad) == 0 and qgot == q and D == gm.LATENCY[cfgname]
+        return len(bad) == 0 and qgot == q and LM == gm.mod_latency(cfgname, PIPE) and stepok
+    if D != gm.latency(cfgname, PIPE):
+        print(f"    LATENCY {D} differs from gen_model.latency({cfgname!r}) = {gm.latency(cfgname, PIPE)}")
+    return len(bad) == 0 and qgot == q and D == gm.latency(cfgname, PIPE)
 
 
 def stepcheck(y, D, LM, T0, cfg, modarr, bb):

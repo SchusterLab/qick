@@ -340,3 +340,28 @@ def test_small_envelopes(tmp_path):
     assert any(f.endswith("sg_b_envmem.sv") for f in out["files"]) or os.path.exists(tmp_path / "src" / "sg_b_envmem.sv")
     c["floorplan"] = "tone-rows"
     assert "pb_tone1" not in gen.gen_xdc(c, gen.plan(c)) and "pb_tone2" in gen.gen_xdc(c, gen.plan(c))
+
+
+def test_generator_pipeline_options():
+    """generator.pipe_*: passed to every axis_sg_b_v1 instance; the DAC latency in the description
+    and the C header follows; out-of-range values are refused."""
+    raw = schema.load(os.path.join(Q2, "configs", "s3-bf1-chip.toml"))
+    raw["generator"] = dict(pipe_in=0, pipe_ph=0, pipe_out=0, pipe_dsp=0)
+    c0, _ = schema.normalize(raw)
+    t0 = gen.timing(c0)
+    assert t0["dac_latency"] == gen.TIMING["dac_latency"] and t0["gen_pipe_clocks"] == 0
+    raw["generator"] = dict(pipe_in=1, pipe_ph=1, pipe_out=1, pipe_dsp=3)
+    c, _ = schema.normalize(raw)
+    t = gen.timing(c)
+    assert t["gen_pipe_clocks"] == 5 and t["dac_latency"] == t0["dac_latency"] + 5
+    assert t["loop_adc_to_dac"] == t0["loop_adc_to_dac"]    # the window follows Q2_DAC_LATENCY
+    assert t["player_time_offset"] == t0["player_time_offset"]
+    core = gen.gen_core(c, gen.plan(c))
+    n = len(gen.plan(c)["tones"])
+    assert core.count(".PIPE_IN(1), .PIPE_PH(1), .PIPE_DSP(3), .PIPE_OUT(1)) u_gen") == n
+    h = gen.gen_c_header(c, gen.plan(c))
+    assert f"#define Q2_DAC_LATENCY {t['dac_latency']} " in h and "#define Q2_GEN_PIPE 5 " in h
+    for bad in (dict(pipe_in=2), dict(pipe_dsp=4), dict(pipe_x=1)):
+        raw["generator"] = bad
+        with pytest.raises(schema.ConfigErrors):
+            schema.normalize(raw)
