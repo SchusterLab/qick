@@ -996,6 +996,71 @@ unchanged. Plan and the latency-changing steps: `slab/notes/qick2-generator.md` 
   survive is to be checked in the next synthesis by counting the copy registers
   (`get_cells -hier -filter {NAME =~ *chW_r*}` etc.).
 
+## In-design margin, step 3: zero-latency changes on build F's player paths (2026-12-02)
+
+Build F (G clock 599.04 MHz, no floorplan, without step 2) missed by -0.192 ns; the
+player's failing groups were -0.15 to -0.19 ns. Three changes, each a separate commit and
+each cycle-identical: no build parameter added, and KE, D_LEAD, CNOTICE, PIPE (12), L_MIN
+and P_OUT unchanged. Nothing to re-run or re-prove in the Lean model.
+
+- **A. Command-queue head arithmetic** (cq_hd to cq_hd, cq_hd to cq_heq/cq_hz, cq_T and
+  ch_r to the horizon, ctl_r to cq_hd, i1.x1 to cq_heq):
+  - hi - 2 (`cq_hm`) and the facts about hi - 1 (`cq_dz`, `cq_deq`, `cq_dgt`, `cq_dlt`)
+    are computed every cycle from `cq_hd` and loaded at an arrival (from `i1.xh` and a new
+    `i1.xm` = x1 - 2^(XLW+1)). A step is 2^16 cycles after the one before, so they are
+    never stale when used. A step now only moves registers.
+  - The arrival slot is a registered one-hot (`ctl_oh_r`) and the room `cqn_r < CMDQ` a
+    registered flag (`cq_room_r`).
+  - The queue head's valid, time and block (`hdV_r`, `hdT_r`, `hdB_r`) are registered a
+    cycle ahead, with the arrival bypassed in. The horizon reads them instead of the
+    8-way select through ch_r.
+  - Cost: about 360 flip-flops (33-bit hi - 2 per slot) and one more 49-bit subtract in
+    the input stage.
+- **B. Ring to emitter** (ring_r to ep, e5.sid to ep, e3.sid to e4.tof, sa_r to ring_r):
+  - The snapshot sum is registered (`ss_r`) before the ring write. The ring is written a
+    cycle later; its first read is still later. The mutant that reads a cycle earlier
+    reads X, so the margin is exactly one cycle.
+  - The record's ring row is selected a stage ahead: `trow_r` in E2 for the time offset
+    in E3, `rrow_r` in E4 for the sources in E5. E3 and E5 then do an NS-way read from a
+    register instead of the combined 8 x NS select.
+  - This is the "one more stage" without PIPE + 1: no stage is added to the record's
+    path, so the FIFO arrival stays at t + PIPE and the horizon and credit are untouched.
+  - Cost: 388 flip-flops (NS x SW x 3 + 4) at NS = 4, SW = 32.
+- **C. sbase compare** (i1.xs to sbase_r, 255 paths):
+  - `i1.xsle` (xs <= 0) is formed in the input register as the sign of tslot_time - t -
+    (KE + 1): a carry chain beside the one for xs, with no compare after the register.
+  - `i1.tio` is the slot one-hot. sbase_r and the held-write registers need no 49-bit
+    compare or index decode.
+  - Cost: about 50 LUTs and NS flip-flops.
+- **Simulation self-checks added:**
+  - hi - 2 and the hi - 1 flags are exact whenever a step uses them;
+  - the one-hot, room and registered head equal their originals;
+  - the rows read ahead equal the ring at the read;
+  - xsle and tio equal their definitions.
+
+**Checks** (xsim, after each commit):
+- Replay, 358 cases (22,157 records, 16,406 starts, 245 flagged): identical.
+- Again with every untimed start 9 cycles early: identical.
+- `integ_check.py` and `chirp_check.py` pass.
+- `tb_split.sv` passes at LENW 14 and 24. It gained two things:
+  - its second command arrives with x = 2^16, so a step comes in the first cycle after
+    the arrival;
+  - a ninth command, sent with the queue of 8 full, must be dropped and flagged.
+- **Mutants:** 77 on the final RTL; 20 new: 10 for A, 6 for B, 4 for C. The
+  equality self-checks above are removed for mutant runs.
+  - 69 are caught by the replay.
+  - 6 are caught by `tb_split.sv`: rA saturation, as before, and five of A's
+    (hi - 2 or hi - 1 = 0 not recomputed, hi - 1 = 0 not loaded, hi - 1 > XHB off by one,
+    room one too many). The replay's commands are never 2^16 cycles ahead and never
+    overflow the queue.
+  - 1 is not caught: "late compare on 8 bits of time", the known observationally
+    equivalent one.
+  - 1 is not reached by any bench: "hi - 1 < -XHB never set". It needs a command kept
+    in the queue 2^16 cycles past its time; only the removed self-check sees it.
+  - "Source row read a cycle earlier" makes the record's sources X, and the replay stops
+    on them.
+- Synthesis: not run (the slot belongs to the top-level builds).
+
 ## Open points
 
 - (fourth version, closed in the fifth) The command notice now has dedicated table

@@ -3,6 +3,25 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-12-02: player, in-design margin step 3 (zero-latency changes; branch `lab/qick2-player-build`)
+
+Build F's player path groups, each fixed in its own commit:
+- command-queue head arithmetic: hi - 2 and the hi - 1 flags precomputed; arrival slot,
+  room and queue head registered;
+- ring to emitter: snapshot sum registered before the ring write; ring row read a stage
+  ahead;
+- the sbase compare: the due flag and slot one-hot formed in the input register.
+
+No parameter, lead or latency changed (PIPE stays 12), so no Lean work. Details:
+`slab/notes/qick2-player-rtl.md`, "In-design margin, step 3".
+- Replay (358 cases, and with early commands) identical after each commit;
+  integ_check, chirp_check and tb_split pass. tb_split now also overflows the queue and
+  starts a step in the first cycle after an arrival.
+- Mutants: 77. The replay catches 69 and tb_split 6. One is
+  observationally equivalent (known), and one (the hi - 1 < -XHB flag) is reached by no
+  bench.
+- Not synthesised.
+
 ## 2026-12-02: player, in-design margin step 2 (zero-latency changes; branch `lab/qick2-player-build`)
 
 - rA countdown split into an 8-bit low part and a high part with precomputed high - 1 and
