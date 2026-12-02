@@ -848,7 +848,13 @@ proc wns {{}} {{ return [get_property SLACK [get_timing_paths -max_paths 1 -setu
 proc whs {{}} {{ return [get_property SLACK [get_timing_paths -max_paths 1 -hold]] }}
 set rounds 0
 if {{ $argc > 3 }} {{ set rounds [lindex $argv 3] }} else {{ set rounds 3 }}
-if {{ [wns] < 0 }} {{ phys_opt_design -directive AggressiveExplore; puts "POLISH physopt WNS=[wns] WHS=[whs]" }}
+# Polish only a near miss: a re-place round moves a few tens of ps; below -0.25 ns the
+# design needs a change, and rounds would hold the Vivado slot for hours.
+set polish_floor -0.25
+if {{ [wns] < $polish_floor }} {{
+  puts "POLISH skipped: WNS=[wns] below $polish_floor ns (a design or floorplan change is needed)"
+  set rounds 0
+}} elseif {{ [wns] < 0 }} {{ phys_opt_design -directive AggressiveExplore; puts "POLISH physopt WNS=[wns] WHS=[whs]" }}
 for {{set i 0}} {{$i < $rounds && ([wns] < 0 || [whs] < 0)}} {{incr i}} {{
   place_design -post_place_opt
   phys_opt_design -directive AggressiveExplore
@@ -868,7 +874,8 @@ report_utilization -file $here/utilization.rpt
 report_utilization -hierarchical -hierarchical_depth 3 -file $here/utilization_hier.rpt
 report_route_status -file $here/route_status.rpt
 report_cdc -details -file $here/cdc.rpt
-report_timing -max_paths 30 -nworst 1 -unique_pins -file $here/worst_paths.rpt
+report_timing -max_paths 100 -nworst 1 -unique_pins -file $here/worst_paths.rpt
+if {{ [llength [get_pblocks -quiet]] }} {{ report_utilization -pblocks [get_pblocks] -file $here/utilization_pblocks.rpt }}
 file copy -force [glob $here/proj/q2.gen/sources_1/bd/q2_shell/hw_handoff/q2_shell.hwh] $here/q2_{n}.hwh
 write_checkpoint -force $here/routed.dcp
 stamp done
