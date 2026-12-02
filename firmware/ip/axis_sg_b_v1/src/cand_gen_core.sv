@@ -338,8 +338,14 @@ generate if (RAMPS != 0) begin : G_prep_r
 end else begin : G_prep_n
    // P6
    wire [31:0] pinc5 = pk[5][PW-1-1-4-(DURW+1) -: 32];
+   wire [31:0] pinc3 = pk[3][PW-1-1-4-(DURW+1) -: 32];
+   // n_phi1 = phi_n5 + 16 pinc, summed in the order phase + 16 pinc (stage 4), + phi_lo
+   // (stage 5), so stage 6 is a register (phi_n5 -> n_phi1 was a 32-bit add in the full
+   // design). Same value mod 2^32.
+   reg [31:0] ppd4, pp5;
+   always @(posedge clk) begin ppd4 <= phd3 + (pinc3 << 4);  pp5 <= phi_lo + ppd4; end
    always @(posedge clk) begin
-      n_phi0 <= phi_n5;  n_phi1 <= phi_n5 + (pinc5 << 4);
+      n_phi0 <= phi_n5;  n_phi1 <= pp5;
       n_f0 <= pinc5;  n_f1 <= pinc5;  n_k0 <= 0;  n_k1 <= 0;  n_g0 <= 0;  n_g1 <= 0;
    end
 end endgenerate
@@ -511,6 +517,15 @@ end else begin : G_norot
 end endgenerate
 
 // residual-phase constant: dk[d] = round(d * pi), d = -128..127, in LUTs
+// dk * d for a 2-bit digit d, from dk and 3 dk (a select, no multiply)
+function automatic signed [12:0] dsel(input signed [9:0] dk, input signed [11:0] dk3, input [1:0] d);
+   case (d)
+      2'd0: dsel = 13'sd0;
+      2'd1: dsel = dk;
+      2'd2: dsel = dk <<< 1;
+      default: dsel = dk3;
+   endcase
+endfunction
 (* rom_style = "distributed" *) reg signed [9:0] dkr [0:255];
 integer ii;
 initial for (ii = 0; ii < 256; ii = ii + 1) dkr[ii] = dkrom(ii);
@@ -696,11 +711,18 @@ generate for (j = 0; j < L; j = j + 1) begin : G_lane
       (* ram_style = "block" *) reg [16:0] tabl [0:1023];
       integer it;
       initial for (it = 0; it < 1024; it = it + 1) tabl[it] = sintab(it);
-      reg [16:0] s0a, c0a, s0b, c0b, s0, c0; reg [1:0] q8, q8b, q9; reg signed [9:0] dk8, dk8b, dk9;
+      reg [16:0] s0a, c0a, s0b, c0b, s0, c0; reg [1:0] q8, q8b, q9; reg signed [9:0] dk8, dk8b;
+      // dk and 3 dk, one copy for the cos-side products (cp) and one for the sin side (sp):
+      // each product dk * (2-bit digit) is then a 4-way select (dk9 into eight 10 x 2
+      // multiplies was a near-critical path in the full design). Same values.
+      (* keep = "true", dont_touch = "true" *) reg signed [9:0]  dk9c, dk9s;
+      (* keep = "true", dont_touch = "true" *) reg signed [11:0] dk3c, dk3s;
       always @(posedge clk) begin
          s0a <= tabl[iar];  c0a <= tabl[ibr];  s0b <= s0a;  c0b <= c0a;  s0 <= s0b;  c0 <= c0b;
          q8 <= q7b; q8b <= q8; q9 <= q8b;
-         dk8 <= dkr[fd7b ^ 8'h80];  dk8b <= dk8;  dk9 <= dk8b;
+         dk8 <= dkr[fd7b ^ 8'h80];  dk8b <= dk8;
+         dk9c <= dk8b;  dk9s <= dk8b;
+         dk3c <= 12'sd3 * dk8b;  dk3s <= 12'sd3 * dk8b;
       end
       // TH+6 .. TH+8: Taylor products dk * (top 8 bits of the other value)
       (* use_dsp = "no" *) reg signed [12:0] cp0, cp1, cp2, cp3, sp0, sp1, sp2, sp3;
@@ -708,10 +730,10 @@ generate for (j = 0; j < L; j = j + 1) begin : G_lane
       (* use_dsp = "no" *) reg signed [18:0] cs, cc;
       reg [16:0] s9b, c9b, s9c, c9c, s10, c10; reg [1:0] q9b, q9c, q10;
       always @(posedge clk) begin
-         cp0 <= dk9 * $signed({1'b0, c0[10:9]});   cp1 <= dk9 * $signed({1'b0, c0[12:11]});
-         cp2 <= dk9 * $signed({1'b0, c0[14:13]});  cp3 <= dk9 * $signed({1'b0, c0[16:15]});
-         sp0 <= dk9 * $signed({1'b0, s0[10:9]});   sp1 <= dk9 * $signed({1'b0, s0[12:11]});
-         sp2 <= dk9 * $signed({1'b0, s0[14:13]});  sp3 <= dk9 * $signed({1'b0, s0[16:15]});
+         cp0 <= dsel(dk9c, dk3c, c0[10:9]);   cp1 <= dsel(dk9c, dk3c, c0[12:11]);
+         cp2 <= dsel(dk9c, dk3c, c0[14:13]);  cp3 <= dsel(dk9c, dk3c, c0[16:15]);
+         sp0 <= dsel(dk9s, dk3s, s0[10:9]);   sp1 <= dsel(dk9s, dk3s, s0[12:11]);
+         sp2 <= dsel(dk9s, dk3s, s0[14:13]);  sp3 <= dsel(dk9s, dk3s, s0[16:15]);
          s9b <= s0; c9b <= c0; q9b <= q9;
          csa <= cp0 + (cp1 <<< 2);  csb <= cp2 + (cp3 <<< 2);
          cca <= sp0 + (sp1 <<< 2);  ccb <= sp2 + (sp3 <<< 2);

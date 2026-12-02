@@ -2061,6 +2061,28 @@ Checks (xsim):
   OK.
 - Mutants (`mut_step3.py`, 32 on the new stages, run with everything on): **32 killed**.
 
+### 16.3 The two generator groups no option covered (zero latency, simulation only)
+
+Both are register moves, with the same values in every clock:
+- **phi_n5 → n_phi1** (no ramps, −0.083 ns in F): n_phi1 = phi_n5 + 16 pinc was a
+  32-bit add after the phi_n5 add. The phase and 16 pinc are now summed one stage
+  earlier (`ppd4`, stage 4). That sum is added to phi_lo beside phi_n5 (`pp5`, stage 5),
+  so n_phi1 is a register of pp5. The sum is the same mod 2^32.
+- **dk9 → cp/sp** (−0.113 ns in F): eight 10 × 2-bit products dk · d hung off one dk
+  register. Now 3 dk is formed one stage earlier, and each product is a 4-way select of
+  0, dk, 2 dk, 3 dk (`dsel`). dk and 3 dk have one copy for the cos-side products and one
+  for the sin side (`dk9c`/`dk3c`, `dk9s`/`dk3s`), marked keep + dont_touch.
+
+Latency is unchanged in every setting.
+
+Checks (xsim):
+- `check_rtl.py`, all 15 configurations, default build: byte-identical to the step-3
+  default.
+- All options on (base, half, full, basem): byte-identical to the step-3 run.
+- `run_compare.py` (COMPAT_HALF 0/1, TIME_ZERO 1): byte-identical.
+- Multi-tone `check_mt.py`: all bit-exact, latency 42. `check_axis_mt.py`: wrapper OK.
+- Mutants (`mut_step4.py`, 15): **15 killed**.
+
 ## Open questions
 
 - Does the RF-DC truncate or round the two bits it drops? It changes the −1.5 LSB16 DC

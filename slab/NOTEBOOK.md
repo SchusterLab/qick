@@ -3,6 +3,14 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-12-02: generator timing, the last two groups (branch `lab/qick2-generator`)
+
+- Note §16.3, simulation only, zero latency: phi_n5 → n_phi1 (pre-added phase + 16 pinc)
+  and dk9 → cp/sp (products as a select of 0, dk, 2 dk, 3 dk; kept copies per side).
+- Byte-identical to before in all 15 configurations (default), with all options on, in the
+  v6 comparison and in the multi-tone checks.
+- Mutants: 15, all killed. (One pattern first matched the ramps branch's pinc3 as well.)
+
 ## 2026-12-02: generator timing, pipeline options (branch `lab/qick2-generator`)
 
 - Step 3 (note §16.2), simulation only: PIPE_IN, PIPE_PH, PIPE_DSP, PIPE_OUT, default 0.
