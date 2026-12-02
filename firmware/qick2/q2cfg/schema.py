@@ -27,6 +27,7 @@ CONDUCTOR_CORES = ("riscq",)
 SCHEMA = {
     "name": dict(type="str", required=True, doc="build name: lower-case letters, digits and '-' (it names the output files)"),
     "description": dict(type="str", default="", doc="one line for people"),
+    "floorplan": dict(type="str", default="tone-rows", choices=("tone-rows", "none"), doc="placement: tone-rows puts each tone's player and generator in one clock-region row by its UltraRAM (up to 5 tones); none leaves placement to Vivado"),
     "board": dict(type="str", default="zcu216-rfbv2", choices=BOARDS, doc="the hardware: ZCU216 with the QICK-box RF board v2"),
     "clocks.plan": dict(type="str", default="integer", choices=("integer",), doc="clock plan (slab/notes/clock-plan.md); only the integer plan"),
     "clocks.N": dict(type="int", default=39, doc="tile PLL feedback divider: B = 7.68 N MHz, DAC 32 B, ADC 8 B, generator clock G = 2 B, readout clock R = B. 39: DAC 9584.64 MS/s, G 599.04 MHz (the measured blocks' clock)"),
@@ -89,7 +90,7 @@ def normalize(raw):
         raise ConfigErrors(["the configuration must be a table of fields (see `q2cfg.py schema`)"])
     c = copy.deepcopy(raw)
     known_top = {"name", "description", "board", "clocks", "rf_board", "channels", "captures", "readouts",
-                 "conductor", "schema"}
+                 "conductor", "schema", "floorplan"}
     for k in c:
         if k not in known_top:
             p.append(f"'{k}': not a field of the configuration. Known fields: {', '.join(sorted(known_top))}.")
@@ -102,6 +103,10 @@ def normalize(raw):
                  "(at most 40 characters), e.g. name = \"bf1-step1\".")
     c.setdefault("description", "")
     c.setdefault("board", "zcu216-rfbv2")
+    c.setdefault("floorplan", "tone-rows")
+    if c["floorplan"] not in ("tone-rows", "none"):
+        p.append(f"floorplan = {c['floorplan']!r}: one of tone-rows (each tone's player and generator in one "
+                 "clock-region row by its UltraRAM) or none (Vivado places freely).")
     if c["board"] not in BOARDS:
         p.append(f"board = {c['board']!r}: only {', '.join(BOARDS)} is known.")
 

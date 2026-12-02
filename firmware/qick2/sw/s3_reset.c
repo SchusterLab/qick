@@ -32,7 +32,7 @@
 #define LEAD   400   /* G cycles from the first time read to round 0 */
 /* defaults (the simulation's loopback): */
 #define PERIOD 600   /* G cycles per round (1.0 us) */
-#define WOFF   68    /* window start after the readout pulse's start (DAC latency 52 + 16) */
+#define WOFF   (Q2_DAC_LATENCY + 16)   /* window start after the readout pulse's start */
 #define TFB    248   /* conditional pulse after the round's start: window end (WOFF + 32) + feedback */
 
 static const int32_t GAIN[8] = {20000, 0, 20000, 20000, 0, 0, 20000, 0};

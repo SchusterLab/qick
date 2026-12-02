@@ -70,6 +70,7 @@ CASES = [
     (bad(captures=[{"adc": "20"}, {"adc": "20"}]), "already captured by captures[0]"),
     (bad(captures=["x"]), "each capture is a table"),
     (bad(captures__0__name="q0"), "names used twice"),
+    (bad(floorplan="left"), "one of tone-rows"),
     (bad(readouts=["x"]), "each readout is a table"),
     (bad(readouts=[{"adc": "2"}]), "two digits, ADC tile"),
     (bad(readouts=[{"adc": "12"}]), "which has no card"),
@@ -251,3 +252,16 @@ def test_build_dir_has_shell_ip(tmp_path):
     gen.generate(c, str(tmp_path), uid=1)
     assert (tmp_path / "ip" / "qick_vec2bit" / "component.xml").exists()
     assert "ip_repo_paths [list $here/ip]" in open(tmp_path / "build_s1_bf1ch.tcl").read()
+
+
+def test_floorplan_rows():
+    """Each tone's player and generator in one clock-region row X0..X3 (UltraRAM column), rows 3+i;
+    none for floorplan = "none"."""
+    c, _ = schema.normalize(schema.load(os.path.join(Q2, "configs", "s3-bf1-chip.toml")))
+    P = gen.plan(c)
+    x = gen.gen_xdc(c, P)
+    for i in range(3):
+        assert f"resize_pblock pb_tone{i} -add {{CLOCKREGION_X0Y{3+i}:CLOCKREGION_X3Y{3+i}}}" in x
+        assert f"u_core/u_player{i} u_core/u_gen{i}" in x
+    c["floorplan"] = "none"
+    assert "create_pblock" not in gen.gen_xdc(c, P)
