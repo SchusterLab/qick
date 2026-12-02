@@ -14,6 +14,10 @@ results, and say where each number came from.
 - Mutants: 32, all killed.
 - First PIPE_IN try mismatched (base): the offset/hold delay arrays still began at stage 2
   while their inputs had moved one stage later. They now begin at S2 = 2 + PIPE_IN.
+- Build G: keep alone lost some generator and player copies in synthesis/opt. All copies
+  are now keep + dont_touch (generator b85470c4, player ff0568e0). rcl/rnl/rch/rnh exist
+  only with SR != 0, so they were never in G. The player's qzT_r is unloaded (it feeds
+  only the open trace port tr_q_sched).
 - `run_compare.py` had a `%` precedence bug once the pipeline options were spliced into
   its command; fixed.
 

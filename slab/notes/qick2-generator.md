@@ -2037,6 +2037,15 @@ drop-in's `latency_vs_v6` is LAT_VS_V6 (2) + EXTRA_LAT + the same count. `gen_mo
 `GEN_PIPE="PIPE_IN=1 PIPE_DSP=3"`.
 
 Not addressed by any option: dk9 → cp/sp (−0.113) and phi_n5 → n_phi1 (−0.083).
+Build G (step 2 in) still showed ia1 → DSP input. PIPE_DSP bit 1 covers it, and build H
+turns it on. On the player side, G showed the accumulator clears rst_d/prst → acc_r
+(212 paths), which no step covers yet.
+
+Kept copies (after build G): keep alone did not stop Vivado 2024.1 from removing some
+copies (one last_hl and one dact_o copy in some generators). All copies now carry
+`keep` and `dont_touch` (b85470c4), including the PIPE_IN per-lane copies. The
+rotate copies rcl/rnl/rch/rnh (§10) that G reported missing exist only with SR != 0;
+the drop-in has SR = 0, so they were never elaborated.
 
 Checks (xsim):
 - `check_rtl.py`, all 15 configurations, for each of default, PIPE_IN, PIPE_PH,
