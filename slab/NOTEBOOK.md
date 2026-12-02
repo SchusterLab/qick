@@ -3,6 +3,10 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-12-02 QICK II top: build F (conductor on G/2) and polish result
+
+Polish of the control build stopped after round 1 (-0.334 -> -0.340 ns, 8567 -> 8216 failing): it does not recover a design failing everywhere at -0.25..-0.33 ns. Build F (0xBA40FB2C, conductor on R, R-to-G at R edges): G WNS -0.192 ns, 2512 failing (control 8563), R-to-G +0.776, R +0.348, WHS +0.001; 1.93 h. Timing not met; the remaining paths are inside the players and the generators. Build G (F plus the zero-latency copies) started 10:06.
+
 ## 2026-12-02 QICK II top: zero-latency generator and player fixes taken in
 
 Copied the generator from `lab/qick2-generator` at `494ba58f` and the player from `lab/qick2-player-build` at `f0244a7b` (copies at named commits; see CHANGES). The generator brings `sg_b_envmem.sv` and the `ENV_MEM` parameter, so the configurator now lists the new source and no longer refuses small envelopes. Steps 1-3 rerun in both conductor-clock modes (s1, s2, s2cg, s3, s3cg): all RESULT ok; push, mark and loop lines identical to the run before the copy. Build G (= build F plus these copies) queued behind build F.

@@ -475,6 +475,7 @@ Builds of step 3 (Vivado 2024.1 reports, measured):
 |---|---|---|---|---|---|---|---|---|
 | 0x2A4FC3AF (`f406af34`) | tone rows | stopped after route, ~4.2 h | -0.422 / 9988 | -0.776 | -0.095 | +0.323 | +1.400 | 0.000 |
 | 0x79F57738 (`e827cd2e`) | none | 1.74 h (synth 18 min, impl 84 min) | -0.334 / 8563 | +0.053 | -0.059 (4) | +0.432 | +2.297 | +0.008 |
+| 0xBA40FB2C (`a21604bd`, conductor on G/2, R->G at R edges) | none | 1.93 h (synth 13 min, impl 54 min, polish 3 rounds 47 min) | -0.192 / 2512 | +0.020 | +0.776 | +0.348 | +2.171 | +0.001 |
 
 The second is after post-route phys_opt (polish skipped below -0.25 ns); 68.4k LUT (16.1 %),
 87.6k FF, 89.5 RAMB36, 24 URAM. G and R are rooted together (X2Y4, delay group q2_gr).
@@ -500,3 +501,14 @@ Stopped during round 2 (coordinator's call): polish does not recover a design wh
 paths are spread at -0.25 to -0.33 ns over every block; it trims TNS by about 6 % and moves
 WNS by a few ps either way. That supports the rule of polishing only when WNS > -0.25 ns.
 The fix has to be in the RTL (the zero-latency register copies, the conductor on G/2).
+
+Build 0xBA40FB2C (build F: the conductor on R behind `q2_cond_cdc`, R-to-G registers loaded
+only at R edges, otherwise as the control build; measured): 68.6k LUT, 89.2k FF, 89.5 RAMB36,
+24 URAM. Before polish WNS -0.212 ns (TNS -146); polish round 0 took it to -0.192 ns, rounds 1
+and 2 changed nothing; G TNS -122 ns over 2512 endpoints (control: -793 ns, 8563). The R-to-G
+crossings now have +0.776 ns and the conductor has left the failing list (R +0.348 ns).
+Worst slack per block, control -> F: conductor -0.334 -> none failing; players -0.333 /
+-0.314 / -0.320 -> -0.190 / -0.153 / -0.192; summing stage -0.300 -> -0.103; generators about
+-0.25 -> -0.116 / -0.134 / -0.125. What remains is inside the players (command-queue head
+arithmetic `cq_hd`, ring to emitter, `sbase`) and the generators' output registers, the
+paths the zero-latency copies (build G) address. Not delivered (timing not met).
