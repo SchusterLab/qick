@@ -1507,6 +1507,158 @@ design), sampled every clock, with no valid or handshake (hold a value to keep i
 - **Saturation (bb):** gain 20000 + mod_amp 9000 gives 29000; + 32767 gives 32767 on every
   lane (clipped, not wrapped). The model test also covers −30000 − 32768 → −32768.
 
+**OOC route** (measured, `cand_gen` SR=1 RAMPS=1 GORD=2 MOD=1 on xczu49dr-2, 1.669 ns):
+
+| Core (`cand_gen_core`) | LUT | FF | DSP | RAMB |
+|---|---|---|---|---|
+| MOD = 0, routed | 23 768 | 31 487 | 59 | as before |
+| MOD = 1, synthesis | 26 571 | 33 004 | 59 | same |
+| MOD = 1, routed | 25 600 | 33 109 | 59 | same |
+| MOD cost (routed) | +1 832 | +1 622 | 0 | 0 |
+
+The cost is below the estimate (2.8 k LUT, 4.0 k FF): SRLs absorb most of the delay lines.
+Routed WNS was −0.070 ns. The worst path is the bench wrapper's envelope BRAM, as without
+MOD. The worst core path (−0.068 ns) was new: Vivado packed the shared mod_amp delay line
+into an SRL, and its slow output drove the 17-bit add and the clip in all 16 lanes in one
+clock. Fix: a per-lane register on the offset, the add in one stage and the clip in the
+next (gd[GT+3]). The amplitude latency is unchanged, because the offset is taken one stage
+earlier from the delay line. Re-checked bit-exact (fullz, basez, basem, fullm, bbm, halfm);
+the re-route result is in the report and the notebook.
+
+## 13. Envelope memory type (parameter ENV_MEM)
+
+`axis_sg_b_v1`'s envelope memory is now its own module, `sg_b_envmem.sv`, with the
+parameter `ENV_MEM` on `sg_b_top`:
+- `"auto"` (default) chooses by depth, following the configurator's rule:
+  - N ≤ 6 (≤ 64 words): LUT RAM;
+  - N = 7-9 (128-512 words): block RAM;
+  - N ≥ 10 (≥ 1024 words): UltraRAM.
+- `"ultra"`, `"block"` or `"distributed"` force a type.
+- The default build (N = 12) is unchanged: UltraRAM.
+
+Width is 512 bits (16 samples {Q16, I16}), with byte-wide writes (4 byte enables per
+lane). The read latency is the same for every type: 2 address registers, XPM
+READ_LATENCY_B 3, 1 fabric register, so 6 clocks from address to data. The core's ENV_LAT
+(6) and the player offsets do not change with the type.
+
+**Checks** (measured, xsim, `slab/sim/qick2_generator/tb_envmem.sv`): rounds of random
+byte-enable writes (one lane, all lanes, random bytes), each followed by a read of every
+word against a reference array, then an exact-latency test (word k−1 after 5 clock edges,
+word k after 6). All seven runs give 0 mismatches and latency exactly 6:
+
+| Build | Reads checked |
+|---|---|
+| N = 6 distributed | 384 |
+| N = 9 block | 3072 |
+| N = 12 ultra | 24576 |
+| N = 4 auto | 96 |
+| N = 8 auto | 1536 |
+| N = 11 auto | 12288 |
+| N = 12 block | 24576 |
+
+**Estimated resources** for a 512-bit word, by depth:
+
+| Depth | Type | Resources |
+|---|---|---|
+| ≤ 64 words | LUT RAM | about 512/7 × ⌈depth/64⌉ ≈ 74 LUTRAM slices (RAM64M8: 7 bits × 64 per 8 LUTs, about 590 LUTs at 64 words) |
+| 512 words | block RAM | 512/72 = 8 RAMB36 (7.1, rounded up; at 128-512 deep each RAMB36 is 512 × 72) |
+| 1024-4096 words | UltraRAM | 8 URAM (4096 × 72 each) |
+
+The out-of-context timing per type is queued (Vivado slot); see the report.
+
+## 14. Multi-tone readout generation: design study (not built)
+
+**The problem.** The step-1 in-design build measured one tone (player + generator) at about
+16.6 k LUT. BF1 at full scale, 3 chips × (1 drive + 6 readout tones) = 21 tones, would need
+about 465 k LUT, 109 % of the device. Readout tones are flat-top pulses at fixed
+frequencies that start and stop together.
+
+**Two ways to build one block that sums N tones (N = 6-8) on one DAC from one player and
+one command stream.** Both use:
+- per-tone frequency, phase and gain held in tone registers;
+- a per-pulse tone mask;
+- one shared envelope and shared timing.
+
+*A. Full rate, real output* (as the drive generator: 16 lanes at 599.04 MHz,
+9.58 GS/s, no DAC interpolation):
+- **Phase, per tone:** stateless, like candidate B: phase_k(n) = f_k t + φ_k, so every
+  tone is coherent with absolute time and the readout's demodulation phase is stable.
+  Per tone, one lane-0 accumulator (Φ_k += 16 f_k) and j·f_k by shift-adds per lane; no
+  multiplier.
+- **Carrier, per tone and lane:** cos only (real DAC), so one table port. Two tones share
+  each lane's RAMB18 (both ports): 8 RAMB18 = 4 tiles per tone. The Taylor correction is
+  in LUTs, as today.
+- **Gain and sum:** a_k·cos_k in one DSP per tone and lane, summed in the DSP cascade
+  (PCOUT → PCIN, no LUT). Then one envelope multiply per lane (shared).
+- **Envelope:** the order-2 gain ramp (§11.7) makes the flat-top edges with no envelope
+  memory, or use a small LUT-RAM envelope (§13).
+- **Per added tone (estimate):** about 2.5 k LUT (1.5 k without the Taylor correction,
+  at a cost in spur level), about 3 k FF, 16 DSP, 4 BRAM tiles, 0 URAM.
+- **N = 6 block (estimate):** one player (about 8.4 k LUT: 16.6 k minus the 8.2 k drop-in
+  generator), shared envelope and control (about 3 k), and 6 tones × 2.5 k: about 26 k LUT,
+  112 DSP (7 per lane), 24 tiles.
+
+*B. Interpolated complex baseband with the DAC's NCO* (the stock approach, below). The
+block makes P complex samples per clock: P = 2 for 1.198 GS/s with the RF-DAC
+interpolating ×8, or P = 4 for ×4. The tile's mixer moves the band to the readout
+frequency.
+- **Per tone and complex lane:** a phase add, cos and sin from one RAMB18 (both ports),
+  Taylor correction, and complex gain a_k (c + j s) in 2 DSP. The sum is in the cascade.
+- **Per added tone (estimate):** P = 2: about 0.35 k LUT, 0.6 k FF, 4 DSP, 1 tile.
+  P = 4: about 0.7 k LUT, 8 DSP, 2 tiles.
+- **N = 8, P = 2 (estimate):** about 8.4 k (player) + 3 k (control, envelope ramp on 2
+  complex lanes, 4 DSP) + 2.8 k = about 14 k LUT, 36 DSP, 8 tiles. That is less than one
+  of today's single-tone channels.
+- **Bandwidth:** about ±480 MHz around the NCO at ×8 (±0.4 × 1.198 GS/s after the
+  interpolation filters). Enough for a readout band of resonators within a few hundred MHz.
+
+**What each tone loses against a full generator, in both forms:**
+- start, stop and length are shared (one command starts all tones in the mask);
+- the envelope is shared: same edge shape and length, a per-tone gain only;
+- frequency, phase and gain are tone registers, changed by a command (N register writes)
+  between pulses, not per pulse;
+- no per-tone ramps or chirps;
+- outsel is product only;
+- the amplitude headroom is shared: the gains must satisfy Σ|a_k| ≤ full scale to avoid
+  clipping (worst-case alignment), so per tone about 1/N of full scale, or accept a
+  saturating sum;
+- in B the tones are confined to the NCO band.
+
+**Latency relative to the single-tone generator (estimate):**
+- A: the carrier stages are the same. The systolic DSP cascade adds N−1 clocks (+5 for 6
+  tones); a fabric adder tree instead adds ⌈log2 N⌉ = 3 clocks for about 1.6 k LUT. The
+  envelope multiply takes the place of the gain multiply. About +3 to +7 clocks.
+- B: shorter fabric pipeline (2 lanes), but the RF-DAC interpolation filters and mixer
+  add tile latency: tens of ns, set by the tile configuration. It has to be measured
+  once; the readout trigger offset is calibrated anyway.
+
+**The stock mixmux approach** (`axis_sg_mixmux8_v1` / `sg_mux8.v`, on RFDAC2 in the lab
+design):
+- 8 tones with fixed PINC/POFF/GAIN AXI registers and a per-pulse 8-bit mask;
+- N_DDS = 2 complex samples per clock into the DAC's interpolation and NCO;
+- 16 DDS-compiler instances, the sum in fabric adders;
+- square pulses only (no envelope edges);
+- phase handled by `phase_ctrl`.
+
+B is that architecture with three changes: the candidate-B carrier (bit-exact model,
+stateless phase, Taylor-corrected table instead of DDS-compiler IPs), shaped edges from the
+gain ramp, and the player's command stream instead of AXI registers for per-pulse use. (I
+did not open a checkpoint for the measured mixmux8 resources; it is the natural
+reference, and the step-1 build's hierarchical report would give it.)
+
+**BF1 at full scale with these blocks (estimate):** per chip, one drive (16.6 k measured)
+plus one 6-tone readout block.
+- A: 16.6 + 26 = 43 k per chip, 129 k for 3 chips (30 % of the device), DSP 3 × (51 +
+  112) = 489.
+- B: 16.6 + about 13 k = 30 k per chip, 89 k for 3 chips (21 %), DSP 3 × (51 + 28) = 237.
+- Against 465 k (109 %) with one full generator per tone.
+
+**Proposal:** build B first. It matches how readout is used: fixed tones in a band,
+common timing, flat tops with smooth edges. It is about 8 times cheaper per tone than A,
+uses the stock design's proven DAC-tile configuration, and keeps the candidate-B
+numerics, so the emulator stays bit-exact. A is the fallback if readout tones must sit
+outside one NCO band. Not built; waiting for the decision.
+
 ## Open questions
 
 - Does the RF-DC truncate or round the two bits it drops? It changes the −1.5 LSB16 DC

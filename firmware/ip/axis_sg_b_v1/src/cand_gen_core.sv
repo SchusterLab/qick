@@ -578,7 +578,11 @@ generate for (j = 0; j < L; j = j + 1) begin : G_lane
    reg [15:0] dcd  [2:CA+6];
    reg        hd   [2:CA+7];
    reg [15:0] gd   [GT+1:CA+3];
-   wire signed [16:0] gms = $signed(gd[GT+1]) + $signed(zm_ad[G][MDA]);
+   // MOD: gain + mod_amp in two stages (a per-lane copy of the offset, the 17-bit sum at
+   // GT+2, the clip into gd[GT+3]); the shared delay line may become an SRL, whose slow
+   // output then feeds only this register
+   reg signed [15:0] mal; reg signed [16:0] gms;
+   always @(posedge clk) begin mal <= zm_ad[G][MDA-1]; gms <= $signed(gd[GT+1]) + mal; end
    always @(posedge clk) begin
       osd[2] <= os1; dcd[2] <= os_dc1; hd[2] <= hold1;
       for (k = 3; k <= CA+3; k = k + 1) osd[k] <= osd[k-1];
@@ -587,7 +591,7 @@ generate for (j = 0; j < L; j = j + 1) begin : G_lane
       gd[GT+1] <= gain_th;
       for (k = GT+2; k <= CA+3; k = k + 1) gd[k] <= gd[k-1];
       if (MOD != 0)                              // gain + mod_amp, clipped
-         gd[GT+2] <= (gms > 17'sd32767) ? 16'h7fff : (gms < -17'sd32768) ? 16'h8000 : gms[15:0];
+         gd[GT+3] <= (gms > 17'sd32767) ? 16'h7fff : (gms < -17'sd32768) ? 16'h8000 : gms[15:0];
    end
    wire signed [15:0] ei = env_lane[32*j +: 16];
    wire signed [15:0] eq = env_lane[32*j+16 +: 16];

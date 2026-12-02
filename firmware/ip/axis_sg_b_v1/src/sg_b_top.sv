@@ -20,7 +20,8 @@ module sg_b_top #(
    parameter COMPAT_HALF = 1,    // 1: product path at half scale, like axis_signal_gen_v6
    parameter TIME_ZERO   = 0,
    parameter TZ_LOAD     = 0,    // sample count loaded at tProc time zero
-   parameter EXTRA_LAT   = 0     // output delay: 0 matches axis_signal_gen_v6 (wave push to DAC word)
+   parameter EXTRA_LAT   = 0,    // output delay: 0 matches axis_signal_gen_v6 (wave push to DAC word)
+   parameter ENV_MEM     = "auto" // envelope memory: auto (by depth), ultra, block, distributed
 )(
    input  wire               aresetn,
    input  wire               aclk,
@@ -93,24 +94,10 @@ always @(posedge aclk) begin
 end
 
 wire [N-1:0]    env_raddr;
-reg  [N-1:0]    env_raddr_r, env_raddr_r2;
-wire [L*32-1:0] env_q;
-reg  [L*32-1:0] env_rdata;
-always @(posedge aclk) begin env_raddr_r <= env_raddr; env_raddr_r2 <= env_raddr_r; env_rdata <= env_q; end
-xpm_memory_sdpram #(
-   .ADDR_WIDTH_A(N), .ADDR_WIDTH_B(N), .AUTO_SLEEP_TIME(0), .BYTE_WRITE_WIDTH_A(8),
-   .CASCADE_HEIGHT(0), .CLOCKING_MODE("common_clock"), .ECC_MODE("no_ecc"),
-   .MEMORY_INIT_FILE("none"), .MEMORY_INIT_PARAM("0"), .MEMORY_OPTIMIZATION("true"),
-   .MEMORY_PRIMITIVE("ultra"), .MEMORY_SIZE((1<<N)*L*32), .MESSAGE_CONTROL(0),
-   .READ_DATA_WIDTH_B(L*32), .READ_LATENCY_B(3), .READ_RESET_VALUE_B("0"),
-   .RST_MODE_A("SYNC"), .RST_MODE_B("SYNC"), .SIM_ASSERT_CHK(0), .USE_EMBEDDED_CONSTRAINT(0),
-   .USE_MEM_INIT(0), .WAKEUP_TIME("disable_sleep"), .WRITE_DATA_WIDTH_A(L*32),
-   .WRITE_MODE_B("read_first")
-) env_mem_i (
-   .clka(aclk), .ena(uw_en), .wea(uw_be), .addra(uw_addr), .dina(uw_data), .injectdbiterra(1'b0),
-   .injectsbiterra(1'b0),
-   .clkb(aclk), .enb(1'b1), .addrb(env_raddr_r2), .doutb(env_q), .regceb(1'b1), .rstb(1'b0),
-   .sleep(1'b0), .dbiterrb(), .sbiterrb());
+wire [L*32-1:0] env_rdata;
+sg_b_envmem #(.N(N), .L(L), .MEM(ENV_MEM)) env_mem_i (
+   .clk(aclk), .we(uw_en), .be(uw_be), .waddr(uw_addr), .wdata(uw_data),
+   .raddr(env_raddr), .rdata(env_rdata));
 
 // ------------------------------------------------------------------ tProc time zero (optional)
 reg  tz_tog = 1'b0, tz_prev = 1'b0;

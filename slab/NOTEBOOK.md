@@ -3,6 +3,20 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-12-01: envelope memory type, MOD timing fix, multi-tone readout study (branch `lab/qick2-generator`)
+
+- MOD OOC route (full, GORD=2, MOD=1): core 25.6 k LUT / 33.1 k FF / 59 DSP routed
+  (+1.8 k LUT, +1.6 k FF over MOD=0). WNS −0.070 ns. The worst paths are the wrapper's
+  envelope BRAM (as before) and a new one in the core: the shared mod_amp delay line became
+  an SRL feeding the 17-bit add and clip in all 16 lanes (−0.068 ns). Fix: a per-lane
+  register on the offset and the clip one stage later (the MOD amplitude path only; latency
+  unchanged). Re-checked bit-exact; re-route queued.
+- `ENV_MEM` parameter: envelope memory in `sg_b_envmem.sv`, LUT RAM / block RAM / UltraRAM
+  chosen by depth, read latency 6 for every type. Byte writes and latency checked in xsim
+  for all three types (`tb_envmem.sv`, 7 builds, 0 mismatches). OOC per type queued.
+- Multi-tone readout: design study in `slab/notes/qick2-generator.md` §14 (estimates only,
+  not built).
+
 ## 2026-12-01: streaming modulation input (branch `lab/qick2-generator`)
 
 `cand_gen_core` parameter `MOD` (default 0): `mod_freq` (32-bit signed, pinc units,
