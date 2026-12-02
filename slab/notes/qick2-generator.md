@@ -1273,6 +1273,13 @@ duration 16):
 | 2 | 16 + 49 + 49 + 16 = 130 | yes (218 bits) |
 | 3 | 16 + 63 + 63 + 63 + 16 = 221 | no: 309 bits, a 320-bit entry (5 RAMB36 for 512 entries instead of 4) or two entries per segment |
 
+*Correction (found while building order 2, 11.7):* the "218 bits" left out the frequency
+ramp (48) and the envelope word (16). The entry has 39 free bits, not 88, so a 49 + 49-bit
+order-2 segment does not fit. The order-2 build keeps today's 32-bit grate as the first
+difference and stores d2 as a 28-bit mantissa-and-exponent word in the free bits. Landing
+stays exact for N ≤ 2^16, because the landing rule only needs a d1 step of 2^-16 LSB, and
+the entry needs no extra memory. See 11.7.
+
 Octet's word is 4 × 40-bit coefficients plus a 40-bit duration (200 bits in a 256-bit
 packet), updated per clock, with no stated landing rule. 40-bit cubic coefficients would
 be enough per clock; per sample over 2^16 samples they would be off by thousands of LSB.
@@ -1311,6 +1318,134 @@ output words equal the model run with an all-zero envelope (283 non-zero), laten
 `bb` (BB = 1) 403/403 (283 non-zero), latency 37. So the RTL plays the chains bit-exactly
 and reads nothing from the envelope memory for outsel 1. (In `bb` the carrier is constant,
 so the time-offset search matches at every offset.)
+
+### 11.7 Order 2 built (build parameter GORD, default 2)
+
+Dave approved order 2 as the default ("quadratic sounds fine"); order 1 stays selectable,
+order 3 is not built.
+
+**Definition.** `cand_gen_core` parameter `GORD` = 1 or 2 (default 2), in effect only with
+RAMPS (with RAMPS = 0, as in the `axis_sg_b_v1` drop-in, the order-1 code is built).
+- gain(n) = sat16(v >> 32), v = (g 2^32 + grate 2^16 n + d2 tri(n)) mod 2^56, signed.
+- F = 32 fractional bits; the accumulator is 56 bits and wraps.
+- d1 is today's 32-bit `grate` (2^-16 LSB per sample), so an order-1 entry (gacc = 0)
+  plays the same on an order-2 build while |grate n| < 2^38. Beyond that it may wrap
+  instead of saturating.
+- d2 = gm 2^ge comes from a 28-bit `gacc` field: gm is a 23-bit signed mantissa, ge a
+  5-bit exponent, so |d2| < 2^53 in units of 2^-32 LSB per sample².
+- **Pulse-table word:** `gacc` in bits [250:228] (gm) and [255:251] (ge), the bits that
+  were free. An order-2 segment uses 97 bits (gain 16, grate 32, gacc 28, dur 21). The
+  entry stays 256 bits with 11 free ([127:117]) and needs no extra memory. (The 130 bits of
+  11.6 assumed 49-bit d1 and d2; see the correction there.)
+- **Hardware, the same structure as the phase:**
+  - per clock: V += KG, KG += 256 d2, D1 += 16 d2;
+  - lane j: V + j D1 + tri(j) d2, by shift-adds;
+  - start clock (n = −sub): V = g 2^32 − sub grate 2^16 + tri(sub+1) d2, D1 = grate 2^16 −
+    sub d2, KG = 16 D1 + 120 d2, computed in the existing 7 prepare stages.
+  - The lane gain takes one more add (ready at lane stage TH+1 instead of TH). That stage
+    had slack before the gain multiply at CA+3, so **latency is unchanged** (measured,
+    xsim: base/half 32, sr 35, ramps 34, full/bb 37, for both orders).
+
+**Compiler** (`qick_lib/qick/drivers/gain_segments.py`):
+- `poly_segment`: polynomial y(s) on [0, 1] → knot values g0, g1 (rounded) and the second
+  difference d2 = 2 a2 / N² · 2^32.
+- `encode_gacc`: d2 rounded to the 23-bit mantissa with the smallest exponent that fits.
+- `landing_grate`: grate = ceil(((g1 − g0) 2^32 − d2q tri(N)) / (N 2^16)), with d2q the
+  rounded d2. Then v(N) ∈ [g1 2^32, g1 2^32 + 2^16 N), so the gain at sample N is g1 for
+  N ≤ 2^16.
+- `play`: forward differences (v += D1, D1 += d2, wrap, saturate), the hardware's own
+  arithmetic.
+- `table_word`: packs the 256-bit word.
+- `envelope_chain`: Gaussian / cosine / flat-top edge (or any f) → a chain within a
+  segment budget (default one start per clock, ≥ 16 samples per segment), or the fewest
+  segments meeting a max-error target. Returns the entries and an error report.
+
+Chain errors from `envelope_chain` (model, uniform knots, against the 16-bit-rounded ideal,
+segments = samples/16):
+
+| Pulse | Order 1 | Order 2 |
+|---|---|---|
+| Gaussian 10 ns, 6 seg | 432 LSB14, −31 dBc | 28 LSB14, −56 dBc |
+| Gaussian 20 ns, 12 seg | 125 LSB14, −43 dBc | 3.9 LSB14, −74 dBc |
+| Gaussian 40 ns, 24 seg | 33 LSB14, −55 dBc | 0.74 LSB14, −90 dBc |
+| raised-cosine edge 20 ns, 12 seg | 35 LSB14, −50 dBc | 0.81 LSB14, −87 dBc |
+
+**Checks.**
+- **RTL bit-exactness** (measured, xsim, `check_rtl.py`, 1300-clock schedule): all nine
+  builds bit-exact to `gen_model`:
+  - base, sr, half (no ramps);
+  - ramps, full, bb with GORD = 2;
+  - ramps1, full1, bb1 with GORD = 1;
+  - each with 1343-1348 output words and 42 ramp-end reports, latency as above.
+- **What the schedule covers:**
+  - Random ramp entries carry a random `gacc` with any exponent, so wrap and saturation
+    are exercised.
+  - A new `quad` section plays seven order-2 chains (Gaussian, cosine and flat-top edges,
+    96-384 samples, on outsel 1 and 0, uniform and optimised knots), plus 12 single
+    segments with random curvature.
+  - Order-2 landing (bb): 63/63 knots exact. Order-1 landing: 10/10.
+- **Order 1 unchanged** (measured): the new RTL with GORD = 1 and today's RTL (`297efde6`)
+  give byte-identical output on the same schedule (ramps, full, bb: 1380 words each).
+  Synthesis is not netlist-identical: core −38 LUT, +316 FF, −60 SRL, same DSP. That is
+  packing; the function is identical.
+- **Off-board tests** (measured, pytest, `test_gain_segments.py`, 7 tests):
+  - `play` equals the model's closed form for 400 random field sets, with wrap and
+    saturation;
+  - landing is exact for 300+ random segments up to N = 2^16 with random curvature;
+  - the `gacc` encoding and the table layout check out;
+  - chains equal the model;
+  - the error budget is met.
+- **Mutants** (measured, `mut_gord.py`): 54 one-line mutants of the new logic, covering
+  the d2 decode, every prepare term, the state update, the lane selects and adds,
+  saturation, accumulator width, gain stage and table field.
+  - 51 killed:
+    - 48 in the bb build;
+    - `zc_d2_new` and `zc_gr_new` in the SR = 0 build, the only one that uses those lines;
+    - `lane_grx_sign` in the order-1 build. In order 2 the slope word is already 56
+      bits, so the sign extension exists only for order 1.
+  - 3 equivalent, each shown by exhaustive search:
+    - `tdd_bit7`: tri(sub+1) ≤ 120 for every sub, so bit 7 is never set;
+    - `lane_sat_hi`, `lane_sat_lo`: all 2^24 values of the 24-bit `gsh` give the same
+      16-bit gain.
+
+**Out of context** (measured; `cand_gen` SR = 1, RAMPS = 1, carrier; xczu49dr-2,
+599.04 MHz, one thread, niced):
+
+| Core (`cand_gen_core`) | LUT | FF | DSP | Latency |
+|---|---|---|---|---|
+| today, order 1 (synth) | 21148 | 25504 | 59 | 34 / 37 |
+| new, GORD = 1 (synth) | 21110 | 25820 | 59 | same |
+| new, GORD = 2 (synth) | 24582 | 31502 | 59 | same |
+| new, GORD = 2 (routed) | 23768 | 31487 | 59 | same |
+| order 2 − order 1 (synth) | **+3472** (estimate +3.5 k) | **+5682** (estimate about +3.5 k) | 0 (estimate 0) | **0** (estimate +1) |
+
+- Routed: design WNS −0.031 ns, WHS +0.023 ns. All 30 worst setup paths are in the bench
+  wrapper's 16-bank envelope (`cand_gen.sv`, block RAM read straight into an SRL through a
+  LUT, no output register). Today's order-1 build already fails there after synthesis
+  (−0.037 ns). No core path is among them, so the core's setup slack is at least
+  +0.014 ns.
+- The drop-in's URAM envelope has its output registers (§10), so this wrapper path is not
+  in the image.
+- No checkpoint was kept, so the core's exact worst path is not known.
+
+**DRAG quadrature with order 2 (not built).** I is piecewise quadratic, so Q = −β dI/dt is
+piecewise linear. It would need:
+1. **Slope-matched segments (compiler only).** The midpoint parabolas above are only
+   C0: Q steps at every knot. A C1 quadratic spline fixes each segment's start slope to
+   the previous one's end slope; the start value is fixed by continuity, which leaves the
+   end value free. That needs knot placement for accuracy, but no hardware.
+2. **A second, linear gain path for Q.** An order-1 accumulator with its own start value
+   and slope, like today's linear lane gain: about 2.2 k LUT and 2.5 k FF (estimate),
+   plus 48 table bits.
+   - Only 11 bits are free, so the entry would grow to 288 bits. Four RAMB36 at 72 bits
+     wide already hold 288 bits, so no extra memory; the alternative is a second entry
+     per segment.
+   - The generated gI and gQ can drive the existing product DSPs' I and Q inputs in place
+     of the envelope words (a 2:1 mux per lane), with the final gain multiply set to
+     unity. That needs 0 extra DSP, against +16 for a separate Q gain multiply
+     (estimate).
+   - Q's start and slope follow from I's grate and d2, so the compiler derives them, not
+     the hardware.
 
 ## Open questions
 

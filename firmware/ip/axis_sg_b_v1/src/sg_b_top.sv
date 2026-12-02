@@ -182,7 +182,7 @@ wire [L*N-1:0] env_raddr_c;
 cand_gen_core #(.L(L), .NE(N), .ENV_LAT(ENV_LAT), .COMPAT_HALF(COMPAT_HALF), .SR(0), .RAMPS(0), .BB(0)) core (
    .clk(aclk), .t(tcnt), .ev_valid(ev_v), .ev_sub(4'd0),
    .ev_dur({(nsamp0 == 16'd0), nsamp0, 4'd0}), .ev_pinc(pinc_a), .ev_phase(phase_a),
-   .ev_gain(gain_a), .ev_grate(32'd0), .ev_frate(48'd0), .ev_dc(16'd0), .ev_addr(addr0),
+   .ev_gain(gain_a), .ev_grate(32'd0), .ev_gacc(28'd0), .ev_frate(48'd0), .ev_dc(16'd0), .ev_addr(addr0),
    .ev_outsel(outsel_a), .ev_hold(~stdy_a), .ev_toframe(1'b0),
    .env_raddr_c(env_raddr_c), .env_rdata_c(env_rdata), .env_raddr_n(), .env_rdata_n({L*32{1'b0}}),
    .dout(core_dout), .dvalid(core_dvalid), .q_valid(), .q());

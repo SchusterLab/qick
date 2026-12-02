@@ -11,6 +11,11 @@
              phase0   = f t_abs + phase (mod 2^32),   tri(n) = n (n - 1) / 2
          and the ramp-end report q = floor((frate tri(dur) mod 2^48) / R) for pulses
          marked toFrame (the player adds it to the pulse's frame).
+  GORD   order of the gain ramp with RAMPS (default 1 here; the RTL's default is 2):
+         2: gain(n) = sat16(v >> 32),
+            v = (g 2^32 + grate 2^16 n + d2 tri(n)) wrapped to 56-bit two's complement,
+            d2 = gm 2^ge, gacc = {ge[4:0], gm[22:0] signed} (28 bits, pulse field "gacc").
+         With gacc = 0 this equals order 1 while |grate n| < 2^38 (beyond, it may wrap).
   BB     baseband channel: no carrier; x = I (product, input), 1.0 (outsel dds: output =
          gain exactly), 0 (zero); idle samples hold the last sample.
   HALF   COMPAT_HALF: product path at half scale, as axis_signal_gen_v6.
@@ -31,12 +36,30 @@ import numerics as m
 # register after its output): +2 on every configuration. The envelope read latency (6 in the
 # drop-in: 2 address registers, 3 URAM stages, 1 fabric register) is hidden in the pipeline.
 # The axis_sg_b_v1 drop-in is LAT_VS_V6 = 2 clocks later than axis_signal_gen_v6.
-LATENCY = {"base": 32, "half": 32, "sr": 35, "ramps": 34, "full": 37, "bb": 37}
+LATENCY = {"base": 32, "half": 32, "sr": 35, "ramps": 34, "full": 37, "bb": 37,
+           "ramps1": 34, "full1": 37, "bb1": 37}   # gain order 1 (GORD = 1): same latency
 LAT_VS_V6 = 2
 
 R = 1 << 16
 M32, M48 = (1 << 32) - 1, (1 << 48) - 1
 L = 16
+
+
+GA2 = 56          # order-2 gain accumulator width (wraps), 32 fractional bits
+
+
+def gacc_d2(gacc):
+    """d2 (units 2^-32 of a gain LSB per sample^2) from the 28-bit gacc field."""
+    m = gacc & 0x7FFFFF
+    m -= (m >> 22) << 23
+    return m << ((gacc >> 23) & 31)
+
+
+def gain_o2(p, n):
+    v = (p["gain"] << 32) + p["grate"] * (n << 16) + gacc_d2(p.get("gacc", 0)) * tri(n)
+    v &= (1 << GA2) - 1
+    v -= (v >> (GA2 - 1)) << GA2
+    return sat16(v >> 32)
 
 
 def tri(n):
@@ -63,7 +86,9 @@ def pulse_samples(p, i0, n, env, NE, cfg):
     for k in n:
         k = int(k)
         i = i0 + k
-        if cfg.get("RAMPS"):
+        if cfg.get("RAMPS") and cfg.get("GORD", 1) == 2:
+            g = gain_o2(p, k)
+        elif cfg.get("RAMPS"):
             g = sat16((p["gain"] * R + p["grate"] * k) >> 16)
         else:
             g = p["gain"]

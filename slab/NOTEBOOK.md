@@ -3,6 +3,25 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-12-01: order-2 gain ramp built (branch `lab/qick2-generator`)
+
+`cand_gen_core` parameter `GORD` (default 2, only with RAMPS): gain = sat16(v >> 32),
+v = (g 2^32 + grate 2^16 n + d2 tri(n)) mod 2^56. d2 is a 23-bit mantissa with a 5-bit
+exponent in the free table bits [255:228]; grate keeps its meaning, so order-1 entries play
+unchanged. Compiler `qick.drivers.gain_segments`. Measured:
+- all nine `check_rtl` builds bit-exact, latency unchanged;
+- 63/63 order-2 knots exact;
+- GORD = 1 output byte-identical to the previous RTL;
+- 54 mutants: 51 killed, 3 equivalent by exhaustive search.
+
+Out of context (synth, core) order 2 costs +3472 LUT and +5682 FF over order 1, 0 DSP,
+0 latency. The estimates were +3.5 k LUT, about +3.5 k FF, +1 clock. Routed WNS −0.031 ns,
+entirely in the bench wrapper's envelope RAM (pre-existing, −0.037 in today's build); the
+core is at least +0.014 ns.
+
+The 11.6 claim that a 130-bit order-2 segment fits the 256-bit entry was wrong: it forgot
+frate and the envelope word. It is corrected in the note. Details: notes/qick2-generator.md §11.7.
+
 ## 2026-11-30: parametric envelopes from the gain ramps; segment order 1/2/3 (branch `lab/qick2-generator`)
 
 Chains of SR + RAMPS pulse starts with outsel 1 play piecewise-linear envelopes with no
