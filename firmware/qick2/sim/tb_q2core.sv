@@ -16,12 +16,16 @@
 //   p ADDR BIT VAL     read ADDR until bit BIT equals VAL
 //   n N                wait N aclk cycles
 //   g T                wait until the system time (q2_sys t_now) is >= T
+//   a K                wait for an aclk edge at R phase K (0: the first half of an R period
+//                      after an R edge, 1: the second half; 200 ps clear of the G edges), so
+//                      that the next write's crossing lands at a chosen G phase of R
 // +LOOP=1: ADC ports carry DAC port 0, decimated (see below).
 // Output (+OUT): "rd ADDR VAL"; "dac K T HEX" (DAC port K's word at a gclk edge while
 // non-zero, T: player 0's time at that edge); "adc K TS HEX" (ADC port K's word at an
 // rclk edge, TS: system time sampled at that edge), for system times within +ADCWIN;
 // "arr I T" (a command reaches player I at its time T); "push I T" / "issue I TCNT" (wave
-// word to generator I / generator I takes it, its sample counter); "mark NAME".
+// word to generator I / generator I takes it, its sample counter); "mark NAME"; "tz P T"
+// (a time zero is taken at a G edge, P = 0 if that edge is also an R edge, T: tb time, ps).
 `timescale 1ps/1ps
 `include "tb_cfg.svh"
 module tb_q2core;
@@ -88,6 +92,8 @@ always @(posedge gclk) begin
       if (dac[k] != 256'd0) $fdisplay(fo, "dac %0d %0d %h", k, `T_PLAYER, dac[k]);
 end
 `PROBES
+always @(posedge gclk)
+   if (u_core.u_sys.tz_s[2] ^ u_core.u_sys.tz_s[1]) $fdisplay(fo, "tz %0d %0d", (($time - 835) / 1670) % 2, $time);
 
 // AXI-Lite master: every handshake is sampled at a rising edge (the values the slave's flops
 // see at that edge), so a response in the same cycle as the address is not missed
@@ -146,6 +152,10 @@ initial begin
          do axi_r(a, st); while (st[bitn] != n[0]);
       end else if (tok == "n") begin
          r = $fscanf(fd, "%d", n); repeat (n) @(posedge aclk);
+      end else if (tok == "a") begin
+         r = $fscanf(fd, "%d", n);
+         do @(posedge aclk); while (!(((($time - 835) % 3340) >= 200 + 1670 * n) &&
+                                      ((($time - 835) % 3340) <= 1470 + 1670 * n)));
       end else if (tok == "g") begin
          r = $fscanf(fd, "%d", T); while (tsys < T) @(posedge aclk);
       end else $fatal(1, "bad token %s", tok);

@@ -14,8 +14,8 @@
 //   The template (written by software) gives the rest: pinc, phase, length - 1 (samples),
 //   weights on and first weight address, threshold, trace (not brought out here).
 //   A word with another op is dropped and sets BADCMD.
-// The window must reach the readout's queue 17 R clocks (34 G clocks) before its first
-// word; a later one starts late and is flagged (readout rules, qick2-readout.md 5.2).
+// The window must reach this readout 19 R clocks (38 G clocks) before its first word
+// (17 for the readout's queue, 2 for the registered take: toggle into R, then the word); a later one starts late and is flagged (readout rules, qick2-readout.md 5.2).
 //
 // Results. Every window gives a record {tag, seq, A (start, R clocks), I, Q, bit, late,
 // overlap} into a FIFO the PS reads, and its bit with its tag on the result bus (G, one
@@ -26,7 +26,10 @@
 //   0x04 STATUS   r  [0] FIFO not empty, [1] FIFO full, [2] LOST (a result found the FIFO
 //                    full), [3] BADCMD, [4] late, [5] overlap, [6] dropped (readout's sticky
 //                    flags, cleared with the system flags), [7] first fault valid,
-//                    [9:8] its kind (1 late, 2 overlap, 3 dropped), [10] loader busy
+//                    [9:8] its kind (1 late, 2 overlap, 3 dropped), [10] loader busy,
+//                    [11] TRACE: a template was written while a window was between its
+//                    push and its template read (cleared with BADCMD; write templates
+//                    while no window is being issued)
 //   0x08 INFO     r  [7:0] L, [15:8] NW, [23:16] templates log2, [31:24] FIFO depth log2
 //   0x0C NRES     r  results written to the FIFO since reset
 //   0x10 TADDR    rw template index
@@ -101,6 +104,8 @@ reg t_tog = 1'b0, w_tog = 1'b0, pop = 1'b0, clr_a_tog = 1'b0;
 wire busy_a;
 wire        f_empty, f_full;
 wire [223:0] f_dout;
+reg tw_race = 1'b0;            // R, sticky: a template was written while a window was in flight
+(* ASYNC_REG = "TRUE" *) reg [1:0] tw_s = 2'b00;
 (* ASYNC_REG = "TRUE" *) reg [1:0] lost_s = 2'b00, bad_s = 2'b00, fl_s0 = 2'b00, fl_s1 = 2'b00, fl_s2 = 2'b00,
                                      ffv_s = 2'b00;
 wire lost_r, bad_r, fl_late, fl_ovl, fl_drop, ff_valid;
@@ -109,7 +114,7 @@ wire [47:0] ff_time;
 wire [15:0] ff_tag;
 wire [31:0] nres_ax;
 always_ff @(posedge aclk) begin
-   lost_s <= {lost_s[0], lost_r}; bad_s <= {bad_s[0], bad_r};
+   lost_s <= {lost_s[0], lost_r}; bad_s <= {bad_s[0], bad_r}; tw_s <= {tw_s[0], tw_race};
    fl_s0 <= {fl_s0[0], fl_late}; fl_s1 <= {fl_s1[0], fl_ovl}; fl_s2 <= {fl_s2[0], fl_drop};
    ffv_s <= {ffv_s[0], ff_valid};
    pop <= 1'b0;
@@ -142,7 +147,7 @@ always_ff @(posedge aclk) begin
       if (s_arvalid && !s_arready && !s_rvalid) begin
          s_arready <= 1'b1; s_rvalid <= 1'b1;
          case (s_araddr[7:0])
-            8'h04: s_rdata <= {21'd0, busy_a, (ffv_s[1] ? ff_kind : 2'd0), ffv_s[1], fl_s2[1], fl_s1[1], fl_s0[1],
+            8'h04: s_rdata <= {20'd0, tw_s[1], busy_a, (ffv_s[1] ? ff_kind : 2'd0), ffv_s[1], fl_s2[1], fl_s1[1], fl_s0[1],
                                bad_s[1], lost_s[1], f_full, !f_empty};
             8'h08: s_rdata <= {8'(FD), 8'(TL), 8'(NW), 8'(L)};
             8'h0C: s_rdata <= nres_ax;
@@ -180,11 +185,12 @@ localparam int CDLY = 4, KS = 2 + CDLY;
 (* ASYNC_REG = "TRUE" *) reg [2:0] ca_s = 3'b000;
 reg [KS:2] t_d = '0, w_d = '0;
 reg [TW-1:0] tmem [0:(1<<TL)-1];
+wire t_we = t_d[KS] ^ t_d[KS-1];
 reg w_we = 1'b0;
 always_ff @(posedge rclk) begin
    t_s <= {t_s[0], t_tog}; w_s <= {w_s[0], w_tog}; ca_s <= {ca_s[1:0], clr_a_tog};
    t_d <= {t_d[KS-1:2], t_s[1]}; w_d <= {w_d[KS-1:2], w_s[1]};
-   if (t_d[KS] ^ t_d[KS-1]) tmem[t_addr_q] <= t_data_q;     // staged data quasi-static
+   if (t_we) tmem[t_addr_q] <= t_data_q;                     // staged data quasi-static
    w_we <= w_d[KS] ^ w_d[KS-1];
 end
 // busy: a load has not been taken yet (toggle round trip from the take)
@@ -208,9 +214,17 @@ always_ff @(posedge gclk) begin
    end
 end
 
+
 // ================================================================ R side: time, records
 reg [47:0] t_r;
 reg        t_jump = 1'b1;
+// time into R: tg1 = t_now + 4 one G earlier, tg2 = tg1 one G later; at an R edge (t_now
+// = 2m there, time running) tg2 = (2m - 2) + 4 = 2m + 2, so tg2 >> 1 = m + 1 = t_now / 2 + 1.
+(* shreg_extract = "no" *) reg [47:0] tg1 = 48'd0, tg2 = 48'd0;
+always_ff @(posedge gclk) begin tg1 <= t_now + 48'd4; tg2 <= tg1; end
+reg        tog_r = 1'b0;               // g_tog seen in R one clock before the take
+reg        g_pend_r = 1'b0;            // g_pend seen in R (a word is between push and take)
+reg        c_w_v = 1'b0;               // c_w holds a word taken this clock (template read next)
 reg        c_take = 1'b0, c_ok = 1'b0;
 reg [167:0] c_w;
 reg [TW-1:0] c_t;
@@ -223,23 +237,39 @@ always_ff @(posedge rclk) begin
    // t_now is even at every R edge (q2_sys). The word on x during the R cycle that ends
    // at an edge where t_now = 2m was sampled with that t_now (as the capture records it),
    // so the readout's time for that cycle is m: t_r = t_now / 2 + 1 one cycle earlier.
-   t_r <= (t_now >> 1) + 48'd1;
+   // tg2 carries t_now through two G registers (placed by the readout) and already holds
+   // t_now / 2 + 1 at each R edge, so the G-to-R step is a plain register-to-register path.
+   t_r <= tg2 >> 1;
    // The readout keeps its own decision time (t_now + DLO, counted from its reset), so a
    // jump of time (a time zero, or time held while it aligns) resets it: windows queued
    // before a time zero are dropped with it.
-   t_jump <= ((t_now >> 1) + 48'd1) != (t_r + 48'd1);
+   t_jump <= (tg2 >> 1) != (t_r + 48'd1);
    fl_clr <= clr_g | clr_st;                            // the G pulse seen at either phase
    c_take <= 1'b0;
+   c_w_v  <= 1'b0;
+   tog_r <= g_tog;
+   g_pend_r <= g_pend;
    if (!rresetn) begin
-      r_ack <= 1'b0; rec_valid <= 1'b0; bad_q <= 1'b0;
+      r_ack <= 1'b0; rec_valid <= 1'b0; bad_q <= 1'b0; tw_race <= 1'b0;
    end else begin
-      // cycle 1: take the word (stable since the G toggle), read its template
-      if (r_ack != g_tog) begin
-         r_ack <= g_tog; c_take <= 1'b1; c_w <= g_w;
-         c_ok <= g_w[167] && g_w[166:164] == 3'd1;
-         c_t <= tmem[g_w[152 +: TL]];
+      // cycle 1: take the word. The toggle is registered in R first (tog_r), so g_w has
+      // been stable for at least one R clock (2 G) when it is taken: the constraints give
+      // g_w -> R a 2-G multicycle, which this honours (g_w changes only after r_ack has
+      // gone back to G; the bench asserts it). c_w is the only register fed from G here.
+      if (r_ack != tog_r) begin
+         r_ack <= tog_r; c_w_v <= 1'b1; c_w <= g_w;
       end
-      // cycle 2: the record
+      // cycle 2: decode, read the template (R to R)
+      if (c_w_v) begin
+         c_take <= 1'b1;
+         c_ok <= c_w[167] && c_w[166:164] == 3'd1;
+         c_t <= tmem[c_w[152 +: TL]];
+      end
+      // A template written while a window is between its push and this read (it may then
+      // use either version) is a software error: sticky TRACE, cleared with BADCMD.
+      if (t_we && (g_pend_r || c_w_v || (r_ack != tog_r))) tw_race <= 1'b1;
+      if (ca_s[2] ^ ca_s[1]) tw_race <= 1'b0;
+      // cycle 3: the record
       rec_valid <= c_take && c_ok;
       if (c_take && !c_ok) bad_q <= 1'b1;
       if (ca_s[2] ^ ca_s[1]) bad_q <= 1'b0;
@@ -249,6 +279,24 @@ always_ff @(posedge rclk) begin
       {rec_trace, rec_thr, rec_waddr, rec_wen, rec_nm1, rec_phase, rec_pinc} <= c_t;
    end
 end
+
+`ifndef SYNTHESIS
+// The g_w -> R multicycle (2 G setup) assumes g_w does not change while a word is pending,
+// and that it has changed at least 2 G periods before the R edge that takes it.
+reg [167:0] g_w_prev; reg g_pend_prev = 1'b0;
+realtime t_gw = 0, t_ge = 0, g_per = 0;
+always @(g_w) t_gw = $realtime;
+always @(posedge gclk) begin
+   if (t_ge > 0) g_per = $realtime - t_ge;
+   t_ge = $realtime;
+   g_w_prev <= g_w; g_pend_prev <= g_pend;
+   if (g_pend && g_pend_prev && g_w !== g_w_prev)
+      $error("q2_ro: g_w changed while pending at %0t", $time);
+end
+always @(posedge rclk)
+   if (rresetn && r_ack != tog_r && g_per > 0 && $realtime - t_gw < 2 * g_per - 0.001)
+      $error("q2_ro: g_w taken %0.3f ns after it changed (G period %0.3f) at %0t", $realtime - t_gw, g_per, $time);
+`endif
 
 // ================================================================ the readout
 wire res_valid, res_bit, res_late, res_ovl, rb_valid, rb_bit;
@@ -319,10 +367,13 @@ always_ff @(posedge rclk) begin
    if (rb_valid) begin rb_tog <= ~rb_tog; rb_b <= rb_bit; rb_t <= rb_tag; end
    if (any_fl && !any_fl_d) f_tog <= ~f_tog;
 end
-reg rb_seen = 1'b0, f_seen = 1'b0;
+// Into G through one register stage each (toggle and data together, R to G register to
+// register), then used: the data was launched with its toggle and is held for an R clock.
+reg rb_seen = 1'b0, f_seen = 1'b0, rb_tog_g = 1'b0, f_tog_g = 1'b0, rb_b_g; reg [15:0] rb_t_g;
 always_ff @(posedge gclk) begin
+   rb_tog_g <= rb_tog; rb_b_g <= rb_b; rb_t_g <= rb_t; f_tog_g <= f_tog;
    rb_valid_g <= 1'b0; fault_g <= 1'b0;
-   if (rb_seen != rb_tog) begin rb_seen <= rb_tog; rb_valid_g <= 1'b1; rb_bit_g <= rb_b; rb_tag_g <= rb_t; end
-   if (f_seen != f_tog) begin f_seen <= f_tog; fault_g <= 1'b1; end
+   if (rb_seen != rb_tog_g) begin rb_seen <= rb_tog_g; rb_valid_g <= 1'b1; rb_bit_g <= rb_b_g; rb_tag_g <= rb_t_g; end
+   if (f_seen != f_tog_g) begin f_seen <= f_tog_g; fault_g <= 1'b1; end
 end
 endmodule

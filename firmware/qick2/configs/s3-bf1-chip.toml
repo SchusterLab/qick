@@ -7,6 +7,10 @@
 name = "s3-bf1-chip"
 description = "step 3: DAC 00 drive + readout tone, DAC 10 bias, readout and raw capture on ADC 20, conductor"
 
+# Placement left to Vivado: the control build after the tone-row build (the rows were half
+# full and their tone paths failed at -0.41 ns, against -0.11 ns without them in step 1).
+floorplan = "none"
+
 [clocks]
 N = 39
 

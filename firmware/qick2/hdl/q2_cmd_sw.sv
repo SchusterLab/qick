@@ -126,8 +126,9 @@ xpm_fifo_async #(
 // G side: one output register stage per target
 wire [7:0] tgt = dout[175:168];
 reg  [167:0] o_data;
-wire o_busy = |(o_valid & ~m_tready);
-assign rd_en = !empty && !rd_rst_busy && !o_busy;
+// The head is read only when every output register is empty (registered terms only: the
+// players' ready does not reach the FIFO's read side); a software word every two G at most.
+assign rd_en = !empty && !rd_rst_busy && !(|o_valid);
 always_ff @(posedge gclk) begin
    if (!gresetn) begin
       o_valid <= '0; nbad <= 32'd0;

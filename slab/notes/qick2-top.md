@@ -223,8 +223,8 @@ of an R clock mixed and summed in the fabric, integration weights, 23 DSP; bit-e
   the result bus. In the core a collector puts the bit into bit tag[3:0] of the conductor's
   result word and delivers the word when a window with tag[15] arrives: one readout or
   several can feed one decision.
-- **Timing rules** are the readout's: a window reaching the readout less than 17 R clocks
-  before its start starts late, one that overlaps the previous window starts after it,
+- **Timing rules** are the readout's: a window reaching q2_ro less than 19 R clocks
+  before its start (the readout's 17, plus 2 for q2_ro's registered take) starts late, one that overlaps the previous window starts after it,
   one that finds the queue (4 deep) full is dropped. Each sets the readout's sticky
   flag, the first fault is kept (kind, time, tag), and each also sets the readout's bit
   in the system FLAGS register (with the channels' clip flags), so one register says
@@ -335,6 +335,42 @@ the measured bits; in the bench: the readout's bit model on the logged ADC words
   the step-1 build's worst paths decide whether the players need a pblock away from the
   DAC-clock datapath or one more pipeline stage (latency allows one: it moves T_OFF).
 
+### What the step-3 tone-row build taught (routed checkpoint, measured)
+
+- **G and R did not share a clock root.** The `CLOCK_DELAY_GROUP` attribute written on the
+  HDL nets did not survive synthesis (the clock utilisation report lists no delay group);
+  Vivado rooted G at X2Y4 and R at X4Y2, which put 1.25 ns of skew on every G-R path and is
+  most of why G to R failed at -0.776 ns on a 1.669 ns budget. The constraints now set
+  `CLOCK_DELAY_GROUP` and `USER_CLOCK_ROOT` (X2Y4, `gen.CLOCK_ROOT`) on both buffer
+  outputs.
+- **Crossings are register to register.** The readout and the capture take system time
+  from their own two G registers (the readout's copy carries t_now + 4, so it reads t_now
+  / 2 + 1 at each R edge, exact because t_now steps by one per G while it runs; a time jump
+  resets the readout as before). A multicycle on free-running time would be wrong: nothing
+  holds it for two G. The readout's command word is taken in R one R clock after its
+  toggle was registered in R, and is held in G until the take is acknowledged, so the
+  constraints give `g_w` a 2-G multicycle that the RTL honours; the bench asserts it (a
+  change while pending, or a take less than 2 G after a change, is an error). Its template
+  is read in the next R clock from the taken word (the table is written and read in R: no
+  exception). The window lead is 19 R clocks (was 17). The result bit and tag go to G
+  through one register each before use (the one failing R-to-G endpoint, -0.095 ns, was
+  the toggle compare feeding the result's enables directly).
+- **Template race flag.** A template written while a window is between its push and its
+  template read may use either version; the readout sets STATUS[11] (sticky, cleared with
+  BADCMD) when that happens. Write templates while no window is being issued.
+- **Conductor.** Its worst paths were the push target's compare through the command
+  merge into the software port's FIFO read and the 168-bit enables (5 levels), and the
+  pending-response flags in the data RAM's write enable. The push now writes a push
+  register and an output register takes it when empty, with the target decoded one-hot
+  (one more G of push latency); the software port reads its FIFO only when its outputs are
+  empty (registered terms only); and the grant has no pending-state terms (one access is
+  outstanding, so a request never meets one; the bench asserts it). The RISC-Q core's own
+  paths (branch to PC enable, multiplier counter to PC) are left to the placement test.
+- **Tone rows.** Each row was about half full (LUT 44-54 %, FF 29-36 %), no failing path
+  crossed rows, and the tone-internal paths still failed at -0.41 ns (median 1.3 ns of
+  route on 4-5 levels), against -0.11 ns without rows in step 1. The next build leaves
+  placement to Vivado (`floorplan = "none"`) as the control.
+
 ## Steps and results
 
 Every number is measured (simulation: `sim/run_core.py CONFIG WORKDIR`, xsim 2024.1 on the
@@ -368,9 +404,13 @@ weights and capture on ADC 20, conductor).** Simulation, all checks ok:
   bits follow the readout pulse's gain (1,0,1,1,0,0,1,0), a drive pulse exactly in the
   rounds with bit 1, 3870/3870 DAC words equal, no player late flag, conductor DONE;
 - latency (G cycles at the q2_core ports): last ADC word of the window to the bit in the
-  conductor 26; bit to the startAt pushed 52 (the program); push to the first DAC word
-  123, of which the program's fixed TFB left 71 G of the start ahead of the push; total
-  201 G = 336 ns from the window's last sample to the conditional pulse's first;
+  conductor 27; bit to the startAt leaving the conductor 53 (the program, then the output
+  register); push to the first DAC word 121, of which the program's fixed TFB left 67 G
+  of the start ahead of the push; total 201 G = 336 ns from the window's last sample to
+  the conditional pulse's first (before the 2026-12-02 crossing fixes: 26, 52, 123, 71);
+- time jumps landing on both G phases of R reset the readout; a window queued for the old
+  time gives no result; template-race flag (STATUS[11]) set when a table write meets a
+  window in flight (injected), clear after clean writes;
 - emulator (`qick.qick2.top_emu`, same description file, program and templates; the
   readout's bit model on the bench's ADC words as the measurement): the 28 pushes, every
   bit and I/Q, every pulse (time, frequency, phase, gain, length) equal to the RTL. Its

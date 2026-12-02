@@ -135,6 +135,9 @@ class Vec:
     def n(self, k):
         self.lines.append(f"n {k}")
 
+    def a(self, k):
+        self.lines.append(f"a {k}")
+
 
 def main():
     cfgpath, work = sys.argv[1], os.path.abspath(sys.argv[2])
@@ -277,6 +280,9 @@ def main():
     loop = None
     if c.get("conductor") and P["readouts"]:
         loop = loop_phase(c, P, v, reg, load_tables, progs, gdir)
+    tzj = None
+    if P["readouts"]:
+        tzj = tz_phase(P, v, reg, push)
     v.mark("end")
 
     # ---------------------------------------------------------------- bench files, simulation
@@ -311,7 +317,13 @@ def main():
             f"{u}.rec_thr, {u}.rec_tag, {u}.rec_trace); "
             f"if ({u}.res_valid) $fdisplay(fo, \"rores {k} %0d\", {u}.t_r); end "
             f"always @(posedge gclk) if ({u}.rb_valid_g) $fdisplay(fo, \"rorb {k} %0d %0d %0d\", "
-            f"u_core.u_sys.t_now, {u}.rb_bit_g, {u}.rb_tag_g);")
+            f"u_core.u_sys.t_now, {u}.rb_bit_g, {u}.rb_tag_g); "
+            f"always @(posedge rclk) if ({u}.t_jump) $fdisplay(fo, \"rojump {k} %0d\", u_core.u_sys.t_now); "
+            f"always @(posedge rclk) if ({u}.t_we) $fdisplay(fo, \"rotw {k} %0d\", "
+            f"{u}.g_pend_r || {u}.c_w_v || ({u}.r_ack != {u}.tog_r)); "
+            f"initial begin : inj{k} logic [7:0] last; last = 8'hFF; forever begin @(posedge rclk); "
+            f"if ({u}.g_pend_r && {u}.g_w[31:24] == 8'h04 && {u}.g_w[23:16] != last) begin last = {u}.g_w[23:16]; "
+            f"#100 force {u}.t_we = 1'b1; @(posedge rclk); #100 release {u}.t_we; end end end")
     probes.append("always @(posedge gclk) if (u_core.u_sys.t_now == 1000) "
                   "$fdisplay(fo, \"delta %0d\", u_core.u_player0.t_now - u_core.u_sys.t_now);")
     with open(os.path.join(work, "tb_cfg.svh"), "w") as f:
@@ -337,7 +349,7 @@ def main():
         f.write(script + "\n")
     if "--nosim" not in sys.argv:
         subprocess.run(["nice", "-n", "15", VSH, "bash", os.path.join(work, "sim.sh")], check=True)
-    return check(c, P, desc, work, v, progs, pushed, envs, starts, T_CAP, cond, ro, loop)
+    return check(c, P, desc, work, v, progs, pushed, envs, starts, T_CAP, cond, ro, loop, tzj)
 
 
 def ro_phase(c, P, v, reg, load_tables, progs, push, envs):
@@ -391,6 +403,130 @@ def ro_phase(c, P, v, reg, load_tables, progs, push, envs):
     v.r(base + 0x04)
     v.r(reg["sys"] + 0x20)
     return dict(tpl=tpl, wts=wts, T=T, wins=wins, tgt=tgt)
+
+
+TZJ_OLD, TZJ_NEW = 3000, 2000
+
+
+def tz_phase(P, v, reg, push):
+    """Time jump on each phase of R: for K = 0, 1 a window is queued for system time
+    TZJ_OLD, then a time zero is requested from an aclk edge at R phase K (the bench reports
+    the G edge it lands on: an R edge or not), before that time. The readout must reset (the
+    queued window is dropped: no result with its tag, although the new time passes TZJ_OLD
+    too), and a window queued after the jump for TZJ_NEW must give its result, at the
+    same start (A) relative to its time as before the jump."""
+    r0 = P["readouts"][0]
+    base, tgt = reg["ro0"], r0["target"]
+    # Template race (STATUS[11]): template 3 rewritten around the push of a window that uses
+    # it, at several offsets; the bench logs every template write with the readout's
+    # in-flight state, and the flag must equal "a write met a window in flight" per trial.
+    ro_template(v, base, 3, 0x1234567, 0, 7)
+    v.w(reg["sys"] + 0x10, 1)
+    v.g(400)
+    trials = []
+    for order in ("before", "after"):
+        for d in range(4):
+            name = f"race_{order}{d}"
+            v.mark(name)
+            word = ro_word(3, 0, 0, 0x300 + len(trials))
+            for kk in range(6):
+                v.w(reg["cmd"] + 4 * kk, (word >> (32 * kk)) & 0xFFFFFFFF)
+            v.w(reg["cmd"] + 0x18, tgt)
+            if order == "before":
+                v.w(base + 0x2C, 1)                    # TWRITE (template 3, as staged)
+                v.n(d)
+                v.w(reg["cmd"] + 0x1C, 1)              # PUSH (time 0: starts late; harmless)
+            else:
+                v.w(reg["cmd"] + 0x1C, 1)
+                v.n(d)
+                v.w(base + 0x2C, 1)
+            v.n(60)
+            v.mark(name + "_st")
+            v.r(base + 0x04)
+            v.w(base + 0x00, 2)                        # clear BADCMD / LOST / TRACE
+            v.n(20)
+            trials.append(name)
+    # The AXI path cannot place a template write inside the ~13 ns a window is in flight
+    # (a write and a push are at least one AXI transaction apart, and both paths take about
+    # 20 ns), so two trials inject the table write at the in-flight clock from the bench
+    # (windows tagged 0x04xx): the flag, its crossing and the status bit are tested there.
+    for q in range(2):
+        name = f"race_inject{q}"
+        v.mark(name)
+        push(tgt, ro_word(3, 0, 0, 0x400 + q))
+        v.n(60)
+        v.mark(name + "_st")
+        v.r(base + 0x04)
+        v.w(base + 0x00, 2)
+        v.n(20)
+        trials.append(name)
+    out = []
+    for K in (0, 1):
+        v.mark(f"tzj{K}_zero")
+        v.w(reg["sys"] + 0x10, 1)                      # a plain time zero first: known times
+        v.g(400)
+        v.r(base + 0x0C)                               # NRES before
+        push(tgt, ro_word(2, TZJ_OLD, 0, 0x100 + K))   # queued for the old time
+        v.g(1000)
+        v.mark(f"tzj{K}_jump")
+        v.a(K)
+        v.w(reg["sys"] + 0x10, 1)                      # the jump (lands at a G edge of phase ~K)
+        v.n(10)
+        v.g(400)
+        push(tgt, ro_word(2, TZJ_NEW, 0, 0x200 + K))
+        v.g(TZJ_OLD + 1000)
+        v.mark(f"tzj{K}_done")
+        v.r(base + 0x0C)                               # NRES after
+        out.append(K)
+    v.mark("tzj_end")
+    return dict(ks=out, tgt=tgt, trials=trials)
+
+
+def tz_check(P, g, reads, tzj, fails):
+    k = P["readouts"][0]["index"]
+    marks = g["marks"]
+    tw = g.get("rotw", [])
+    seen = []
+    okall = True
+    for name in tzj["trials"]:
+        m0 = marks.index(name) + 1
+        race = any(inf for kk, inf, m in tw if kk == k and m == m0)
+        nw = sum(1 for kk, inf, m in tw if kk == k and m == m0)
+        st = reads(name + "_st")[0][1]
+        flag = bool(st & 0x800)
+        seen.append(race)
+        okall &= (flag == race) and nw == 1
+        print(f"template race {name}: template writes {nw}, one met a window in flight: {race}; "
+              f"STATUS 0x{st:X} TRACE {flag}: {'ok' if flag == race and nw == 1 else 'FAIL'}")
+    okb = any(seen) and not all(seen) and all(r for n, r in zip(tzj["trials"], seen) if "inject" in n)
+    print(f"template race: the trials include races and clean writes: {'ok' if okb else 'FAIL'}")
+    if not (okall and okb):
+        fails.append("template race flag")
+    tz = g.get("tz", [])
+    rb = g.get("rorb_m", [])
+    jumps = g.get("rojump", [])
+    arrs = g.get("roarr", {}).get(k, [])
+    pars = []
+    for K in tzj["ks"]:
+        mj, md = marks.index(f"tzj{K}_jump") + 1, marks.index(f"tzj{K}_done") + 1
+        par = [p for p, m in tz if m == mj]
+        tags = [tg for kk, tg, m in rb if kk == k and mj <= m <= md]
+        nj = [t for kk, t, m in jumps if kk == k and m == mj]
+        n0, n1 = (val for _, val in reads(f"tzj{K}_zero")[:1] + reads(f"tzj{K}_done")[:1])
+        rec = [a for a in arrs if a["tag"] == 0x200 + K]
+        ok = (len(par) == 1 and tags == [0x200 + K] and nj and n1 - n0 == 1 and len(rec) == 1
+              and rec[0]["S"] == TZJ_NEW >> 1)
+        pars += par
+        print(f"time jump {K}: taken at a G edge that is {'an R edge' if par and par[0] == 0 else 'between R edges'}"
+              f" ({par}); readout reset seen ({len(nj)} R clocks with t_jump); results on the bus after it {[hex(t) for t in tags]}"
+              f" (want only 0x{0x200 + K:X}; 0x{0x100 + K:X} was queued for the old time); NRES +{n1 - n0}; "
+              f"record S {rec[0]['S'] if rec else None} (want {TZJ_NEW >> 1}): {'ok' if ok else 'FAIL'}")
+        if not ok:
+            fails.append(f"time jump {K}")
+    okp = sorted(pars) == [0, 1]
+    print(f"time jumps landed on both G phases of R ({pars}): {'ok' if okp else 'FAIL'}")
+    if not okp:
+        fails.append("time jump phases")
 
 
 def loop_phase(c, P, v, reg, load_tables, progs, gdir):
@@ -683,12 +819,12 @@ def loop_check(c, P, g, reads, loop, progs, envs, arr_all, pushed, fails):
     hi = g["marks"].index("loop_done") + 1
     cp = [(g["cpush"][j], g["cpush_t"][j][0]) for j in range(len(g["cpush"])) if lo <= g["cpush_t"][j][1] < hi]
     tg_ro = r0["target"]
-    arrs = g.get("roarr", {}).get(k, [])[-loop["rounds"]:]          # the loop is the last readout phase
+    arrs = [a for a, m in zip(g.get("roarr", {}).get(k, []), g.get("roarr_m", {}).get(k, [])) if lo <= m < hi]
     xd = ro_x(g, P, r0["adc"])
     t0 = min(a["t"] for a in arrs) - 4
     t1 = max(max(a["t"], a["S"] + ((a["sub"] + a["nm1"]) >> 3)) for a in arrs) + 400
     m = ro_model_run(xd, arrs, [], t0, t1)
-    seq0 = len(g.get("rores", {}).get(k, [])) - loop["rounds"]      # windows started before the loop
+    seq0 = sum(1 for m in g.get("rores_m", {}).get(k, []) if m < lo)     # windows finished before the loop
     mres = [dict(d, seq=d["seq"] + seq0) for _, d in m["res"]]
     bits = [d["bit"] for d in mres]
     print(f"loop: {loop['rounds']} rounds; model I, Q per window {[(d['I'], d['Q']) for d in mres]}; bits {bits}")
@@ -864,10 +1000,21 @@ def parse(path):
             vals = [int(x) for x in f[2:]]
             keys = ("t", "S", "sub", "nm1", "pinc", "phase", "wen", "waddr", "thr", "tag", "trace")
             g.setdefault("roarr", {}).setdefault(k, []).append(dict(zip(keys, vals)))
+            g.setdefault("roarr_m", {}).setdefault(k, []).append(len(g["marks"]))
         elif f[0] == "rores":
             g.setdefault("rores", {}).setdefault(int(f[1]), []).append(int(f[2]))
+            g.setdefault("rores_m", {}).setdefault(int(f[1]), []).append(len(g["marks"]))
         elif f[0] == "rorb":
             g.setdefault("rorb", {}).setdefault(int(f[1]), []).append((int(f[2]), int(f[3]), int(f[4])))
+            g.setdefault("rorb_m", []).append((int(f[1]), int(f[4]), len(g["marks"])))
+        elif f[0] == "rotw":
+            g.setdefault("rotw", []).append((int(f[1]), int(f[2]), len(g["marks"])))
+        elif f[0] == "rojump" and not f[2].isdigit():
+            continue                                   # before reset: time unknown
+        elif f[0] == "rojump":
+            g.setdefault("rojump", []).append((int(f[1]), int(f[2]), len(g["marks"])))
+        elif f[0] == "tz":
+            g.setdefault("tz", []).append((int(f[1]), len(g["marks"])))
         elif f[0] == "cmark":
             g["cmark"].append(int(f[1]))
         elif f[0] == "delta":
@@ -888,7 +1035,7 @@ def expected_tone(res, t0, env, nclk):
     return exp
 
 
-def check(c, P, desc, work, v, progs, pushed, envs, starts, T_CAP, cond=None, ro=None, loop=None):
+def check(c, P, desc, work, v, progs, pushed, envs, starts, T_CAP, cond=None, ro=None, loop=None, tzj=None):
     g = parse(os.path.join(work, "out.txt"))
     g["gdir"] = os.path.join(work, "gen")
     fails = []
@@ -1032,6 +1179,8 @@ def check(c, P, desc, work, v, progs, pushed, envs, starts, T_CAP, cond=None, ro
         cond_check(c, P, g, reads, cond, progs, envs, arr_all, pushed, fails)
     if loop is not None:
         loop_check(c, P, g, reads, loop, progs, envs, arr_all, pushed, fails)
+    if tzj is not None:
+        tz_check(P, g, reads, tzj, fails)
     if g["delta"]:
         print(f"player time - system time: {g['delta'][-1]} G cycles (a startAt for system time t: T = t + this)")
     # latency: system time of the startAt to the first DAC word (offset found above)

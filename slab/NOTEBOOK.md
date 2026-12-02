@@ -3,6 +3,33 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-12-02: QICK II top, step-3 timing analysis and the fixes (branch `lab/qick2-top`)
+
+The step-3 one-chip build with tone-row pblocks (UID 0x2A4FC3AF) was stopped after routing:
+G WNS -0.422 ns (9988 failing endpoints), G to R -0.776 ns (565 of 578), R to G -0.095 ns
+(1), R +0.323, AXI +1.400 (routed checkpoint, measured). Path classes from the 3000 worst G
+paths and 578 G-to-R paths (`report_timing` on the checkpoint):
+- G to R: Vivado rooted G at X2Y4 and R at X4Y2. The `CLOCK_DELAY_GROUP` attribute on the
+  HDL nets was lost in synthesis, so every G-R path carried 1.25 ns of skew. The
+  constraints now set the delay group and `USER_CLOCK_ROOT` on both buffers.
+- Conductor (the worst class): the push target's compare through the command merge into the
+  software FIFO's read side and the 168-bit enables; pending-response flags in the RAM
+  write enable. Fixed with a push register plus an output register with a one-hot target,
+  a registered FIFO read in `q2_cmd_sw`, and no pending terms in the grant (one access is
+  outstanding; asserted in the bench).
+- Tone rows: half full (LUT 44-54 %), no path between rows failing, tone-internal paths at
+  -0.41 ns (step 1 without rows: -0.11 ns). Next build: `floorplan = "none"` as the control.
+Readout and capture crossings are now register to register (time through two G registers
+per consumer; the command toggle registered in R, the word under a 2-G multicycle the RTL
+honours and the bench asserts; template read R to R; result toggle, bit and tag through a G
+register). Window lead 19 R (was 17); loop latencies: bit at the conductor 27 G (was 26),
+bit to push 53 (52), total unchanged at 201 G. New bench cases: time jumps landing on both G
+phases of R (readout resets, the window queued for the old time gives no result, the next
+one is right) and the template-race flag (STATUS[11]; injected at the in-flight clock,
+clean AXI writes leave it clear). The 552.96 MHz fallback (DAC 8847.36 MS/s, FB 36 / M 1;
+ADC 2211.84 MS/s, FB 36 / M 4, R = G/2) is inside the RFDC PLL limits (xrfdc driver, QICK
+`valid_sample_rates`, the hwh of the current build); not yet put through Vivado.
+
 ## 2026-12-01: QICK II top from the configurator, steps 1-3 (branch `lab/qick2-top`)
 
 The configurator (`firmware/qick2/q2.py`: one TOML file -> SV top, block-design shell,

@@ -237,6 +237,7 @@ class Qick2Core:
         return dict(nonempty=bool(st & 1), full=bool(st & 2), lost=bool(st & 4), badcmd=bool(st & 8),
                     late=bool(st & 16), overlap=bool(st & 32), dropped=bool(st & 64),
                     first_fault=((st >> 8) & 3) if st & 128 else None, busy=bool(st & 1024),
+                    template_race=bool(st & 2048),
                     nres=self._ro(ro).read(RO_REGS['NRES']))
 
     def ro_results(self, ro, n=None):

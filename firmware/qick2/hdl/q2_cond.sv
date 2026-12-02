@@ -20,8 +20,8 @@
 //                    R  the MODE word the PS wrote
 //     0x1C DONE      W  end of program (seen by the PS; the core keeps running)
 //     0x20..0x34 CMD0..CMD5  W  the player command word being staged (168 bits, LSW first)
-//     0x38 PUSH      W  push the staged word to tone player wdata[7:0]; the write stalls
-//                       while the previous push has not been taken by its player
+//     0x38 PUSH      W  push the staged word to target wdata[7:0]; the write stalls
+//                       while the previous push has not left the push register
 //     0x3C PUSHED    R  pushes so far
 //   0x1000_0100  q2_helper (decoders, LUT, stalling waits; WAIT_UNTIL compares with TIME)
 //
@@ -71,10 +71,13 @@ module q2_cond #(
    // results (step 3: the readout); here also the PS stand-in
    input  wire            res_set_g,
    input  wire [15:0]     res_bits_g,
-   // command output (one word at a time) to tone player m_target
+   // command output (one word at a time) to target m_target (also given one-hot: m_sel,
+   // or m_bad for a target >= NT); from an output register stage after the push register
    output reg  [167:0]    m_tdata,
    output reg  [7:0]      m_target,
-   output reg             m_tvalid,
+   output reg  [NT-1:0]   m_sel,
+   output reg             m_bad,
+   output reg             m_tvalid = 1'b0,
    input  wire            m_tready      // the target's port took it
 );
 assign s_bresp = 2'b00; assign s_rresp = 2'b00;
@@ -207,18 +210,27 @@ logic [31:0] h_rdata;
 logic ack_w;
 assign ack_w = r_req & r_gnt & is_io & ~r_addr[8] & r_we & (r_addr[5:2] == 4'd5);
 generate if (HELPER) begin : g_hlp
-   q2_helper hlp (.clk(gclk), .rst(rst), .req(r_req & is_hlp & ~wait_pend & ~h_pend & ~push_pend), .we(r_we),
+   q2_helper hlp (.clk(gclk), .rst(rst), .req(r_req & is_hlp), .we(r_we),
       .addr(r_addr[5:0]), .wdata(r_wdata), .gnt(h_gnt), .rvalid(h_rvalid), .rdata(h_rdata),
       .res_set(res_set), .res_bits(res_bits[7:0]), .res_clear(ack_w), .time_now(t_now[31:0]));
 end else begin : g_nohlp
    assign h_gnt = 1'b1; assign h_rdata = 32'd0;
-   always_ff @(posedge gclk) h_rvalid <= r_req & is_hlp & ~wait_pend & ~h_pend & ~push_pend & ~rst;
+   always_ff @(posedge gclk) h_rvalid <= r_req & is_hlp & ~rst;
 end endgenerate
 always_ff @(posedge gclk)
    if (rst) h_pend <= 1'b0;
    else if (h_rvalid) h_pend <= 1'b0;
-   else if (r_req && is_hlp && h_gnt && !wait_pend && !h_pend && !push_pend) h_pend <= 1'b1;
-assign r_gnt = ~wait_pend & ~h_pend & ~push_pend & (~is_hlp | h_gnt);
+   else if (r_req && is_hlp && h_gnt) h_pend <= 1'b1;
+// The core has one data access outstanding (busy above): a request (r_req) comes two clocks
+// after the response to the previous one, and every pending state (wait_pend, h_pend,
+// push_pend) ends with that response. So no request meets a pending state and the grant
+// needs no term for them (which kept them off the RAM write enable); the bench asserts it.
+assign r_gnt = ~is_hlp | h_gnt;
+`ifndef SYNTHESIS
+always @(posedge gclk)
+   if (!rst && r_req && (wait_pend || h_pend || push_pend))
+      $error("q2_cond: a request while a response is pending at %0t", $time);
+`endif
 logic acc;
 assign acc = r_req & r_gnt & ~is_hlp;
 
@@ -247,22 +259,33 @@ always_ff @(posedge gclk) begin
    if (ld_ev_d) begin rdata_g <= ram_rd; ld_ack <= ~ld_ack; end
 end
 
-// command staging and push
+// command staging and push: a push writes the push register (p_*); the output register
+// (m_*) takes it when empty, with the target decoded one-hot, so neither the target compare
+// nor the players' ready reaches the push logic or the 168-bit enables.
 reg [167:0] stage;
+reg [167:0] p_tdata; reg [7:0] p_target; reg p_tvalid = 1'b0;
+always_ff @(posedge gclk) begin
+   if (rst) m_tvalid <= 1'b0;
+   else if (m_tvalid) begin if (m_tready) m_tvalid <= 1'b0; end
+   else if (p_tvalid) begin
+      m_tvalid <= 1'b1; m_tdata <= p_tdata; m_target <= p_target; m_bad <= p_target >= NT;
+      for (int k = 0; k < NT; k++) m_sel[k] <= p_target == k;
+   end
+end
 always_ff @(posedge gclk) begin
    if (rst) begin
       res_v <= 1'b0; res_b <= '0; wait_pend <= 1'b0; push_pend <= 1'b0; io_rv <= 1'b0; ram_rv <= 1'b0;
-      done_g <= 1'b0; nmark_g <= 32'd0; npush_g <= 32'd0; m_tvalid <= 1'b0;
+      done_g <= 1'b0; nmark_g <= 32'd0; npush_g <= 32'd0; p_tvalid <= 1'b0;
    end else begin
       io_rv  <= 1'b0;
       ram_rv <= acc & is_ram;
-      if (m_tvalid && m_tready) m_tvalid <= 1'b0;
+      if (p_tvalid && !m_tvalid) p_tvalid <= 1'b0;          // taken by the output register
       if (res_set) begin res_v <= 1'b1; res_b <= res_bits; end
       if (wait_pend && res_v) begin wait_pend <= 1'b0; io_rv <= 1'b1; io_rd <= {16'b0, res_b}; end
       // a pending push completes when the output register is free
-      if (push_pend && (!m_tvalid || m_tready)) begin
+      if (push_pend && !p_tvalid) begin
          push_pend <= 1'b0; io_rv <= 1'b1;
-         m_tdata <= stage; m_target <= r_wdata[7:0]; m_tvalid <= 1'b1; npush_g <= npush_g + 1;
+         p_tdata <= stage; p_target <= r_wdata[7:0]; p_tvalid <= 1'b1; npush_g <= npush_g + 1;
       end
       if (acc && is_io) begin
          if (!r_we) begin
@@ -283,8 +306,8 @@ always_ff @(posedge gclk) begin
                4'd7: begin done_g <= 1'b1; io_rv <= 1'b1; end
                4'd8, 4'd9, 4'd10, 4'd11, 4'd12, 4'd13: begin
                   stage[32*(r_addr[5:2] - 4'd8) +: 32] <= r_wdata; io_rv <= 1'b1; end
-               4'd14: if (!m_tvalid || m_tready) begin
-                     io_rv <= 1'b1; m_tdata <= stage; m_target <= r_wdata[7:0]; m_tvalid <= 1'b1;
+               4'd14: if (!p_tvalid) begin
+                     io_rv <= 1'b1; p_tdata <= stage; p_target <= r_wdata[7:0]; p_tvalid <= 1'b1;
                      npush_g <= npush_g + 1;
                   end else push_pend <= 1'b1;
                default: io_rv <= 1'b1;

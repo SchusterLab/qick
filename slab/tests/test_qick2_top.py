@@ -258,6 +258,7 @@ def test_floorplan_rows():
     """Each tone's player and generator in one clock-region row X0..X3 (UltraRAM column), rows 3+i;
     none for floorplan = "none"."""
     c, _ = schema.normalize(schema.load(os.path.join(Q2, "configs", "s3-bf1-chip.toml")))
+    c["floorplan"] = "tone-rows"
     P = gen.plan(c)
     x = gen.gen_xdc(c, P)
     for i in range(3):
@@ -265,6 +266,18 @@ def test_floorplan_rows():
         assert f"u_core/u_player{i} u_core/u_gen{i}" in x
     c["floorplan"] = "none"
     assert "create_pblock" not in gen.gen_xdc(c, P)
+
+
+def test_clock_root_and_crossings():
+    """G and R share one clock root, set in the constraints (the HDL attribute did not survive
+    synthesis); the readout's command word has its 2-G multicycle, only with a readout."""
+    c, _ = schema.normalize(schema.load(os.path.join(Q2, "configs", "s3-bf1-chip.toml")))
+    x = gen.gen_xdc(c, gen.plan(c))
+    assert "set_property CLOCK_DELAY_GROUP q2_gr [get_nets -of_objects [get_pins {u_bufg_g/O u_bufg_r/O}]]" in x
+    assert f"set_property USER_CLOCK_ROOT {gen.CLOCK_ROOT} [get_nets -of_objects [get_pins {{u_bufg_g/O u_bufg_r/O}}]]" in x
+    assert x.count("u_ro*/g_w_reg*") == 2 and "set_multicycle_path 2 -setup -start" in x
+    c1, _ = schema.normalize(schema.load(os.path.join(Q2, "configs", "s1-bf1ch.toml")))
+    assert "g_w_reg" not in gen.gen_xdc(c1, gen.plan(c1))
 
 
 def test_small_envelopes(tmp_path):
@@ -283,4 +296,5 @@ def test_small_envelopes(tmp_path):
     if not gen.generator_memory_option():
         with pytest.raises(schema.ConfigErrors):
             gen.generate(c, str(tmp_path), uid=1)
+    c["floorplan"] = "tone-rows"
     assert "pb_tone1" not in gen.gen_xdc(c, gen.plan(c)) and "pb_tone2" in gen.gen_xdc(c, gen.plan(c))

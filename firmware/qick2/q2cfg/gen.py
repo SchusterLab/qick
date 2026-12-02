@@ -46,12 +46,12 @@ REGMAP_VERSION = 1
 TIMING = dict(
     player_time_offset=15,      # player time - system time: startAt for system time t carries T = t + 15
     dac_latency=54,             # DAC word for player time T leaves q2_core at player time T + 54 (q2_sum PIPE 2)
-    readout_lead_r=17,          # a window must reach its readout 17 R clocks before its first word
+    readout_lead_r=19,          # a window must reach q2_ro 19 R clocks before its first word (17 + 2 for the registered take)
     # closed loop, measured in the step-3 bench (q2_core ports, G cycles):
-    ro_bit_to_conductor=26,     # last ADC word of a window -> its bit in the conductor's result register
-    ro_bit_to_push=52,          # bit in the result register -> s3_reset.c's startAt pushed (program: wait, ack, branch, push)
+    ro_bit_to_conductor=27,     # last ADC word of a window -> its bit in the conductor's result register (result crossing registered in G)
+    ro_bit_to_push=53,          # bit in the result register -> s3_reset.c's startAt leaves the conductor's output register
     loop_adc_to_dac=201,        # last ADC word -> first DAC word of s3_reset.c's conditional pulse at the default TFB
-                                # (its start was 71 G after the push: TFB could be 71 G shorter less the player's notice)
+                                # (its start was 67 G after the push: TFB could be 67 G shorter less the player's notice)
 )
 Q2_BASE = 0x4_0100_0000          # PS address of the QICK II window (16 MB, 256 regions of 64 KB)
 Q2_RANGE = 0x0100_0000
@@ -247,21 +247,21 @@ def gen_core(c, P):
             a("// ---------------------------------------------------------------- conductor")
             a("// Its command output goes to target c_target (tone or readout); it has priority over the software port")
             a("// (a word from software waits in q2_cmd_sw's output register while the conductor's passes).")
-            a("wire [167:0] c_tdata; wire [7:0] c_target; wire c_tvalid, c_tready;")
+            a(f"wire [167:0] c_tdata; wire [7:0] c_target; wire [{NTT}-1:0] c_onehot; wire c_bad, c_tvalid, c_tready;")
             a("wire res_set_g; wire [15:0] res_bits_g;")
             a(f"q2_cond #(.AW({aw}), .NT({NTT}), .HELPER({int(bool(cd['helper']))})) u_cond (.aclk(aclk), .aresetn(aresetn),")
             a(f"   {axi(idx['cond'], prefix='s_')},")
             a("   .gclk(gclk), .gresetn(gresetn), .t_now(t_now), .res_set_g(res_set_g), .res_bits_g(res_bits_g),")
-            a("   .m_tdata(c_tdata), .m_target(c_target), .m_tvalid(c_tvalid), .m_tready(c_tready));")
+            a("   .m_tdata(c_tdata), .m_target(c_target), .m_sel(c_onehot), .m_bad(c_bad), .m_tvalid(c_tvalid), .m_tready(c_tready));")
             a(f"wire [{NTT}-1:0] c_sel;")
             a("genvar gi;")
             a(f"generate for (gi = 0; gi < {NTT}; gi++) begin : g_merge")
-            a("   assign c_sel[gi] = c_tvalid && c_target == gi;")
+            a("   assign c_sel[gi] = c_tvalid & c_onehot[gi];")
             a("   assign pc_tdata[168*gi +: 168] = c_sel[gi] ? c_tdata : cmd_tdata[168*gi +: 168];")
             a("   assign pc_tvalid[gi] = c_sel[gi] | cmd_tvalid[gi];")
             a("   assign cmd_tready[gi] = pc_tready[gi] & ~c_sel[gi];")
             a("end endgenerate")
-            a(f"assign c_tready = |(c_sel & pc_tready) | (c_tvalid && c_target >= {NTT});   // a bad target is dropped")
+            a("assign c_tready = |(c_sel & pc_tready) | (c_tvalid & c_bad);   // a bad target is dropped")
         else:
             a("assign pc_tdata = cmd_tdata; assign pc_tvalid = cmd_tvalid; assign cmd_tready = pc_tready;")
         a("")
@@ -310,7 +310,7 @@ def gen_core(c, P):
         a(f"q2_capture #(.L(8), .AW({aw})) u_cap{i} (.aclk(aclk), .aresetn(aresetn),")
         a(f"   {axi(idx['cap%d' % i], prefix='s_')},")
         a(f"   {axi(idx['cap%d_data' % i], prefix='m_')},")
-        a(f"   .rclk(rclk), .rresetn(rresetn), .t_now_g(t_now), .x(adc{cp['adc']}_tdata));")
+        a(f"   .rclk(rclk), .rresetn(rresetn), .gclk(gclk), .t_now_g(t_now), .x(adc{cp['adc']}_tdata));")
         a("")
     for r in ROs:
         k = r["index"]
@@ -733,6 +733,11 @@ def gen_xdc(c, P):
             "set clk_axi [get_clocks -of_objects [get_pins -hier -filter {NAME =~ *zynq_ultra_ps_e_0/pl_clk0}]]",
             "set clk_g [get_clocks -of_objects [get_pins u_bufg_g/O]]",
             "set clk_r [get_clocks -of_objects [get_pins u_bufg_r/O]]",
+            "# One clock root for G and R. The CLOCK_DELAY_GROUP attribute on the HDL nets did not survive",
+            "# synthesis (step-3 build: no delay group, G rooted at X2Y4 and R at X4Y2, 1.25 ns of skew on",
+            "# every G-R path, which made G->R fail at -0.776 ns): set both here, on the buffer outputs.",
+            "set_property CLOCK_DELAY_GROUP q2_gr [get_nets -of_objects [get_pins {u_bufg_g/O u_bufg_r/O}]]",
+            f"set_property USER_CLOCK_ROOT {CLOCK_ROOT} [get_nets -of_objects [get_pins {{u_bufg_g/O u_bufg_r/O}}]]",
             "set_max_delay -datapath_only -from $clk_axi -to $clk_g 5.0",
             "set_max_delay -datapath_only -from $clk_axi -to $clk_r 5.0",
             "set_max_delay -datapath_only -from $clk_g -to $clk_axi 10.0",
@@ -744,7 +749,13 @@ def gen_xdc(c, P):
             "-to [get_cells -hier -regexp -filter {NAME =~ \".*u_player[0-9]+/s_axi_rdata_reg.*\" && IS_SEQUENTIAL}] 5.0",
             "# PS pl_clk1 (2 MHz) drives only the gated TWOMHZ output: no timed path",
             "set_false_path -to [get_ports TWOMHZ_1V8_PWR_SYNC]" if rfb else "",
-            ] + floorplan(c, P) + [
+            ] + ([
+            "# q2_ro: the command word g_w (G) is taken in R one R clock after its toggle was registered there",
+            "# (tog_r), and changes only after the take was acknowledged: 2 G cycles of setup are honoured",
+            "# (the bench asserts it: q2_ro.sv). The template table is written and read in R: no exception.",
+            "set_multicycle_path 2 -setup -start -from [get_cells -hier -filter {NAME =~ *u_ro*/g_w_reg* && IS_SEQUENTIAL}] -to $clk_r",
+            "set_multicycle_path 1 -hold -start -from [get_cells -hier -filter {NAME =~ *u_ro*/g_w_reg* && IS_SEQUENTIAL}] -to $clk_r",
+            ] if P["readouts"] else []) + floorplan(c, P) + [
             "# asynchronous resets into the clock domains (synchronised in the design)",
             "set_false_path -to [get_pins -hier -filter {NAME =~ */g_rs_reg*/CLR || NAME =~ */r_rs_reg*/CLR || NAME =~ *ag_s_reg*/CLR || NAME =~ *ar_s_reg*/CLR}]",
             ]
@@ -754,6 +765,9 @@ def gen_xdc(c, P):
 # ------------------------------------------------------------------------------------------------
 # build script
 # ------------------------------------------------------------------------------------------------
+CLOCK_ROOT = "X2Y4"   # G and R clock root (ZCU216): where the placer rooted G in the step-1 and step-3 builds
+
+
 def floorplan(c, P):
     """Placement regions (ZCU216, xczu49dr). UltraRAM is only in the left column (clock
     regions X0Y3..X0Y7, 16 each); the RF-DAC tiles are on the right (X5Y4..X5Y7). The step-1
@@ -875,7 +889,7 @@ report_utilization -hierarchical -hierarchical_depth 3 -file $here/utilization_h
 report_route_status -file $here/route_status.rpt
 report_cdc -details -file $here/cdc.rpt
 report_timing -max_paths 100 -nworst 1 -unique_pins -file $here/worst_paths.rpt
-if {{ [llength [get_pblocks -quiet]] }} {{ report_utilization -pblocks [get_pblocks] -file $here/utilization_pblocks.rpt }}
+foreach pb [get_pblocks -quiet] {{ report_utilization -pblocks $pb -file $here/utilization_$pb.rpt }}
 file copy -force [glob $here/proj/q2.gen/sources_1/bd/q2_shell/hw_handoff/q2_shell.hwh] $here/q2_{n}.hwh
 write_checkpoint -force $here/routed.dcp
 stamp done

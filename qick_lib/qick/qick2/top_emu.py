@@ -37,7 +37,7 @@ CMD_DELAY = 6          # conductor push (G cycle of the accepted word) to the pl
 RO_DLO = 16            # readout decision lead, R clocks (qick2_ro_tone)
 RO_RES_LAT = 12        # last input word to result, R clocks (full band, weights built)
 RO_RB_TO_G = 2         # result bus R -> G and the collector, G cycles (q2_ro, q2_core)
-RO_CMD_LAT = 3         # command word to the readout's record queue, R clocks (q2_ro)
+RO_CMD_LAT = 5         # command word to the readout's record queue, R clocks (q2_ro: toggle into R, word, template, record)
 # conductor speed model: G cycles per instruction (RISC-Q, no predictors, registered bus)
 CPI = dict(alu=1, mul=2, branch_taken=3, branch=1, jump=3, load=3, store=2, io_read=6, io_write=4)
 
