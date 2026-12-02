@@ -211,13 +211,13 @@ assign {n_v, n_s, n_end, n_pinc, n_fr, n_gr, n_g, n_dc, n_w, n_os, n_hold} = pk[
 // The same in cycle PD, computed from pk[PD-1] (no added latency): n_end != 0 and
 // n_end > 16, and copies of the valid bit for the groups of registers it selects
 // (one register fanned out to every lane-stage-0 select was a long route in the full
-// design). keep stops synthesis from merging the copies.
+// design). keep and dont_touch stop synthesis and opt_design from merging the copies.
 wire [DURW:0] p_end = pk[PD-1][PW-1-1-4 -: (DURW+1)];
 // n_vr: [0..3] the lane-group registers zc_* (group g), [4] the pulse state c_*, [5] z_act
 // and zc_w. (No initial values, like pk.)
 localparam NG_V = 6;
 reg n_nz, n_gt16;
-(* keep = "true" *) reg [NG_V-1:0] n_vr;
+(* keep = "true", dont_touch = "true" *) reg [NG_V-1:0] n_vr;
 always @(posedge clk) begin
    n_nz <= (p_end != 0);  n_gt16 <= (p_end > 16);
    n_vr <= {NG_V{pk[PD-1][PW-1]}};
@@ -485,8 +485,9 @@ wire [L*32-1:0] env_lane;
 generate if (SR != 0) begin : G_rot
    reg [L*32-1:0] rc1, rn1, rc2, rn2, sel;
    // rotate amounts, one copy per output lane (one copy fanned out to all 512 select bits
-   // was a long route); keep stops synthesis from merging the copies
-   (* keep = "true" *) reg [1:0] rcl [0:L-1], rnl [0:L-1], rch [0:L-1], rnh [0:L-1];
+   // was a long route); keep and dont_touch stop synthesis and opt from merging the copies.
+   // They exist only with SR != 0.
+   (* keep = "true", dont_touch = "true" *) reg [1:0] rcl [0:L-1], rnl [0:L-1], rch [0:L-1], rnh [0:L-1];
    integer jr;
    always @(posedge clk) begin
       for (jr = 0; jr < L; jr = jr + 1) begin
@@ -539,8 +540,15 @@ generate for (j = 0; j < L; j = j + 1) begin : G_lane
    wire [FW-1:0] fx, phx; wire [47:0] frx; wire [GA-1:0] gx, d2x; wire [GRW-1:0] grx_w;
    wire [1:0] osx; wire [15:0] dcx, gnx; wire hdx;
    if (PIPE_IN != 0) begin : G_pin
-      reg [FW-1:0] fx_r, phx_r; reg [47:0] frx_r; reg [GA-1:0] gx_r, d2x_r; reg [GRW-1:0] grx_r;
-      reg [1:0] osx_r; reg [15:0] dcx_r, gnx_r; reg hdx_r;
+      // per-lane copies: lanes of one group read the same zc_* registers, so these are
+      // equal across lanes and would be merged without dont_touch
+      (* keep = "true", dont_touch = "true" *) reg [FW-1:0] fx_r, phx_r;
+      (* keep = "true", dont_touch = "true" *) reg [47:0] frx_r;
+      (* keep = "true", dont_touch = "true" *) reg [GA-1:0] gx_r, d2x_r;
+      (* keep = "true", dont_touch = "true" *) reg [GRW-1:0] grx_r;
+      (* keep = "true", dont_touch = "true" *) reg [1:0] osx_r;
+      (* keep = "true", dont_touch = "true" *) reg [15:0] dcx_r, gnx_r;
+      (* keep = "true", dont_touch = "true" *) reg hdx_r;
       always @(posedge clk) begin
          fx_r <= fx_s; phx_r <= phx_s; frx_r <= frx_s; gx_r <= gx_s; grx_r <= grx_s; d2x_r <= d2x_s;
          osx_r <= osx_s; dcx_r <= dcx_s; hdx_r <= hdx_s; gnx_r <= gnx_s;
@@ -795,10 +803,10 @@ end endgenerate
 generate if (!SC) begin : G_out
    // One copy per lane of the held sample (last_r, last_h) and of the lane-active bit
    // (with SR = 0 all 16 bits of dact are equal and synthesis would keep one register for
-   // all 256 output bits); keep stops synthesis from merging the copies.
-   (* keep = "true" *) reg [15:0] last_rl [0:L-1];
-   (* keep = "true" *) reg [L-1:0] last_hl = 0;
-   (* keep = "true" *) reg [L-1:0] dact_o;
+   // all 256 output bits); keep and dont_touch stop synthesis and opt from merging the copies.
+   (* keep = "true", dont_touch = "true" *) reg [15:0] last_rl [0:L-1];
+   (* keep = "true", dont_touch = "true" *) reg [L-1:0] last_hl = 0;
+   (* keep = "true", dont_touch = "true" *) reg [L-1:0] dact_o;
    integer jo;
    initial for (jo = 0; jo < L; jo = jo + 1) last_rl[jo] = 16'd0;
    always @(posedge clk) begin

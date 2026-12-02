@@ -542,6 +542,11 @@ failing endpoints: worse than F before polish (-0.212, -146). Worst per block: p
 -0.221 / -0.213 (command-queue head from i1[v] and cqn_r, i1[xs] -> sbase_r, rst_d/prst ->
 acc_r), summing stage -0.195 (add, saturation and clip OR in one clock), generators -0.202 /
 -0.180 / -0.138 (ia1 -> DSP, y -> dout). F's ph2 -> th and zc_f -> f1 groups left the list.
-Copies marked keep that survived synthesis: each player 25 of 33 (qzT_r gone), each generator
-300-302 of 398 (rcl/rnl/rch/rnh gone; one last_hl or dact_o copy missing in some). keep did
-not hold them; the branches are switching to dont_touch. Not delivered.
+Copies marked keep that survived: each player 25 of 25, each generator 302 / 301 / 300 of 302
+(one last_hl copy missing in two generators, one dact_o copy in the third). qzT_r (unloaded in
+this configuration) and rcl/rnl/rch/rnh (only with SR != 0) are not counted. So the copies
+held, and G being no better than F is a real result. Per instance F -> G (post-route):
+generator 8.22k -> 8.68k LUT (+5.5 %), 12.0k -> 12.8k FF, SRL 826 -> 952; player wrapper
+8.65k -> 9.19k LUT (+6 %), 10.1k -> 10.2k FF. The generator commits between F's copy and G's
+(order-2 gain ramp, modulation input, envelope-memory module) and the copies themselves added
+logic on paths of the same depth. Not delivered.

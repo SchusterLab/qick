@@ -3,6 +3,10 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-12-02 QICK II top: dont_touch copies in; build H started
+
+Build G stopped in polish; its post-route numbers are its result (G -0.221 ns, 4020 failing). Its keep copies did survive (corrected count: players 25/25, generators 300-302/302); the generator and player grew about 5-6 % in LUTs from F to G. Copied generator `b85470c4` and player `ff0568e0` (dont_touch added). Step-3 simulation: RESULT ok, DAC latency 58, loop 234 G. Build H regenerated and started.
+
 ## 2026-12-02 QICK II top: build G routed; H adjusted
 
 Build G (0x50FA5757) after route: G WNS -0.221 ns, TNS -296, 4020 failing (F before polish: -0.212, -146). Failing: player command-queue head and sbase, accumulator clears (rst_d/prst -> acc_r), the summing stage (d_r -> dout/clip, -0.195 ns, 82 paths), generator ia1 -> DSP and y -> dout. H changed before it started: pipe_dsp = 2 added (DAC latency 58), `q2_sum` add and saturation split (same data latency). Steps 1-3 in both conductor modes: RESULT ok, DAC latency 58, clip flag and saturated sums equal to the model.

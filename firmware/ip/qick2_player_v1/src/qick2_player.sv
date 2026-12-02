@@ -406,7 +406,7 @@ logic [CNTW:0]         wr_r   [CMDQ];   // the word: iterations after the first
 block_t                wq_r;  logic cw2_v;  logic [QIW-1:0] cw2_slot;
 logic [QIW-1:0]        ch_r, ctl_r;
 // copies of the head index for the head-word and head-x selects (fanout; kept apart)
-(* keep = "true" *) logic [QIW-1:0] chW_r, chX_r;
+(* keep = "true", dont_touch = "true" *) logic [QIW-1:0] chW_r, chX_r;
 logic [QNW-1:0]        cqn_r;
 logic                  lost_r;
 logic [BWW-1:0]        bqC;
@@ -429,7 +429,7 @@ logic signed [RW-1:0]  c_cmd_r;
 
 // ===================================================================== sequencer state
 logic             run_r;
-(* keep = "true" *) logic runH_r;    // copy of run_r for the horizon's select (fanout)
+(* keep = "true", dont_touch = "true" *) logic runH_r;    // copy of run_r for the horizon's select (fanout)
 logic [BAW-1:0]   cb_r;
 block_t           cd_r;
 logic [TW-1:0]    base_r, D_r;
@@ -469,7 +469,7 @@ logic [BAW-1:0]   Si_r;
 logic             Sm_r, Sstop_r, Stm_r;
 logic [1:0]       lk_r;
 // copies of lk_r for the successor's D/base load and its rA/rem/last load (fanout)
-(* keep = "true" *) logic [1:0] lkD_r, lkA_r;
+(* keep = "true", dont_touch = "true" *) logic [1:0] lkD_r, lkA_r;
 logic             condC_r;
 logic             gA_r;                 // !last || ready (valid when there was no entry
                                         // in the previous cycle)
@@ -536,7 +536,7 @@ logic isLook, isFetch, evOk, lrdy, aF, aRep, aLast, aSucc, aSuccD, aSuccA, idleA
 // 18), so the next cycle's decision is formed from this cycle's registers' next values
 // assuming no event now, and gated by "no event now". Registered, and replicated.
 (* max_fanout = 48 *) logic aF_r, bF_r;
-(* keep = "true" *) logic [NS-1:0] bFa_r;   // copies of bF_r, one per slot: counter/accumulator clears
+(* keep = "true", dont_touch = "true" *) logic [NS-1:0] bFa_r;   // copies of bF_r, one per slot: counter/accumulator clears
 logic aFn, bFn, roomn, lrn, gAn, vHn, dueHn, rdHn;
 logic [1:0] lk_n;
 logic condNow;
@@ -608,7 +608,10 @@ end
 
 // queued records of model cycle t (commands due now, x = 0, and not started; an arrival
 // due now): their flags registered in cycle t + 1, counted in cycle t + 2
-(* keep = "true" *) logic [CMDQ-1:0] qzb_r, qzT_r;   // copies of qz_r for the qb / qT selects
+(* keep = "true", dont_touch = "true" *) logic [CMDQ-1:0] qzb_r;   // copy of qz_r for the qb select
+// copy of qz_r for the qT select: qT reaches only the trace output tr_q_sched, which the AXI
+// wrapper leaves open, so synthesis removes it (unloaded) and it is not dont_touch
+(* keep = "true" *) logic [CMDQ-1:0] qzT_r;
 logic [CMDQ-1:0] qz_r;  logic qa_r;  logic [BAW-1:0] qab_r;  logic [TW-1:0] qaT_r, qtm_r;
 logic [QNW-1:0] qn;  logic [BAW-1:0] qb;  logic [TW-1:0] qT;
 logic sh_r;  logic [BAW-1:0] sh_b;          // a short-notice arrival (merged a stage later)
@@ -1049,7 +1052,7 @@ localparam int PQW = FQW + 1;
 (* ram_style = "distributed" *) rec_t pbuf [1 << PQW];
 logic [PQW-1:0] pwp_r, prp_r;
 logic [2:0]     le_r;
-(* keep = "true" *) logic le0p_r;     // copy of le_r[0] for start_p and the read pointer (fanout)
+(* keep = "true", dont_touch = "true" *) logic le0p_r;     // copy of le_r[0] for start_p and the read pointer (fanout)
 logic [3:0]     le1_r;
 logic [4:0]     nr_r;                      // one-hot count of R
 logic           fmnz_r;                    // RAM not empty
@@ -1255,7 +1258,7 @@ logic [PW-1:0]  frm_r [NF];
 logic [BUW-1:0] busy_r;
 flt_t           lt_s, lt_d, lt_c, lt_g;
 logic           lt_v, lt_pl, lt_ovl;
-(* keep = "true" *) logic ltf_v;      // copy of lt_v for the first-fault registers (fanout)
+(* keep = "true", dont_touch = "true" *) logic ltf_v;      // copy of lt_v for the first-fault registers (fanout)
 logic [TW-1:0]  lt_t;  logic [BAW-1:0] lt_blk;  logic [SAW+1:0] lt_a;
 always_ff @(posedge clk) begin
    logic [PW-1:0] fw [NF];
