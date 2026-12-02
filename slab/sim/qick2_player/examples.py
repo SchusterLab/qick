@@ -339,6 +339,60 @@ def queued_due_now():
     return out
 
 
+def same_time():
+    """Two start commands for one time T (blocks b1, b2, sent in that order; one per cycle).
+    The queue is in arrival order: the first is started at T - kE if the player is idle,
+    and every one due now (T = t + kE) and not started is a queued record (a late fault),
+    first in arrival order. b2 then starts when b1's block ends: late (cmd record).
+    - idle: b1 starts at T - kE, b2 queued then;
+    - busy: a block still runs at T - kE; b1 (normal notice) and b2 (arriving at T - kE
+      with kE of notice: short) both queued, b1's first;
+    - wrap: a block still runs; b1 and b2 both sent with normal notice, b1 into the last
+      queue slot and b2 into slot 0 (seven commands before them): two queued commands
+      due in one cycle, the first not in the lowest slot;
+    - full: a block still runs; eight commands for T (b1, then b2 seven times) fill the
+      queue, all due in one cycle."""
+    out = []
+    cfg = Cfg()
+    kE = cfg.kE
+
+    def tables():
+        tb = Tables(cfg)
+        x = tb.pulse(freq=1, gain=100, dur=8)
+        y = tb.pulse(freq=2, gain=200, dur=8)
+        z = tb.pulse(freq=3, gain=300, dur=8)
+        long = tb.block([(x, 0)], length=40, reps=4)
+        b1 = tb.block([(y, 0)], length=10)
+        b2 = tb.block([(z, 0)], length=10)
+        short = tb.block([(x, 0)], length=10)
+        return tb, long, b1, b2, short
+
+    tb, long, b1, b2, _ = tables()
+    T = 100
+    inputs = {T - C - 6: Inp(cmds=[Cmd.start_at(b1, T)]), T - C - 3: Inp(cmds=[Cmd.start_at(b2, T)])}
+    out.append(to_case("ex_same_time_idle", tb, inputs, T + 60))
+    tb, long, b1, b2, _ = tables()
+    T = C + 100
+    inputs = {0: Inp(cmds=[Cmd.start(long)]), T - C - 6: Inp(cmds=[Cmd.start_at(b1, T)]),
+              T - kE: Inp(cmds=[Cmd.start_at(b2, T)])}
+    out.append(to_case("ex_same_time_busy", tb, inputs, C + 4 * 40 + 80))
+    tb, long, b1, b2, short = tables()
+    inputs = {20 * k: Inp(cmds=[Cmd.start(short)]) for k in range(6)}
+    a = 20 * 6
+    T = a + C + 100
+    inputs[a] = Inp(cmds=[Cmd.start(long)])
+    inputs[T - C - 6] = Inp(cmds=[Cmd.start_at(b1, T)])
+    inputs[T - C - 3] = Inp(cmds=[Cmd.start_at(b2, T)])
+    out.append(to_case("ex_same_time_wrap", tb, inputs, a + C + 4 * 40 + 80))
+    tb, long, b1, b2, _ = tables()
+    T = C + 100
+    inputs = {0: Inp(cmds=[Cmd.start(long)])}
+    for k in range(8):
+        inputs[T - C - 20 + k] = Inp(cmds=[Cmd.start_at(b1 if k == 0 else b2, T)])
+    out.append(to_case("ex_same_time_full", tb, inputs, C + 4 * 40 + 160))
+    return out
+
+
 def all_cases():
     # the result at the decision cycle (MEAS block start + 36) counts; one cycle later it
     # is stale; one written 15 cycles before the start (after the entry) counts
@@ -346,7 +400,7 @@ def all_cases():
             active_reset(1, lat=-15, name="ex_reset_early15")]
     out = edge + [short_lookup(), rb(), active_reset(0), active_reset(1), active_reset(1, late_result=True), sweep(),
            sweep_late(), cmd_clears_counters(), chirp_exact(), chirp_frac(), chirp_start_freq(), late_by_256(), stream_wait(), short_fixed()] + \
-        slot_at() + queued_due_now() + late_when_due() + pair_rule() + notice()
+        slot_at() + queued_due_now() + late_when_due() + pair_rule() + notice() + same_time()
     for c in out:
         c["cfg"] = cfg_dict(Cfg(**c["cfg"]))
     return out

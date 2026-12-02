@@ -75,11 +75,34 @@ def parse_out(path):
             cur["first"] = None if r[1] is None else dict(zip(("kind", "t", "blk", "addr"), r[1:]))
         elif r[0] == "end":
             pass
+        elif r[0] == "MORE_QUEUED":
+            cur["log"].append(r)
         elif r[0].isupper():
             cur["odd"].append(r)
         else:
             cur["log"].append(r)
     return cases
+
+
+def rtl_log(log):
+    """The model's log as the RTL gives it: several queued records of one cycle (commands
+    for one time) are one queued record, the first in arrival order, and a count
+    (MORE_QUEUED n). slab/notes/qick2-player-rtl.md, differences from the model, 3."""
+    out, i = [], 0
+    while i < len(log):
+        r = log[i]
+        if r[0] != "queued":
+            out.append(r)
+            i += 1
+            continue
+        j = i + 1
+        while j < len(log) and log[j][0] == "queued" and log[j][3] == r[3]:
+            j += 1
+        out.append(r)
+        if j - i > 1:
+            out.append(["MORE_QUEUED", j - i])
+        i = j
+    return out
 
 
 def compare(case, got):
@@ -88,7 +111,7 @@ def compare(case, got):
         return "no output"
     if got["odd"]:
         return f"bench: {got['odd'][:3]}"
-    a, b = got["log"], exp["log"]
+    a, b = got["log"], rtl_log(exp["log"])
     for i, (x, y) in enumerate(zip(a, b)):
         if x != y:
             return f"record {i}: rtl {x} model {y}"

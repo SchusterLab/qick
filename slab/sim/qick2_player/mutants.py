@@ -172,11 +172,17 @@ MUTANTS = [
     ("accumulators of level 1 and up not cleared at a block entry", "if (bFa_r[i]) acc_r[i][j] <= '0;",
      "if (bFa_r[i] && j == 0) acc_r[i][j] <= '0;"),
     # --- step 4E: queued block without the count; frame write selected a stage ahead
-    #     79 needs a command due now and still queued in the cycle another arrives due now
-    #     (two commands for one time): no replay case has it, before or after this change
+    #     79: a command due now and still queued in the cycle another arrives due now (two
+    #     commands for one time): ex_same_time_busy (examples.py)
     ("arrival due now taken as the queued block over a queued command",
      "if (!(|qzb_r)) qb = qab_r;", "qb = qab_r;"),
     ("arrival due now (alone) queued with its block inverted", "if (!(|qzb_r)) qb = qab_r;", "if (!(|qzb_r)) qb = ~qab_r;"),
+    # --- step 5: the first queued command due now in queue order (ex_same_time_*)
+    ("queued block: the lowest slot (the old rule)",
+     "qst = qzb_r & ~{qzb_r[CMDQ-2:0], qzb_r[CMDQ-1]};", "qst = qzb_r & -qzb_r;"),
+    ("queued block: run start without the wrap from the last slot",
+     "qst = qzb_r & ~{qzb_r[CMDQ-2:0], qzb_r[CMDQ-1]};", "qst = qzb_r & ~{qzb_r[CMDQ-2:0], 1'b0};"),
+    ("queued block: full queue's head not taken", "if (&qzb_r) qb = hdB_r;", "if (1'b0) qb = hdB_r;"),
     ("frame write selected ahead from frame 0", "pr.fwd <= fwd_d[FSD-1][r.fi*PW +: PW];", "pr.fwd <= fwd_d[FSD-1][0 +: PW];"),
     ("frame write selected ahead never valid", "pr.fwv <= fwe_d[FSD-1][r.fi];", "pr.fwv <= 1'b0;"),
 ]
@@ -190,7 +196,9 @@ COPY_CHECK = """      if (chW_r != ch_r || chX_r != ch_r || lkD_r != lk_r || lkA
 SPLIT_CHECK = """      if (rAlz_r != (rAl_r == 0) || rAhz_r != (rAh_r == 0) || rAhd_r != rAh_r - 1)
          $fatal(1, "qick2_player: split rA counter flags differ (t=%0d)", tm_r);
 """
-STEP3_CHECKS = ["""      if (pr.v && (pr.fwv != fwe_d[FSD][pr.fi] || (pr.fwv && pr.fwd != fwd_d[FSD][pr.fi*PW +: PW])))
+STEP3_CHECKS = ["""      if (|qzb_r && !(&qzb_r) && $countones(qst) != 1)
+         $fatal(1, "qick2_player: queued commands due now are not one run of slots (t=%0d)", tm_r);
+""", """      if (pr.v && (pr.fwv != fwe_d[FSD][pr.fi] || (pr.fwv && pr.fwd != fwd_d[FSD][pr.fi*PW +: PW])))
          $fatal(1, "qick2_player: frame write selected ahead differs (t=%0d)", tm_r);
 """, """      if (accx_on && acc_x[i][j] !== acc_r[i][j])
          $fatal(1, "qick2_player: accumulator %0d/%0d differs from the reset one (t=%0d)", i, j, tm_r);

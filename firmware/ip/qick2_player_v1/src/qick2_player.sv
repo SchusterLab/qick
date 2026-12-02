@@ -614,6 +614,7 @@ end
 (* keep = "true" *) logic [CMDQ-1:0] qzT_r;
 logic [CMDQ-1:0] qz_r;  logic qa_r;  logic [BAW-1:0] qab_r;  logic [TW-1:0] qaT_r, qtm_r;
 logic [QNW-1:0] qn;  logic [BAW-1:0] qb;  logic [TW-1:0] qT;
+logic [CMDQ-1:0] qst;                       // the first queued command due now (one-hot)
 logic sh_r;  logic [BAW-1:0] sh_b;          // a short-notice arrival (merged a stage later)
 always_ff @(posedge clk) begin
    for (int i = 0; i < CMDQ; i++) begin
@@ -627,8 +628,17 @@ always_ff @(posedge clk) begin
 end
 always_comb begin
    qn = '0; qb = '0; qT = '0;
+   // The queued block is the first in arrival (queue) order. Commands are in time order, so
+   // the ones due now (one time) are a run of consecutive slots in ring order; its first is
+   // the slot whose predecessor is not in it. All CMDQ in it: the queue is full and none was
+   // started, so the first is the head (hdB_r = cq_b[ch_r]). (Before: the lowest slot index,
+   // wrong when the run wraps from slot CMDQ - 1 to 0.) The times are all t + kE: qT from
+   // any of them.
+   qst = qzb_r & ~{qzb_r[CMDQ-2:0], qzb_r[CMDQ-1]};
+   for (int i = 0; i < CMDQ; i++) if (qst[i]) qb = qb | cq_b[i];
+   if (&qzb_r) qb = hdB_r;
    for (int i = CMDQ - 1; i >= 0; i--)
-      begin if (qz_r[i]) qn = qn + 1'b1; if (qzb_r[i]) qb = cq_b[i]; if (qzT_r[i]) qT = cq_T[i]; end
+      begin if (qz_r[i]) qn = qn + 1'b1; if (qzT_r[i]) qT = cq_T[i]; end
    // an arrival due now is the queued block only if no command is (qn = 0 before it, from
    // each select's own copy: no path from the count)
    if (qa_r) begin if (!(|qzb_r)) qb = qab_r; if (!(|qzT_r)) qT = qaT_r; qn = qn + 1'b1; end
@@ -1400,6 +1410,8 @@ always @(posedge clk)
                          || cq_hgt[i] != (cq_hi[i] > XHB) || cq_hlt[i] != (cq_hi[i] < -XHB)))
             $fatal(1, "qick2_player: split command counter %0d differs (t=%0d)", i, tm_r);
       if (rAle1_r != (rA_r <= 1)) $fatal(1, "qick2_player: registered rA <= 1 differs (t=%0d)", tm_r);
+      if (|qzb_r && !(&qzb_r) && $countones(qst) != 1)
+         $fatal(1, "qick2_player: queued commands due now are not one run of slots (t=%0d)", tm_r);
       if (pr.v && (pr.fwv != fwe_d[FSD][pr.fi] || (pr.fwv && pr.fwd != fwd_d[FSD][pr.fi*PW +: PW])))
          $fatal(1, "qick2_player: frame write selected ahead differs (t=%0d)", tm_r);
       if (i1.v && i1.xsle != (i1.xs <= 0)) $fatal(1, "qick2_player: slot-write flag xs <= 0 differs (t=%0d)", tm_r);
