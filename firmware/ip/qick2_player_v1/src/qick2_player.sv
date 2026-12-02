@@ -629,7 +629,9 @@ always_comb begin
    qn = '0; qb = '0; qT = '0;
    for (int i = CMDQ - 1; i >= 0; i--)
       begin if (qz_r[i]) qn = qn + 1'b1; if (qzb_r[i]) qb = cq_b[i]; if (qzT_r[i]) qT = cq_T[i]; end
-   if (qa_r) begin if (qn == 0) begin qb = qab_r; qT = qaT_r; end qn = qn + 1'b1; end
+   // an arrival due now is the queued block only if no command is (qn = 0 before it, from
+   // each select's own copy: no path from the count)
+   if (qa_r) begin if (!(|qzb_r)) qb = qab_r; if (!(|qzT_r)) qT = qaT_r; qn = qn + 1'b1; end
 end
 logic q2_v;  logic [QNW-1:0] q2_n;  logic [BAW-1:0] q2_b;  logic [TW-1:0] q2_T, q2_t;
 always_ff @(posedge clk) begin
@@ -1237,6 +1239,7 @@ typedef struct packed {
    logic [PW-1:0] incb, inct, pre;
    logic [BUW-1:0] endp;
    logic late;
+   logic fwv; logic [PW-1:0] fwd;      // this cycle's frame write to frame fi (stage FSD)
 } pre_t;
 pre_t pr;
 always_ff @(posedge clk) begin
@@ -1251,6 +1254,8 @@ always_ff @(posedge clk) begin
    pr.incb <= ib;  pr.inct <= ib + ia + qf;  pr.pre <= ftp[2*MP-1] + ib + PW'(r.ph0);
    pr.endp <= BUW'(r.tabs) + BUW'(r.dur);
    pr.late <= r.S != r.t;
+   // (no reset term: f0 is used only with pr.v, and pr.v is 0 after a reset cycle)
+   pr.fwv <= fwe_d[FSD-1][r.fi];  pr.fwd <= fwd_d[FSD-1][r.fi*PW +: PW];
 end
 
 // stage FSD: frames, end of pulses (overlap), flags and first fault; outputs registered
@@ -1267,7 +1272,7 @@ always_ff @(posedge clk) begin
    flt_t s, d, c, g;
    s = fs_q[FSD];  d = fd_q[FSD];  c = fc_q[FSD];  g = fg_q[FSD];
    for (int i = 0; i < NF; i++) fw[i] = fwe_d[FSD][i] ? fwd_d[FSD][i*PW +: PW] : frm_r[i];
-   f0 = fw[pr.fi];
+   f0 = pr.fwv ? pr.fwd : frm_r[pr.fi];     // (= fw[pr.fi])
    ovl = pr.v && !OVERLAP_OK && (BUW'(pr.tabs) < busy_r);
    pl  = pr.v && pr.late;
    if (rst_i) begin
@@ -1395,6 +1400,8 @@ always @(posedge clk)
                          || cq_hgt[i] != (cq_hi[i] > XHB) || cq_hlt[i] != (cq_hi[i] < -XHB)))
             $fatal(1, "qick2_player: split command counter %0d differs (t=%0d)", i, tm_r);
       if (rAle1_r != (rA_r <= 1)) $fatal(1, "qick2_player: registered rA <= 1 differs (t=%0d)", tm_r);
+      if (pr.v && (pr.fwv != fwe_d[FSD][pr.fi] || (pr.fwv && pr.fwd != fwd_d[FSD][pr.fi*PW +: PW])))
+         $fatal(1, "qick2_player: frame write selected ahead differs (t=%0d)", tm_r);
       if (i1.v && i1.xsle != (i1.xs <= 0)) $fatal(1, "qick2_player: slot-write flag xs <= 0 differs (t=%0d)", tm_r);
       if (i1.tio != (i1.tv ? NS'(1) << i1.ti : '0)) $fatal(1, "qick2_player: slot-write one-hot differs (t=%0d)", tm_r);
       for (int i = 0; i < NS; i++)

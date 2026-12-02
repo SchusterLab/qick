@@ -171,6 +171,14 @@ MUTANTS = [
      "if (1'b0) acc_r[i][j] <= '0;"),
     ("accumulators of level 1 and up not cleared at a block entry", "if (bFa_r[i]) acc_r[i][j] <= '0;",
      "if (bFa_r[i] && j == 0) acc_r[i][j] <= '0;"),
+    # --- step 4E: queued block without the count; frame write selected a stage ahead
+    #     79 needs a command due now and still queued in the cycle another arrives due now
+    #     (two commands for one time): no replay case has it, before or after this change
+    ("arrival due now taken as the queued block over a queued command",
+     "if (!(|qzb_r)) qb = qab_r;", "qb = qab_r;"),
+    ("arrival due now (alone) queued with its block inverted", "if (!(|qzb_r)) qb = qab_r;", "if (!(|qzb_r)) qb = ~qab_r;"),
+    ("frame write selected ahead from frame 0", "pr.fwd <= fwd_d[FSD-1][r.fi*PW +: PW];", "pr.fwd <= fwd_d[FSD-1][0 +: PW];"),
+    ("frame write selected ahead never valid", "pr.fwv <= fwe_d[FSD-1][r.fi];", "pr.fwv <= 1'b0;"),
 ]
 
 # the copy-equality self-check of the RTL (simulation only) would stop every run of a mutated
@@ -182,7 +190,9 @@ COPY_CHECK = """      if (chW_r != ch_r || chX_r != ch_r || lkD_r != lk_r || lkA
 SPLIT_CHECK = """      if (rAlz_r != (rAl_r == 0) || rAhz_r != (rAh_r == 0) || rAhd_r != rAh_r - 1)
          $fatal(1, "qick2_player: split rA counter flags differ (t=%0d)", tm_r);
 """
-STEP3_CHECKS = ["""      if (accx_on && acc_x[i][j] !== acc_r[i][j])
+STEP3_CHECKS = ["""      if (pr.v && (pr.fwv != fwe_d[FSD][pr.fi] || (pr.fwv && pr.fwd != fwd_d[FSD][pr.fi*PW +: PW])))
+         $fatal(1, "qick2_player: frame write selected ahead differs (t=%0d)", tm_r);
+""", """      if (accx_on && acc_x[i][j] !== acc_r[i][j])
          $fatal(1, "qick2_player: accumulator %0d/%0d differs from the reset one (t=%0d)", i, j, tm_r);
 """, """      if (i1.v && i1.xsle != (i1.xs <= 0)) $fatal(1, "qick2_player: slot-write flag xs <= 0 differs (t=%0d)", tm_r);
       if (i1.tio != (i1.tv ? NS'(1) << i1.ti : '0)) $fatal(1, "qick2_player: slot-write one-hot differs (t=%0d)", tm_r);
