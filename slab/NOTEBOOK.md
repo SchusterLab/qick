@@ -30,6 +30,12 @@ clean AXI writes leave it clear). The 552.96 MHz fallback (DAC 8847.36 MS/s, FB 
 ADC 2211.84 MS/s, FB 36 / M 4, R = G/2) is inside the RFDC PLL limits (xrfdc driver, QICK
 `valid_sample_rates`, the hwh of the current build); not yet put through Vivado.
 
+Control build (`floorplan = "none"`, commit `e827cd2e`, UID 0x79F57738): 6247 s wall; G WNS
+-0.334 ns (8563 failing endpoints), WHS +0.008; G to R +0.053 (fixed); R to G -0.059 (4
+endpoints); R +0.432; AXI +2.297. Without the rows the players and generators did better
+(-0.33 / -0.25 against -0.41 / -0.42), but every 599 MHz block now fails by 0.25-0.33 ns,
+the conductor's RISC-Q core worst. Not met; not delivered.
+
 ## 2026-12-01: QICK II top from the configurator, steps 1-3 (branch `lab/qick2-top`)
 
 The configurator (`firmware/qick2/q2.py`: one TOML file -> SV top, block-design shell,

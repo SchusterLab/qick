@@ -417,4 +417,20 @@ weights and capture on ADC 20, conductor).** Simulation, all checks ok:
   conductor cycle model puts pushes 6-17 G early; outputs do not depend on it (T0 style).
 
 Estimate for step 3 (`q2.py estimate`, per-block measured numbers summed): 64.9k LUT
-(15.3 %), 76k FF, 98.5 RAMB36, 24 URAM (30 %), 243 DSP. Not built yet.
+(15.3 %), 76k FF, 98.5 RAMB36, 24 URAM (30 %), 243 DSP.
+
+Builds of step 3 (Vivado 2024.1 reports, measured):
+
+| build | placement | wall | G WNS / failing | G->R | R->G | R | AXI | WHS (G) |
+|---|---|---|---|---|---|---|---|---|
+| 0x2A4FC3AF (`f406af34`) | tone rows | stopped after route, ~4.2 h | -0.422 / 9988 | -0.776 | -0.095 | +0.323 | +1.400 | 0.000 |
+| 0x79F57738 (`e827cd2e`) | none | 1.74 h (synth 18 min, impl 84 min) | -0.334 / 8563 | +0.053 | -0.059 (4) | +0.432 | +2.297 | +0.008 |
+
+The second is after post-route phys_opt (polish skipped below -0.25 ns); 68.4k LUT (16.1 %),
+87.6k FF, 89.5 RAMB36, 24 URAM. G and R are rooted together (X2Y4, delay group q2_gr).
+Its failing G paths are spread over every 599 MHz block, all within 0.25-0.33 ns: the
+conductor's RISC-Q core (fetch word to CSR registers, branch to PC; worst -0.334), the
+players (accumulator, command time from the time converter, t_now fan-out; -0.333), the
+summing stage (-0.300) and the generators (phase to lane, -0.25). The four R-to-G
+endpoints are single register-to-register hops routed at about 2 ns (0.4 ns of positive
+skew from the /1 and /2 buffers, hold detours). Not delivered.
