@@ -28,6 +28,15 @@
 //            V += KG, KG += 256 d2, D1 += 16 d2;  lane j: V + j D1 + tri(j) d2;
 //            at the start clock (n = -sub): V = g 2^32 - sub grate 2^16 + tri(sub+1) d2,
 //            D1 = grate 2^16 - sub d2, KG = 16 D1 + 120 d2.
+//   MOD    streaming modulation input on clk (lock blocks: one tone nudged continuously,
+//          independent of the pulse table), one value per clock:
+//            mod_freq  signed, pinc units (fs / 2^32 per sample): integrated per sample by a
+//                      free-running 32-bit accumulator, so a step is phase-continuous;
+//            mod_phase signed, 2^-32 turn;   mod_amp signed, gain LSB.
+//          Sample j of the output word that a value reaches: phase += A + j mod_freq +
+//          mod_phase (mod 2^32), A = 16 x the sum of mod_freq over all earlier clocks;
+//          gain = sat16(gain + mod_amp) (clips, does not wrap). Pulse latency unchanged;
+//          input to DAC word: gen_model.MOD_LATENCY. Off: no logic, output as before.
 //   BB     baseband: no carrier hardware; x = I, or 1.0 (outsel 1: output = gain), or 0;
 //          idle samples hold the last sample.
 // Carrier (BB = 0): quarter-wave sine table (1024 x 17 bits at bin midpoints), one RAMB18
@@ -49,6 +58,7 @@ module cand_gen_core
    parameter RAMPS       = 0,
    parameter BB          = 0,
    parameter GORD        = 2,    // gain ramp order (RAMPS only): 1 or 2
+   parameter MOD         = 0,    // streaming modulation input (mod_*)
    parameter DURW        = 21
 )(
    input  wire               clk,
@@ -67,6 +77,10 @@ module cand_gen_core
    input  wire [1:0]         ev_outsel,
    input  wire               ev_hold,     // idle after this pulse: last sample (1) or 0
    input  wire               ev_toframe,
+   // streaming modulation (MOD = 1), every clock
+   input  wire [31:0]        mod_freq,
+   input  wire [31:0]        mod_phase,
+   input  wire [15:0]        mod_amp,
    // envelope memory: bank b holds sample b of every word, {Q16, I16} at [32b +: 32]
    output reg  [L*NE-1:0]    env_raddr_c,
    input  wire [L*32-1:0]    env_rdata_c,
@@ -344,6 +358,24 @@ reg            zc_hold [0:NG-1], zn_hold [0:NG-1];
 reg [NE-1:0]   zc_w, zn_w; reg [3:0] zc_s, zn_s;
 reg [L-1:0]    z_own, z_act;
 
+// streaming modulation: input register, phase accumulator, one copy per lane group
+localparam MDA = GT + 3;                     // delay of mod_amp to the gain stage GT+1 (see the lane)
+reg [31:0] m1_f = 0, m1_p = 0, macc = 0; reg [15:0] m1_a = 0;
+reg [31:0] zm_ap [0:NG-1], zm_f [0:NG-1]; reg [15:0] zm_a [0:NG-1];
+reg [15:0] zm_ad [0:NG-1][1:MDA];
+generate if (MOD != 0) begin : G_mod
+   integer gm, km;
+   always @(posedge clk) begin
+      m1_f <= mod_freq;  m1_p <= mod_phase;  m1_a <= mod_amp;
+      macc <= macc + (m1_f << 4);                     // A of the next clock
+      for (gm = 0; gm < NG; gm = gm + 1) begin
+         zm_ap[gm] <= macc + m1_p;  zm_f[gm] <= m1_f;  zm_a[gm] <= m1_a;
+         zm_ad[gm][1] <= zm_a[gm];
+         for (km = 2; km <= MDA; km = km + 1) zm_ad[gm][km] <= zm_ad[gm][km-1];
+      end
+   end
+end endgenerate
+
 integer gq, jj;
 always @(posedge clk) begin
    // lane ownership and activity of this clock
@@ -469,6 +501,21 @@ generate for (j = 0; j < L; j = j + 1) begin : G_lane
    wire signed [GA-1:0] grx = own ? $signed(zn_gr[G]) : $signed(zc_gr[G]);   // sign-extended (order 1)
    wire [GA-1:0] d2x = own ? zn_d2[G] : zc_d2[G];
    reg [FW-1:0] f1, f3, ph1, f2, ph2;
+   // modulation phase of this lane, A + p + j m, ready one stage after the zm values
+   // (three stages: j m in two, then the add); added where ph2 is only a register
+   wire [FW-1:0] mphx;
+   if (MOD != 0) begin : G_lmod
+      reg [31:0] mf1, mf3, mf2, ma1, ma2, mph;
+      always @(posedge clk) begin
+         mf1 <= (JSA > 0) ? sh(zm_f[G], JA1) + sh(zm_f[G], JA2) : sh(zm_f[G], JA1) - sh(zm_f[G], JA2);
+         mf3 <= sh(zm_f[G], JB1);  ma1 <= zm_ap[G];
+         mf2 <= (JSB > 0) ? mf1 + mf3 : mf1 - mf3;  ma2 <= ma1;
+         mph <= ma2 + mf2;
+      end
+      assign mphx = (FW == 48) ? {mph, 16'd0} : mph;
+   end else begin : G_lnomod
+      assign mphx = {FW{1'b0}};
+   end
    reg [15:0] os_dc1; reg [1:0] os1; reg hold1; reg [15:0] gn1;
    always @(posedge clk) begin
       f1  <= (JSA > 0) ? sh(fx, JA1) + sh(fx, JA2) : sh(fx, JA1) - sh(fx, JA2);
@@ -479,7 +526,7 @@ generate for (j = 0; j < L; j = j + 1) begin : G_lane
       hold1 <= own ? zn_hold[G] : zc_hold[G];
       gn1 <= own ? zn_gn[G] : zc_gn[G];
       // stage 2
-      f2 <= (JSB > 0) ? f1 + f3 : f1 - f3;  ph2 <= ph1;
+      f2 <= (JSB > 0) ? f1 + f3 : f1 - f3;  ph2 <= (MOD != 0) ? ph1 + mphx : ph1;
    end
    reg [31:0] th;
    reg [15:0] gain_th;            // gain of this lane, valid in stage GT
@@ -531,6 +578,7 @@ generate for (j = 0; j < L; j = j + 1) begin : G_lane
    reg [15:0] dcd  [2:CA+6];
    reg        hd   [2:CA+7];
    reg [15:0] gd   [GT+1:CA+3];
+   wire signed [16:0] gms = $signed(gd[GT+1]) + $signed(zm_ad[G][MDA]);
    always @(posedge clk) begin
       osd[2] <= os1; dcd[2] <= os_dc1; hd[2] <= hold1;
       for (k = 3; k <= CA+3; k = k + 1) osd[k] <= osd[k-1];
@@ -538,6 +586,8 @@ generate for (j = 0; j < L; j = j + 1) begin : G_lane
       for (k = 3; k <= CA+7; k = k + 1) hd[k] <= hd[k-1];
       gd[GT+1] <= gain_th;
       for (k = GT+2; k <= CA+3; k = k + 1) gd[k] <= gd[k-1];
+      if (MOD != 0)                              // gain + mod_amp, clipped
+         gd[GT+2] <= (gms > 17'sd32767) ? 16'h7fff : (gms < -17'sd32768) ? 16'h8000 : gms[15:0];
    end
    wire signed [15:0] ei = env_lane[32*j +: 16];
    wire signed [15:0] eq = env_lane[32*j+16 +: 16];

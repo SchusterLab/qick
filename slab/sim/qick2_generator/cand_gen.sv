@@ -22,7 +22,8 @@ module cand_gen #(
    parameter RAMPS = 0,
    parameter BB  = 0,
    parameter COMPAT_HALF = 0,
-   parameter GORD = 2
+   parameter GORD = 2,
+   parameter MOD = 0
 )(
    input  wire               clk,
    input  wire               rst,
@@ -35,6 +36,9 @@ module cand_gen #(
    input  wire               env_we,
    input  wire [NE-1:0]      env_waddr,
    input  wire [L*32-1:0]    env_din,
+   input  wire [31:0]        mod_freq,     // streaming modulation (MOD = 1), every clock
+   input  wire [31:0]        mod_phase,
+   input  wire [15:0]        mod_amp,
    output wire [L*16-1:0]    dout,
    output wire               q_valid,
    output wire [31:0]        q
@@ -85,12 +89,12 @@ end else begin : G_env16
    end
 end endgenerate
 
-cand_gen_core #(.L(L), .NE(NE), .ENV_LAT(6), .COMPAT_HALF(COMPAT_HALF), .SR(SR), .RAMPS(RAMPS), .BB(BB), .GORD(GORD)) core (
+cand_gen_core #(.L(L), .NE(NE), .ENV_LAT(6), .COMPAT_HALF(COMPAT_HALF), .SR(SR), .RAMPS(RAMPS), .BB(BB), .GORD(GORD), .MOD(MOD)) core (
    .clk(clk), .t(tcnt), .ev_valid(cv_2), .ev_sub(cs_2), .ev_dur(tab_q2[116:96]),
    .ev_pinc(tab_q2[31:0]), .ev_phase(tab_q2[63:32]), .ev_gain(tab_q2[79:64]),
    .ev_grate(tab_q2[227:196]), .ev_gacc(tab_q2[255:228]), .ev_frate(tab_q2[195:148]), .ev_dc(tab_q2[143:128]),
    .ev_addr(tab_q2[80 +: NE]), .ev_outsel(tab_q2[145:144]), .ev_hold(tab_q2[146]),
-   .ev_toframe(tab_q2[147]),
+   .ev_toframe(tab_q2[147]), .mod_freq(mod_freq), .mod_phase(mod_phase), .mod_amp(mod_amp),
    .env_raddr_c(ra_c), .env_rdata_c(rd_c), .env_raddr_n(ra_n), .env_rdata_n(rd_n),
    .dout(dout), .dvalid(), .q_valid(q_valid), .q(q));
 

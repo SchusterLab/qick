@@ -1447,6 +1447,66 @@ piecewise linear. It would need:
    - Q's start and slope follow from I's grate and d2, so the compiler derives them, not
      the hardware.
 
+## 12. Streaming modulation input (build parameter MOD)
+
+Requested for a future lock block (PDH-style laser or cavity lock, A30 in `slab/IDEAS.md`
+on main). The lock nudges one tone continuously, independent of the pulse table; the first
+user is a frequency offset driving an acousto-optic modulator.
+
+**Port definition** (`cand_gen_core` and `cand_gen.sv`; parameter `MOD`, default 0). All
+inputs are on the core clock `clk` (the DAC fabric clock, 599.04 MHz on the ZCU216 lab
+design), sampled every clock, with no valid or handshake (hold a value to keep it):
+
+| Port | Width | Units | Effect |
+|---|---|---|---|
+| `mod_freq` | 32, signed | pinc units: fs / 2^32 per sample = 2.2316 Hz at fs = 9.58464 GS/s | integrated per sample into the carrier phase (phase-continuous) |
+| `mod_phase` | 32, signed | 2^-32 turn (as the pulse `phase` field) | added to the carrier phase |
+| `mod_amp` | 16, signed | gain LSB (full gain 32767) | gain = sat16(gain + mod_amp): clips, does not wrap |
+
+- **Semantics** (`gen_model.py`, MOD). For the output word that an input value reaches,
+  lane j:
+  - phase = pulse phase + A + j·mod_freq + mod_phase (mod 2^32), where A = 16 × the sum
+    of mod_freq over all earlier clocks;
+  - gain = sat16(pulse gain, ramp included, + mod_amp).
+- The offsets apply after the pulse-table values, before the carrier table and the gain
+  multiply.
+- A is a free-running 32-bit accumulator with no reset, so a held offset is a frequency
+  shift and a step is phase-continuous. It wraps once per turn, like any phase.
+- Idle samples (no pulse) are not modulated; a held last sample keeps its value.
+- On a baseband build only mod_amp acts.
+- `axis_sg_b_v1` ties the inputs to zero; exposing them on the drop-in is the top's job.
+- **Latency** (measured, xsim): from a value at the `mod_*` inputs to the DAC word it
+  affects, **26 clocks** on the drop-in configuration (SR = 0, RAMPS = 0). Add 1 with
+  RAMPS and 3 with SR or BB: 30 with everything on. Today's lab image uses the drop-in, so
+  26 there (43.4 ns). All three offsets share the same latency. The pulse latency is
+  unchanged with MOD = 1.
+- **How it is built:**
+  - per clock, one accumulator (A += 16 mod_freq);
+  - per lane group, (A + mod_phase) and the offsets;
+  - per lane, j·mod_freq by shift-adds and one add, added where the lane phase was only a
+    register (ph2);
+  - the amplitude is a 17-bit add with saturation in the gain delay chain.
+  No stage is added to the pulse pipeline.
+- **Cost when on (estimate from the code):** about 2.8 k LUT and 4.0 k FF per channel,
+  0 DSP, 0 RAM. The OOC route is below.
+- **Off (MOD = 0):** no logic. Output is byte-identical (measured, below).
+
+**Checks** (measured, xsim, `check_rtl.py`, 1500-clock schedule; model tests in
+`test_gen_model.py`):
+- **Input tied to zero:** MOD = 1 builds (full, base) give output byte-identical to the
+  MOD = 0 builds.
+- **Random input:** MOD = 1 on base, half, full and bb with a random stream, bit-exact to
+  the model on every word (1543-1548). The stream has frequency offsets up to ±2^31, any
+  phase, gain offsets including ±full scale (clipping), a new value every clock in dense
+  stretches, held values elsewhere.
+- **Frequency step:** a CW tone with a single step of mod_freq at input cycle n first
+  changes output word n + 26 (drop-in) or n + 30 (everything on). A model run without the
+  step agrees up to the word before. Across the step the carrier's sample-to-sample phase
+  advance is pinc before and pinc + step after, with no other value, so the phase is
+  continuous.
+- **Saturation (bb):** gain 20000 + mod_amp 9000 gives 29000; + 32767 gives 32767 on every
+  lane (clipped, not wrapped). The model test also covers −30000 − 32768 → −32768.
+
 ## Open questions
 
 - Does the RF-DC truncate or round the two bits it drops? It changes the −1.5 LSB16 DC

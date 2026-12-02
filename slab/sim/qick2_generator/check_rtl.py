@@ -28,12 +28,15 @@ import gen_model as gm
 sys.path.insert(0, os.path.normpath(f"{here}/../../../qick_lib"))
 from qick.drivers import gain_segments as gs
 
-CONFIGS = {   # name: (SR, RAMPS, BB, COMPAT_HALF, GORD)
-    "base": (0, 0, 0, 0, 2), "sr": (1, 0, 0, 0, 2), "ramps": (0, 1, 0, 0, 2),
-    "full": (1, 1, 0, 0, 2), "bb": (1, 1, 1, 0, 2), "half": (0, 0, 0, 1, 2),
-    "ramps1": (0, 1, 0, 0, 1), "full1": (1, 1, 0, 0, 1), "bb1": (1, 1, 1, 0, 1),
+CONFIGS = {   # name: (SR, RAMPS, BB, COMPAT_HALF, GORD, MOD)   MOD 2: input tied to zero
+    "base": (0, 0, 0, 0, 2, 0), "sr": (1, 0, 0, 0, 2, 0), "ramps": (0, 1, 0, 0, 2, 0),
+    "full": (1, 1, 0, 0, 2, 0), "bb": (1, 1, 1, 0, 2, 0), "half": (0, 0, 0, 1, 2, 0),
+    "ramps1": (0, 1, 0, 0, 1, 0), "full1": (1, 1, 0, 0, 1, 0), "bb1": (1, 1, 1, 0, 1, 0),
+    "basem": (0, 0, 0, 0, 2, 1), "fullm": (1, 1, 0, 0, 2, 1), "bbm": (1, 1, 1, 0, 2, 1),
+    "halfm": (0, 0, 0, 1, 2, 1), "fullz": (1, 1, 0, 0, 2, 2), "basez": (0, 0, 0, 0, 2, 2),
 }
-L, NE, NT, NC = 16, 12, 9, 1300
+ZREF = {"fullz": "full", "basez": "base"}      # MOD on, input zero: output must equal these
+L, NE, NT, NC = 16, 12, 9, 1500
 rng = np.random.default_rng(11)
 work = os.path.abspath(sys.argv[1])
 names = sys.argv[2:] or list(CONFIGS)
@@ -135,8 +138,31 @@ for _ in range(12):                                    # single segments, random
     sub = int(rng.integers(0, 16))
     put(c, sub, p); quadland.append((c, sub, p, g1))
     c += d // 16 + 4
-sections.append(("quad", s0, c))
+sections.append(("quad", s0, c)); s0 = c
+# modulation step: a CW tone (outsel 1) with a quiet modulation input except one frequency
+# step, then a phase step and an amplitude step (MOD builds); elsewhere the input is random
+c += 4
+cw = entry(dur=16 * 150, outsel=1, gain=20000, grate=0, gacc=0, frate=0, toframe=0, dc=0, hold=0,
+           pinc=int(rng.integers(0, 1 << 32)))
+put(c, 0, cw); step_c0 = c
+c += 150 + 3
+sections.append(("modstep", s0, c))
 assert c < NC - 10, c
+mods = np.zeros((NC, 3), dtype=np.int64)            # input cycle -> (freq, phase, amp)
+for n in range(150, NC):
+    r = rng.random()
+    if n % 97 < 40:                                 # dense: a new value every cycle
+        mods[n] = [int(rng.integers(-(1 << 31), 1 << 31)) if r < 0.2 else int(rng.integers(-(1 << 20), 1 << 20)),
+                   int(rng.integers(-(1 << 31), 1 << 31)), int(rng.choice([32767, -32768, int(rng.integers(-32768, 32768))]))]
+    else:                                           # hold the previous value
+        mods[n] = mods[n - 1]
+q0, q1 = step_c0 - 60, step_c0 + 160                # quiet around the CW tone, with steps
+mods[q0:q1] = 0
+STEP_F, STEP_P, STEP_A = 1 << 22, 1 << 30, 9000
+mods[step_c0 + 40:q1, 0] = STEP_F                   # frequency step at input cycle step_c0 + 40
+mods[step_c0 + 80:q1, 1] = STEP_P                   # phase step
+mods[step_c0 + 110:q1, 2] = STEP_A                  # amplitude step (20000 + 9000: no clip)
+mods[step_c0 + 130:q1, 2] = 32767                   # clip: 20000 + 32767 -> 32767
 cyc = sorted(cmds)
 assert len(cyc) <= 1 << NT
 pulses = [(k, cmds[k][0], cmds[k][1]) for k in cyc]
@@ -164,6 +190,13 @@ with open(f"{work}/env.hex", "w") as f:
         for j in range(L):
             w |= (u(env[a, j, 1], 16) << (32 * j + 16)) | (u(env[a, j, 0], 16) << (32 * j))
         f.write(f"{w:0{L*8}x}\n")
+def u80(fr, ph, am): return (u(am, 16) << 64) | (u(ph, 32) << 32) | u(fr, 32)
+with open(f"{work}/mod.hex", "w") as f:
+    for n in range(NC):
+        f.write(f"{u80(*mods[n]):020x}\n")
+with open(f"{work}/modz.hex", "w") as f:
+    for n in range(NC):
+        f.write(f"{0:020x}\n")
 with open(f"{work}/sched.hex", "w") as f:
     for n in range(NC):
         if n in cmds:
@@ -176,12 +209,13 @@ for name in [f"{here}/cand_gen.sv", f"{ip}/cand_gen_core.sv", f"{ip}/cand_gen_pk
     subprocess.run(["cp", name, work], check=True)
 
 def run(cfgname):
-    SR, RAMPS, BB, HALF, GORD = CONFIGS[cfgname]
+    SR, RAMPS, BB, HALF, GORD, MOD = CONFIGS[cfgname]
     d = f"{work}/{cfgname}"; os.makedirs(d, exist_ok=True)
     for fn in ["cand_gen.sv", "cand_gen_core.sv", "cand_gen_pkg.sv", "tb_cand_gen.sv", "tab.hex", "env.hex", "sched.hex"]:
         subprocess.run(["cp", f"{work}/{fn}", d], check=True)
+    subprocess.run(["cp", f"{work}/{'modz' if MOD == 2 else 'mod'}.hex", f"{d}/mod.hex"], check=True)
     gen = " ".join(f"-generic_top {k}={v}" for k, v in
-                   dict(SR=SR, RAMPS=RAMPS, BB=BB, COMPAT_HALF=HALF, GORD=GORD, NC=NC).items())
+                   dict(SR=SR, RAMPS=RAMPS, BB=BB, COMPAT_HALF=HALF, GORD=GORD, MOD=int(MOD > 0), NC=NC).items())
     script = (f"set -e; cd {d}; xvlog -sv cand_gen_pkg.sv cand_gen_core.sv cand_gen.sv tb_cand_gen.sv > xvlog.log; "
               f"xelab -debug off {gen} tb_cand_gen -s tb > xelab.log; xsim tb -R > xsim.log")
     for attempt in range(2):
@@ -197,13 +231,40 @@ def run(cfgname):
     cfg = dict(SR=SR, RAMPS=RAMPS, BB=BB, HALF=HALF, GORD=GORD)
     K = NC + 80
     best = None
-    for T0 in range(-6, 7):
-        y, q = gm.expected(pulses, K, env, NE, cfg, T0)
-        for D in range(15, 60):
-            n = min(K - D, len(got) - D)
-            ok = int((y[:n] == got[D:D + n]).all(axis=1).sum())
-            if best is None or ok > best[0]: best = (ok, T0, D, y, q)
-    ok, T0, D, y, q = best
+    if MOD == 2:
+        same = open(f"{d}/dout.hex").read() == open(f"{work}/{ZREF[cfgname]}/dout.hex").read()
+        print(f"[{cfgname}] MOD = 1 with the input tied to zero: output "
+              f"{'byte-identical to' if same else 'DIFFERS from'} [{ZREF[cfgname]}] (MOD = 0)")
+        return same
+    if MOD == 1:
+        # latency from the input to the output word: search (T0 from the pulse-only search)
+        D = gm.LATENCY[{"basem": "base", "fullm": "full", "bbm": "bb", "halfm": "half"}[cfgname]]
+        def modarr(LM):
+            k = np.arange(K) + D - LM
+            ok_ = (k >= 0) & (k < NC)
+            a = np.zeros((K, 3), dtype=np.int64); a[ok_] = mods[k[ok_]]
+            return (a[:, 0], a[:, 1], a[:, 2])
+        for T0 in ([3] if not BB else [0]):
+            for LM in range(5, 60):
+                y, q = gm.expected(pulses, K, env, NE, cfg, T0, mod=modarr(LM))
+                n = min(K - D, len(got) - D)
+                ok = int((y[:n] == got[D:D + n]).all(axis=1).sum())
+                if best is None or ok > best[0]: best = (ok, T0, D, y, q, LM)
+                if ok == n: break
+            if best[0] == n: break
+        ok, T0, D, y, q, LM = best
+        print(f"    modulation latency (input value to the output word it affects): {LM} clocks")
+        if LM != gm.MOD_LATENCY.get(cfgname):
+            print(f"    MOD_LATENCY {LM} differs from gen_model.MOD_LATENCY[{cfgname!r}] = {gm.MOD_LATENCY.get(cfgname)}")
+        stepok = stepcheck(y, D, LM, T0, cfg, modarr, BB)
+    else:
+        for T0 in range(-6, 7):
+            y, q = gm.expected(pulses, K, env, NE, cfg, T0)
+            for D in range(15, 60):
+                n = min(K - D, len(got) - D)
+                ok = int((y[:n] == got[D:D + n]).all(axis=1).sum())
+                if best is None or ok > best[0]: best = (ok, T0, D, y, q)
+        ok, T0, D, y, q = best[:5]
     n = min(K - D, len(got) - D)
     bad = np.nonzero((y[:n] != got[D:D + n]).any(axis=1))[0]
     print(f"[{cfgname}] SR={SR} RAMPS={RAMPS} BB={BB} HALF={HALF} GORD={GORD}: latency {D} cycles from command, "
@@ -217,7 +278,7 @@ def run(cfgname):
     if len(bad):
         print("    first mismatching clocks:", bad[:10].tolist())
     # landing check on the model output (and so on the RTL when it matches)
-    if BB:
+    if BB and not MOD:                  # (the random modulation changes the gains)
         flat = y.reshape(-1); errs = 0
         for k, sub, p, g1 in landing:
             st = 16 * k + (sub if SR else 0); last = st + p["dur"] - 1
@@ -238,9 +299,46 @@ def run(cfgname):
             errs += len(q1) - ok2
         if errs:
             return False
+    if MOD:
+        return len(bad) == 0 and qgot == q and LM == gm.MOD_LATENCY.get(cfgname) and stepok
     if D != gm.LATENCY[cfgname]:
         print(f"    LATENCY {D} differs from gen_model.LATENCY[{cfgname!r}] = {gm.LATENCY[cfgname]}")
     return len(bad) == 0 and qgot == q and D == gm.LATENCY[cfgname]
+
+
+def stepcheck(y, D, LM, T0, cfg, modarr, bb):
+    """Around the CW tone (model output; equal to the RTL when all words match):
+    carrier builds: the frequency step first changes output word step_c0 + 40 + LM (a model
+    run without the step agrees up to the word before), and the carrier phase stays
+    continuous: the sample-to-sample advance is pinc before the step and pinc + step after,
+    never anything else. Baseband build (output = gain on outsel 1): the amplitude step
+    gives 20000 + 9000 and the clip gives 32767 (20000 + 32767 clipped, not wrapped)."""
+    st = 16 * step_c0
+    flat = y.reshape(-1)
+    if not bb:
+        fm, pm, am = [a.copy() for a in modarr(LM)]
+        k0 = step_c0 + 40 + LM - D
+        fm2 = fm.copy(); fm2[k0:k0 + 300] = np.where(fm2[k0:k0 + 300] == STEP_F, 0, fm2[k0:k0 + 300])
+        y2, _ = gm.expected(pulses, NC + 80, env, NE, cfg, T0, mod=(fm2, pm, am))
+        dif = np.nonzero((y2 != y).any(axis=1))[0]
+        first = int(dif[0]) if len(dif) else None
+        ffm, ppm, aam, A = gm.mod_streams(fm, pm, am)
+        th = []
+        k1 = step_c0 + 80 + LM - D                  # the phase step's first word: stop before it
+        for k in range(16 * (k1 - step_c0)):
+            c, jl = divmod(st + k, 16)
+            th.append((gm.phase_at(cw, 16 * T0 + st + k, k, True) + A[c] + jl * ffm[c] + ppm[c]) & gm.M32)
+        adv = sorted({(th[k + 1] - th[k]) & gm.M32 for k in range(len(th) - 1)})
+        exp = sorted({cw["pinc"] & gm.M32, (cw["pinc"] + STEP_F) & gm.M32})
+        print(f"    step: frequency step at input cycle {step_c0 + 40} first changes output word "
+              f"{None if first is None else first + D} (expected {step_c0 + 40 + LM}); phase continuous "
+              f"(advance per sample only pinc, pinc + step): {adv == exp}")
+        return first == k0 and adv == exp
+    ka = step_c0 + 130 + LM - D; kb = step_c0 + 110 + LM - D
+    vb = set(flat[16 * kb:16 * (kb + 4)].tolist()); va = set(flat[16 * ka:16 * (ka + 4)].tolist())
+    print(f"    amplitude: 20000 + 9000 -> {sorted(vb)}; 20000 + 32767 -> {sorted(va)} (clip to 32767, no wrap)")
+    return vb == {29000} and va == {32767}
+
 
 allok = all([run(nm) for nm in names])
 print("ALL CONFIGURATIONS BIT-EXACT" if allok else "MISMATCH")

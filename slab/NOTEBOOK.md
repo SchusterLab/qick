@@ -3,6 +3,23 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-12-01: streaming modulation input (branch `lab/qick2-generator`)
+
+`cand_gen_core` parameter `MOD` (default 0): `mod_freq` (32-bit signed, pinc units,
+integrated per sample), `mod_phase` (32-bit, 2^-32 turn) and `mod_amp` (16-bit, added to
+the gain with saturation), on the core clock, one value per clock; for the lock block (A30).
+
+Measured in xsim:
+- latency from the input to the DAC word: 26 clocks on the drop-in configuration, 30 with
+  SR + RAMPS;
+- pulse latency unchanged;
+- input tied to zero: byte-identical output;
+- random streams on four builds: bit-exact to the model;
+- a frequency step appears at the stated latency with continuous phase;
+- the amplitude clips.
+
+Details: notes/qick2-generator.md §12.
+
 ## 2026-12-01: order-2 gain ramp built (branch `lab/qick2-generator`)
 
 `cand_gen_core` parameter `GORD` (default 2, only with RAMPS): gain = sat16(v >> 32),
