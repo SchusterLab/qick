@@ -38,7 +38,7 @@ MUTANTS = [
      "PW'(qm[MP-2] >> RF) - (rp[2*MP-2].ramp_end[0] ? pm[MP-2] : '0);",
      "PW'(qm[MP-2] >> RF);"),
     ("frame write applied after the cycle's pulse",
-     "f0 = fw[pr.fi];", "f0 = frm_r[pr.fi];"),
+     "f0 = pr.fwv ? pr.fwd : frm_r[pr.fi];", "f0 = frm_r[pr.fi];"),
     ("late compare on 8 bits of time",
      "pr.late <= r.S != r.t;", "pr.late <= r.S[7:0] != r.t[7:0];"),
     ("loop test off by one",

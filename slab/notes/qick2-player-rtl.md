@@ -1061,6 +1061,58 @@ and P_OUT unchanged. Nothing to re-run or re-prove in the Lean model.
     on them.
 - Synthesis: not run (the slot belongs to the top-level builds).
 
+## In-design margin, step 4: the remaining player paths of build G (2026-12-02)
+
+Build G (step 2 in) still failed on the groups below. Every replicated register is now
+`(* keep = "true", dont_touch = "true" *)` (ff0568e0), except qzT_r, which feeds only the
+open trace port and stays keep only. Each change below is its own commit and keeps every
+cycle; no lead or parameter changed.
+
+- **D. Accumulator reset removed** (rst_d / prst to acc_r, 212 paths in G).
+  - Asked for: per-group registered copies of the clear. Done instead: the accumulators
+    have no reset at all.
+  - Why that is exact: they are read only while running (accS_r under aRep or aLast;
+    sa_r/sb_r into the ring at a hand-over). A run starts only with a block entry (bF),
+    whose copies bFa_r clear every accumulator. So the reset was never observable.
+  - The replay confirms it: removing the reset copies left all 358 cases identical, as
+    did clearing only level 0 or only slot 0.
+  - Cost: nothing. NS x NL x SW reset inputs and the fanout of rst_d and prst into them
+    are gone.
+  - A sim-only reference with the old reset matches acc_r once a block entry has
+    followed a reset; a run without such an entry stops the simulation.
+- **E1. qz_r to q2_b.** The arrival-due-now override of the queued block and time tested
+  qn = 0, where qn is the popcount of qz_r. It now tests the OR of each select's own copy
+  (qzb_r for the block, qzT_r for the time). Cost: none.
+- **E2. fwd_d to frm_r.** The frame write for the record's frame (fwe_d/fwd_d at r.fi) is
+  selected in stage FSD - 1 into `pr.fwv`/`pr.fwd`. Stage FSD's f0 is then a 2:1 choice
+  against frm_r[pr.fi], not an NF-way select of the write data before the frame add.
+  - There is no reset term: f0 is used only with pr.v, which is 0 after a reset cycle.
+  - Cost: PW + 1 flip-flops.
+  - Sim-only check: the selection equals fwe_d/fwd_d[FSD] at pr.fi whenever pr.v.
+- **Not changed:**
+  - e4.tof to e5.S: one 48-bit add from registers, with no logic before it. A carry-select
+    split would save about two CARRY8 for a mux and is not clearly a gain.
+  - pr.endp to busy_r: a compare against the register it updates (a running maximum).
+    Taking it off the cycle needs the compare a stage earlier against both busy_r and the
+    record ahead, which puts it after the end-of-pulse add. Not cheap.
+
+**Checks** (xsim, after each commit):
+- Replay, 358 cases: identical; again with early commands: identical.
+- `integ_check.py`, `chirp_check.py` and `tb_split.sv` (LENW 14 and 24) pass.
+- **Mutants:** 83 on the final RTL; 6 new: D's two (accumulators not
+  cleared at a block entry) and E's four. "Frame write applied after the cycle's pulse"
+  was retargeted to the new f0 line.
+  - 74 are caught by the replay. The two D mutants are caught through X sources, since
+    the accumulators now start unset.
+  - 6 are caught by `tb_split.sv`, as in step 3.
+  - 1 is observationally equivalent: "late compare on 8 bits of time".
+  - 2 are not reached by any bench:
+    - "hi - 1 < -XHB never set";
+    - "arrival due now taken as the queued block over a queued command". It needs two
+      commands for one time; this corner was also unexercised before the change.
+  - One E mutant (slot 0's block for an arrival due now) was too weak, because the cases'
+    slot 0 held the same block. It was replaced by an inverted block, which is caught.
+
 ## Open points
 
 - (fourth version, closed in the fifth) The command notice now has dedicated table

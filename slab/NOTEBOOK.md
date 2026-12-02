@@ -3,6 +3,20 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-12-02: player, in-design margin step 4 (build G's remaining paths; branch `lab/qick2-player-build`)
+
+- Accumulator reset removed: it was never observable, because every run starts with a
+  block entry that clears them. This takes the rst_d/prst paths (212 in G) at no cost,
+  where per-group reset copies had been asked for.
+- The queued block's override tests its copy's OR, not the popcount.
+- The record's frame write is selected a stage ahead.
+- Not changed: e4.tof to e5.S (a plain 48-bit add) and pr.endp to busy_r (a running
+  maximum; not cheap).
+- No lead changed. Replay (358, and early), integ, chirp and tb_split pass.
+- Mutants: 83. The replay catches 74 and tb_split 6. One is equivalent (known),
+  and two are not reached by any bench (hi - 1 < -XHB; two commands for one time).
+- Details: `slab/notes/qick2-player-rtl.md`, "In-design margin, step 4". Not synthesised.
+
 ## 2026-12-02: player, in-design margin step 3 (zero-latency changes; branch `lab/qick2-player-build`)
 
 Build F's player path groups, each fixed in its own commit:
