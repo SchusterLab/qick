@@ -16,7 +16,7 @@ vhdl = [f"{v6}/synchronizer_n.vhd", f"{v6}/axi_slv_sg_v6.vhd", f"{v6}/data_write
 vlog = [f"{fw}/hdl/bram_dp_xpm.sv", f"{fw}/hdl/fifo_xpm.sv", f"{fw}/hdl/fifo_dc_axi_xpm.sv", f"{v6}/latency_reg.v", f"{v6}/ctrl_sg_v6.sv",
         f"{v6}/signal_gen.v", f"{v6}/signal_gen_top.v", f"{v6}/axis_signal_gen_v6.v",
         f"{here}/dds_compiler_0_model.sv", f"{bsrc}/cand_gen_pkg.sv", f"{bsrc}/cand_gen_core.sv",
-        f"{bsrc}/sg_b_top.sv", f"{bsrc}/axis_sg_b_v1.v", f"{here}/tb_v6_vs_b.sv"]
+        f"{bsrc}/sg_b_top.sv", f"{bsrc}/sg_b_envmem.sv", f"{bsrc}/axis_sg_b_v1.v", f"{here}/tb_v6_vs_b.sv"]
 for p in vhdl + vlog:
     subprocess.run(["cp", p, work], check=True)
 # Verilog copies without a `timescale get one. (--override_timeunit instead breaks the XPM

@@ -20,7 +20,8 @@ module sg_b_top #(
    parameter COMPAT_HALF = 1,    // 1: product path at half scale, like axis_signal_gen_v6
    parameter TIME_ZERO   = 0,
    parameter TZ_LOAD     = 0,    // sample count loaded at tProc time zero
-   parameter EXTRA_LAT   = 0     // output delay: 0 matches axis_signal_gen_v6 (wave push to DAC word)
+   parameter EXTRA_LAT   = 0,    // output delay: 0 matches axis_signal_gen_v6 (wave push to DAC word)
+   parameter ENV_MEM     = "auto" // envelope memory: auto (by depth), ultra, block, distributed
 )(
    input  wire               aresetn,
    input  wire               aclk,
@@ -93,24 +94,10 @@ always @(posedge aclk) begin
 end
 
 wire [N-1:0]    env_raddr;
-reg  [N-1:0]    env_raddr_r, env_raddr_r2;
-wire [L*32-1:0] env_q;
-reg  [L*32-1:0] env_rdata;
-always @(posedge aclk) begin env_raddr_r <= env_raddr; env_raddr_r2 <= env_raddr_r; env_rdata <= env_q; end
-xpm_memory_sdpram #(
-   .ADDR_WIDTH_A(N), .ADDR_WIDTH_B(N), .AUTO_SLEEP_TIME(0), .BYTE_WRITE_WIDTH_A(8),
-   .CASCADE_HEIGHT(0), .CLOCKING_MODE("common_clock"), .ECC_MODE("no_ecc"),
-   .MEMORY_INIT_FILE("none"), .MEMORY_INIT_PARAM("0"), .MEMORY_OPTIMIZATION("true"),
-   .MEMORY_PRIMITIVE("ultra"), .MEMORY_SIZE((1<<N)*L*32), .MESSAGE_CONTROL(0),
-   .READ_DATA_WIDTH_B(L*32), .READ_LATENCY_B(3), .READ_RESET_VALUE_B("0"),
-   .RST_MODE_A("SYNC"), .RST_MODE_B("SYNC"), .SIM_ASSERT_CHK(0), .USE_EMBEDDED_CONSTRAINT(0),
-   .USE_MEM_INIT(0), .WAKEUP_TIME("disable_sleep"), .WRITE_DATA_WIDTH_A(L*32),
-   .WRITE_MODE_B("read_first")
-) env_mem_i (
-   .clka(aclk), .ena(uw_en), .wea(uw_be), .addra(uw_addr), .dina(uw_data), .injectdbiterra(1'b0),
-   .injectsbiterra(1'b0),
-   .clkb(aclk), .enb(1'b1), .addrb(env_raddr_r2), .doutb(env_q), .regceb(1'b1), .rstb(1'b0),
-   .sleep(1'b0), .dbiterrb(), .sbiterrb());
+wire [L*32-1:0] env_rdata;
+sg_b_envmem #(.N(N), .L(L), .MEM(ENV_MEM)) env_mem_i (
+   .clk(aclk), .we(uw_en), .be(uw_be), .waddr(uw_addr), .wdata(uw_data),
+   .raddr(env_raddr), .rdata(env_rdata));
 
 // ------------------------------------------------------------------ tProc time zero (optional)
 reg  tz_tog = 1'b0, tz_prev = 1'b0;
@@ -135,7 +122,14 @@ wire        w_mode   = fifo_dout[146];
 wire        w_stdy   = fifo_dout[147];
 wire        w_phrst  = fifo_dout[148];
 
-reg         act = 1'b0, lastc = 1'b0;
+// act and lastc are kept as NCP identical copies, one per consumer group (one register
+// fanned out to the FIFO read and to every word register was a long route in the full
+// design); keep stops synthesis from merging them. Copy 0: FIFO read; 1: issue control;
+// 2: word registers; 3: sample count.
+localparam NCP = 4;
+(* keep = "true" *) reg [NCP-1:0] act_c = 0, lastc_c = 0;
+wire [NCP-1:0] done_c = ~act_c | lastc_c;
+wire        act = act_c[1], lastc = lastc_c[1];
 reg  [15:0] left;
 reg  [N-1:0] addr0;
 reg  [15:0] nsamp0;
@@ -144,34 +138,61 @@ reg  [15:0] gain_a;
 reg  [1:0]  outsel_a;
 reg         mode_a = 1'b0, stdy_a = 1'b0;
 reg         ev_v = 1'b0;           // a word (or a periodic replay) starts in this clock
+reg         tze = 1'b0;            // tzero, one clock later
 
-wire done = !act || lastc;
-assign fifo_rd_en = done & ~fifo_empty;
+assign fifo_rd_en = done_c[0] & ~fifo_empty;
+wire rd1 = done_c[1] & ~fifo_empty, rd2 = done_c[2] & ~fifo_empty, rd3 = done_c[3] & ~fifo_empty;
 
+// issue control
+always @(posedge aclk) begin : ISSUE
+   reg act_n, lastc_n;
+   act_n = act_c[1];  lastc_n = lastc_c[1];
+   if (!aresetn) begin
+      act_n = 1'b0;  lastc_n = 1'b0;  ev_v <= 1'b0;
+   end else begin
+      ev_v <= 1'b0;
+      if (rd1) begin
+         ev_v <= 1'b1;
+         act_n = 1'b1;  left <= w_nsamp - 1;  lastc_n = (w_nsamp == 16'd1);
+      end else if (done_c[1] && act_c[1] && mode_a) begin   // periodic: replay the word
+         ev_v <= 1'b1;
+         left <= nsamp0 - 1;  lastc_n = (nsamp0 == 16'd1);
+      end else if (done_c[1]) begin
+         act_n = 1'b0;
+      end else begin
+         left <= left - 1;  lastc_n = (left == 16'd1);
+      end
+   end
+   act_c <= {NCP{act_n}};  lastc_c <= {NCP{lastc_n}};
+end
+
+// word registers
 always @(posedge aclk) begin
    if (!aresetn) begin
-      act <= 1'b0; lastc <= 1'b0; tcnt <= 32'd0; mode_a <= 1'b0; stdy_a <= 1'b0; ev_v <= 1'b0;
-   end else begin
-      tcnt <= tcnt + L;
-      ev_v <= 1'b0;
-      if (fifo_rd_en) begin
-         ev_v <= 1'b1;
-         act <= 1'b1;  left <= w_nsamp - 1;  lastc <= (w_nsamp == 16'd1);
-         addr0 <= w_addr[N-1:0];  nsamp0 <= w_nsamp;
-         pinc_a <= w_pinc;  phase_a <= w_phase;  gain_a <= w_gain;
-         outsel_a <= w_outsel;  mode_a <= w_mode;  stdy_a <= w_stdy;
-         if (w_phrst) tcnt <= 32'd0;
-      end else if (done && act && mode_a) begin            // periodic: replay the word
-         ev_v <= 1'b1;
-         left <= nsamp0 - 1;  lastc <= (nsamp0 == 16'd1);
-      end else if (done) begin
-         act <= 1'b0;
-      end else begin
-         left <= left - 1;  lastc <= (left == 16'd1);
-      end
-      if (tzero) tcnt <= TZ_LOAD;
+      mode_a <= 1'b0; stdy_a <= 1'b0;
+   end else if (rd2) begin
+      addr0 <= w_addr[N-1:0];  nsamp0 <= w_nsamp;
+      pinc_a <= w_pinc;  phase_a <= w_phase;  gain_a <= w_gain;
+      outsel_a <= w_outsel;  mode_a <= w_mode;  stdy_a <= w_stdy;
    end
 end
+
+// sample count. Time zero is applied one clock after its edge (tze, a plain register, in
+// place of the synchronizer's output fanned out to the 32 bits): the count is loaded with
+// TZ_LOAD + L then, and the core's time input shows TZ_LOAD in the clock between. The
+// core sees the same count in every clock as when the edge loaded TZ_LOAD directly
+// (a phase reset in the clock after the edge still wins, as it did).
+always @(posedge aclk) begin
+   if (!aresetn) begin
+      tcnt <= 32'd0;  tze <= 1'b0;
+   end else begin
+      tze <= tzero;
+      tcnt <= tcnt + L;
+      if (rd3 && w_phrst) tcnt <= 32'd0;
+      else if (tze) tcnt <= TZ_LOAD + L;
+   end
+end
+wire [31:0] t_core = tze ? TZ_LOAD : tcnt;
 
 // ------------------------------------------------------------------ datapath
 // One start event per word: whole clocks, nsamp x 16 samples (nsamp = 0: 65536 clocks).
@@ -180,9 +201,9 @@ end
 wire [255:0] core_dout; wire core_dvalid;
 wire [L*N-1:0] env_raddr_c;
 cand_gen_core #(.L(L), .NE(N), .ENV_LAT(ENV_LAT), .COMPAT_HALF(COMPAT_HALF), .SR(0), .RAMPS(0), .BB(0)) core (
-   .clk(aclk), .t(tcnt), .ev_valid(ev_v), .ev_sub(4'd0),
+   .clk(aclk), .t(t_core), .ev_valid(ev_v), .ev_sub(4'd0),
    .ev_dur({(nsamp0 == 16'd0), nsamp0, 4'd0}), .ev_pinc(pinc_a), .ev_phase(phase_a),
-   .ev_gain(gain_a), .ev_grate(32'd0), .ev_frate(48'd0), .ev_dc(16'd0), .ev_addr(addr0),
+   .ev_gain(gain_a), .ev_grate(32'd0), .ev_gacc(28'd0), .mod_freq(32'd0), .mod_phase(32'd0), .mod_amp(16'd0), .ev_frate(48'd0), .ev_dc(16'd0), .ev_addr(addr0),
    .ev_outsel(outsel_a), .ev_hold(~stdy_a), .ev_toframe(1'b0),
    .env_raddr_c(env_raddr_c), .env_rdata_c(env_rdata), .env_raddr_n(), .env_rdata_n({L*32{1'b0}}),
    .dout(core_dout), .dvalid(core_dvalid), .q_valid(), .q());

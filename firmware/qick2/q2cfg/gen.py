@@ -71,7 +71,7 @@ SOURCES_CORE = [
     "qick2/hdl/q2_axil_stream.sv", "qick2/hdl/q2_sum.sv", "qick2/hdl/q2_capture.sv",
     "ip/qick2_player_v1/src/qick2_player.sv", "ip/qick2_player_v1/src/qick2_player_axi.sv",
     "ip/axis_sg_b_v1/src/cand_gen_pkg.sv", "ip/axis_sg_b_v1/src/cand_gen_core.sv",
-    "ip/axis_sg_b_v1/src/sg_b_top.sv", "ip/axis_sg_b_v1/src/axis_sg_b_v1.v",
+    "ip/axis_sg_b_v1/src/sg_b_envmem.sv", "ip/axis_sg_b_v1/src/sg_b_top.sv", "ip/axis_sg_b_v1/src/axis_sg_b_v1.v",
     "hdl/fifo_xpm.sv", "hdl/fifo_dc_axi_xpm.sv",
     "ip/axis_signal_gen_v6/src/synchronizer_n.vhd", "ip/axis_signal_gen_v6/src/data_writer.vhd",
     "ip/axis_signal_gen_v6/src/axi_slv_sg_v6.vhd",
@@ -1036,8 +1036,7 @@ def git(*a):
 def generator_memory_option():
     """Whether this tree's generator (axis_sg_b_v1) takes the envelope-memory type as a
     parameter (otherwise its envelope is UltraRAM only)."""
-    return "MEMORY_PRIMITIVE" in open(os.path.join(FW, "ip", "axis_sg_b_v1", "src", "sg_b_top.sv")).read().split(
-        "// ------------------------------------------------------------------ envelope memory")[0]
+    return "ENV_MEM" in open(os.path.join(FW, "ip", "axis_sg_b_v1", "src", "sg_b_top.sv")).read()
 
 
 def generate(c, outdir, uid=None):

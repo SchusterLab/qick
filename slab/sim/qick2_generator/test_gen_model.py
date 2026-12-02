@@ -87,3 +87,42 @@ def test_back_to_back_in_one_clock():
         f = y.reshape(-1)
         assert (f[32 + sa:sb] > 0).all() and (f[sb:sb + 20] < 0).all()
         assert (f[:32 + sa] == 0).all() and (f[sb + 20:] == 0).all()
+
+
+def _cw(**kw):
+    return _p(**dict(dict(dur=16 * 40, outsel=1, gain=20000, pinc=123456789), **kw))
+
+
+def test_mod_zero_is_identity():
+    """Streaming modulation tied to zero: output identical to the build without it."""
+    pulses = [(2, 5, _cw()), (45, 0, _p(dur=100, outsel=0, gain=-20000, pinc=99, phase=7))]
+    K = 60
+    for cfg in (dict(SR=1, RAMPS=1), dict(SR=0), dict(SR=1, RAMPS=1, BB=1)):
+        y0, _ = gm.expected(pulses, K, ENV, 6, cfg)
+        z = np.zeros(K, dtype=np.int64)
+        y1, _ = gm.expected(pulses, K, ENV, 6, cfg, mod=(z, z, z))
+        assert (y0 == y1).all()
+
+
+def test_mod_frequency_step_phase_continuous():
+    """A frequency offset step changes the per-sample phase advance from pinc to pinc + step
+    at the first sample of the clock it reaches, with no phase jump."""
+    K = 50
+    fm = np.zeros(K, dtype=np.int64); fm[20:] = 1 << 24
+    _, _, _, A = gm.mod_streams(fm, np.zeros(K), np.zeros(K))
+    p = _cw()
+    th = [(gm.phase_at(p, i, i - 32, True) + A[i // 16] + (i % 16) * int(fm[i // 16])) & gm.M32
+          for i in range(32, 16 * K)]
+    adv = [(th[k + 1] - th[k]) & gm.M32 for k in range(len(th) - 1)]
+    first = adv.index((p["pinc"] + (1 << 24)) & gm.M32) + 32
+    assert set(adv) == {p["pinc"], p["pinc"] + (1 << 24)} and first == 16 * 20
+
+
+def test_mod_amplitude_clips():
+    """gain + mod_amp saturates to 16 bits (no wrap), on the baseband build (output = gain)."""
+    pulses = [(1, 0, _cw(gain=30000)), (44, 0, _cw(gain=-30000))]
+    K = 90
+    am = np.zeros(K, dtype=np.int64); am[5:10] = 32767; am[50:55] = -32768; am[20:25] = -1000
+    z = np.zeros(K, dtype=np.int64)
+    y, _ = gm.expected(pulses, K, ENV, 6, dict(SR=1, RAMPS=1, BB=1), mod=(z, z, am))
+    assert (y[5:10] == 32767).all() and (y[50:55] == -32768).all() and (y[20:25] == 29000).all()

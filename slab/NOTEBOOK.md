@@ -3,6 +3,10 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-12-02 QICK II top: zero-latency generator and player fixes taken in
+
+Copied the generator from `lab/qick2-generator` at `494ba58f` and the player from `lab/qick2-player-build` at `f0244a7b` (copies at named commits; see CHANGES). The generator brings `sg_b_envmem.sv` and the `ENV_MEM` parameter, so the configurator now lists the new source and no longer refuses small envelopes. Steps 1-3 rerun in both conductor-clock modes (s1, s2, s2cg, s3, s3cg): all RESULT ok; push, mark and loop lines identical to the run before the copy. Build G (= build F plus these copies) queued behind build F.
+
 ## 2026-12-02 (later): conductor clock option, R-to-G rule, Nyquist-zone check (branch `lab/qick2-top`)
 
 - `conductor.clock` = "G/2" (default) or "G". On G/2 the conductor runs on R behind

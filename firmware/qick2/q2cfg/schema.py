@@ -200,9 +200,8 @@ def normalize(raw):
                          "longer envelopes need a generator build that has not been timed.")
             elif board.env_memory(ew) != "ultra":
                 w.append(f"{tw}.envelope_words = {ew}: the envelope would go to {board.env_memory(ew).replace('lutram', 'LUT RAM').replace('block', 'block RAM')} "
-                         "(no UltraRAM, so the tone is not tied to the UltraRAM column). The generator builds UltraRAM "
-                         "only so far: estimate only, `generate` refuses it until the generator has a memory-type "
-                         "option. A flat-top readout pulse needs only its edges in the envelope (the flat part "
+                         "(no UltraRAM, so the tone is not tied to the UltraRAM column); the generator picks it by depth "
+                         "(ENV_MEM auto, lab/qick2-generator 494ba58f); not yet timed in a full build. A flat-top readout pulse needs only its edges in the envelope (the flat part "
                          "plays from the generator's constant mode).")
             ntone += 1
     nuram = sum(board.env_cost(tn["envelope_words"])[2] for ch in chans if isinstance(ch, dict)

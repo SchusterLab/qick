@@ -11,6 +11,16 @@
              phase0   = f t_abs + phase (mod 2^32),   tri(n) = n (n - 1) / 2
          and the ramp-end report q = floor((frate tri(dur) mod 2^48) / R) for pulses
          marked toFrame (the player adds it to the pulse's frame).
+  GORD   order of the gain ramp with RAMPS (default 1 here; the RTL's default is 2):
+         2: gain(n) = sat16(v >> 32),
+            v = (g 2^32 + grate 2^16 n + d2 tri(n)) wrapped to 56-bit two's complement,
+            d2 = gm 2^ge, gacc = {ge[4:0], gm[22:0] signed} (28 bits, pulse field "gacc").
+         With gacc = 0 this equals order 1 while |grate n| < 2^38 (beyond, it may wrap).
+  MOD    streaming modulation (cand_gen_core MOD = 1): per output clock c (model frame) a
+         frequency offset fm[c] (pinc units), phase offset pm[c] (2^-32 turn) and gain offset
+         am[c]; lane j of clock c: theta += A[c] + j fm[c] + pm[c] (mod 2^32),
+         A[c] = 16 sum_{c' < c} fm[c'] (mod 2^32); gain = sat16(gain + am[c]). Passed to
+         expected() as mod=(fm, pm, am), arrays over the K clocks.
   BB     baseband channel: no carrier; x = I (product, input), 1.0 (outsel dds: output =
          gain exactly), 0 (zero); idle samples hold the last sample.
   HALF   COMPAT_HALF: product path at half scale, as axis_signal_gen_v6.
@@ -31,12 +41,34 @@ import numerics as m
 # register after its output): +2 on every configuration. The envelope read latency (6 in the
 # drop-in: 2 address registers, 3 URAM stages, 1 fabric register) is hidden in the pipeline.
 # The axis_sg_b_v1 drop-in is LAT_VS_V6 = 2 clocks later than axis_signal_gen_v6.
-LATENCY = {"base": 32, "half": 32, "sr": 35, "ramps": 34, "full": 37, "bb": 37}
+LATENCY = {"base": 32, "half": 32, "sr": 35, "ramps": 34, "full": 37, "bb": 37,
+           "ramps1": 34, "full1": 37, "bb1": 37}   # gain order 1 (GORD = 1): same latency
 LAT_VS_V6 = 2
+# Streaming modulation (MOD = 1): clocks from a value at cand_gen.sv's mod_* inputs to the
+# output word it affects (the pulse latency is unchanged by MOD)
+MOD_LATENCY = {"basem": 26, "halfm": 26, "fullm": 30, "bbm": 30}   # measured, check_rtl.py:
+# 26 + 1 with RAMPS (lane phase one stage later) + 3 with SR or BB (output hold scan)
 
 R = 1 << 16
 M32, M48 = (1 << 32) - 1, (1 << 48) - 1
 L = 16
+
+
+GA2 = 56          # order-2 gain accumulator width (wraps), 32 fractional bits
+
+
+def gacc_d2(gacc):
+    """d2 (units 2^-32 of a gain LSB per sample^2) from the 28-bit gacc field."""
+    m = gacc & 0x7FFFFF
+    m -= (m >> 22) << 23
+    return m << ((gacc >> 23) & 31)
+
+
+def gain_o2(p, n):
+    v = (p["gain"] << 32) + p["grate"] * (n << 16) + gacc_d2(p.get("gacc", 0)) * tri(n)
+    v &= (1 << GA2) - 1
+    v -= (v >> (GA2 - 1)) << GA2
+    return sat16(v >> 32)
 
 
 def tri(n):
@@ -55,25 +87,34 @@ def phase_at(p, i, n, ramps=True):
     return ph48 >> 16
 
 
-def pulse_samples(p, i0, n, env, NE, cfg):
-    """Outputs of pulse p (dict) for its samples n (array), the first at absolute sample i0+n."""
+def pulse_samples(p, i0, n, env, NE, cfg, y0=0, mod=None):
+    """Outputs of pulse p (dict) for its samples n (array), the first at absolute sample i0+n;
+    y0: index of sample 0 in the output frame (for the streaming modulation mod)."""
     n = np.asarray(n, dtype=object)
     out = []
     nwords = 1 << NE
     for k in n:
         k = int(k)
         i = i0 + k
-        if cfg.get("RAMPS"):
+        if cfg.get("RAMPS") and cfg.get("GORD", 1) == 2:
+            g = gain_o2(p, k)
+        elif cfg.get("RAMPS"):
             g = sat16((p["gain"] * R + p["grate"] * k) >> 16)
         else:
             g = p["gain"]
+        if mod is not None:
+            c, jl = divmod(y0 + k, L)
+            g = sat16(g + int(mod[2][c]))
+            dth = (int(mod[3][c]) + jl * int(mod[0][c]) + int(mod[1][c])) & M32
+        else:
+            dth = 0
         w = (p["addr"] + k // L) % nwords
         I, Q = int(env[w, k % L, 0]), int(env[w, k % L, 1])
         os_ = p["outsel"]
         if cfg.get("BB"):
             x = {0: I, 1: 32768, 2: I, 3: 0}[os_]
         else:
-            th = phase_at(p, i, k, cfg.get("RAMPS"))
+            th = (phase_at(p, i, k, cfg.get("RAMPS")) + dth) & M32
             c, s = m.cand_rtl_carrier(np.array([th]))
             c, s = int(c[0]), int(s[0])
             if os_ == 0:
@@ -88,12 +129,22 @@ def pulse_samples(p, i0, n, env, NE, cfg):
     return out
 
 
-def expected(pulses, K, env, NE, cfg, T0=0):
+def mod_streams(fm, pm, am):
+    """(fm, pm, am, A) with A[c] = 16 sum_{c' < c} fm[c'] mod 2^32."""
+    fm = [int(x) & M32 for x in fm]
+    A, a = [], 0
+    for f in fm:
+        A.append(a); a = (a + 16 * f) & M32
+    return fm, [int(x) & M32 for x in pm], [int(x) for x in am], A
+
+
+def expected(pulses, K, env, NE, cfg, T0=0, mod=None):
     """pulses: list of (k, sub, p) with strictly increasing clocks k; p a dict with pinc, phase,
     gain, grate, frate, dc, addr (envelope word), dur (samples), outsel, hold, toframe.
     Returns a (K, 16) array (clock k, lane j is absolute sample 16 (k + T0) + j) and the
     list of ramp-end reports q in start order."""
     SR = cfg.get("SR", 0)
+    ms = None if mod is None else mod_streams(*mod)
     y = np.zeros((K, L), dtype=np.int64)
     flat = y.reshape(-1)
     starts = []
@@ -115,7 +166,7 @@ def expected(pulses, K, env, NE, cfg, T0=0):
             nxt = K * L
             break
         e = min(end, K * L)
-        vals = pulse_samples(p, L * T0 + st, np.arange(e - st), env, NE, cfg)
+        vals = pulse_samples(p, L * T0 + st, np.arange(e - st), env, NE, cfg, y0=st, mod=ms)
         flat[st:e] = vals
         if vals:
             last, hold = vals[-1], (True if cfg.get("BB") else bool(p["hold"]))
