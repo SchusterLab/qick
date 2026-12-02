@@ -497,6 +497,7 @@ Builds of step 3 (Vivado 2024.1 reports, measured):
 | 0x2A4FC3AF (`f406af34`) | tone rows | stopped after route, ~4.2 h | -0.422 / 9988 | -0.776 | -0.095 | +0.323 | +1.400 | 0.000 |
 | 0x79F57738 (`e827cd2e`) | none | 1.74 h (synth 18 min, impl 84 min) | -0.334 / 8563 | +0.053 | -0.059 (4) | +0.432 | +2.297 | +0.008 |
 | 0xBA40FB2C (`a21604bd`, conductor on G/2, R->G at R edges) | none | 1.93 h (shell 1 min, synth 11 min, impl 54 min, polish 3 rounds 47 min) | -0.192 / 2512 | +0.020 | +0.776 | +0.348 | +2.171 | +0.001 |
+| 0x50FA5757 (`9dcd955f`, F + zero-latency copies) | none | stopped in polish; to post-route phys_opt 2.26 h (synth 15 min, impl 2.0 h) | -0.221 / 4020 | +0.042 | +0.683 | +0.161 | +2.072 | +0.002 |
 
 The second is after post-route phys_opt (polish skipped below -0.25 ns); 68.4k LUT (16.1 %),
 87.6k FF, 89.5 RAMB36, 24 URAM. G and R are rooted together (X2Y4, delay group q2_gr).
@@ -533,3 +534,14 @@ Worst slack per block, control -> F: conductor -0.334 -> none failing; players -
 -0.25 -> -0.116 / -0.134 / -0.125. What remains is inside the players (command-queue head
 arithmetic `cq_hd`, ring to emitter, `sbase`) and the generators' output registers, the
 paths the zero-latency copies (build G) address. Not delivered (timing not met).
+
+Build 0x50FA5757 (build G: F plus generator 494ba58f and player f0244a7b, the zero-latency
+register copies; measured after post-route phys_opt, polish stopped since F showed it gains
+about 0.02 ns): 71.3k LUT, 90.9k FF, 88 RAMB36, 24 URAM. G WNS -0.221 ns, TNS -296 ns, 4020
+failing endpoints: worse than F before polish (-0.212, -146). Worst per block: players -0.221 /
+-0.221 / -0.213 (command-queue head from i1[v] and cqn_r, i1[xs] -> sbase_r, rst_d/prst ->
+acc_r), summing stage -0.195 (add, saturation and clip OR in one clock), generators -0.202 /
+-0.180 / -0.138 (ia1 -> DSP, y -> dout). F's ph2 -> th and zc_f -> f1 groups left the list.
+Copies marked keep that survived synthesis: each player 25 of 33 (qzT_r gone), each generator
+300-302 of 398 (rcl/rnl/rch/rnh gone; one last_hl or dact_o copy missing in some). keep did
+not hold them; the branches are switching to dont_touch. Not delivered.
