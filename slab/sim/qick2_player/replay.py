@@ -1,6 +1,6 @@
 """Replay model runs through the RTL player (xsim) record for record and flag for flag.
 
-    python replay.py [--early=E] WORKDIR CASES.json [CASES.json ...]
+    python replay.py [--early=E] [--cut=SEED] [--plusargs=A=1,B=2] WORKDIR CASES.json [...]
 
 Each JSON file is a list of cases in the form of ``lake exe player export`` (tables,
 inputs, and the model's log, flags and first fault under "expect"); examples.py writes the
@@ -11,8 +11,15 @@ and the first fault. Vivado's xsim runs through /opt/xilinx/vivado-shell, niced;
 must be visible inside the container (/tmp or /home/slab). With --early=E every start
 command (time-stamped) reaches the player up to E cycles before the model's arrival; the
 records must not change.
+
+--cut=SEED runs each case first cut short at a random cycle (its output not compared),
+so the reset before the full case lands while the player is busy (the bench resets for
+two cycles before every case; the model has no reset input). --plusargs passes
++NAME=VALUE to xsim, e.g. ACC_POISON=1 (the accumulators X in every reset cycle) or
+ACC_POISON=2,ACC_SEED=7 (random values); see qick2_player.sv.
 """
 import json
+import random
 import os
 import shutil
 import subprocess
@@ -44,6 +51,9 @@ def generics(k):
     return " ".join(f"-generic_top {n}={v}" for n, v in zip(names, k))
 
 
+PLUSARGS = []
+
+
 def compile_all(work, keys):
     shutil.copy(RTL, os.path.join(work, "qick2_player.sv"))
     shutil.copy(os.path.join(HERE, "tb_replay.sv"), work)
@@ -55,7 +65,8 @@ def compile_all(work, keys):
     for i, _ in enumerate(keys):
         # xsim 2024.1 has been seen to crash once on exit after $finish (not reproducible):
         # run again once; replay.py checks that every case's output is complete
-        run = f"xsim snap{i} -R -testplusarg VEC=vec{i}.txt -testplusarg OUT=out{i}.txt > xsim{i}.log 2>&1"
+        extra = "".join(f" -testplusarg {a}" for a in PLUSARGS)
+        run = f"xsim snap{i} -R -testplusarg VEC=vec{i}.txt -testplusarg OUT=out{i}.txt{extra} > xsim{i}.log 2>&1"
         lines.append(f"{run} || {run} || {{ tail -20 xsim{i}.log; exit 1; }}")
     with open(os.path.join(work, "sim.sh"), "w") as f:
         f.write("\n".join(lines) + "\n")
@@ -128,8 +139,17 @@ def compare(case, got):
 def main():
     args = sys.argv[1:]
     early = 0
-    if args[0].startswith("--early="):
-        early = int(args.pop(0).split("=")[1])
+    cut = None
+    while args[0].startswith("--"):
+        a = args.pop(0)
+        if a.startswith("--early="):
+            early = int(a.split("=")[1])
+        elif a.startswith("--cut="):
+            cut = random.Random(int(a.split("=")[1]))
+        elif a.startswith("--plusargs="):
+            PLUSARGS.extend(a.split("=", 1)[1].split(","))
+        else:
+            raise SystemExit(f"unknown option {a}")
     work = os.path.abspath(args[0])
     os.makedirs(work, exist_ok=True)
     cases = []
@@ -147,7 +167,11 @@ def main():
         W = Widths(spc=cfg["spc"], pw=cfg["pw"], rf=cfg["rf"], gw=cfg["gw"], sw=cfg["sw"], LW=cfg.get("lw", 4))
         with open(os.path.join(work, f"vec{i}.txt"), "w") as f:
             for c in groups[k]:
-                f.write("\n".join(case_vectors(c, W, cfg["nSlots"], cfg["nLevels"], cfg["nFrames"], early)) + "\n")
+                runs = [c]
+                if cut is not None and c["ncycles"] > 20:
+                    runs = [dict(c, name=c["name"] + "#cut", ncycles=cut.randrange(10, c["ncycles"])), c]
+                for r in runs:
+                    f.write("\n".join(case_vectors(r, W, cfg["nSlots"], cfg["nLevels"], cfg["nFrames"], early)) + "\n")
     compile_all(work, keys)
     nfail = npulse = nrec = nflag = 0
     for i, k in enumerate(keys):

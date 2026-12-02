@@ -183,6 +183,9 @@ MUTANTS = [
     ("queued block: run start without the wrap from the last slot",
      "qst = qzb_r & ~{qzb_r[CMDQ-2:0], qzb_r[CMDQ-1]};", "qst = qzb_r & ~{qzb_r[CMDQ-2:0], 1'b0};"),
     ("queued block: full queue's head not taken", "if (&qzb_r) qb = hdB_r;", "if (1'b0) qb = hdB_r;"),
+    # the accumulator-consumption assertion (kept for every mutant): a run out of reset
+    # without a block entry steps and snapshots uncleared accumulators
+    ("running out of reset", "run_r <= 1'b0;  runH_r <= 1'b0;", "run_r <= 1'b1;  runH_r <= 1'b1;"),
     ("frame write selected ahead from frame 0", "pr.fwd <= fwd_d[FSD-1][r.fi*PW +: PW];", "pr.fwd <= fwd_d[FSD-1][0 +: PW];"),
     ("frame write selected ahead never valid", "pr.fwv <= fwe_d[FSD-1][r.fi];", "pr.fwv <= 1'b0;"),
 ]
