@@ -19,20 +19,29 @@ CFGS = ["edges", "random", "loud", "flat", "n8", "fall"]
 
 M = [
     ("seq_fl_sub", "ev_nclk - sumL[16:0]", "ev_nclk - Lr[16:0]"),
-    ("seq_hf", "hf = (fl != 17'd0);", "hf = 1'b1;"),
+    ("seq_hf", "hf = ({1'b0, ev_nclk} > sumL);", "hf = ({1'b0, ev_nclk} >= sumL);"),
     ("seq_first", "s0 = hf ? nx_f[NSL] : nx_n[NSL];", "s0 = nx_f[NSL];"),
-    ("seq_left_first", "left <= (s0 == NS) ? fl :", "left <= (s0 == NS) ? fl - 1'b1 :"),
+    ("seq_left_first", "? fl : ln_f[NSL]) : ln_n[NSL];", "? fl - 1'b1 : ln_f[NSL]) : ln_n[NSL];"),
+    ("seq_left_first_n", "? fl : ln_f[NSL]) : ln_n[NSL];", "? fl : ln_f[NSL]) : ln_f[NSL];"),
     ("seq_rem", "rem <= ev_nclk - 1'b1;", "rem <= ev_nclk;"),
     ("seq_next_left", "left == 17'd1 && sl != SEND", "left == 17'd2 && sl != SEND"),
     ("seq_next_cont", "if (cont && left == 17'd1", "if (left == 17'd1"),
     ("seq_next_tab", "s0 = hasf ? nx_f[sl] : nx_n[sl];", "s0 = nx_f[sl];"),
-    ("seq_left_next", "left <= (s0 == NS) ? flen :", "left <= (s0 == NS) ? flen + 1'b1 :"),
-    ("seq_emit", "sl <= s0;  emit <= (s0 != SEND);\n         left <= (s0 == NS) ? flen",
-     "sl <= s0;  emit <= 1'b0;\n         left <= (s0 == NS) ? flen"),
+    ("seq_left_next", "? flen : ln_f[sl]) : ln_n[sl];", "? flen + 1'b1 : ln_f[sl]) : ln_n[sl];"),
+    ("seq_left_next_n", "? flen : ln_f[sl]) : ln_n[sl];", "? flen : ln_f[sl]) : ln_f[sl];"),
+    ("seq_emit", "sl <= s0;  emit <= (s0 != SEND);\n         left <= hasf ?",
+     "sl <= s0;  emit <= 1'b0;\n         left <= hasf ?"),
     ("tab_Lf", "b = b + sg_len[16*(NS+i) +: 16];", "b = b + sg_len[16*i +: 16];"),
     ("tab_slen_fall", "{1'b0, sg_len[16*(i-1) +: 16]}", "{1'b0, sg_len[16*i +: 16]}"),
     ("tab_nf_flat", "if (i == NS) nf = i;", "if (i == NS) nf = nf;"),
     ("tab_nn", "nf = i; nn = i;", "nf = i; nn = nn;"),
+    ("tab_ln_f", "ln_f[i] <= (nx_f[i] == SEND || nx_f[i] == NS) ? 17'd0 : slen[nx_f[i]];",
+     "ln_f[i] <= (nx_f[i] == SEND || nx_f[i] == NS) ? 17'd0 : slen[nx_f[i]] - 1'b1;"),
+    # (slen[nx_n[i]] in place of slen[nx_f[i]] is equivalent: the two tables differ only where
+    #  nx_f[i] is the flat, which is masked here and read from fl/flen instead)
+    ("tab_ln_n", "ln_n[i] <= (nx_n[i] == SEND) ? 17'd0 : slen[nx_n[i]];", "ln_n[i] <= (nx_n[i] == SEND) ? 17'd0 : slen[nx_n[i]] + 1'b1;"),
+    # (the value at nx_n == SEND is a don't-care: sl becomes SEND and left is not read then)
+    ("tab_sumL", "sumL <= Lr + Lf;", "sumL <= Lr + Lf + 1'b1;"),
     ("ev_dur", "e_dur <= {((sl == NS) ? flen : slen[sl]), 4'd0};", "e_dur <= {1'b0, ((sl == NS) ? flen : slen[sl]), 3'd0};"),
     ("ev_r_fall", "(sl > NS) ? sl - 1 : 0;", "(sl > NS) ? sl : 0;"),
     ("ev_etop", "e_g  <= (sl == NS) ? etop  :", "e_g  <= (sl == NS) ? 16'd32767 :"),
@@ -43,7 +52,11 @@ M = [
     ("jf_wrap", "facc <= (jc == 4'd15) ? 32'd0", "facc <= (jc == 4'd14) ? 32'd0"),
     ("tone_phase", "pa <= tph[32*gk +: 32] + pd[gk];", "pa <= tph[32*gk +: 32];"),
     ("tone_t", "tr <= td[gk];", "tr <= td[0];"),
-    ("tone_m5", "m5 <= m4 + pp4;", "m5 <= m4 + pp3;"),
+    ("tone_m8", "m8 <= m7 + pp7;", "m8 <= m7 + pp6;"),
+    ("ft_s12", "s12 <= q1r + q2r;", "s12 <= q1r;"),
+    ("ft_shift", "m7 <= q0s + {s12, 17'd0};", "m7 <= q0s + {s12[13:0], 18'd0};"),
+    ("ft_q1", "q1 <= ah * bl;", "q1 <= ah * bh;"),
+    ("ft_split", "al <= fr[16:0];", "al <= {1'b0, fr[15:0]};"),
     ("lane_jf", "th <= pb + jf[gj];", "th <= pb + jf[(gj + 1) % L];"),
     ("tab_ib", "ib <= ~th[29:20];", "ib <= th[29:20];"),
     ("dk_xor", "dk8 <= dkr[fd7b ^ 8'h80];", "dk8 <= dkr[fd7b];"),
@@ -98,6 +111,8 @@ def run(work, name, text, cfg):
               f"xelab -debug off -generic_top NT={nt} -generic_top NS={ns} -generic_top K={p.get('K', 1500)} "
               f"tb_mt_core -s tb > xelab.log 2>&1; xsim tb -R > xsim.log 2>&1")
     r = subprocess.run(["nice", "-n", "15", cm.VSH, "bash", "-c", script])
+    if r.returncode != 0:      # the simulator's C compile fails now and then under load: retry once
+        r = subprocess.run(["nice", "-n", "15", cm.VSH, "bash", "-c", script])
     if r.returncode != 0:
         return "compile-error"
     same = open(f"{d}/out.txt").read() == open(f"{g}/out.txt").read()

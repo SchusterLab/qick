@@ -19,10 +19,10 @@
 // Datapath per tone and lane: one 32-bit add (lane phase from the tone's phase and j f_k,
 // the j f_k kept in registers and refreshed every 16 clocks), two ports of one RAMB18,
 // one Taylor correction (the half the cosine needs), one DSP (cos x a_k) in a systolic
-// cascade (the sum costs no fabric). Per tone: f_k t in about 3 DSPs. Shared per lane: e G and
+// cascade (the sum costs no fabric). Per tone: f_k t in 3 DSPs (registered partial products). Shared per lane: e G and
 // x eg (2 DSPs).
 // Registers tf/tph/tg/sg_*/etop are static: change them only between pulses (j f_k takes
-// 16 clocks to follow tf; the slot tables 2 clocks).
+// 16 clocks to follow tf; the slot tables 3 clocks).
 `timescale 1ns/1ps
 module mt_core
    import cand_gen_pkg::*;
@@ -54,7 +54,7 @@ localparam NSL = 2 * NS + 1;              // schedule slots: rise 0..NS-1, flat 
 localparam SW  = $clog2(NSL + 1);
 localparam [SW-1:0] SEND = NSL;           // no slot
 localparam PL  = 35;                      // cand_gen_core (BB, RAMPS, SR 0): ev in -> dout (measured)
-localparam TH  = 7;                       // lane phase stage (relative to the tone's own time)
+localparam TH  = 10;                      // lane phase stage (relative to the tone's own time)
 localparam CA  = TH + 13;                 // product stage
 localparam XS  = CA + 2 + NT - 1;         // x (cascade end) stage
 localparam ES  = 2 + PL;                  // envelope word stage
@@ -67,7 +67,15 @@ integer i, k;
 // slot s: length, and the next used slot after s with and without the flat
 reg [16:0] slen [0:NSL-1];
 reg [SW-1:0] nx_f [0:NSL], nx_n [0:NSL];  // index NSL: before the first slot
-reg [17:0] Lr, Lf;
+reg [17:0] Lr, Lf, sumL;
+reg [16:0] ln_f [0:NSL], ln_n [0:NSL];     // length of nx_f[s] / nx_n[s] (0: none or flat)
+always @(posedge clk) begin : TAB2
+   for (i = 0; i <= NSL; i = i + 1) begin
+      ln_f[i] <= (nx_f[i] == SEND || nx_f[i] == NS) ? 17'd0 : slen[nx_f[i]];
+      ln_n[i] <= (nx_n[i] == SEND) ? 17'd0 : slen[nx_n[i]];
+   end
+   sumL <= Lr + Lf;
+end
 always @(posedge clk) begin : TAB
    reg [17:0] a, b;
    reg [SW-1:0] nf, nn;
@@ -104,7 +112,6 @@ reg  [SW-1:0] sl = SEND;                  // current slot
 reg  [16:0] left;                         // clocks left in the slot, this one included
 reg         emit = 1'b0;                  // a slot starts in this clock
 wire        cont = act && (rem != 17'd0);   // the next clock is in the same pulse
-wire [17:0] sumL = Lr + Lf;
 always @(posedge clk) begin : SEQ
    reg [SW-1:0] s0;
    reg [16:0] fl;
@@ -113,19 +120,20 @@ always @(posedge clk) begin : SEQ
    emit <= 1'b0;
    if (ev_valid) begin
       act <= 1'b1;  rem <= ev_nclk - 1'b1;  mask1 <= ev_mask;  g1 <= ev_gain;  php1 <= ev_phase;
-      fl = ({1'b0, ev_nclk} > sumL) ? ev_nclk - sumL[16:0] : 17'd0;
-      hf = (fl != 17'd0);
-      flen <= fl;  hasf <= hf;
+      // the flat is used when nclk > Lr + Lf (one compare, one subtract, in parallel)
+      hf = ({1'b0, ev_nclk} > sumL);
+      fl = ev_nclk - sumL[16:0];
+      flen <= hf ? fl : 17'd0;  hasf <= hf;
       s0 = hf ? nx_f[NSL] : nx_n[NSL];
       sl <= s0;  emit <= (s0 != SEND);
-      left <= (s0 == NS) ? fl : (s0 == SEND) ? 17'd0 : slen[s0];
+      left <= hf ? ((nx_f[NSL] == NS) ? fl : ln_f[NSL]) : ln_n[NSL];
    end else begin
       act <= cont;  rem <= rem - 1'b1;
       if (!cont) mask1 <= 0;
       if (cont && left == 17'd1 && sl != SEND) begin
          s0 = hasf ? nx_f[sl] : nx_n[sl];
          sl <= s0;  emit <= (s0 != SEND);
-         left <= (s0 == NS) ? flen : (s0 == SEND) ? 17'd0 : slen[s0];
+         left <= hasf ? ((nx_f[sl] == NS) ? flen : ln_f[sl]) : ln_n[sl];
       end else
          left <= left - 1'b1;
    end
@@ -182,14 +190,20 @@ generate for (gk = 0; gk < NT; gk = gk + 1) begin : G_tone
       jc <= jc + 1'b1;
    end
    // tone phase at lane 0: f t + phi + php (relative stages; + gk absolute)
-   reg [31:0] fr, tr, pa, pp3, pp4, pb;  reg [31:0] m3, m4, m5;
+   // f t mod 2^32 = fl tl + ((fh tl + fl th) mod 2^15) 2^17  (f = fh 2^17 + fl, t likewise):
+   // three registered DSP products, no DSP-to-DSP cascade
+   reg [31:0] fr, tr, pa, pp3, pp4, pp5, pp6, pp7;
+   reg [16:0] al, bl; reg [14:0] ah, bh;
+   reg [33:0] q0, q0r; reg [31:0] q1, q2; reg [14:0] q1r, q2r, s12; reg [31:0] q0s, m7, m8;
    always @(posedge clk) begin
       fr <= tf[32*gk +: 32];  tr <= td[gk];                         // 2
       pa <= tph[32*gk +: 32] + pd[gk];
-      m3 <= fr * tr;  pp3 <= pa;                                    // 3
-      m4 <= m3;  pp4 <= pp3;                                        // 4
-      m5 <= m4 + pp4;                                               // 5
-      pb <= m5;                                                     // 6
+      al <= fr[16:0];  bl <= tr[16:0];  ah <= fr[31:17];  bh <= tr[31:17];  pp3 <= pa;   // 3
+      q0 <= al * bl;  q1 <= ah * bl;  q2 <= al * bh;  pp4 <= pp3;   // 4
+      q0r <= q0;  q1r <= q1[14:0];  q2r <= q2[14:0];  pp5 <= pp4;   // 5
+      q0s <= q0r[31:0];  s12 <= q1r + q2r;  pp6 <= pp5;             // 6
+      m7 <= q0s + {s12, 17'd0};  pp7 <= pp6;                        // 7
+      m8 <= m7 + pp7;                                               // 8
    end
    // mask bit to the product stage (CA)
    reg mk [2:CA-1];
@@ -199,8 +213,12 @@ generate for (gk = 0; gk < NT; gk = gk + 1) begin : G_tone
    end
    wire signed [15:0] ag = tg[16*gk +: 16];
    for (gj = 0; gj < L; gj = gj + 1) begin : G_lane
+      // stage 9: a copy of the tone phase in each lane (one fanout-1 add per copy; the
+      // shared register fanned out to 32 loads was the worst routed path at NT 6)
+      (* keep = "true" *) reg [31:0] pb;
       reg [31:0] th;
-      always @(posedge clk) th <= pb + jf[gj];                      // TH = 7
+      always @(posedge clk) pb <= m8;                               // 9
+      always @(posedge clk) th <= pb + jf[gj];                      // TH = 10
       // TH+1: addresses; TH+2: address register at the RAM
       reg [9:0] ia, ib, iar, ibr; reg [1:0] q7, q7b; reg [7:0] fd7, fd7b;
       always @(posedge clk) begin

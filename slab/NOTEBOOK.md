@@ -3,6 +3,22 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-12-02: multi-tone readout core meets 599.04 MHz out of context (branch `lab/qick2-generator`)
+
+- First OOC synthesis of mt_core (NT 6) failed in two places: the pulse-start sequencer
+  (−0.868 ns: subtract, compare and slot choice in one clock) and f t (−0.561 ns: a
+  32 × 32 multiply cascaded through 4 DSPs without registers). Fixed with a registered
+  Lr + Lf and next-slot-length tables, and with three registered partial products. The
+  tone path grew 3 stages but stays shorter than the envelope path: latency still 42.
+- Route (NT 6): WNS +0.005 ns, WHS +0.030 ns. Core 31.1 k LUT, 43.5 k FF, 96 RAMB18,
+  162 DSP. The worst path was the shared tone-phase register fanned out to all lanes; each
+  lane now has its own copy (no added stage). Re-checked bit-exact; route queued.
+- Mutants rerun in full on the final RTL: 62, 60 killed, 2 equivalent by argument. Two
+  first-version mutants that changed don't-care table entries were replaced.
+- Vivado runs held for the top agent's one-chip control build: NT 1 / NT 8 synthesis,
+  the wrapper's synthesis, the re-route, and fresh generator and player routes for the
+  margin analysis (all paths under 0.15 ns).
+
 ## 2026-12-01: envelope memory type, MOD timing fix, multi-tone readout study (branch `lab/qick2-generator`)
 
 - MOD OOC route (full, GORD=2, MOD=1): core 25.6 k LUT / 33.1 k FF / 59 DSP routed

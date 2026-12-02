@@ -1776,8 +1776,10 @@ Other fields are ignored, and idle output is 0. Words play back to back with v6'
   Error budget as in §11.7 (12 segments over 20 ns give 3.9 LSB14).
 
 **Datapath (mt_core):**
-- *Per tone:* f_k t is one 32 × 32 product (low 32 bits) with 3 pipeline stages; then the
-  tone's phase and the pulse phase are added. j f_k is held in 16 registers refreshed one
+- *Per tone:* f_k t mod 2^32 is built from three registered 17 × 17 / 15 × 17 products,
+  f_l t_l + ((f_h t_l + f_l t_h) mod 2^15) 2^17 (l = low 17 bits, h = high 15). Each
+  product fits one DSP with its own output register, so there is no DSP cascade in the
+  path. Then the tone's phase and the pulse phase are added (7 stages in all). j f_k is held in 16 registers refreshed one
   lane per clock (it follows FREQ within 16 clocks).
 - *Per tone and lane:*
   - one 32-bit add (the lane phase);
@@ -1791,10 +1793,20 @@ Other fields are ignored, and idle output is 0. Words play back to back with v6'
 - *Envelope engine:* a `cand_gen_core` with BB, RAMPS and GORD 2 (outsel 1: its output is
   the gain). A slot sequencer issues one start per slot. This reuses the order-2 logic that
   is already verified and mutant-tested.
+- *Two timing fixes found by the first OOC synthesis* (both re-verified bit-exact in all 7
+  configurations and the wrapper; latency unchanged at 42):
+  - The pulse-start sequencer computed nclk − (Lr + Lf), compared it, and chose the first
+    slot and its length in one clock (synth WNS −0.868 ns). Now Lr + Lf is a register,
+    and the length of each slot's successor (with and without a fall) is a table built
+    from the committed registers, so the start does one subtract, one compare and a mux.
+  - The f_k t product was one 32 × 32 multiply that Vivado cascaded through 4 DSPs
+    without registers (synth WNS −0.561 ns). It is now the three registered products
+    above. The tone path went from 27 to 30 stages at NT = 6 (32 at NT = 8), still shorter
+    than the envelope path (37).
 
 **Latency** (measured, xsim): 42 clocks from the core's pulse input to the output word, the
 same at NT = 1, 6 and 8, because the envelope engine's path (37 stages) is longer than the
-tone path (27 at NT = 6).
+tone path (30 at NT = 6, 32 at NT = 8).
 - The single-tone drop-in core (cand_gen_core, SR = RAMPS = BB = 0) takes 30 clocks for the
   same span. That figure is derived from measured latencies: the envelope engine measured
   35 from its input; RAMPS adds 2 stages and the BB hold scan adds 3.
@@ -1830,23 +1842,49 @@ tone path (27 at NT = 6).
 - The checks also cover a seventh configuration, fall only (no rise slots, so pulses
   start on the flat or the fall): 1458 words bit-exact, 84 pulses. It was added for two
   mutants that the first six configurations did not kill.
-- **Mutants** (`mut_mt.py`, 53 single changes to mt_core). Each is compared with the
-  golden output in the configurations in turn (edges, random, loud, flat, n8, fall).
-  - 51 killed:
+- **Mutants** (`mut_mt.py`, 62 single changes to mt_core, rerun in full on the final RTL
+  with the pipelined sequencer and the split multiplier). Each is compared with the golden
+  output in the configurations in turn (edges, random, loud, flat, n8, fall).
+  - 60 killed:
 
     | Configuration | Killed |
     |---|---|
-    | edges | 40 |
+    | edges | 48 |
     | random | 5 |
     | loud | 4 |
-    | fall | 2 |
+    | fall | 3 |
 
   - 2 equivalent, by argument (written in `mut_mt.py`):
     - seq_next_cont: a slot emitted after a pulse's last clock plays only in idle clocks,
       where the output is 0.
     - eg_gate: an idle clock has mask 0, so x = 0; the gate and the idle mask are redundant
       guards of the same zero.
-- OOC route: below.
+  - Two first versions of the next-slot-length mutants survived and were replaced, because
+    they changed don't-care entries: ln_n at nx_n = SEND (left is not read once the slot is
+    SEND), and ln_f read through nx_n (the two next-slot tables differ only where nx_f is
+    the flat, which is masked). The replacements change the length itself and are killed.
+
+**Out-of-context implementation** (xczu49dr-2, 599.04 MHz, core with registered inputs,
+NT 6, NS 4; measured):
+- Synthesis estimate −0.138 ns: the pulse-start compare (`nclk > Lr + Lf`, 2 CARRY8)
+  into the slot mux, before placement. After placement +0.042 ns.
+- Routed: **WNS +0.005 ns, WHS +0.030 ns**. The worst path is the tone phase register
+  (fanout 32 across the 16 lanes, 1.075 ns of net) into a lane's 32-bit phase add.
+  - Fix, made after the route: each lane has its own copy of the tone phase register
+    (stage 9; the shared one was a plain copy of m8, so no stage is added). Bit-exact in
+    all 7 configurations and the wrapper; latency 42. Its route is queued.
+- Core resources, routed:
+
+  | | LUT | FF | RAMB18 | DSP |
+  |---|---|---|---|---|
+  | mt_core, NT 6 | 31066 | 43488 | 96 | 162 |
+  | of which envelope engine | 5613 | 8477 | 0 | 16 |
+
+  - Per tone, by construction: 16 RAMB18 (one per lane) and 19 DSP (16 products in the
+    cascade, 3 for f t). Shared: 32 DSP (e × G and x × eg per lane) and the envelope
+    engine's 16.
+  - LUT and FF per tone come from the NT 1 and NT 8 syntheses, queued behind the
+    one-chip control build, as is the wrapper's synthesis.
 
 ## Open questions
 
