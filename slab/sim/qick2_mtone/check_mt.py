@@ -56,6 +56,8 @@ def make_config(name, NT, NS, rng):
         rise = [rand_seg(rng) for _ in range(NS)]
         fall = [rand_seg(rng) for _ in range(NS)]
         etop = int(rng.integers(-32768, 32768))
+    elif name == "fall":                     # no rise: the first slot is the flat or the fall
+        rise, fall, etop = [], edge_segments(6, 3, rise=False), 32767
     elif name == "flat":
         rise, fall, etop = [], [], 30000
     else:
@@ -142,7 +144,8 @@ def run(work, name, NT=6, NS=4, K=1500, seed=1):
 
 
 CONFIGS = {"edges": dict(), "random": dict(seed=2), "flat": dict(seed=3), "loud": dict(seed=4),
-           "n8": dict(NT=8, seed=5), "n1": dict(NT=1, NS=2, seed=6)}
+           "n8": dict(NT=8, seed=5), "n1": dict(NT=1, NS=2, seed=6),
+           "fall": dict(seed=7)}
 
 if __name__ == "__main__":
     work = sys.argv[1]

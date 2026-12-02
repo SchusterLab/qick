@@ -1564,7 +1564,17 @@ word k after 6). All seven runs give 0 mismatches and latency exactly 6:
 | 512 words | block RAM | 512/72 = 8 RAMB36 (7.1, rounded up; at 128-512 deep each RAMB36 is 512 × 72) |
 | 1024-4096 words | UltraRAM | 8 URAM (4096 × 72 each) |
 
-The out-of-context timing per type is queued (Vivado slot); see the report.
+**Out of context, routed** (measured, `sg_b_envmem` alone, xczu49dr-2, 1.669 ns):
+
+| Type | Depth | Resources | WNS | WHS |
+|---|---|---|---|---|
+| LUT RAM | 64 words | 1 562 LUT (1 280 as LUTRAM), 1 036 FF | +0.096 ns | +0.045 ns |
+| block RAM | 512 words | 8 RAMB36, 120 LUT, 1 042 FF | +0.641 ns | +0.043 ns |
+| UltraRAM | 4096 words | 8 URAM, 0 LUT, 1 048 FF | +0.240 ns | +0.043 ns |
+
+Every read path meets 599.04 MHz. LUT RAM costs about 2.6 times the estimate (byte writes
+of a 512-bit word map to narrow RAM32M16/RAM64M8 columns). The FFs in every type are the
+address and output registers that keep the latency at 6.
 
 ## 14. Multi-tone readout generation: design study (not built)
 
@@ -1658,6 +1668,175 @@ common timing, flat tops with smooth edges. It is about 8 times cheaper per tone
 uses the stock design's proven DAC-tile configuration, and keeps the candidate-B
 numerics, so the emulator stays bit-exact. A is the fallback if readout tones must sit
 outside one NCO band. Not built; waiting for the decision.
+
+## 15. Multi-tone readout generator, alternative A (built)
+
+**Decision (lab head, through the coordinator):** build A (full rate, real output), not B.
+On BF1 each chip's one DAC channel carries the drive tone (2.2-4.2 GHz) and the readout
+tones (6.5-7.05 GHz) together. B needs the RF-DAC's interpolator and NCO for the whole
+channel, so the full-rate drive tone could not share that DAC. Each RF-DAC on the ZCU216
+has one datapath (interpolator, mixer); there is no adder after it. B stays written up in
+§14 as the cheaper option for a setup with a dedicated readout DAC.
+
+**Files**
+- `firmware/ip/qick2_mtone_v1/src/mt_core.sv`: the datapath (generator clock).
+- `firmware/ip/qick2_mtone_v1/src/axis_mt_v1.sv`: AXI-Lite registers, wave FIFO, issue
+  stage, time zero.
+- Model: `slab/sim/qick2_mtone/mt_model.py`.
+- Benches: `tb_mt_core.sv` with `check_mt.py`; `tb_axis_mt.sv` with `check_axis_mt.py`.
+- Mutants: `mut_mt.py`.
+- Driver helpers: `qick_lib/qick/drivers/mtone.py` (register writes, edge slots, wave
+  word).
+
+**Build parameters**
+
+| Parameter | Default | Meaning |
+|---|---|---|
+| `NT` | 6 | tones, 1-8 |
+| `NS` | 4 | envelope slots per edge |
+| `TIME_ZERO` | 1 | load the sample count at tProc time zero |
+| `TZ_LOAD` | 0 | the count loaded there |
+
+**Ports of `axis_mt_v1`** (the same as a tone generator in the QICK II top, minus the
+envelope stream):
+- `s_axi_*`: AXI-Lite, 10-bit address.
+- `aclk`/`aresetn`: generator clock, 599.04 MHz.
+- `s1_axis_tdata[159:0]`/`tvalid`/`tready`: wave words from one player.
+- `m_axis_tdata[255:0]`/`tvalid`: 16 samples per clock; goes to `q2_sum` like any tone.
+- `clip`: aclk, one clock per output word with a saturated sample. It goes on the top's
+  flag bus like `q2_sum`'s clip.
+- `t_clk`, `t_time_abs[47:0]`: tProc time, for time zero.
+
+**Wave word** (the player's v6 layout):
+
+| Bits | Meaning |
+|---|---|
+| [NT-1:0] | tone mask (the frequency field; bit k plays tone k) |
+| [63:32] | common phase, added to every tone (2^-32 turn) |
+| [111:96] | gain G, signed; scales the envelope |
+| [143:128] | length in clocks (0 = 65536) |
+| [146] | periodic |
+| [148] | phrst |
+
+Other fields are ignored, and idle output is 0. Words play back to back with v6's rules.
+
+**Registers** (AXI clock):
+
+| Address | Access | Name | Meaning |
+|---|---|---|---|
+| 0x000 | w | CTRL | [0] COMMIT: copy every staged register to the generator at once; [1] clear CLIP |
+| 0x004 | r | STATUS | [0] commit pending, [1] CLIP (sticky) |
+| 0x008 | r | INFO | NT, NS, 0x4D31 |
+| 0x00C | rw | ETOP | flat-top value, 32767 = unity |
+| 0x040 + 16k | rw | tone k | +0 FREQ (fs/2^32 per sample), +4 PHASE (2^-32 turn), +8 GAIN (signed 16) |
+| 0x100 + 16s | rw | envelope slot s | +0 {LEN clocks [31:16], GAIN [15:0]}, +4 GRATE, +8 GACC |
+
+- Envelope slots: s < NS are rise slots, NS ≤ s < 2NS are fall slots. GRATE and GACC are
+  the `gain_segments` fields.
+- Staged registers apply at COMMIT. Commit between pulses.
+- The quasi-static crossing needs the same bus-skew constraint as `q2_ro`'s loader. That is
+  for the top agent's xdc.
+
+**Rules** (bit-exact; `mt_model.py`):
+- **Phase:** for tone k, sample j of a clock whose sample count is t:
+  θ = f_k (t + j) + φ_k + php (mod 2^32).
+  - The count is 16 × clocks since tProc time zero (TZ_LOAD = 0), or since phrst.
+  - So every tone is phase-coherent from time zero, independent of pulse starts. This is
+    the same rule as the single-tone generator (phase0 = f t + phase).
+  - The readout demodulates with the same frequency word from the same time zero, so the
+    emulator and the readout agree on every pulse. A pulse moved by n clocks keeps its
+    absolute phase (test_phase_coherent_from_time_zero).
+- **Carrier:** cos_k from the candidate-B carrier (numerics.cand_rtl_carrier, cosine half).
+- **Sum:** x = (Σ_mask cos_k a_k + 2^16) >> 17. There is no per-tone rounding.
+- **Envelope:**
+  - e(n) is a chain of order-2 gain segments (gen_model.gain_o2): rise slots, a flat at
+    ETOP, then fall slots.
+  - The fall starts at clock max(nclk − Lf, Lr), counted on the pulse's own nclk.
+  - Segments are cut by the pulse end or by the next start. A pulse shorter than Lr + Lf
+    ends during an edge.
+  - eg = (e G + 2^14) >> 15.
+- **Output:** y = sat16((x eg + 2^14) >> 15). A saturated word sets CLIP (sticky, cleared
+  by CTRL[1]). Saturation is flagged, not silent. The channel sum in `q2_sum` has its own
+  clip flag.
+- **Lost against a full generator:** per-tone start, length, envelope, ramps and chirps;
+  outsel. Frequency, phase and gain change by register commit, not per pulse.
+  Headroom is shared: Σ|a_k| ≤ 32767 avoids clipping at G = ETOP = 32767.
+- **Edge helper:** `mtone.edge_slots(nclk_edge, nseg)` builds a raised-cosine edge as
+  order-2 segments with knots on clock boundaries. The rise lands within 40 LSB of ETOP.
+  Error budget as in §11.7 (12 segments over 20 ns give 3.9 LSB14).
+
+**Datapath (mt_core):**
+- *Per tone:* f_k t is one 32 × 32 product (low 32 bits) with 3 pipeline stages; then the
+  tone's phase and the pulse phase are added. j f_k is held in 16 registers refreshed one
+  lane per clock (it follows FREQ within 16 clocks).
+- *Per tone and lane:*
+  - one 32-bit add (the lane phase);
+  - one RAMB18 read on both ports (the candidate-B table);
+  - half the Taylor correction: only the term the cosine needs, with the quadrant choice
+    made before the product;
+  - the fold;
+  - one DSP (cos × a_k, mask applied to a_k) in a systolic cascade: tone k works k clocks
+    behind tone 0, and the sum costs no fabric.
+- *Shared per lane:* e × G and x × eg (2 DSPs), saturation.
+- *Envelope engine:* a `cand_gen_core` with BB, RAMPS and GORD 2 (outsel 1: its output is
+  the gain). A slot sequencer issues one start per slot. This reuses the order-2 logic that
+  is already verified and mutant-tested.
+
+**Latency** (measured, xsim): 42 clocks from the core's pulse input to the output word, the
+same at NT = 1, 6 and 8, because the envelope engine's path (37 stages) is longer than the
+tone path (27 at NT = 6).
+- The single-tone drop-in core (cand_gen_core, SR = RAMPS = BB = 0) takes 30 clocks for the
+  same span. That figure is derived from measured latencies: the envelope engine measured
+  35 from its input; RAMPS adds 2 stages and the BB hold scan adds 3.
+- The wrappers have the same issue stage, so the readout block is **12 clocks (20.0 ns)
+  later than a tone generator** from wave word to DAC word.
+- The top compensates with the player time offset of the readout tone, or by delaying the
+  drive.
+- A lighter envelope engine (no hold scan, no prepare stages it does not use) could recover
+  up to about 10 clocks. Not done.
+
+**Checks** (measured, xsim):
+- `check_mt.py`: 6 configurations of about 1458 output words each, all bit-exact
+  including clip and dvalid:
+
+  | Configuration | Envelope | Pulses |
+  |---|---|---|
+  | NT 6, edges | raised-cosine edges 8 + 8 clocks | 63 |
+  | NT 6, random | random slot fields, zero-length slots, random ETOP | 61 |
+  | NT 6, flat | no edges | 84 |
+  | NT 6, loud | full-scale gains; 428 clipped words | 53 |
+  | NT 8 | | 57 |
+  | NT 1, NS 2 | | 62 |
+
+  Every schedule has random pulses: back to back, gaps, lengths from 1 clock to longer than
+  the edges, random masks, gains ±full scale, random common phases. The sample count jumps
+  at random (1 % of clocks).
+- `check_axis_mt.py` (the wrapper): 1154 output words bit-exact (49 clipped).
+  - 43 registers read back equal.
+  - INFO is correct; the commit is taken; CLIP is set and then cleared.
+  - Words cover phrst, nsamp, back to back, and periodic replay.
+- `test_mt_model.py`: 6 model and driver tests (edges land, phase coherence, sum and
+  mask, saturation flag, short pulses, wave word).
+- The checks also cover a seventh configuration, fall only (no rise slots, so pulses
+  start on the flat or the fall): 1458 words bit-exact, 84 pulses. It was added for two
+  mutants that the first six configurations did not kill.
+- **Mutants** (`mut_mt.py`, 53 single changes to mt_core). Each is compared with the
+  golden output in the configurations in turn (edges, random, loud, flat, n8, fall).
+  - 51 killed:
+
+    | Configuration | Killed |
+    |---|---|
+    | edges | 41 |
+    | random | 6 |
+    | loud | 4 |
+    | fall | 2 |
+
+  - 2 equivalent, by argument (written in `mut_mt.py`):
+    - seq_next_cont: a slot emitted after a pulse's last clock plays only in idle clocks,
+      where the output is 0.
+    - eg_gate: an idle clock has mask 0, so x = 0; the gate and the idle mask are redundant
+      guards of the same zero.
+- OOC route: below.
 
 ## Open questions
 

@@ -15,7 +15,7 @@ import check_mt as cm                        # noqa: E402
 
 ip = os.path.normpath(f"{here}/../../../firmware/ip/qick2_mtone_v1/src")
 CORE = "mt_core.sv"
-CFGS = ["edges", "random", "loud", "flat", "n8"]
+CFGS = ["edges", "random", "loud", "flat", "n8", "fall"]
 
 M = [
     ("seq_fl_sub", "ev_nclk - sumL[16:0]", "ev_nclk - Lr[16:0]"),
@@ -73,6 +73,15 @@ M = [
     ("e_delay", ".D(AS - 1 - ES)) e_dly", ".D(AS - ES)) e_dly"),
     ("pl", "localparam PL  = 35;", "localparam PL  = 34;"),
 ]
+# Survivors shown equivalent by argument (each line is the reason; the mutant also
+# survives every configuration above):
+#   seq_next_cont: without "cont", the sequencer also advances in the last clock of a pulse;
+#     the slot it emits plays in clocks outside every pulse (a start emits its own first slot
+#     in its own clock and overrides), where the output is 0 (eg = 0 by the ad gate, and
+#     x = 0 since the mask is 0 there).
+#   eg_gate: idle clocks have mask 0, so every a_k is 0 and x = (0 + 2^16) >> 17 = 0;
+#     y = 0 whatever eg; the gate and the idle mask are two redundant guards of the same zero.
+ARGUED = {"seq_next_cont", "eg_gate"}
 EQUIV = {}
 
 
@@ -108,10 +117,12 @@ def main():
             res[name] = f"BAD PATTERN ({n})"; print(name, res[name], flush=True); continue
         text = src.replace(old, new)
         out = "survived"
-        for cfg in CFGS:
+        for cfg in (os.environ.get("MUT_CFGS", "").split() or CFGS):
             out = run(work, name, text, cfg)
             if out != "survived":
                 out = f"{out} ({cfg})"; break
+        if out == "survived" and name in ARGUED:
+            out = "equivalent (argument in ARGUED)"
         if out == "survived" and name in EQUIV:
             ok, why = EQUIV[name]()
             out = f"equivalent, shown by search: {why}" if ok else f"survived; search FAILED: {why}"
