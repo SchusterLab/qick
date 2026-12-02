@@ -1886,6 +1886,81 @@ NT 6, NS 4; measured):
   - LUT and FF per tone come from the NT 1 and NT 8 syntheses, queued behind the
     one-chip control build, as is the wrapper's synthesis.
 
+## 16. In-design margin for the generator and the player: proposal (not built)
+
+**Source:** the step-3 in-design build of the one-chip image (tone-row pblocks): the 3000
+worst setup paths with levels, net and logic delay and the clock regions of both ends.
+Worst slack is −0.776 ns overall and 10554 endpoints fail. The 3000 listed paths are all at
+−0.13 ns or worse; 1218 are in the players and 821 in the generators.
+
+**What the data says**
+- **Wire, not logic.** The mean net delay is 1.32 ns (players) and 1.34 ns (generators).
+  Even 1-level paths carry 1.5-1.8 ns of net. Out of context, the worst paths of the
+  same blocks have 0.8-1.1 ns. Many failing paths cross a clock region inside one tone pblock.
+- **552.96 MHz alone does not close them.** The longer period buys 0.139 ns. Of the
+  listed paths, 1087 of 1218 (player) and 737 of 821 (generator) are worse than −0.139 ns.
+- So the plan below adds registers where a path has logic and wire in series, and
+  replicates drivers where it is fanout. The floorplan-free control build will show how
+  much of the wire is the pblocks. Its numbers should be compared before any RTL change.
+
+**Estimate rule:** a register in a path of logic Lg and net N leaves two hops of about
+(Lg + N)/2 + 0.12 ns (one more clock-to-out, setup and local route). For the observed
+paths that is +0.3 to +0.5 ns of slack. It is less (0 to +0.3 ns) where the wire is a
+region crossing that the new register cannot shorten. Replication of a fanout driver
+gives about 0.3-0.6 ns (the observed 1.5-1.8 ns 1-level nets come down toward the
+0.9 ns seen out of context).
+
+**Generator** (`sg_b_top` with the drop-in core, SR = RAMPS = BB = 0), by register pair:
+
+| Paths (worst, count) | RTL stage | Change | Latency |
+|---|---|---|---|
+| y → dout (−0.419, 71; 3 levels, net 1.68) | CA+7 saturation and the idle/hold mux into dout in one clock | saturate into a register, mux next clock | +1 |
+| last_h, last_r → dout (−0.275, 66; 1 level, net 1.7) | hold value fanned out to 256 bits | one copy per lane | 0 |
+| ph2 → th (−0.318, 346; 1-5 levels) | lane phase add (32-bit) | split the add: low half and carry registered, high half next clock | +1 |
+| zc_f → f1 (−0.311, 191; 2-5 levels) | common frequency fanned out to 16 lanes, then the shift-add | per-lane copy of the lane inputs (frequency, phase, gain, offset, hold) | +1 |
+| fd7b → dk8b, dk9 → sp0-3, s0 → sp0 (−0.271 to −0.156) | carrier Taylor term | covered by the lane-input stage if the lane's cells stay together; else one register before the 2-bit products | 0 or +1 |
+| osd, pp2, c_gn, c_os → DSP inputs (−0.203 to −0.133) | wire into the DSP column | the DSP's second input register | +1 |
+| pk → dact, c_act, zc_f (−0.375, −0.209, −0.193) | prepare stage control | replicate pk's control fields | 0 |
+| tz_s2 → tcnt (−0.310, 28; 1 level, net 1.57) | time zero edge into the 32-bit count | register the edge; load the count one clock later with TZ_LOAD + 16 | 0 |
+| act, lastc, FIFO count → left, FIFO read, nsamp/phase/pinc (−0.288 to −0.146) | issue stage: next word read when this one ends | prefetch the next wave word into a register | 0 (+1 only when the FIFO was empty) |
+| m1r → phi_lo (−0.132; 3 levels) | three-input add of the f t partial products | two adds, one register between | 0 (parallel to the lane path) |
+
+- Generator total: **+3 clocks on the lane path** (lane inputs, phase add, output), **+4
+  with the DSP input register**. That is 5.0-6.7 ns later than today. It is no longer equal
+  to axis_signal_gen_v6's latency, so the v6 drop-in would need its EXTRA_LAT meaning
+  changed. In the QICK II top, the player's per-channel time offset absorbs it.
+- The multi-tone block shares the carrier and output stages. The same changes cost it 0
+  clocks on the tone side (7 clocks of slack under the envelope path) and +1 at the output.
+
+**Player** (`qick2_player`, lab/qick2-player-build), by role. The player is cycle-exact to
+its Lean model. Every change below either keeps that cycle behaviour (replication,
+precomputed flags) or moves one of the model's Cfg leads (KE, D_LEAD, CNOTICE, PIPE).
+Those are parameters of the model, so the proofs and the replay bench stay valid with the
+new values.
+
+| Paths (worst, count) | Role | Change | Cost |
+|---|---|---|---|
+| i1.xs → sbase_r (−0.417, 248; 5-6 levels) | slot write into the stream base | compare i1.xs ≤ 0 and the write selects one stage earlier, as flags in i1 | 0, or KE +1 if that stage has no room |
+| cd_r.next → bmem address (−0.411), bmem → S_r (−0.269, no output register) | block word read | address register and the RAM's output register | D_LEAD and CNOTICE +1 or +2; check L_MIN for the successor read |
+| rA_r → rA_r, rAle1_r, dlate_r, zA_r, didx_r (−0.379 to −0.273) | iteration countdown (a recurrence: no register can be added in the loop) | plain down-counter plus precomputed ≤ 2 / ≤ 1 / = DK−1 flags (some exist already) | 0 |
+| i2.bwe → dOk_r, didx_r (−0.395, −0.318) | lookup decision | decide one cycle earlier | D_LEAD +1 |
+| i1.dx → cq_z2, cq_z, zH_r (−0.363 to −0.243) | command time compares | compare one stage earlier | CNOTICE +1 |
+| e5.S → c_kind (−0.407; 6 levels), ring_r → ep fields (−0.355) | emitter pipeline | one more emitter stage | PIPE +1 (the expander leads by KE, so no output latency) |
+| fwd_d → frm_r (−0.331, 36), pr.endp → busy_r (−0.283, 51; 6 levels), cred_r → kl_r (−0.361) | dispatcher: frame phase per frequency, busy horizon, emit count (recurrences) | carry-split compare and add with a registered high-part flag; the record waits one more stage before them | P_OUT +1 (constant offset at the outputs) |
+| bF_r → acc_r (−0.317, 69; 1 level, net 1.76), ch_r → hW_r, xs_r; le_r → prp_r; lk_r → D_r, rem_r, rA_r (−0.317 to −0.247) | high-fanout selects | replicate (max_fanout) | 0 |
+| qz_r → q2_b, run_r → hz.H, lt_v → ff_addr (−0.324 to −0.246) | dispatcher queue and horizon | replicate or precompute | 0 |
+
+- Player total: **+1 clock of output latency (P_OUT)**. The leads grow by 1-2 cycles each
+  (KE, D_LEAD, CNOTICE: commands need 2-3 ns more notice) and PIPE by 1. L_MIN is
+  unchanged if the block read keeps its cycle; to be checked against the model.
+- This mapping is from register names and the RTL lines that drive them. Before building,
+  each change goes through the Lean model's Cfg (for the leads) and the replay bench.
+
+**Order proposed:** compare with the floorplan-free control build first. Replication and
+precomputed flags come first (no latency, no model change). Then the generator's three
+lane stages. Then the player's lead changes. 552.96 MHz remains the fallback; on its own
+it closes about 10 % of the listed paths.
+
 ## Open questions
 
 - Does the RF-DC truncate or round the two bits it drops? It changes the −1.5 LSB16 DC

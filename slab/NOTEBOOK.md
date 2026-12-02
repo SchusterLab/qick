@@ -15,6 +15,10 @@ results, and say where each number came from.
   lane now has its own copy (no added stage). Re-checked bit-exact; route queued.
 - Mutants rerun in full on the final RTL: 62, 60 killed, 2 equivalent by argument. Two
   first-version mutants that changed don't-care table entries were replaced.
+- In-design margin proposal (note §16, not built): the step-3 failing paths of the
+  generators and players mapped to RTL stages. Mostly wire (mean net 1.3 ns); 552.96 MHz
+  would close about 10 % of the listed paths. Generator +3 to +4 clocks; player +1 clock of
+  output latency and 1-2 cycles more lead.
 - Vivado runs held for the top agent's one-chip control build: NT 1 / NT 8 synthesis,
   the wrapper's synthesis, the re-route, and fresh generator and player routes for the
   margin analysis (all paths under 0.15 ns).
