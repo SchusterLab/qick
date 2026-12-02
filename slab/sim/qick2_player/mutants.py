@@ -132,6 +132,25 @@ MUTANTS = [
     ("start copy of the front flag stale",
      "if (k == 0) le0p_r <= at[0] ? A.le1 : (popR ? le1_r[1] : le1_r[0]);", "if (k == 0) le0p_r <= le0p_r;"),
     ("first-fault valid copy stuck at 0", "ltf_v <= s.v;", "ltf_v <= 1'b0;"),
+    # --- step 3A: command-queue counter, arrival slot, registered head (their equality
+    #     self-checks are removed for mutant runs too). The replay's commands are never 2^16
+    #     cycles ahead and never overflow the queue: 57, 59, 60, 61 and 64 are caught by
+    #     tb_split (the exact-countdown self-check cq_xref, or its dropped ninth command).
+    #     62 (hi - 1 < -XHB) needs a command left in the queue 2^16 (LENW 14) cycles past its
+    #     time; no bench reaches it: only the removed equality self-check would see it.
+    ("queue counter: hi - 2 not recomputed", "cq_hm[i] <= cq_hd[i] - 1'b1;", "cq_hm[i] <= cq_hm[i];"),
+    ("queue counter: arrival loads hi - 1 as hi - 2",
+     "cq_hm[i] <= i1.xm[XTW-1:XLW];", "cq_hm[i] <= i1.xh[XTW-1:XLW];"),
+    ("queue counter: hi - 1 = 0 not recomputed", "cq_dz[i] <= cq_hd[i] == 0;", "cq_dz[i] <= cq_dz[i];"),
+    ("queue counter: arrival never sets hi - 1 = 0",
+     "cq_dz[i] <= i1.xh[XTW-1:XLW] == 0;", "cq_dz[i] <= 1'b0;"),
+    ("queue counter: hi - 1 > XHB off by one", "cq_dgt[i] <= cq_hd[i] > XHB;", "cq_dgt[i] <= cq_hd[i] >= XHB;"),
+    ("queue counter: hi - 1 < -XHB never set", "cq_dlt[i] <= cq_hd[i] < -XHB;", "cq_dlt[i] <= 1'b0;"),
+    ("arrival slot one-hot not advanced",
+     "ctl_oh_r <= arr_ok ? {ctl_oh_r[CMDQ-2:0], ctl_oh_r[CMDQ-1]} : ctl_oh_r;", "ctl_oh_r <= ctl_oh_r;"),
+    ("queue room allows one too many", "cq_room_r <= qn1 < CMDQ;", "cq_room_r <= qn1 <= CMDQ;"),
+    ("registered head: arrival not bypassed", "an = arr_ok && ctl_r == hn;", "an = 1'b0;"),
+    ("registered head: pop not followed", "hn = ch_r + bF;", "hn = ch_r;"),
 ]
 
 # the copy-equality self-check of the RTL (simulation only) would stop every run of a mutated
@@ -143,12 +162,21 @@ COPY_CHECK = """      if (chW_r != ch_r || chX_r != ch_r || lkD_r != lk_r || lkA
 SPLIT_CHECK = """      if (rAlz_r != (rAl_r == 0) || rAhz_r != (rAh_r == 0) || rAhd_r != rAh_r - 1)
          $fatal(1, "qick2_player: split rA counter flags differ (t=%0d)", tm_r);
 """
+STEP3_CHECKS = ["""      for (int i = 0; i < CMDQ; i++)
+         if (cq_v[i] && cq_lz[i] && (cq_hm[i] != cq_hd[i] - 1 || cq_dz[i] != (cq_hd[i] == 0) || cq_deq[i] != (cq_hd[i] == XHB)
+                                     || cq_dgt[i] != (cq_hd[i] > XHB) || cq_dlt[i] != (cq_hd[i] < -XHB)))
+            $fatal(1, "qick2_player: command counter %0d steps with stale hi - 2 or flags (t=%0d)", i, tm_r);
+      if (ctl_oh_r != CMDQ'(1) << ctl_r || cq_room_r != (cqn_r < CMDQ))
+         $fatal(1, "qick2_player: registered arrival slot or room differs (t=%0d)", tm_r);
+      if (hdV_r != cq_v[ch_r] || (hdV_r && (hdT_r != cq_T[ch_r] || hdB_r != cq_b[ch_r])))
+         $fatal(1, "qick2_player: registered queue head differs (t=%0d)", tm_r);
+"""]
 
 def main():
     work = os.path.abspath(sys.argv[1])
     os.makedirs(work, exist_ok=True)
     src = open(SRC).read()
-    for chk in (COPY_CHECK, SPLIT_CHECK):
+    for chk in [COPY_CHECK, SPLIT_CHECK] + STEP3_CHECKS:
         if src.count(chk) != 1:
             raise SystemExit("self-check block not found once")
         src = src.replace(chk, "")

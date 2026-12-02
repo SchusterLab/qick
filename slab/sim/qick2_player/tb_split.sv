@@ -30,22 +30,29 @@ qick2_player #(.LENW(LENW)) dut (.clk(clk), .rst(rst), .t_now(t_now),
    .tr_g_valid(), .tr_g_t(), .tr_g_blk(), .tr_g_sched());
 always @(posedge clk) t_now <= t_now + 1;
 // times ahead of the arrival (in order): around the high-part steps (x = T - KE - t crossing
-// multiples of 2^16) and satx's limit 2^(LENW+2)
+// multiples of 2^16; the second arrives with x one cycle before a step: x = 2^16) and satx's limit 2^(LENW+2); a ninth command, sent while the eight
+// fill the queue (CMDQ = 8), must be dropped and flagged (fl_cmd_lost)
 longint unsigned ahead [8];
 int nb = 0, k;
+logic lost = 0;
+always @(posedge clk) if (dut.fl_cmd_lost) lost <= 1;
 always @(posedge clk) if (dut.tr_b_valid) nb <= nb + 1;
 initial begin
-   ahead = '{24, 65552, 65553, 65554, 131089, 131090, 196626, 262200};
+   ahead = '{40, 65551, 65553, 65554, 131089, 131090, 196626, 262200};
    repeat (4) @(posedge clk);
    dp_we = 0;  rst = 0;
    repeat (3) @(posedge clk);
    for (k = 0; k < 8; k++) begin
       @(negedge clk); cmd_valid = 1; cmd_time = t_now + 1 + ahead[k] + k;
    end
+   if (lost) $fatal(1, "tb_split: a command dropped with room in the queue");
+   @(negedge clk); cmd_valid = 1; cmd_time = t_now + 1 + 50;
    @(negedge clk); cmd_valid = 0;
+   repeat (4) @(posedge clk);
+   if (!lost) $fatal(1, "tb_split: a ninth command not dropped (queue of 8 full)");
    while (nb < 8 && t_now < 300000) @(posedge clk);
    if (nb != 8) $fatal(1, "tb_split: %0d of 8 commands taken", nb);
-   $display("tb_split LENW %0d: 8 commands taken at their times, split counter checks passed (t = %0d)", LENW, t_now);
+   $display("tb_split LENW %0d: 8 commands taken at their times, the ninth dropped, split counter checks passed (t = %0d)", LENW, t_now);
    $finish;
 end
 // each command is taken (a block miss here: no tables) the same number of cycles before its time
