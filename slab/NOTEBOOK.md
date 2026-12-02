@@ -10,7 +10,15 @@ results, and say where each number came from.
   envelope BRAM (as before) and a new one in the core: the shared mod_amp delay line became
   an SRL feeding the 17-bit add and clip in all 16 lanes (−0.068 ns). Fix: a per-lane
   register on the offset and the clip one stage later (the MOD amplitude path only; latency
-  unchanged). Re-checked bit-exact; re-route queued.
+  unchanged). Re-checked bit-exact. Re-route: the amplitude path is gone; the worst
+  core-internal path is −0.003 ns (ramp prepare into c_k), the rest failing is the bench
+  wrapper (−0.150 ns).
+- ENV_MEM out of context: LUT RAM +0.096 ns, block RAM +0.641 ns, UltraRAM +0.240 ns (all
+  meet 599.04 MHz).
+- Multi-tone readout, alternative A, built: `firmware/ip/qick2_mtone_v1/` (mt_core,
+  axis_mt_v1), model and benches in `slab/sim/qick2_mtone/`. Bit-exact in 7 core
+  configurations and through the wrapper; 53 mutants (51 killed, 2 equivalent by
+  argument); latency 42 clocks (12 more than a tone generator). OOC route queued.
 - `ENV_MEM` parameter: envelope memory in `sg_b_envmem.sv`, LUT RAM / block RAM / UltraRAM
   chosen by depth, read latency 6 for every type. Byte writes and latency checked in xsim
   for all three types (`tb_envmem.sv`, 7 builds, 0 mismatches). OOC per type queued.

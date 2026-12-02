@@ -1522,8 +1522,18 @@ MOD. The worst core path (−0.068 ns) was new: Vivado packed the shared mod_amp
 into an SRL, and its slow output drove the 17-bit add and the clip in all 16 lanes in one
 clock. Fix: a per-lane register on the offset, the add in one stage and the clip in the
 next (gd[GT+3]). The amplitude latency is unchanged, because the offset is taken one stage
-earlier from the delay line. Re-checked bit-exact (fullz, basez, basem, fullm, bbm, halfm);
-the re-route result is in the report and the notebook.
+earlier from the delay line. Re-checked bit-exact (fullz, basez, basem, fullm, bbm, halfm).
+
+**Re-route after the fix** (measured):
+- Core: 25 664 LUT, 33 542 FF, 59 DSP.
+- WNS −0.150 ns. Every path below −0.011 ns is in the bench wrapper: its envelope BRAM into
+  an SRL, and the core's second-port envelope address fanning out to the wrapper's 16 banks.
+- The amplitude path no longer appears.
+- Worst path with both ends in the core: −0.003 ns, the frequency-ramp prepare register into
+  c_k (RAMPS logic, unchanged by MOD; +0.014 ns or better in the MOD = 0 route). Then the
+  modulation phase path at +0.001 ns.
+- So MOD is about at timing closure in the core, with no margin. If the in-design build
+  misses here, the next step is one more register before c_k (prepare stage 7).
 
 ## 13. Envelope memory type (parameter ENV_MEM)
 
