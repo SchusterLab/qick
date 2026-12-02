@@ -484,3 +484,19 @@ players (accumulator, command time from the time converter, t_now fan-out; -0.33
 summing stage (-0.300) and the generators (phase to lane, -0.25). The four R-to-G
 endpoints are single register-to-register hops routed at about 2 ns (0.4 ns of positive
 skew from the /1 and /2 buffers, hold detours). Not delivered.
+
+Polish of that routed checkpoint (measured; the recipe in the player build's notes: phys_opt
+AggressiveExplore, then rounds of place -post_place_opt, phys_opt, route -tns_cleanup,
+phys_opt):
+
+| stage | WNS (ns) | TNS (ns) | failing endpoints | wall from start |
+|---|---|---|---|---|
+| start | -0.334 | -793.1 | 8567 | 0 |
+| phys_opt | -0.334 | -793.1 | 8567 | 3 min |
+| round 0 | -0.348 | -784.4 | 8535 | 33 min |
+| round 1 | -0.340 | -744.4 | 8216 | 51 min |
+
+Stopped during round 2 (coordinator's call): polish does not recover a design whose failing
+paths are spread at -0.25 to -0.33 ns over every block; it trims TNS by about 6 % and moves
+WNS by a few ps either way. That supports the rule of polishing only when WNS > -0.25 ns.
+The fix has to be in the RTL (the zero-latency register copies, the conductor on G/2).
