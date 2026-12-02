@@ -475,7 +475,7 @@ Builds of step 3 (Vivado 2024.1 reports, measured):
 |---|---|---|---|---|---|---|---|---|
 | 0x2A4FC3AF (`f406af34`) | tone rows | stopped after route, ~4.2 h | -0.422 / 9988 | -0.776 | -0.095 | +0.323 | +1.400 | 0.000 |
 | 0x79F57738 (`e827cd2e`) | none | 1.74 h (synth 18 min, impl 84 min) | -0.334 / 8563 | +0.053 | -0.059 (4) | +0.432 | +2.297 | +0.008 |
-| 0xBA40FB2C (`a21604bd`, conductor on G/2, R->G at R edges) | none | 1.93 h (synth 13 min, impl 54 min, polish 3 rounds 47 min) | -0.192 / 2512 | +0.020 | +0.776 | +0.348 | +2.171 | +0.001 |
+| 0xBA40FB2C (`a21604bd`, conductor on G/2, R->G at R edges) | none | 1.93 h (shell 1 min, synth 11 min, impl 54 min, polish 3 rounds 47 min) | -0.192 / 2512 | +0.020 | +0.776 | +0.348 | +2.171 | +0.001 |
 
 The second is after post-route phys_opt (polish skipped below -0.25 ns); 68.4k LUT (16.1 %),
 87.6k FF, 89.5 RAMB36, 24 URAM. G and R are rooted together (X2Y4, delay group q2_gr).
