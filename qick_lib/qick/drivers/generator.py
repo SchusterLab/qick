@@ -312,10 +312,13 @@ class AxisSgB(AxisSignalGen):
       gain*envelope reaches the DAC's full scale (outputs twice v6's for the same program).
     * TIME_ZERO: 1 if the sample counter also restarts when the tProc time leaves zero.
     * EXTRA_LAT: output delay register stages (0 in the lab build).
+    * PIPE_IN, PIPE_PH, PIPE_DSP, PIPE_OUT: core pipeline options for in-design timing
+      (0 = off); each adds one clock, PIPE_DSP one per bit set.
 
-    Latency: from wave-word push to DAC word the block is LAT_VS_V6 + EXTRA_LAT generator
-    clocks later than axis_signal_gen_v6 (the carrier-table pipeline registers added for
-    in-design timing). cfg['latency_vs_v6'] holds that number, in generator clocks.
+    Latency: from wave-word push to DAC word the block is LAT_VS_V6 + EXTRA_LAT + the
+    pipeline options' clocks later than axis_signal_gen_v6 (LAT_VS_V6: the carrier-table
+    pipeline registers added for in-design timing). cfg['latency_vs_v6'] holds that number,
+    in generator clocks.
     """
     LAT_VS_V6 = 2
     bindto = ['xilinx.com:module_ref:axis_sg_b_v1:1.0',
@@ -327,7 +330,9 @@ class AxisSgB(AxisSignalGen):
         super()._init_config(dict(description, parameters=params))
         self.cfg['compat_half'] = bool(int(params.get('COMPAT_HALF', '1')))
         self.cfg['time_zero'] = bool(int(params.get('TIME_ZERO', '0')))
-        self.cfg['latency_vs_v6'] = self.LAT_VS_V6 + int(params.get('EXTRA_LAT', '0'))
+        pipe = (int(params.get('PIPE_IN', '0')) + int(params.get('PIPE_PH', '0')) +
+                int(params.get('PIPE_OUT', '0')) + bin(int(params.get('PIPE_DSP', '0')) & 3).count('1'))
+        self.cfg['latency_vs_v6'] = self.LAT_VS_V6 + int(params.get('EXTRA_LAT', '0')) + pipe
 
 class AbsIntSignalGen(AbsArbSignalGen, AbsPulsedSignalGen):
     """

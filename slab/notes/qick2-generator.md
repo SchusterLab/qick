@@ -2013,6 +2013,45 @@ step 2"):
 - Replay: 358 cases, cycle-for-cycle identical. KE, D_LEAD, CNOTICE and PIPE are unchanged.
 - The i1.xs → sbase_r flag is left for step 3: it would put a 49-bit compare on the inputs.
 
+### 16.2 Step 3 built: pipeline options behind build parameters (simulation only)
+
+Build F (conductor at G/2, without step 2) showed the generators at −0.12 to −0.13 ns.
+Step 3 adds four build parameters to `cand_gen_core`, passed through `sg_b_top` and
+`axis_sg_b_v1`. Each one inserts register stages that the top can turn on one at a time.
+With all four at 0 (the default) the RTL is today's, and its output files are byte-identical.
+
+| Parameter | What it registers | Clocks | F path group (slack, paths) |
+|---|---|---|---|
+| PIPE_OUT | the saturated sample and the hold flag, before the output mux | +1 | y → dout (−0.134, 48) |
+| PIPE_PH | the phase add split in two: a low half with its carry registered, then the high half (gain delayed one clock to match) | +1 | ph2 → th (−0.125, 267) |
+| PIPE_IN | a per-lane copy of the lane inputs (frequency, phase, gain, ramps, offsets, hold, MOD phase) | +1 | zc_f → f1 (−0.110, 181) |
+| PIPE_DSP bit 0 | the second input register of the y multiply (x and gain) | +1 | osd → yp DSP (−0.09) |
+| PIPE_DSP bit 1 | the second input register of the carrier × envelope multiply | +1 | ia1 → pp1 DSP (−0.066) |
+
+Latency = base + PIPE_IN + PIPE_PH + PIPE_OUT + popcount(PIPE_DSP). The bases are 32
+(base, half), 35 (sr), 34 (ramps), 37 (full, bb), and with MOD 26 (basem, halfm) and 30
+(fullm, bbm). With everything on (1, 1, 3, 1) every configuration is 5 clocks later. The
+drop-in's `latency_vs_v6` is LAT_VS_V6 (2) + EXTRA_LAT + the same count. `gen_model.py`
+(`latency`, `mod_latency`, `lat_vs_v6`) and the driver follow the parameters.
+`check_rtl.py` and `run_compare.py` read the setting from `GEN_PIPE`, e.g.
+`GEN_PIPE="PIPE_IN=1 PIPE_DSP=3"`.
+
+Not addressed by any option: dk9 → cp/sp (−0.113) and phi_n5 → n_phi1 (−0.083).
+
+Checks (xsim):
+- `check_rtl.py`, all 15 configurations, for each of default, PIPE_IN, PIPE_PH,
+  PIPE_DSP=1, PIPE_DSP=2, PIPE_OUT and all on: bit-exact against the model, with the
+  latency the model predicts.
+- Default: the output files are byte-identical to 494ba58f in all 15 configurations.
+  `run_tzdiff.py` against 494ba58f: 200000 clocks, 8017 time-zero edges, 205 resets,
+  0 mismatches.
+- `v6_vs_b/run_compare.py`, COMPAT_HALF 0/1, TIME_ZERO 1:
+  - default: byte-identical to 494ba58f;
+  - all on: best alignment 7 clocks (2 + 5), with the same error statistics.
+- Multi-tone (`check_mt.py`, `check_axis_mt.py`, defaults): bit-exact, 42 checks, wrapper
+  OK.
+- Mutants (`mut_step3.py`, 32 on the new stages, run with everything on): **32 killed**.
+
 ## Open questions
 
 - Does the RF-DC truncate or round the two bits it drops? It changes the −1.5 LSB16 DC

@@ -39,6 +39,14 @@
 //          input to DAC word: gen_model.MOD_LATENCY. Off: no logic, output as before.
 //   BB     baseband: no carrier hardware; x = I, or 1.0 (outsel 1: output = gain), or 0;
 //          idle samples hold the last sample.
+// Pipeline options for in-design timing (each adds clocks of latency and changes nothing
+// else; 0 reproduces the earlier core bit for bit; gen_model.latency() adds them up):
+//   PIPE_IN   1: a register per lane after the lane's input select (the lane-group copies
+//             feed 4 lanes each): +1
+//   PIPE_PH   1: the lane phase add split in two, low half and carry registered: +1
+//   PIPE_DSP  bit 0: a second input register on the gain product (x * gain); bit 1: on the
+//             carrier products (c I, s Q): +1 each
+//   PIPE_OUT  1: the saturated sample registered before the output select: +1
 // Carrier (BB = 0): quarter-wave sine table (1024 x 17 bits at bin midpoints), one RAMB18
 // per lane read on both ports, first-order Taylor correction in LUTs.
 // outsel 0 product: x = round(c*I - s*Q, 17)   (18 with COMPAT_HALF: today's half scale)
@@ -59,6 +67,10 @@ module cand_gen_core
    parameter BB          = 0,
    parameter GORD        = 2,    // gain ramp order (RAMPS only): 1 or 2
    parameter MOD         = 0,    // streaming modulation input (mod_*)
+   parameter PIPE_IN     = 0,    // pipeline options (above)
+   parameter PIPE_PH     = 0,
+   parameter PIPE_DSP    = 0,
+   parameter PIPE_OUT    = 0,
    parameter DURW        = 21
 )(
    input  wire               clk,
@@ -99,8 +111,12 @@ localparam GA  = G2 ? 56 : 54;               // gain accumulator: order 1 |g R +
                                              // order 2 wraps mod 2^56 (32 fractional bits)
 localparam GRW = G2 ? GA : 32;               // per-clock gain slope word: order 1 grate, order 2 D1
 localparam PD  = RAMPS ? 7 : 6;              // prepared values valid in cycle PD after the event
-localparam TH  = RAMPS ? 4 : 3;              // lane stage of the lane phase
+localparam TH  = (RAMPS ? 4 : 3) + PIPE_IN + PIPE_PH;   // lane stage of the lane phase
 localparam CA  = TH + 12;                    // lane stage of the carrier (10 + 2 table pipeline stages)
+localparam XD  = (PIPE_DSP >> 1) & 1;        // extra carrier-product stage
+localparam YD  = PIPE_DSP & 1;               // extra gain-product stage
+localparam XS  = CA + 3 + XD;                // lane stage of x
+localparam OY  = XS + 4 + YD;                // lane stage of y (CA + 7 without the options)
 localparam GT  = G2 ? TH + 1 : TH;           // lane stage of the gain (order 2: one more add)
 localparam SC  = (SR != 0) || (BB != 0);     // hold scan at the output
 localparam RT  = (SR != 0) ? 3 : 0;          // envelope rotate and select stages
@@ -507,14 +523,35 @@ generate for (j = 0; j < L; j = j + 1) begin : G_lane
    localparam integer TJ = j * (j - 1) / 2;
    localparam integer JA1 = pa1(j), JA2 = pa2(j), JSA = sa2(j), JB1 = pb1(j), JB2 = pb2(j), JSB2 = sb2(j), JSB = sbb(j);
    localparam integer TA1 = pa1(TJ), TA2 = pa2(TJ), TSA = sa2(TJ), TB1 = pb1(TJ), TB2 = pb2(TJ), TSB2 = sb2(TJ), TSB = sbb(TJ);
-   // stage 1: owner select, first partial sums
+   // stage 1: owner select, first partial sums (PIPE_IN: the selected values registered
+   // first, one copy per lane, and everything below one stage later)
    wire own = z_own[j];
-   wire [FW-1:0] fx  = own ? zn_f[G]   : zc_f[G];
-   wire [FW-1:0] phx = own ? zn_phi[G] : zc_phi[G];
-   wire [47:0]   frx = own ? zn_fr[G]  : zc_fr[G];
-   wire [GA-1:0] gx  = own ? zn_g[G]   : zc_g[G];
-   wire signed [GA-1:0] grx = own ? $signed(zn_gr[G]) : $signed(zc_gr[G]);   // sign-extended (order 1)
-   wire [GA-1:0] d2x = own ? zn_d2[G] : zc_d2[G];
+   wire [FW-1:0] fx_s  = own ? zn_f[G]   : zc_f[G];
+   wire [FW-1:0] phx_s = own ? zn_phi[G] : zc_phi[G];
+   wire [47:0]   frx_s = own ? zn_fr[G]  : zc_fr[G];
+   wire [GA-1:0] gx_s  = own ? zn_g[G]   : zc_g[G];
+   wire [GRW-1:0] grx_s = own ? zn_gr[G] : zc_gr[G];
+   wire [GA-1:0] d2x_s = own ? zn_d2[G] : zc_d2[G];
+   wire [1:0]    osx_s = own ? zn_os[G] : zc_os[G];
+   wire [15:0]   dcx_s = own ? zn_dc[G] : zc_dc[G];
+   wire          hdx_s = own ? zn_hold[G] : zc_hold[G];
+   wire [15:0]   gnx_s = own ? zn_gn[G] : zc_gn[G];
+   wire [FW-1:0] fx, phx; wire [47:0] frx; wire [GA-1:0] gx, d2x; wire [GRW-1:0] grx_w;
+   wire [1:0] osx; wire [15:0] dcx, gnx; wire hdx;
+   if (PIPE_IN != 0) begin : G_pin
+      reg [FW-1:0] fx_r, phx_r; reg [47:0] frx_r; reg [GA-1:0] gx_r, d2x_r; reg [GRW-1:0] grx_r;
+      reg [1:0] osx_r; reg [15:0] dcx_r, gnx_r; reg hdx_r;
+      always @(posedge clk) begin
+         fx_r <= fx_s; phx_r <= phx_s; frx_r <= frx_s; gx_r <= gx_s; grx_r <= grx_s; d2x_r <= d2x_s;
+         osx_r <= osx_s; dcx_r <= dcx_s; hdx_r <= hdx_s; gnx_r <= gnx_s;
+      end
+      assign fx = fx_r; assign phx = phx_r; assign frx = frx_r; assign gx = gx_r; assign grx_w = grx_r;
+      assign d2x = d2x_r; assign osx = osx_r; assign dcx = dcx_r; assign hdx = hdx_r; assign gnx = gnx_r;
+   end else begin : G_npin
+      assign fx = fx_s; assign phx = phx_s; assign frx = frx_s; assign gx = gx_s; assign grx_w = grx_s;
+      assign d2x = d2x_s; assign osx = osx_s; assign dcx = dcx_s; assign hdx = hdx_s; assign gnx = gnx_s;
+   end
+   wire signed [GA-1:0] grx = $signed(grx_w);   // sign-extended (order 1)
    reg [FW-1:0] f1, f3, ph1, f2, ph2;
    // modulation phase of this lane, A + p + j m, ready one stage after the zm values
    // (three stages: j m in two, then the add); added where ph2 is only a register
@@ -527,7 +564,10 @@ generate for (j = 0; j < L; j = j + 1) begin : G_lane
          mf2 <= (JSB > 0) ? mf1 + mf3 : mf1 - mf3;  ma2 <= ma1;
          mph <= ma2 + mf2;
       end
-      assign mphx = (FW == 48) ? {mph, 16'd0} : mph;
+      reg [31:0] mphd;               // PIPE_IN: one stage later, as ph1
+      always @(posedge clk) mphd <= mph;
+      wire [31:0] mphs = (PIPE_IN != 0) ? mphd : mph;
+      assign mphx = (FW == 48) ? {mphs, 16'd0} : mphs;
    end else begin : G_lnomod
       assign mphx = {FW{1'b0}};
    end
@@ -536,10 +576,10 @@ generate for (j = 0; j < L; j = j + 1) begin : G_lane
       f1  <= (JSA > 0) ? sh(fx, JA1) + sh(fx, JA2) : sh(fx, JA1) - sh(fx, JA2);
       f3  <= sh(fx, JB1);
       ph1 <= phx;
-      os1 <= own ? zn_os[G] : zc_os[G];
-      os_dc1 <= own ? zn_dc[G] : zc_dc[G];
-      hold1 <= own ? zn_hold[G] : zc_hold[G];
-      gn1 <= own ? zn_gn[G] : zc_gn[G];
+      os1 <= osx;
+      os_dc1 <= dcx;
+      hold1 <= hdx;
+      gn1 <= gnx;
       // stage 2
       f2 <= (JSB > 0) ? f1 + f3 : f1 - f3;  ph2 <= (MOD != 0) ? ph1 + mphx : ph1;
    end
@@ -557,15 +597,23 @@ generate for (j = 0; j < L; j = j + 1) begin : G_lane
          // stage 3
          u  <= ph2 + f2;  ts3 <= ts;
       end
-      always @(posedge clk) begin
-         // stage 4
-         th <= (u + ts3) >> 16;
+      if (PIPE_PH == 0) begin : G_ph0
+         always @(posedge clk) th <= (u + ts3) >> 16;            // stage 4
+      end else begin : G_ph1
+         // stage 4: low 24 bits and their carry; stage 5: high 24 bits plus the carry
+         reg [24:0] lo; reg [23:0] hu, ht;
+         always @(posedge clk) begin
+            lo <= {1'b0, u[23:0]} + {1'b0, ts3[23:0]};  hu <= u[47:24];  ht <= ts3[47:24];
+            th <= {hu + ht + lo[24], lo[23:16]};
+         end
       end
       if (!G2) begin : G_g1
          always @(posedge clk) gj <= gg2 + g2;                  // stage 3
          wire signed [GA-17:0] gsh = $signed(gj) >>> 16;
-         always @(posedge clk)                                  // stage 4
-            gain_th <= (gsh > 32767) ? 16'h7fff : (gsh < -32768) ? 16'h8000 : gsh[15:0];
+         reg [15:0] gsat;                                       // stage 4 (+ PIPE_PH)
+         always @(posedge clk) gsat <= (gsh > 32767) ? 16'h7fff : (gsh < -32768) ? 16'h8000 : gsh[15:0];
+         if (PIPE_PH != 0) begin : G_gd always @(posedge clk) gain_th <= gsat; end
+         else begin : G_gn always @(*) gain_th = gsat; end
       end else begin : G_g2
          // tri(j) d2 by shift-adds, as tri(j) frate above
          reg [GA-1:0] tga, tgb, tgs, tgs3, gu;
@@ -577,41 +625,55 @@ generate for (j = 0; j < L; j = j + 1) begin : G_lane
             gj <= gu + tgs3;                                                                  // stage 4
          end
          wire signed [GA-33:0] gsh = $signed(gj) >>> 32;
-         always @(posedge clk)                                  // stage 5
-            gain_th <= (gsh > 32767) ? 16'h7fff : (gsh < -32768) ? 16'h8000 : gsh[15:0];
+         reg [15:0] gsat;                                       // stage 5 (+ PIPE_PH)
+         always @(posedge clk) gsat <= (gsh > 32767) ? 16'h7fff : (gsh < -32768) ? 16'h8000 : gsh[15:0];
+         if (PIPE_PH != 0) begin : G_gd always @(posedge clk) gain_th <= gsat; end
+         else begin : G_gn always @(*) gain_th = gsat; end
       end
    end else begin : G_nr
       reg [15:0] gn2;
-      always @(posedge clk) begin
-         gn2 <= gn1;
-         th <= ph2 + f2;           // stage 3
-         gain_th <= gn2;
+      always @(posedge clk) gn2 <= gn1;
+      if (PIPE_PH == 0) begin : G_ph0
+         always @(posedge clk) begin
+            th <= ph2 + f2;        // stage 3
+            gain_th <= gn2;
+         end
+      end else begin : G_ph1
+         // stage 3: low 16 bits and their carry; stage 4: high 16 bits plus the carry
+         reg [16:0] lo; reg [15:0] hp, hf, gn3;
+         always @(posedge clk) begin
+            lo <= {1'b0, ph2[15:0]} + {1'b0, f2[15:0]};  hp <= ph2[31:16];  hf <= f2[31:16];  gn3 <= gn2;
+            th <= {hp + hf + lo[16], lo[15:0]};
+            gain_th <= gn3;
+         end
       end
    end
    // delays to the stages that use them
-   reg [1:0]  osd  [2:CA+3];
-   reg [15:0] dcd  [2:CA+6];
-   reg        hd   [2:CA+7];
-   reg [15:0] gd   [GT+1:CA+3];
+   localparam S2 = 2 + PIPE_IN;              // stage of osd/dcd/hd's first element (os1 + 1)
+   reg [1:0]  osd  [S2:XS];
+   reg [15:0] dcd  [S2:OY-1];
+   reg        hd   [S2:OY];
+   reg [15:0] gd   [GT+1:XS];
    // MOD: gain + mod_amp in two stages (a per-lane copy of the offset, the 17-bit sum at
    // GT+2, the clip into gd[GT+3]); the shared delay line may become an SRL, whose slow
    // output then feeds only this register
    reg signed [15:0] mal; reg signed [16:0] gms;
    always @(posedge clk) begin mal <= zm_ad[G][MDA-1]; gms <= $signed(gd[GT+1]) + mal; end
    always @(posedge clk) begin
-      osd[2] <= os1; dcd[2] <= os_dc1; hd[2] <= hold1;
-      for (k = 3; k <= CA+3; k = k + 1) osd[k] <= osd[k-1];
-      for (k = 3; k <= CA+6; k = k + 1) dcd[k] <= dcd[k-1];
-      for (k = 3; k <= CA+7; k = k + 1) hd[k] <= hd[k-1];
+      osd[S2] <= os1; dcd[S2] <= os_dc1; hd[S2] <= hold1;
+      for (k = S2+1; k <= XS; k = k + 1) osd[k] <= osd[k-1];
+      for (k = S2+1; k <= OY-1; k = k + 1) dcd[k] <= dcd[k-1];
+      for (k = S2+1; k <= OY; k = k + 1) hd[k] <= hd[k-1];
       gd[GT+1] <= gain_th;
-      for (k = GT+2; k <= CA+3; k = k + 1) gd[k] <= gd[k-1];
+      for (k = GT+2; k <= XS; k = k + 1) gd[k] <= gd[k-1];
       if (MOD != 0)                              // gain + mod_amp, clipped
          gd[GT+3] <= (gms > 17'sd32767) ? 16'h7fff : (gms < -17'sd32768) ? 16'h8000 : gms[15:0];
    end
    wire signed [15:0] ei = env_lane[32*j +: 16];
    wire signed [15:0] eq = env_lane[32*j+16 +: 16];
-   reg signed [15:0] e1, e2, e3, e4;
-   always @(posedge clk) begin e1 <= ei; e2 <= e1; e3 <= e2; e4 <= e3; end
+   reg signed [15:0] e1, e2, e3, e4, e5;
+   always @(posedge clk) begin e1 <= ei; e2 <= e1; e3 <= e2; e4 <= e3; e5 <= e4; end
+   wire signed [15:0] ex = (XD != 0) ? e5 : e4;         // I at stage XS
    wire signed [17:0] x;
    if (BB == 0) begin : G_car
       // TH+1: addresses (fabric); TH+2: address register at the RAM (no logic in front of
@@ -672,39 +734,61 @@ generate for (j = 0; j < L; j = j + 1) begin : G_lane
             2'd3: begin cosv <=  s11; sinv <= -c11; end
          endcase
       end
-      // CA .. CA+3: x = c*I - s*Q (two DSPs, cascade), rounded
+      // CA .. XS: x = c*I - s*Q (two DSPs, cascade), rounded (XD: a second input register)
       reg signed [17:0] ca, sa, sa2; reg signed [15:0] ia1, qa1, qa2;
       reg signed [34:0] pm1, pm2, pp1, pp2, rk1;
-      wire half19 = (COMPAT_HALF != 0) && (osd[CA+3] == 2'd0);
+      wire signed [17:0] cam, sam; wire signed [15:0] iam, qam;
+      if (XD != 0) begin : G_xd
+         reg signed [17:0] cab, sab; reg signed [15:0] iab, qab;
+         always @(posedge clk) begin cab <= ca; sab <= sa; iab <= ia1; qab <= qa1; end
+         assign cam = cab; assign sam = sab; assign iam = iab; assign qam = qab;
+      end else begin : G_nxd
+         assign cam = ca; assign sam = sa; assign iam = ia1; assign qam = qa1;
+      end
+      wire half19 = (COMPAT_HALF != 0) && (osd[XS] == 2'd0);
       always @(posedge clk) begin
          ca <= cosv; sa <= sinv;
          ia1 <= (osd[CA-1] == 2'd1) ? 16'sd32767 : ei;
          qa1 <= (osd[CA-1] == 2'd1) ? 16'sd0     : eq;
          // rounding constant registered (DSP C register): no LUT in front of the C port
-         rk1 <= ((COMPAT_HALF != 0) && (osd[CA] == 2'd0)) ? 35'sd131072 : 35'sd65536;
-         pm1 <= ca * ia1;        sa2 <= sa;  qa2 <= qa1;
+         rk1 <= ((COMPAT_HALF != 0) && (osd[CA+XD] == 2'd0)) ? 35'sd131072 : 35'sd65536;
+         pm1 <= cam * iam;       sa2 <= sam;  qa2 <= qam;
          pp1 <= pm1 + rk1;
          pm2 <= sa2 * qa2;
          pp2 <= pp1 - pm2;
       end
-      assign x = (osd[CA+3] == 2'd2) ? $signed({{2{e4[15]}}, e4}) : (osd[CA+3] == 2'd3) ? 18'sd0 :
+      assign x = (osd[XS] == 2'd2) ? $signed({{2{ex[15]}}, ex}) : (osd[XS] == 2'd3) ? 18'sd0 :
                  half19 ? (pp2 >>> 18) : (pp2 >>> 17);
    end else begin : G_bb
-      assign x = (osd[CA+3] == 2'd1) ? 18'sd32768 : (osd[CA+3] == 2'd3) ? 18'sd0 : $signed({{2{e4[15]}}, e4});
+      assign x = (osd[XS] == 2'd1) ? 18'sd32768 : (osd[XS] == 2'd3) ? 18'sd0 : $signed({{2{ex[15]}}, ex});
    end
-   // CA+4 .. CA+6: y = round(x * gain, 15)
+   // XS+1 .. OY-1: y = round(x * gain, 15) (YD: a second input register)
    reg signed [17:0] xa; reg signed [15:0] ga; reg signed [33:0] ym, yp;
+   wire signed [17:0] xam; wire signed [15:0] gam;
+   if (YD != 0) begin : G_yd
+      reg signed [17:0] xab; reg signed [15:0] gab;
+      always @(posedge clk) begin xab <= xa; gab <= ga; end
+      assign xam = xab; assign gam = gab;
+   end else begin : G_nyd
+      assign xam = xa; assign gam = ga;
+   end
    always @(posedge clk) begin
       xa <= x;
-      ga <= gd[CA+3];
-      ym <= xa * ga;
+      ga <= gd[XS];
+      ym <= xam * gam;
       yp <= ym + 34'sd16384;
    end
-   // CA+7: dc offset; saturation
+   // OY: dc offset; saturation (PIPE_OUT: the saturated sample and the hold bit registered)
    reg signed [19:0] y;
-   always @(posedge clk) y <= (yp >>> 15) + $signed(dcd[CA+6]);
-   assign ysat_all[16*j +: 16] = (y > 20'sd32767) ? 16'h7fff : (y < -20'sd32768) ? 16'h8000 : y[15:0];
-   assign hold_all[j] = hd[CA+7];
+   always @(posedge clk) y <= (yp >>> 15) + $signed(dcd[OY-1]);
+   wire [15:0] ysat = (y > 20'sd32767) ? 16'h7fff : (y < -20'sd32768) ? 16'h8000 : y[15:0];
+   if (PIPE_OUT != 0) begin : G_pout
+      reg [15:0] ysr; reg hr;
+      always @(posedge clk) begin ysr <= ysat; hr <= hd[OY]; end
+      assign ysat_all[16*j +: 16] = ysr;  assign hold_all[j] = hr;
+   end else begin : G_npout
+      assign ysat_all[16*j +: 16] = ysat;  assign hold_all[j] = hd[OY];
+   end
 end endgenerate
 
 // ------------------------------------------------------------------ output (CA+8, or CA+11 with scan)
@@ -718,7 +802,7 @@ generate if (!SC) begin : G_out
    integer jo;
    initial for (jo = 0; jo < L; jo = jo + 1) last_rl[jo] = 16'd0;
    always @(posedge clk) begin
-      dact_o <= dact[CA+6];
+      dact_o <= dact[OY-1+PIPE_OUT];
       for (jo = 0; jo < L; jo = jo + 1) begin
          dout[16*jo +: 16] <= dact_o[jo] ? ysat_all[16*jo +: 16] : (last_hl[jo] ? last_rl[jo] : 16'd0);
          if (dact_o[L-1]) begin last_rl[jo] <= ysat_all[16*(L-1) +: 16]; last_hl[jo] <= hold_all[L-1]; end
@@ -733,14 +817,14 @@ end else begin : G_scan
    reg [15:0] carry = 16'd0;
    integer js;
    always @(posedge clk) begin
-      ys8 <= ysat_all;  a8 <= dact[CA+7];
+      ys8 <= ysat_all;  a8 <= dact[OY+PIPE_OUT];
    end
    // stage CA+9: distances 1 and 2 (combine with earlier lanes, later wins)
    reg [L*16-1:0] vz8; reg [L-1:0] hz8;
    always @(posedge clk) begin
       for (js = 0; js < L; js = js + 1) begin
          vz8[16*js +: 16] <= hold_all[js] ? ysat_all[16*js +: 16] : 16'd0;
-         hz8[js] <= dact[CA+7][js];
+         hz8[js] <= dact[OY+PIPE_OUT][js];
       end
    end
    always @(posedge clk) begin : S9

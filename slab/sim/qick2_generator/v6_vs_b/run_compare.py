@@ -1,5 +1,5 @@
 """Play the same envelope and wave words through axis_signal_gen_v6 and axis_sg_b_v1 (xsim)
-and compare the DAC streams.  Usage: run_compare.py WORKDIR [COMPAT_HALF [TZ]]
+and compare the DAC streams.  Usage: [GEN_PIPE="PIPE_IN=1 ..."] run_compare.py WORKDIR [COMPAT_HALF [TZ]]
 The Xilinx DDS core of v6 is replaced by dds_compiler_0_model.sv (ideal sin/cos, rounded),
 so differences in the carrier's last bit are B's table error, not v6's."""
 import os, sys, subprocess
@@ -56,9 +56,11 @@ with open(f"{work}/waves.hex", "w") as f:
     for c, w in W:
         f.write(f"{c:08x} {w:040x}\n")
 
-cmd = ("set -e; cd %s; xvhdl %s > xvhdl.log; xvlog -sv %s > xvlog.log; "
-       "xelab -debug off -L xpm -L unisims_ver -generic_top COMPAT_HALF=%d -generic_top TZ=%d tb_v6_vs_b glbl -s tb "
-       "> xelab.log; xsim tb -R > xsim.log"
+# B's pipeline options from the environment, as check_rtl.py: GEN_PIPE="PIPE_IN=1 PIPE_DSP=3"
+PIPEG = " ".join(f"-generic_top {kv}" for kv in os.environ.get("GEN_PIPE", "").split())
+cmd = (("set -e; cd %s; xvhdl %s > xvhdl.log; xvlog -sv %s > xvlog.log; "
+        "xelab -debug off -L xpm -L unisims_ver -generic_top COMPAT_HALF=%d -generic_top TZ=%d " + PIPEG + " tb_v6_vs_b glbl -s tb "
+        "> xelab.log; xsim tb -R > xsim.log")
        % (work, " ".join(os.path.basename(p) for p in vhdl),
           " ".join(os.path.basename(p) for p in vlog) + " $XILINX_VIVADO/data/verilog/src/glbl.v", half, tz))
 subprocess.run(["/opt/xilinx/vivado-shell", "bash", "-c", cmd], check=True)

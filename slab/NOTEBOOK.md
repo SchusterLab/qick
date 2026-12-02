@@ -3,6 +3,20 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-12-02: generator timing, pipeline options (branch `lab/qick2-generator`)
+
+- Step 3 (note §16.2), simulation only: PIPE_IN, PIPE_PH, PIPE_DSP, PIPE_OUT, default 0.
+  Each targets one generator path group of in-design build F (§16.2 table). Each costs
+  one clock (PIPE_DSP one per bit); all on is +5.
+- Every setting is bit-exact in all 15 configurations at the latency the model predicts.
+  The default is byte-identical to 494ba58f (check_rtl, tzdiff, v6 compare). Multi-tone
+  is unchanged.
+- Mutants: 32, all killed.
+- First PIPE_IN try mismatched (base): the offset/hold delay arrays still began at stage 2
+  while their inputs had moved one stage later. They now begin at S2 = 2 + PIPE_IN.
+- `run_compare.py` had a `%` precedence bug once the pipeline options were spliced into
+  its command; fixed.
+
 ## 2026-12-02: generator timing, zero-latency changes (branch `lab/qick2-generator`)
 
 - Step 2 of the in-design margin plan (note §16.1), simulation only:
