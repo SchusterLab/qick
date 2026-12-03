@@ -1223,7 +1223,8 @@ res_t rp [2*MP];
 logic [PW-1:0]  ftp [2*MP];
 logic [EPW:0]   ddp [MP-1];
 logic [EPW:0]   ddq;
-logic [EPW:0]   dm1_r;                   // dur - 1, beside rs (dur^2 - dur = dur (dur - 1))
+logic [DVW-1:0] dm1_r;                   // dur - 1 (mod 2^DVW: dur = 0 gives 0 either way), beside rs:
+                                         // dur^2 - dur = dur (dur - 1), a DVW x DVW product as before
 logic [EPW-1:0] qm  [MP-1];
 // toFrame at the final frequency: dF = floor(frate dur / R), then dF (t_abs + dur)
 logic [EPW-1:0] fdp [MP-1];
@@ -1238,10 +1239,10 @@ always_ff @(posedge clk) begin
    r.freq = dsp_r.freq;  r.ph0 = dsp_r.ph0;  r.gain = dsp_r.gain;  r.env = dsp_r.env;  r.dur = dsp_r.dur;
    r.inc = dsp_r.inc;  r.frate = dsp_r.frate;  r.grate = dsp_r.grate;  r.fi = dsp_r.fi;
    r.when_ = dsp_r.when_;  r.ramp_end = dsp_r.ramp_end;  r.endp = '0;
-   rs <= r;  dm1_r <= (EPW+1)'(dsp_r.dur) - 1'b1;
+   rs <= r;  dm1_r <= dsp_r.dur - 1'b1;
    rp[0] <= rs;  rp[0].v <= rs.v && !rst_i;  rp[0].endp <= BUW'(rs.tabs) + BUW'(rs.dur);
    ftp[0] <= PW'(rs.freq * PW'(rs.tabs));
-   ddp[0] <= CHIRP ? (EPW+1)'(rs.dur) * dm1_r : '0;   // dur^2 - dur as dur (dur - 1): no subtract before the next product
+   ddp[0] <= CHIRP ? (EPW+1)'(rs.dur) * (EPW+1)'(dm1_r) : '0;   // dur^2 - dur as dur (dur - 1): no subtract before the next product
    for (int i = 1; i < 2*MP; i++) begin rp[i] <= rp[i-1]; rp[i].v <= rp[i-1].v && !rst_i; ftp[i] <= ftp[i-1]; end
    for (int i = 1; i < MP - 1; i++) ddp[i] <= ddp[i-1];
    ddq <= ddp[MP-2];
