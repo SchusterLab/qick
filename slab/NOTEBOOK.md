@@ -3,6 +3,10 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-12-03 QICK II top: build M did not meet timing
+
+Build M (UID 0xC40F4E07, player 9a09d900, generator f143fb40, N = 39, ExtraTimingOpt): after route G -0.097 ns; best polish round -0.023 ns, 29 failing endpoints (27 in the players, 2 generator tz_tog from system time), WHS 0.000. Not delivered. Generator DSP paths gone from the worst list; player paths worse than L, several through 9a09d900's new bypass, SlenD and early target-address logic.
+
 ## 2026-12-03 QICK II top: build M sources and simulation
 
 Player 9a09d900 and generator f143fb40 (coordinator-confirmed). Steps 1-3 pass in both conductor modes at N = 39 (22/22 starts read the latest block entry in step 3); probe output (DAC words included) byte-identical to the same set with generator 7c94e665. Block-table check rewritten for the new rule; forced runs: same and before read the new word 4/4, nobypass caught 4/4 (a first, vacuous version of the forced runs was found and fixed).

@@ -571,6 +571,7 @@ Builds of step 3 (Vivado 2024.1 reports, measured):
 | 0x98D8B8CE (`64ab1c12`, I + generator 7c94e665, player 75acd21b) | none | 2.42 h (synth 11 min, impl 56 min, polish 3 rounds 76 min) | -0.017 / 2 | +0.024 | +0.723 | +0.284 | +1.496 | +0.010 |
 | 0x680BB8D2 (`c72ed50c`, J + time copies at R edges, reset copies; N = 35, G 537.6 MHz) | none | 52 min (synth 10 min, impl 38 min, no polish) | +0.101 / 0 | +0.170 | +1.013 | +0.474 | +2.351 | +0.010 |
 | 0x60904698 (`88d6fe9a`, K's RTL at N = 39, place ExtraTimingOpt) | none | 1.83 h (shell 1 min, synth 11 min, impl 55 min, polish 1 round 40 min) | +0.005 / 0 | +0.061 | +1.168 | +0.405 | +3.664 | +0.009 |
+| 0xC40F4E07 (`991de8d3`, L + player 9a09d900, generator f143fb40; place ExtraTimingOpt) | none | 2.32 h (shell 1 min, synth 10 min, impl 57 min, polish 3 rounds 71 min) | -0.023 / 29 | +0.003 | +1.035 | +0.346 | +3.232 | 0.000 |
 
 The second is after post-route phys_opt (polish skipped below -0.25 ns); 68.4k LUT (16.1 %),
 87.6k FF, 89.5 RAMB36, 24 URAM. G and R are rooted together (X2Y4, delay group q2_gr).
@@ -686,3 +687,17 @@ u_gen0 +0.026, u_gen2 +0.030. CDC report identical to K's. The margin is 5 ps, i
 measured placement spread: the image meets timing as built; another run of the same sources could
 miss. Delivered: `build/qick2_s3_bf1_chip_599MHz_2026-12-03_L-0x60904698/` (q2.py deliver; the
 five board tests pass in `--dry-run` against it). Not yet run on a board.
+
+Build 0xC40F4E07 (build M: L's configuration with player 9a09d900 and generator f143fb40, N = 39,
+ExtraTimingOpt; measured): **timing not met; not delivered.** After route G -0.097 ns (TNS -6.34);
+polish rounds -0.043, -0.075, -0.023 (the best, round 2, kept): G WNS -0.023 ns, TNS -0.246, 29
+failing endpoints, WHS 0.000 ns (met, no margin); R +0.346, G->R +0.003, R->G +1.035, AXI +3.232;
+every net routed. 77.3k LUT, 119.6k FF. Failing endpoints by block (100 worst paths): u_player2 17
+(-0.022), u_player1 7 (-0.023), u_player0 3 (-0.013), u_gen1 1 (-0.005), u_gen0 1 (-0.003);
+generator 2 +0.003. Against L: the generators' DSP chain (L's u_gen +0.024..+0.030) is no longer
+among the worst paths; the players went from +0.005..+0.021 to -0.013..-0.023. Several failing
+player paths end in the logic 9a09d900 added: bmemC -> wq_r / wst through the same-cycle bypass
+mux (-0.005, -0.004), bwy2 -> wst (-0.009), bmem -> SlenD_r (-0.013), i2.bwd -> tad_r (-0.013);
+the rest are the players' usual groups (bF_r self-loop -0.023, pmem -> ep.r.inc -0.022,
+hl_r -> c_cmd_r -0.018, cq_room_r -> hdB_r/hdT_r) and system time -> generator tz_tog (-0.005).
+OOC margins (+0.085 player, +0.205 generator) did not carry into the full design at this placement.
