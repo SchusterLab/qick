@@ -3,6 +3,10 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-12-03 QICK II top: placer directives on J's netlist; build L started
+
+Three placements of J's synthesized netlist at N = 39 (599.04 MHz), with best-round polish: ExtraTimingOpt +0.006 ns, AltSpreadLogic_high +0.002, ExtraNetDelay_high +0.006 (J: -0.017). Final spread 0.023 ns, after route 0.068 ns; the limiting block moves between players and generator DSP chains. A run launched with `-to_step route_design` cannot be opened with `open_run`; the script opens its routed checkpoint. Build L (K's RTL, N = 39, ExtraTimingOpt, UID 0x60904698, commit 88d6fe9a) queued behind the series. Table in `slab/notes/qick2-top.md`.
+
 ## 2026-12-03 QICK II top: delivery command, K redelivered, bring-up sheet; directive series started
 
 The first delivery of K lacked the conductor programs and build.json's `files`/`sha256` entries, which the board harness requires. New `q2.py deliver` writes them; K redelivered with it (same .bit and .hwh), and all five board tests pass in dry-run against the delivered directory. q2t04's default feedback time is now in G cycles (330 ns would have left 7 G of margin at 537.6 MHz). Bring-up sheet: `slab/notes/qick2-k-bringup.md`. Directive series on J's synthesized netlist (ExtraTimingOpt, AltSpreadLogic_high, ExtraNetDelay_high) running detached.

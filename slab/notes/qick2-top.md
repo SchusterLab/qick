@@ -633,3 +633,23 @@ the players (+0.101 / +0.106 / +0.116) and generator 2 (+0.145). CDC report iden
 J's (quasi-static AXI crossings); 4 input ports without input delay, as in every build.
 Delivered: `build/qick2_s3_bf1_chip_n35_2026-12-03_K-0x680BB8D2/` in the main checkout (bit,
 hwh, description, header, constraints, reports, SHA256SUMS). Not yet run on a board.
+Redelivered with `q2.py deliver` (same bit and hwh) so that build.json carries the `files` and
+`sha256` entries and the directory has `s2_test.hex` and `s3_reset.hex`; all five board tests
+pass in `--dry-run` against it. Bring-up sheet: `slab/notes/qick2-k-bringup.md`.
+
+**Placer directives on one netlist (J's synthesized design, N = 39, measured).** Three new
+implementation runs of J's synth_1 with J's other settings, each followed by the polish that
+keeps its best round. The spread is the measurement: the same netlist, different placements.
+
+| place directive | place + route | G after route (WNS / TNS / failing) | G final | R | G->R | R->G | AXI | WHS | limiting blocks (final) |
+|---|---|---|---|---|---|---|---|---|---|
+| EarlyBlockPlacement (build J) | 56 min | -0.020 | -0.017 / -0.019 / 2 | +0.284 | +0.024 | +0.723 | +1.496 | +0.010 | u_player2 |
+| ExtraTimingOpt | 45 min | -0.066 / -0.306 / 16 | +0.006 / 0 / 0 (polish round 0, 26 min) | +0.343 | +0.040 | +0.857 | +0.410 | +0.009 | u_gen1 +0.006, u_gen2 +0.008, players +0.018 |
+| AltSpreadLogic_high | 62 min | +0.002 / 0 / 0 | +0.002 (no polish) | +0.367 | +0.002 | +0.760 | +1.953 | +0.006 | u_player1 +0.002, u_player0 +0.007, u_gen1 +0.009 |
+| ExtraNetDelay_high | 55 min | -0.013 / -0.103 / 14 | +0.006 / 0 / 0 (polish round 0, 24 min) | +0.118 | +0.026 | +0.569 | +1.057 | +0.007 | u_gen0 +0.006, players +0.007-0.008 |
+
+Final G WNS spans -0.017 to +0.006 ns (0.023 ns); after route -0.066 to +0.002 ns (0.068 ns).
+Three of four placements meet at 599.04 MHz, none by more than 6 ps: the design sits at the
+edge, and which block limits moves with the placement (players, generator DSP chains). The
+polish closed both negative runs in its first round. Build L (K's RTL at N = 39) uses
+ExtraTimingOpt: tied with ExtraNetDelay_high on G, better on R and G->R, shorter run.
