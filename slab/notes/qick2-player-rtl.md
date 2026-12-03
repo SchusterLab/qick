@@ -1249,6 +1249,105 @@ Together: 368 cases.
       happen only at a missing-block entry, where the values are not used. Only the
       removed equality check sees them.
 
+## Build J's last two paths (2026-12-03)
+
+Build J (599.04 MHz, player 75acd21b) closed at -0.017 ns. Its only two failing endpoints
+were both in one player, and both are now fixed by design. No lead or latency changed.
+
+**didx_r -> p_1_out (-0.017).** p_1_out is the target word t_q under a name synthesis gave
+it. The path was:
+- didx_r (net 0.41 ns);
+- a LUT4, the add cd_r.tbase + didx_r;
+- the address of the target table tmem: distributed RAM, RAMD64E, fanout 40;
+- the read-out mux;
+- t_q.
+
+The address is now a register, tad_r, loaded with didx_r in the decision cycle (dF) from
+the same cd_r.tbase. No entry can happen in the dF cycle or the one after it, so cd_r is
+the same in the read cycle. A check compares tad_r with the old address at every read.
+The add moves onto didx's input path, which is not in J's failing list. Cost: TAWX
+flip-flops.
+
+**cd_r[l_lvl] -> condC_r (-0.002).** The path was:
+- the level mux (cnt_r by l_lvl, two LUT5s);
+- the compare c + 1 < l_count (two CARRY8s);
+- condC_r.
+
+It is now two stages:
+- the first registers, per level, cnt + 1 < l_count, together with the level one-hot, the
+  "level counter reads 0" case (lvl_en at l_lvl) and 1 < l_count;
+- the second selects among them into condC_r.
+
+condC_r is therefore one cycle later than before. That is the same value wherever it is
+used:
+- cd_r and the counters change only at an entry, so the condition is fixed from the cycle
+  after an entry until the next one;
+- condC_r is used only in a fetch block's last iteration (lb_r and lc_r at aLast, and the
+  successor read for aSucc), and that iteration starts at least L_MIN = 6 cycles after the
+  entry (gA waits for wc >= L_MIN);
+- the two-stage form agrees once wc >= 3.
+
+A sim-only check compares condC_r with the one-stage form whenever wc >= 3. Cost: 2 x NL + 2
+flip-flops and NL compares of CNTW + 1 bits, in place of one mux and compare. L_MIN is a
+localparam (6). If it is ever lowered, this needs looking at again; the replay would show
+any difference.
+
+**Slen_r -> D_succ_r (build L's worst, +0.005).** The path was a 0.95 ns wire from Slen_r
+into a 48-bit add, D_r + Slen_r (six CARRY8s).
+- Now only the LENW low bits are added. The high part is either D_r's high part or its
+  increment DhP_r, chosen by the carry; DhP_r is formed a cycle ahead.
+- SlenD_r is a keep + dont_touch copy of Slen_r for this add.
+- Why the value is the same: D_r is fixed from the cycle after an entry, and D_succ_r is
+  used only at a successor entry, at least L_MIN cycles later.
+- A sim-only check compares it with the one-add form from wc >= 3.
+- It needs LENW < TW, which is checked at elaboration.
+- The replay never crosses 2^LENW, so a new bench covers the carry: tb_dcarry.sv, a block
+  that links to itself and whose ends cross 2^24 (40 iterations).
+- Cost: TW - LENW + LENW flip-flops.
+
+**Table write against an arrival (tb_tblrace.sv, new).**
+- Setup: block 0 holds word A; word B is written in cycle w; a start command for block 0
+  is at the player's port in cycle w + d.
+- Rule: the command takes B when d >= 0 and A when d < 0.
+- At d = 0 the arrival's read (from the cmd_blk port, since 0ac437b3) meets the write on
+  the same edge of bmemC. A block RAM gives no defined word for that collision; before
+  0ac437b3 the read came a cycle later and took B.
+- The player now registers the write, bwy/bwd: a same-block write on the read's edge, kept
+  for two cycles. In that case the stored word is the written one, which restores the
+  earlier rule. Cost: 2 x BWW + 2 flip-flops and one BAW compare, after bqC, so the RAM
+  output register stays.
+- The bench checks d = -3..3, and a write of another block at d = 0, which must not be
+  taken. It fails on the plain 0ac437b3 read, where d = 0 gives A in simulation.
+
+**Checks:**
+- Replay: 368 cases identical; early-9 identical.
+- integ_check (8 ok), chirp_check and tb_split (LENW 14 and 24) pass; tb_tblrace and
+  tb_dcarry pass.
+- Accumulator poison on ff94b176, four runs with --cut: forced X (one of them also with
+  early-9) and random values (seeds 1 and 4): all identical, no X in any record.
+- Mutants 108-118, 11 new:
+  - 108-113 and 118 are caught by the replay;
+  - 114 and 115 (the bypass missing, and the bypass taken for any block) by tb_tblrace;
+  - 116 and 117 (the carry ignored, the increment missing) by tb_dcarry.
+- With their checks kept, mutants 108 and 112 stop on "two-stage loop condition
+  differs". So the check works.
+
+**Out of context** (ooc.tcl, the player alone, 599.04 MHz, AggressiveExplore physopt):
+
+| | 75acd21b | ff94b176 |
+|---|---|---|
+| WNS | +0.023 (ddp -> qm DSP input) | +0.085 (e3.sid -> trow_r) |
+| target read (didx_r / tad_r -> t_q) | +0.113 | +0.433 |
+| into condC_r (data) | +0.075 | above +0.521 (the worst into it is now its reset) |
+| into D_succ_r | +0.253 | +0.374 |
+| endpoints below 0.05 / 0.1 / 0.15 ns | 2 / 44 / 416 | 0 / 8 / 336 |
+| CLB LUTs / registers | 9,134 / 12,411 | 9,213 / 12,379 |
+
+The 8 endpoints still below 0.1 ns are the time-offset and source ring rows (e3.sid ->
+trow_r, e4.sid -> rrow_r: an 8-way row mux) and the chirp products' DSP inputs (rp, ddp ->
+pm, qm). That is +0.085 to +0.100 out of context.
+
+
 ## Open points
 
 - (fourth version, closed in the fifth) The command notice now has dedicated table

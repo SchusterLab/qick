@@ -3,6 +3,33 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-12-03: player, build J's last two paths (branch `lab/qick2-player-build`)
+
+Build J closed at -0.017 ns. Its two failing endpoints, both in one player, are fixed by
+design, and so is build L's worst path. No lead or latency changed.
+- **didx_r -> t_q (shown as p_1_out):** the target-table address is now a register formed
+  with didx_r.
+- **cd_r[l_lvl] -> condC_r:** the loop condition is computed in two stages. Its value is
+  the same wherever it is used, because the condition holds still between entries and is
+  read only at least L_MIN cycles after one.
+- **Slen_r -> D_succ_r (build L's worst):** the successor end is added in two parts, with
+  the high part's increment formed a cycle ahead, and Slen_r is copied for this add. New
+  bench tb_dcarry.sv covers the carry.
+- **New bench, tb_tblrace.sv:** a block-table write and a command for that block in the
+  same cycle. The player now takes the written word in that case, as it did before
+  0ac437b3. Since that commit the read had met the write on the same RAM edge, where a
+  block RAM's result is not defined.
+
+Results: replay 368 and early-9 identical; integ, chirp, tb_split, tblrace and dcarry
+pass. Four poison runs (X and random) identical. Mutants 108-118 all caught: 7 by the replay, 2 by tblrace, 2 by
+dcarry.
+
+Out of context, 75acd21b -> ff94b176:
+- WNS +0.023 -> +0.085;
+- endpoints below 0.1 ns: 44 -> 8;
+- target read +0.113 -> +0.433, condC_r +0.075 -> above +0.52, D_succ_r +0.253 -> +0.374. Details are in
+`slab/notes/qick2-player-rtl.md`, "Build J's last two paths".
+
 ## 2026-12-02: player, margin pass on build H's paths (branch `lab/qick2-player-build`)
 
 H closed at -0.039 ns. Its player paths within 0.1 ns (233 groups, almost all wire) were
