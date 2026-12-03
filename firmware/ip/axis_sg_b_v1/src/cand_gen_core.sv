@@ -228,20 +228,24 @@ always @(posedge clk) begin
    n_w1 <= pk[PD-1][2+1 +: NE] + 1'b1;
 end
 
-// f t + phase (32x32 -> low 32 bits from three 17x17 partial products), P2..P5
-// (the two cross terms are added in the stage that registers the products, so phi_lo is a
-// two-input add: the three-input add was a near-critical path in the full design)
-reg [33:0] m0, m0r; reg [29:0] m1, m2; reg [14:0] m12r; reg [31:0] phi_lo, phi_n5;
+// f t + phase (32x32 -> low 32 bits from three 17x17 partial products), P2..P5.
+// Every stage after the products is one two-input add: P3 registers the three products
+// (m0r, m1r, m2r); P4 adds one cross term to the low product (ft_a) and the other to the
+// phase (ft_b); P5 adds the two. (Summing the cross terms in P3 let synthesis chain the
+// m1 DSP's ALU into the m12r DSP's ALU through the cascade, two ALUs in one clock, the
+// worst generator path in the full design.) Same value mod 2^32.
+reg [33:0] m0, m0r; reg [29:0] m1, m2; reg [14:0] m1r, m2r; reg [31:0] ft_a, ft_b, phi_n5;
+reg [31:0] phd2, phd3;
 always @(posedge clk) begin
    m0 <= p1_pinc[16:0]  * p1_t[16:0];
    m1 <= p1_pinc[31:17] * p1_t[16:0];
    m2 <= p1_pinc[16:0]  * p1_t[31:17];
-   m0r <= m0; m12r <= m1[14:0] + m2[14:0];
-   phi_lo <= m0r[31:0] + {m12r, 17'd0};
+   m0r <= m0;  m1r <= m1[14:0];  m2r <= m2[14:0];
+   ft_a <= m0r[31:0] + {m1r, 17'd0};
+   ft_b <= phd3 + {m2r, 17'd0};
+   phi_n5 <= ft_a + ft_b;
+   phd2 <= p1_phase;  phd3 <= phd2;
 end
-// phase delayed P1 -> P4
-reg [31:0] phd2, phd3, phd4;
-always @(posedge clk) begin phd2 <= p1_phase; phd3 <= phd2; phd4 <= phd3; phi_n5 <= phi_lo + phd4; end
 
 reg [FW-1:0] n_phi0, n_phi1, n_f0, n_f1, n_k0, n_k1;
 reg [GA-1:0] n_g0, n_g1;
@@ -343,12 +347,14 @@ generate if (RAMPS != 0) begin : G_prep_r
 end else begin : G_prep_n
    // P6
    wire [31:0] pinc5 = pk[5][PW-1-1-4-(DURW+1) -: 32];
-   wire [31:0] pinc3 = pk[3][PW-1-1-4-(DURW+1) -: 32];
-   // n_phi1 = phi_n5 + 16 pinc, summed in the order phase + 16 pinc (stage 4), + phi_lo
-   // (stage 5), so stage 6 is a register (phi_n5 -> n_phi1 was a 32-bit add in the full
-   // design). Same value mod 2^32.
-   reg [31:0] ppd4, pp5;
-   always @(posedge clk) begin ppd4 <= phd3 + (pinc3 << 4);  pp5 <= phi_lo + ppd4; end
+   wire [31:0] pinc2 = pk[2][PW-1-1-4-(DURW+1) -: 32];
+   // n_phi1 = phi_n5 + 16 pinc, summed as phase + 16 pinc (stage 3), + the second cross
+   // term (stage 4), + ft_a (stage 5), so stage 6 is a register (phi_n5 -> n_phi1 was a
+   // 32-bit add in the full design). Same value mod 2^32.
+   reg [31:0] ppd3, ppd4, pp5;
+   always @(posedge clk) begin
+      ppd3 <= phd2 + (pinc2 << 4);  ppd4 <= ppd3 + {m2r, 17'd0};  pp5 <= ft_a + ppd4;
+   end
    always @(posedge clk) begin
       n_phi0 <= phi_n5;  n_phi1 <= pp5;
       n_f0 <= pinc5;  n_f1 <= pinc5;  n_k0 <= 0;  n_k1 <= 0;  n_g0 <= 0;  n_g1 <= 0;

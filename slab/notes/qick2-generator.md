@@ -2125,6 +2125,31 @@ Checks (xsim):
 - Multi-tone: bit-exact, wrapper OK.
 - Mutants (`mut_step5.py`): 28: 27 killed, 1 equivalent by argument (left counting down while idle, never read).
 
+### 16.5 The f t sum regrouped (zero latency, simulation only)
+
+**Problem.** Build L (ExtraTimingOpt) had DSP m1 → m12r as its worst generator path
+(+0.006 ns): three levels and almost no wire. Synthesis put m12r = m1 + m2 (low 15 bits) in
+the m2 DSP's ALU, fed m1 to it through the cascade, and left m1 in its DSP's M register. So
+one clock held two ALUs: m1's pass-through ALU, then m12r's.
+
+**PIPE_DSP does not cover this.** It registers the lane multipliers (carrier × envelope,
+x × gain), not f t. A P register on m1 would add a clock to every latency.
+
+**Change.** The three products are now registered apart in P3 (m0r, m1r, m2r: at most one
+ALU after each multiply). P4 adds one cross term to the low product (`ft_a`) and the other to
+the phase (`ft_b`), and P5 adds the two (`phi_n5`). Without ramps, n_phi1 is summed as
+phase + 16 pinc (P3), plus the second cross term (P4), plus ft_a (P5). Every stage is one
+two-input add, the stages are the same as before, and the value is the same mod 2^32.
+
+Checks (xsim):
+- `check_rtl.py`, all 15 configurations: byte-identical to 7c94e665.
+- All options on: identical.
+- `run_tzdiff.py` against 7c94e665 (large TZ_LOAD, so the cross terms' high time bits are
+  used): 0 mismatches.
+- v6 comparison: identical.
+- Multi-tone: bit-exact, wrapper OK.
+- Mutants (`mut_step6.py`): 11, all killed.
+
 ## Open questions
 
 - Does the RF-DC truncate or round the two bits it drops? It changes the −1.5 LSB16 DC

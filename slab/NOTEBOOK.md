@@ -3,6 +3,14 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-12-03: generator f t regrouped (branch `lab/qick2-generator`)
+
+- Build L's worst generator path was the DSP m1 → m12r cascade: two ALUs in one clock.
+  The f t adds are regrouped with the same stages (note §16.5).
+- Output byte-identical in every configuration and bench. Mutants: 11, all killed.
+- PIPE_DSP does not reach this path; a P register on m1 would cost a clock on every
+  latency.
+
 ## 2026-12-02: generator timing, build H groups (branch `lab/qick2-generator`)
 
 - Build H at −0.039 ns. The generator's residual groups (n_vr → c_g/c_w, act_c → left,
