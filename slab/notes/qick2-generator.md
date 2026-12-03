@@ -2156,7 +2156,7 @@ OOC, sg_b_top at build H's options (PIPE_IN/PH/OUT 1, PIPE_DSP 2), 599.04 MHz, r
 |---|---|---|
 | WNS | +0.121 (m1 DSP into m12r) | +0.205 (n_vr → zc_gn) |
 | worst path ending in the f t registers | +0.252 | +0.300 |
-| endpoints below 0.15 ns | 4 or more, all m1 → m12r | 0 |
+| endpoints below 0.15 ns | 48, all m1 → m12r | 0 |
 | CLB LUTs / registers | 10139 / 19563 | 10146 / 19585 |
 
 ## Open questions
