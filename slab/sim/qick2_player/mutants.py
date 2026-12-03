@@ -224,6 +224,8 @@ MUTANTS = [
     ("arrival's block word read a cycle late (from i1.cb)", "bq0 <= bmemC[cmd_blk];", "bq0 <= bmemC[i1.cb];"),
     ("arrival's block word without the output register", "bq0 <= bmemC[cmd_blk];  bqC <= bq0;",
      "bq0 <= bmemC[cmd_blk];  bqC <= bmemC[cmd_blk];"),
+    ("end of pulse formed early without the duration", "rp[0].endp <= BUW'(rs.tabs) + BUW'(rs.dur);",
+     "rp[0].endp <= BUW'(rs.tabs);"),
     ("frame write selected ahead from frame 0", "pr.fwd <= fwd_d[FSD-1][r.fi*PW +: PW];", "pr.fwd <= fwd_d[FSD-1][0 +: PW];"),
     ("frame write selected ahead never valid", "pr.fwv <= fwe_d[FSD-1][r.fi];", "pr.fwv <= 1'b0;"),
 ]
@@ -237,7 +239,9 @@ COPY_CHECK = """      if (chW_r != ch_r || chX_r != ch_r || lkD_r != lk_r || lkA
 SPLIT_CHECK = """      if (rAlz_r != (rAl_r == 0) || rAhz_r != (rAh_r == 0) || rAhd_r != rAh_r - 1)
          $fatal(1, "qick2_player: split rA counter flags differ (t=%0d)", tm_r);
 """
-STEP3_CHECKS = ["""      for (int k = 0; k < 4; k++)
+STEP3_CHECKS = ["""      if (rp[2*MP-1].v && rp[2*MP-1].endp != BUW'(rp[2*MP-1].tabs) + BUW'(rp[2*MP-1].dur))
+         $fatal(1, "qick2_player: end of pulse formed early differs (t=%0d)", tm_r);
+""", """      for (int k = 0; k < 4; k++)
          if (i1.v && i1.dle[k] != (i1.dx <= KE - 1 + k)) $fatal(1, "qick2_player: command flag dx <= KE - 1 + %0d differs (t=%0d)", k, tm_r);
       if (i1.v && i1.dlc != (i1.dx < CNOTICE)) $fatal(1, "qick2_player: command flag dx < CNOTICE differs (t=%0d)", tm_r);
 """, """      if (cvA_r != {CMDQ{i1.v && i1.cv}} || roomA_r != {CMDQ{cq_room_r}} || chT_r != ch_r || chT1_r != ch_r + 1'b1)

@@ -1179,6 +1179,7 @@ typedef struct packed {
    logic [PW-1:0] freq; logic [PHVW-1:0] ph0; logic [GVW-1:0] gain; logic [EW-1:0] env;
    logic [DVW-1:0] dur; logic [PW-1:0] inc; logic [EPW-1:0] frate; logic [GRW-1:0] grate;
    logic [FXW-1:0] fi; logic [1:0] when_; logic [1:0] ramp_end;
+   logic [BUW-1:0] endp;               // tabs + dur, formed in rp[0] (not in stage FSD - 1)
 } res_t;
 res_t rs;
 res_t rp [2*MP];
@@ -1198,9 +1199,9 @@ always_ff @(posedge clk) begin
    r.tabs  = XW'(dsp_t) * XW'(SPC) + XW'(dsp_r.sub);
    r.freq = dsp_r.freq;  r.ph0 = dsp_r.ph0;  r.gain = dsp_r.gain;  r.env = dsp_r.env;  r.dur = dsp_r.dur;
    r.inc = dsp_r.inc;  r.frate = dsp_r.frate;  r.grate = dsp_r.grate;  r.fi = dsp_r.fi;
-   r.when_ = dsp_r.when_;  r.ramp_end = dsp_r.ramp_end;
+   r.when_ = dsp_r.when_;  r.ramp_end = dsp_r.ramp_end;  r.endp = '0;
    rs <= r;
-   rp[0] <= rs;  rp[0].v <= rs.v && !rst_i;
+   rp[0] <= rs;  rp[0].v <= rs.v && !rst_i;  rp[0].endp <= BUW'(rs.tabs) + BUW'(rs.dur);
    ftp[0] <= PW'(rs.freq * PW'(rs.tabs));
    ddp[0] <= CHIRP ? (EPW+1)'(rs.dur) * (EPW+1)'(rs.dur) : '0;   // dur^2 - dur: the product keeps its input register
    for (int i = 1; i < 2*MP; i++) begin rp[i] <= rp[i-1]; rp[i].v <= rp[i-1].v && !rst_i; ftp[i] <= ftp[i-1]; end
@@ -1308,7 +1309,7 @@ always_ff @(posedge clk) begin
    pr.grate <= r.grate; pr.q <= qf; pr.S <= r.S; pr.blk <= r.blk; pr.a <= r.a;
    pr.pulse <= r.pulse; pr.fi <= r.fi;
    pr.incb <= ib;  pr.inct <= ib + ia + qf;  pr.pre <= ftp[2*MP-1] + ib + PW'(r.ph0);
-   pr.endp <= BUW'(r.tabs) + BUW'(r.dur);
+   pr.endp <= r.endp;                      // (= BUW'(r.tabs) + BUW'(r.dur))
    pr.late <= r.S != r.t;
    // (no reset term: f0 is used only with pr.v, and pr.v is 0 after a reset cycle)
    pr.fwv <= fwe_d[FSD-1][r.fi];  pr.fwd <= fwd_d[FSD-1][r.fi*PW +: PW];
@@ -1464,6 +1465,8 @@ always @(posedge clk)
                          || cq_hgt[i] != (cq_hi[i] > XHB) || cq_hlt[i] != (cq_hi[i] < -XHB)))
             $fatal(1, "qick2_player: split command counter %0d differs (t=%0d)", i, tm_r);
       if (rAle1_r != (rA_r <= 1)) $fatal(1, "qick2_player: registered rA <= 1 differs (t=%0d)", tm_r);
+      if (rp[2*MP-1].v && rp[2*MP-1].endp != BUW'(rp[2*MP-1].tabs) + BUW'(rp[2*MP-1].dur))
+         $fatal(1, "qick2_player: end of pulse formed early differs (t=%0d)", tm_r);
       for (int k = 0; k < 4; k++)
          if (i1.v && i1.dle[k] != (i1.dx <= KE - 1 + k)) $fatal(1, "qick2_player: command flag dx <= KE - 1 + %0d differs (t=%0d)", k, tm_r);
       if (i1.v && i1.dlc != (i1.dx < CNOTICE)) $fatal(1, "qick2_player: command flag dx < CNOTICE differs (t=%0d)", tm_r);
