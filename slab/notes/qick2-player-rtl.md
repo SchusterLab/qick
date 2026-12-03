@@ -176,8 +176,10 @@ results.
 2. **A full queue drops the newest command** and sets `fl_cmd_lost` (the model's queue is
    unbounded; the model note asked for a flagged fault).
 3. **Several commands due in one cycle and not started** (possible only when several were
-   queued ahead for the same time) give one trace record with the first one's block and
-   a count; the late flag and the first fault are as in the model.
+   queued ahead for the same time) give one trace record with the first one's block (the
+   first in arrival order) and a count; the late flag and the first fault are as in the
+   model. `replay.py` compares them in this form (the first queued record and
+   `MORE_QUEUED n`).
 4. **Widths.** Time `TW` bits (48), counters and repeat counts `CNTW` (16), block length
    `LENW` (24), entry time `DTW` (16); the model's numbers are unbounded. Index fields
    (slot, frame, level, bus bit) have fixed widths and are taken mod S, F, L as in the
@@ -1112,6 +1114,75 @@ cycle; no lead or parameter changed.
       commands for one time; this corner was also unexercised before the change.
   - One E mutant (slot 0's block for an arrival due now) was too weak, because the cases'
     slot 0 held the same block. It was replaced by an inverted block, which is caught.
+
+## Same-time commands and the accumulator reset (2026-12-02)
+
+**Two or more start commands for one time T.**
+- Defined in the Lean model (`Model.lean`):
+  - `applyCmd` appends every command to `pend` in arrival order.
+  - `startCmd` starts only the head of `pend`, when idle, T <= t + kE and its word is
+    read.
+  - `phaseB` then records `Rec.queued` for every entry still in `pend` with T = t + kE, in
+    `pend` order.
+- So the first command sent wins: it starts at T - kE if the player is idle. Every other
+  command (and the first, if a block is still running) gives a *queued* record at
+  T - kE. Each later one starts when the block before it ends, with a *cmd* record whose
+  t + kE differs from T.
+- Flags: `Rec.faults` maps *queued* (and *cmd* with t + kE != T) to a **late** fault
+  (`late_fault_iff` in `Proofs.lean`). A command that arrives with less than cnotice of
+  notice also gives a *short* record, again late (`short_at_arrival`). The overlap flag
+  plays no part: the blocks run one after another, never on top of each other. The later
+  block's records are late (pulse t != sched, and *order* records when its times are
+  not after the last start).
+- The RTL reports several queued commands of one cycle as one trace record plus a count
+  (difference 3 above). Until f8f73abc it took the lowest slot index, not the first in
+  arrival order. That is wrong when the due commands wrap from slot 7 to slot 0, and it
+  gave 0 for a full queue of 8. Both the trace block and the first-fault block were
+  wrong. Now the RTL takes the first slot of the run of due slots (the slot whose
+  predecessor is not in the run), or the head when all 8 are in it.
+- Cases in `examples.py`, run in the replay:
+  - `ex_same_time_idle`: idle; the first starts, the second is queued;
+  - `ex_same_time_busy`: one queued command plus a short-notice arrival due now, in the
+    same cycle;
+  - `ex_same_time_wrap`: two queued, in slots 7 and 0;
+  - `ex_same_time_full`: eight queued.
+  Before the fix `_wrap` and `_full` failed. The reverse order of the busy case (the
+  arrival due now first, then a command queued earlier) cannot happen: a command in the
+  queue arrived earlier.
+
+**Accumulator reset (ce024907), checked further:**
+- The RTL's simulation code stops the run if an accumulator is consumed before the first
+  block entry since a reset, which would put an unset value into an output:
+  - stepped: accS_r taken under aRep && rs_r or aLast && lb_r && !lbs_r;
+  - snapshotted: sp1_v.
+  This runs in every bench.
+- `+ACC_POISON=1` sets the accumulators to X in every reset cycle; `=2` sets random
+  values (`+ACC_SEED`).
+- `replay.py --plusargs=...` passes these to xsim. `replay.py --cut=SEED` first runs each
+  case cut short at a random cycle, so the reset before the full case comes while the
+  player is busy.
+  - The bench resets for two cycles before every case. Without `--cut`, a reset only
+    lands mid-run when a case ends busy.
+  - The model has no reset input, so there is no reset inside a case.
+- Results, 362 cases (22,288 records), compared with the model and checked for X:
+  - X with --cut: identical, no X.
+  - X with --cut and early-9: identical, no X.
+  - Random seeds 1, 2 and 3 with --cut: identical, no X.
+  - Random seed 4 with --cut and early-9: identical, no X.
+  - integ_check, chirp_check and tb_split pass with the assertion.
+- Control: with the block-entry clear removed, the X run puts X into the outputs, and two
+  random seeds give different outputs. So the poison reaches the outputs when the clear
+  is missing.
+- **Mutants:** 87 on the final RTL, on the 362 cases.
+  - 79 are caught by the replay, including "arrival due now taken over a queued command"
+    (now caught by `ex_same_time_busy`) and the four new ones:
+    - lowest slot (the old rule);
+    - run start without the wrap;
+    - full queue's head not taken;
+    - running out of reset, which the reset assertions stop at once.
+  - 6 are caught by `tb_split.sv`.
+  - 1 is equivalent (known).
+  - 1 is not reached by any bench (hi - 1 < -XHB).
 
 ## Open points
 

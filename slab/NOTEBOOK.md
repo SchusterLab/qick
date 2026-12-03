@@ -3,6 +3,23 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-12-02: player, same-time commands and the accumulator reset (branch `lab/qick2-player-build`)
+
+- **Same-time commands.** Two or more commands for one time: the first sent wins, and
+  the others are queued records (late faults), then late starts.
+  - Replay cases added (362 now): idle, busy with a short arrival due now, a queue
+    wrapping from slot 7 to 0, and a full queue.
+  - They found an RTL bug: the trace and first-fault block of the queued record came
+    from the lowest slot, not the first in queue order. Fixed.
+- **Accumulator reset.** The removal is now checked further: a sim assertion that no
+  accumulator is consumed before the first clear since reset, and replays with the
+  accumulators set to X or random at every reset, with resets landing mid-run (--cut).
+  All identical to the model, with no X.
+- Mutants: 87. The replay catches 79 (the same-time mutant now among them) and
+  tb_split 6. One is equivalent and one is not reached by any bench.
+- Details: `slab/notes/qick2-player-rtl.md`, "Same-time commands and the accumulator
+  reset".
+
 ## 2026-12-02: player, in-design margin step 4 (build G's remaining paths; branch `lab/qick2-player-build`)
 
 - Accumulator reset removed: it was never observable, because every run starts with a
