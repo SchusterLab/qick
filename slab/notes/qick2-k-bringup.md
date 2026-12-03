@@ -1,0 +1,71 @@
+# QICK II image K: board bring-up sheet
+
+Image: `build/qick2_s3_bf1_chip_n35_2026-12-03_K-0x680BB8D2/` (written by
+`firmware/qick2/q2.py deliver`), configuration `firmware/qick2/configs/s3-bf1-chip-n35.toml`,
+source commit `c72ed50c` on `lab/qick2-top`. The step-3 image: DAC 00 carries a drive tone and a
+readout tone, DAC 10 the bias line, ADC 20 the readout and a raw capture, the conductor
+(RISC-Q, on the R clock) closes the loop. Timing met in Vivado 2024.1 (G WNS +0.101 ns, WHS
++0.010 ns). Not yet run on a board. The board tests are in `slab/board-tests/qick2/` (README
+there: cabling, safety limits, arguments).
+
+## What the image should report
+
+| Item | Expected |
+|---|---|
+| UID (USR_ACCESS, `fw_uid_gpio`, system register) | `0x680BB8D2` |
+| configuration hash (system register) | `0x835E8402` |
+| system ID | `0x51325450` |
+| clock plan | N = 35: reference 245.76 MHz, DAC 8601.6 MS/s, ADC 2150.4 MS/s |
+| G (system time, players, generators) | 537.6 MHz: the time counter advances 537.6 M per second |
+| R (readout, capture, conductor) | 268.8 MHz |
+| converter PLLs | every tile locked |
+| DAC latency | a DAC word for player time T leaves the fabric at T + 58 G |
+| feedback loop | 234 G (435 ns) from the window's last ADC word to the drive pulse's first DAC word, at the program's default feedback time (simulation) |
+
+Frequencies are not in this sheet: they are arguments of the scripts. Every frequency word,
+grid and time follows the description's clocks, so the same scripts work at N = 35.
+
+## Order
+
+0. On the board: install `lab/qick2-top` (`pip install -e .`), copy the image directory, run as
+   root from `slab/board-tests/qick2/`. Each script checks the sha256 of the .bit, .hwh and
+   conductor programs against `build.json` before loading, and stops (ABORT) if the UID or the
+   configuration hash read from the fabric differs.
+1. `q2t00_identify.py --image DIR` (no output driven, no cabling). Pass: system ID, UID and
+   configuration hash as above; every converter PLL locked; the system time rate within 0.2 %
+   of 537.6 MHz (two reads 0.5 s apart on the host clock); the RF board cards the configuration
+   expects; the raw capture starts within 4 G cycles of its time and returns ADC data that is not
+   constant. Stop here if any check fails.
+2. `q2t01_tone.py --image DIR --freq F` (DAC 00 through the fridge to ADC 20). Pass: the tone at
+   its ADC alias (+/- 2 MHz at 2150.4 MS/s) at least 10 dB above the median floor; clip flag clear.
+   Measures the delay from start time to onset: keep it (it sets `--woff-ns` for q2t04).
+3. `q2t02_overlap.py --image DIR --freq1 F1 --freq2 F2`. Pass: both tones at least 10 dB above the
+   floor while playing together; clip flag clear; tone 1's peak drops by at least 10 dB when only
+   tone 2 plays.
+4. `q2t03_conductor.py --image DIR --freq1 F1 --freq2 F2 --result 1`, then `--result 0`. Pass:
+   program read back; DONE; two marks; four commands pushed; the tone the result chose plays after
+   the result (>= 10 dB) and the other does not (>= 20 dB below it).
+5. `q2t04_feedback.py --image DIR --freq-r FR --freq-q FQ` without `--thr` first (observe mode:
+   I and Q of every window, no drive pulse), choose a threshold, then again with `--thr T`. Pass:
+   conductor DONE; a result for every round; no late, overlapping or dropped window; system flags
+   clear; no player late, overlap or lost-command flag; exactly one drive start per bit 1; the
+   image's emulator, fed the measured bits, pushes the same number of words. The default feedback
+   time is the window end + 198 G (368 ns at 537.6 MHz); `--tfb-ns` overrides it.
+
+The scripts enforce the cold-sample limits (amplitude <= 0.05 of full scale, RF Out attenuation
+att1 + att2 >= 30 dB, RF In attenuation >= 10 dB) and on exit hold every player and set the RF Out
+attenuators to maximum.
+
+## If a step fails, send back
+
+- the script's result files (`board-test-results/<script>_<image>_<time>.json` and `.npz`) and its
+  console output;
+- for q2t00: the system registers it printed (it records them), and `dmesg | tail -50` if the
+  load itself failed;
+- for q2t01..q2t04: the arguments used (frequencies, attenuations, filters) and which cables were
+  connected;
+- `pip show qick` (version and location) and `git -C <clone> rev-parse HEAD` on the board.
+
+A failure in q2t00 (UID, hash, PLLs, time rate) means the image or the clock setup is wrong and
+nothing after it is meaningful. A missing tone in q2t01 with q2t00 passing points at cabling,
+attenuation or the alias frequency first.

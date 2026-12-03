@@ -3,6 +3,10 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-12-03 QICK II top: delivery command, K redelivered, bring-up sheet; directive series started
+
+The first delivery of K lacked the conductor programs and build.json's `files`/`sha256` entries, which the board harness requires. New `q2.py deliver` writes them; K redelivered with it (same .bit and .hwh), and all five board tests pass in dry-run against the delivered directory. q2t04's default feedback time is now in G cycles (330 ns would have left 7 G of margin at 537.6 MHz). Bring-up sheet: `slab/notes/qick2-k-bringup.md`. Directive series on J's synthesized netlist (ExtraTimingOpt, AltSpreadLogic_high, ExtraNetDelay_high) running detached.
+
 ## 2026-12-03 QICK II top: build K meets timing at N = 35; delivered
 
 Build K (0x680BB8D2, `c72ed50c`, G 537.6 MHz): G WNS +0.101 ns, WHS +0.010, every clock group positive, 52 min. Delivered to `build/qick2_s3_bf1_chip_n35_2026-12-03_K-0x680BB8D2/`. Board test next (q2t01..q2t04 with the BF1 setup).

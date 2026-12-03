@@ -7,6 +7,8 @@
   q2.py generate CONFIG OUTDIR   check, estimate, and write the design files into OUTDIR
                  [--uid 0x....]  (default UID: sha256 of configuration and source commit)
   q2.py json     CONFIG          the normalized configuration as JSON (what a web form sends)
+  q2.py deliver  BUILD OUTDIR    copy a finished build's image, build its conductor programs,
+                 [--force]       write build.json with checksums (refuses unmet timing)
 Exit status: 0 ok, 2 configuration errors.
 """
 import argparse
@@ -41,7 +43,21 @@ def main(argv=None):
     g.add_argument("config")
     g.add_argument("outdir")
     g.add_argument("--uid", type=lambda s: int(s, 0))
+    d = sub.add_parser("deliver")
+    d.add_argument("build")
+    d.add_argument("outdir")
+    d.add_argument("--force", action="store_true")
     a = ap.parse_args(argv)
+    if a.cmd == "deliver":
+        from q2cfg import deliver
+        try:
+            r = deliver.deliver(a.build, a.outdir, force=a.force)
+        except deliver.DeliverError as e:
+            print(f"deliver: {e}", file=sys.stderr)
+            return 2
+        print(f"delivered {r['name']} UID {r['uid']} (WNS {r['timing']['wns_ns']} ns) to {a.outdir}: "
+              + ", ".join(sorted(r["files"].values())))
+        return 0
     if a.cmd == "schema":
         print(schema.schema_text())
         return 0

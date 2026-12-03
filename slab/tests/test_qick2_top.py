@@ -378,3 +378,30 @@ def test_reset_copies_and_time_multicycle():
     x = gen.gen_xdc(c, P)
     assert "set_multicycle_path 2 -setup -start -from [get_cells -hier -filter {NAME =~ *tg2_reg*" in x
     assert ".g_redge(g_redge), .t_now_g(t_now)" in v
+
+
+def test_deliver(tmp_path):
+    """deliver: copies a finished build, writes build.json with the files and sha256 entries the
+    board-test harness checks, and refuses a build whose timing was not met."""
+    import json as _json
+    from q2cfg import deliver
+    b = tmp_path / "b"
+    b.mkdir()
+    info = dict(kind="qick2", name="t-img", uid="0x12345678", cfg_hash="0x1", description="t-img.q2.json")
+    (b / "build.json").write_text(_json.dumps(info))
+    (b / "t-img.q2.json").write_text(_json.dumps(dict(uid="0x12345678", conductor=None)))
+    (b / "q2_t_img.bit").write_bytes(b"bit")
+    (b / "q2_t_img.hwh").write_text("hwh")
+    (b / "build.log").write_text("BUILD_TIMING WNS=-0.017 WHS=0.010 NOT_MET\n")
+    with pytest.raises(deliver.DeliverError):
+        deliver.deliver(str(b), str(tmp_path / "o"))
+    (b / "build.log").write_text("BUILD_TIMING WNS=-0.017 WHS=0.010 NOT_MET\nBUILD_TIMING WNS=0.101 WHS=0.010 met\n")
+    out = deliver.deliver(str(b), str(tmp_path / "o"))
+    bj = _json.load(open(tmp_path / "o" / "build.json"))
+    assert bj["files"] == {"bit": "q2_t_img.bit", "hwh": "q2_t_img.hwh"} and out["timing"]["met"]
+    assert bj["sha256"]["bit"] == deliver.sha256(str(tmp_path / "o" / "q2_t_img.bit"))
+    import sys as _sys
+    _sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "board-tests", "qick2"))
+    import q2_harness
+    info2, files = q2_harness.find_build(str(tmp_path / "o"))
+    assert os.path.exists(files["bit"]) and os.path.exists(files["desc"])

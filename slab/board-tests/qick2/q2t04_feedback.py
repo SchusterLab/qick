@@ -37,7 +37,7 @@ def add_args(p):
                    '(DAC and ADC latency plus the round trip through the fridge)')
     p.add_argument('--window-ns', type=float, default=1000.0)
     p.add_argument('--tfb-ns', type=float, default=None, help='drive pulse after the round start '
-                   '(default: window end + 200 ns)')
+                   '(default: window end + 120 G cycles, conductor on G; + 198 G on G/2)')
     p.add_argument('--thr', type=int, default=None, help='threshold on I (default: observe only)')
     p.add_argument('--rounds', type=int, default=64)
     p.add_argument('--period-us', type=float, default=10.0)
@@ -86,8 +86,11 @@ def body(board, args, res):
     pinc = q2.ro_freq_word(Q.alias_mhz(args.freq_r, fs_adc))
     q2.ro_template(ro['index'], 0, pinc, 0, nsamp, thr=thr)
     woff = int(round(args.woff_ns * g))
-    fb_ns = 200 if ((d.get('conductor') or {}).get('clock', 'G') == 'G') else 330   # bit to push: 53 G on G, 110 G on G/2
-    tfb = int(round(args.tfb_ns * g)) if args.tfb_ns is not None else woff + int(round((args.window_ns + fb_ns) * g))
+    # window end to drive start, in G cycles (the loop is a number of G cycles whatever the clock:
+    # bit at the conductor 28 G, bit to push 53 G on G / 110 G on G/2, the player's notice):
+    # 120 G on G, 198 G on G/2 (200 and 330 ns at 599.04 MHz; 223 and 368 ns at 537.6 MHz)
+    fb_g = 120 if ((d.get('conductor') or {}).get('clock', 'G') == 'G') else 198
+    tfb = int(round(args.tfb_ns * g)) if args.tfb_ns is not None else woff + int(round(args.window_ns * g)) + fb_g
     period = int(round(args.period_us * 1000 * g))
     if tfb + nq // 16 + 100 > period:
         raise Q.Abort('the round (TFB + drive pulse) does not fit in --period-us')
