@@ -419,6 +419,8 @@ block_t                hW_r;
 logic [BAW-1:0]        hb_r;
 logic [TW-1:0]         hT_r;
 logic                  lastH_r, nzH_r, hm_r;
+// copies of hm_r for the command-entry loads: base/D, cb/cd, the rA group (fanout)
+(* keep = "true", dont_touch = "true" *) logic hmD_r, hmC_r, hmA_r;
 logic [CNTW:0]         remH_r;
 logic signed [RW-1:0]  xs_r [2];
 logic [LENW-1:0]       hl_r [2];
@@ -531,6 +533,7 @@ logic [SAW-1:0]   dstart_r [DQ];
 logic             hv_r;                 // the head descriptor is valid
 logic [SIDW-1:0]  dsid_r [DQ];
 logic [1:0]       dhp_r, dtp_r;
+(* keep = "true", dont_touch = "true" *) logic [1:0] dhpE_r, dhpH_r;   // copies of dhp_r: emit reads, horizon (fanout)
 logic [SAW:0]     k_r;
 logic             kl_r;                 // k is the head's last entry
 logic             fin1_r;
@@ -542,6 +545,7 @@ logic             cred_r;
 
 // ===================================================================== sequencer: model cycle tm_r
 logic isLook, isFetch, evOk, lrdy, aF, aRep, aLast, aSucc, aSuccD, aSuccA, idleA, bF, bEnt, hand, entr;
+logic bEntD, bEntC, bEntA;              // = bEnt, from the copies of hm_r
 // Phases A and B decide a cycle ahead: an event in cycle t forbids one in t + 1 (rule
 // 18), so the next cycle's decision is formed from this cycle's registers' next values
 // assuming no event now, and gated by "no event now". Registered, and replicated.
@@ -574,6 +578,7 @@ always_comb begin
    idleA   = !run_r || (aLast && lk_r != LK_ENTER);
    bF      = bF_r;                       // = i1.v && idleA && vH_r && dueH_r && rdH_r && evOk && room_r
    bEnt    = bF && !hm_r;
+   bEntD   = bF && !hmD_r;  bEntC = bF && !hmC_r;  bEntA = bF && !hmA_r;
    entr    = aRep || aSucc || bEnt;
    hand    = (aRep && cd_r.n != 0) || (aSucc && nzS_r) || (bEnt && nzH_r);
    // loop condition of the running block (counters are stable between boundaries)
@@ -741,7 +746,7 @@ always_ff @(posedge clk) begin
    bFa_r  <= {NS{bFn}};
    // the head's word (lags a pop by one cycle, as above)
    hW_r <= wst[chW_r];  hb_r <= cq_b[chW_r];  hT_r <= cq_T[chW_r];
-   lastH_r <= wl_r[chW_r];  nzH_r <= wz_r[chW_r];  hm_r <= cq_m[chW_r];  remH_r <= wr_r[chW_r];
+   lastH_r <= wl_r[chW_r];  nzH_r <= wz_r[chW_r];  hm_r <= cq_m[chW_r];  hmD_r <= cq_m[chW_r];  hmC_r <= cq_m[chW_r];  hmA_r <= cq_m[chW_r];  remH_r <= wr_r[chW_r];
    // its end count and end time, two stages (head and head + 1, chosen by the pop)
    h1 = chX_r + 1'b1;
    // (x two cycles ago: the word and x of a slot are used at least 4 cycles after arrival)
@@ -798,17 +803,17 @@ always_ff @(posedge clk) begin
    // a command entry over a successor over a repeat)
    if (aRep)   begin base_r <= D_r;  D_r <= D_rep_r;  end
    if (aSuccD) begin base_r <= D_r;  D_r <= D_succ_r; end
-   if (bEnt)   begin base_r <= hT_r; D_r <= D_cmd_r;  end
+   if (bEntD)  begin base_r <= hT_r; D_r <= D_cmd_r;  end
    if (aSucc)  begin cb_r <= Si_r;  cd_r <= S_r;  end
-   if (bEnt)   begin cb_r <= hb_r;  cd_r <= hW_r; end
-   if (aRep || aSuccA || bEnt) begin : ld_a
+   if (bEntC)  begin cb_r <= hb_r;  cd_r <= hW_r; end
+   if (aRep || aSuccA || bEntA) begin : ld_a
       logic signed [RW-1:0] c;
-      c = bEnt ? c_cmd_r : aSuccA ? c_succ_r : c_rep_r;
+      c = bEntA ? c_cmd_r : aSuccA ? c_succ_r : c_rep_r;
       rAl_r <= c[RL-1:0];  rAlz_r <= c[RL-1:0] == 0;
       rAh_r <= c[RW-1:RL];  rAhd_r <= c[RW-1:RL] - 1'b1;  rAhz_r <= c[RW-1:RL] == 0;
       rAle1_r <= c <= 1;  wc_r <= 3'd1;  fw_r <= 1 >= L_MIN;
-      rem_r  <= bEnt ? remH_r : aSuccA ? remS_r : rem_r - 1'b1;
-      last_r <= bEnt ? lastH_r : aSuccA ? lastS_r : lastR_r;
+      rem_r  <= bEntA ? remH_r : aSuccA ? remS_r : rem_r - 1'b1;
+      last_r <= bEntA ? lastH_r : aSuccA ? lastS_r : lastR_r;
    end
    run_r <= bEnt || (run_r && !(aLast && !aSucc));
    runH_r <= bEnt || (runH_r && !(aLast && !aSucc));
@@ -920,7 +925,7 @@ logic [SAW:0] ea;
 logic start_p, drop_p;
 always_comb begin
    emit = i1.v && hv_r && cred_r;
-   ea   = {1'b0, dstart_r[dhp_r]} + k_r;
+   ea   = {1'b0, dstart_r[dhpE_r]} + k_r;
    efin = emit && kl_r;
 end
 
@@ -936,7 +941,7 @@ always_ff @(posedge clk) begin
       dstart_r[dtp_r] <= cd_r.start;  dn_r[dtp_r] <= cd_r.n;  dsid_r[dtp_r] <= sq_r - 1'b1;
    end
    dtp_r <= dtp_r + push_r;
-   if (efin) begin dv_r[dhp_r] <= 1'b0; dhp_r <= dhp_r + 1'b1; k_r <= '0; end
+   if (efin) begin dv_r[dhp_r] <= 1'b0; dhp_r <= dhp_r + 1'b1; dhpE_r <= dhpE_r + 1'b1; dhpH_r <= dhpH_r + 1'b1; k_r <= '0; end
    else if (emit) k_r <= k_r + 1'b1;
    // is the next cycle's k the last of its descriptor (a descriptor being queued now
    // counts with its own n)
@@ -946,8 +951,8 @@ always_ff @(posedge clk) begin
    kl_r <= efin ? (n1 == 1) : emit ? (k_r + 2'd2 == dn_r[dhp_r]) : (k_r + 1'b1 == n0);
    hv_r <= efin ? (dv_r[h1] || (push_r && dtp_r == h1)) : (dv_r[dhp_r] || (push_r && dtp_r == dhp_r));
    fin1_r <= efin;
-   e1 <= '{v: emit, mE: 1'b0, t: tm_r, b: db_r[dhp_r], a: ea, base: dbase_r[dhp_r],
-           dend: dend_r[dhp_r], sid: dsid_r[dhp_r]};
+   e1 <= '{v: emit, mE: 1'b0, t: tm_r, b: db_r[dhpE_r], a: ea, base: dbase_r[dhpE_r],
+           dend: dend_r[dhpE_r], sid: dsid_r[dhpE_r]};
    // records outstanding: + emitted, - started, - dropped (missing entry or pulse)
    begin
       logic [FQW+1:0] n; logic [3:0] lt; int d;
@@ -958,7 +963,7 @@ always_ff @(posedge clk) begin
       cnt_f_r <= (FQW+1)'(n);
       cred_r <= lt[d];
    end
-   if (rst_i) begin dv_r <= '0; dhp_r <= '0; dtp_r <= '0; k_r <= '0; kl_r <= 1'b0; hv_r <= 1'b0; fin1_r <= 1'b0; e1.v <= 1'b0;
+   if (rst_i) begin dv_r <= '0; dhp_r <= '0; dhpE_r <= '0; dhpH_r <= '0; dtp_r <= '0; k_r <= '0; kl_r <= 1'b0; hv_r <= 1'b0; fin1_r <= 1'b0; e1.v <= 1'b0;
                     cnt_f_r <= '0; cred_r <= 1'b1; end
 end
 
@@ -1054,7 +1059,7 @@ logic hzv_r;
 always_ff @(posedge clk) begin
    hzv_r <= i1.v;
    hz[0].le <= 1'b0;
-   if (dv_r[dhp_r])      begin hz[0].v <= hzv_r; hz[0].H <= dbase_r[dhp_r]; hz[0].b <= db_r[dhp_r]; end
+   if (dv_r[dhpH_r])     begin hz[0].v <= hzv_r; hz[0].H <= dbase_r[dhpH_r]; hz[0].b <= db_r[dhpH_r]; end
    else if (push_r)      begin hz[0].v <= hzv_r; hz[0].H <= base_r; hz[0].b <= cb_r; end
    else if (runH_r)      begin hz[0].v <= hzv_r; hz[0].H <= D_r; hz[0].b <= cb_r; end
    else if (hdV_r)       begin hz[0].v <= hzv_r; hz[0].H <= hdT_r; hz[0].b <= hdB_r; end
@@ -1076,13 +1081,19 @@ logic [3:0]     Rv;
 // every start (routing: R's enables reached the whole 330-bit record). R and fm keep S;
 // synthesis trims their other bits. Depth 2 FIFO >= FIFO + 4 records held (FIFO >= 4).
 localparam int PQW = FQW + 1;
-(* ram_style = "distributed" *) rec_t pbuf [1 << PQW];
+// payload RAM in two halves of the record's bits, each read with its own copy of the read
+// pointer (its address reached every RAM bit of the record)
+localparam int RECW = $bits(rec_t), RCH = RECW / 2;
+(* ram_style = "distributed" *) logic [RCH-1:0]      pbufL [1 << PQW];
+(* ram_style = "distributed" *) logic [RECW-1:RCH]   pbufH [1 << PQW];
 logic [PQW-1:0] pwp_r, prp_r;
+(* keep = "true", dont_touch = "true" *) logic [PQW-1:0] prpL_r, prpH_r;   // copies of prp_r for the two halves
 logic [2:0]     le_r;
 (* keep = "true", dont_touch = "true" *) logic le0p_r;     // copy of le_r[0] for start_p and the read pointer (fanout)
 logic [3:0]     le1_r;
 logic [4:0]     nr_r;                      // one-hot count of R
 logic           fmnz_r;                    // RAM not empty
+(* keep = "true", dont_touch = "true" *) logic fmnzR_r;                // copy of fmnz_r for R[3]'s refill select (fanout)
 logic [FQW:0]   fmn_r;
 rec_t           fm [FIFO];
 logic [FQW-1:0] fwp_r, frp_r;
@@ -1097,7 +1108,7 @@ always_comb begin
    drop_p = A.v && !A.good;
    popR = Rv[0] && le_r[0];
    start_p = Rv[0] ? le0p_r : (Av && A.le);
-   hr = Rv[0] ? pbuf[prp_r] : A.r;
+   hr = Rv[0] ? rec_t'({pbufH[prpH_r], pbufL[prpL_r]}) : A.r;
    gap = !Rv[0] && !Av && hz[PIPE-2].v && hz[PIPE-2].le;
    Ast = Av && (Rv[0] || !A.le);              // the arrival stays
    toM = Ast && (fmnz_r || (nr_r[4] && !popR));
@@ -1114,7 +1125,7 @@ always_ff @(posedge clk) begin
    for (int k = 0; k < 4; k++) at[k] = toR && (popR ? nr_r[k+1] : nr_r[k]);   // the arrival's slot
    for (int k = 0; k < 4; k++) begin
       if (at[k]) R[k] <= A.r;
-      else if (fromM && k == 3) R[k] <= fmo;
+      else if (fmnzR_r && popR && k == 3) R[k] <= fmo;    // (fromM)
       else if (popR && k < 3) R[k] <= R[k+1];
       if (k < 3) le_r[k] <= at[k] ? A.le1 : (popR ? le1_r[k+1] : le1_r[k]);
       if (k == 0) le0p_r <= at[0] ? A.le1 : (popR ? le1_r[1] : le1_r[0]);
@@ -1126,15 +1137,16 @@ always_ff @(posedge clk) begin
    nr_r <= nn;
    Rv <= {nn[4], nn[4] | nn[3], nn[4] | nn[3] | nn[2], ~nn[0]};
    if (toM) fm[fwp_r] <= A.r;
-   if (Av) pbuf[pwp_r] <= A.r;
-   pwp_r <= pwp_r + Av;  prp_r <= prp_r + start_p;
+   if (Av) begin pbufL[pwp_r] <= A.r[RCH-1:0]; pbufH[pwp_r] <= A.r[RECW-1:RCH]; end
+   pwp_r <= pwp_r + Av;  prp_r <= prp_r + start_p;  prpL_r <= prpL_r + start_p;  prpH_r <= prpH_r + start_p;
    frp_r <= frp_r + fromM;  fwp_r <= fwp_r + toM;
    fmn_r  <= fmn_r + toM - fromM;
    fmnz_r <= toM || (fmnz_r && !(fromM && fmn_r == 1));
+   fmnzR_r <= toM || (fmnz_r && !(fromM && fmn_r == 1));
    // started record
    dsp_v <= start_p && i1.v;  dsp_r <= hr;  dsp_t <= tm_r;
-   if (rst_i) begin Rv <= '0; nr_r <= 5'b00001; frp_r <= '0; fwp_r <= '0; fmnz_r <= 1'b0; fmn_r <= '0;
-                    pwp_r <= '0; prp_r <= '0;
+   if (rst_i) begin Rv <= '0; nr_r <= 5'b00001; frp_r <= '0; fwp_r <= '0; fmnz_r <= 1'b0; fmnzR_r <= 1'b0; fmn_r <= '0;
+                    pwp_r <= '0; prp_r <= '0; prpL_r <= '0; prpH_r <= '0;
                     dsp_v <= 1'b0; end
 end
 
@@ -1455,6 +1467,9 @@ always @(posedge clk)
       if (chW_r != ch_r || chX_r != ch_r || lkD_r != lk_r || lkA_r != lk_r || runH_r != run_r
           || qzb_r != qz_r || qzT_r != qz_r || bFa_r != {NS{bF_r}} || le0p_r != le_r[0] || ltf_v != lt_v)
          $fatal(1, "qick2_player: a replicated register differs from its original (t=%0d)", tm_r);
+      if (hmD_r != hm_r || hmC_r != hm_r || hmA_r != hm_r || dhpE_r != dhp_r || dhpH_r != dhp_r
+          || fmnzR_r != fmnz_r || prpL_r != prp_r || prpH_r != prp_r)
+         $fatal(1, "qick2_player: a control-register copy differs from its original (t=%0d)", tm_r);
       if (push_r && dv_r[dtp_r]) $fatal(1, "qick2_player: descriptor queue overflow (t=%0d)", tm_r);
       if (aF_r != (i1.v && run_r && dueA_r && !evp_r && room_r && gA_r))
          $fatal(1, "qick2_player: registered boundary decision differs (t=%0d)", tm_r);

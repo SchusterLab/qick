@@ -186,6 +186,18 @@ MUTANTS = [
     # the accumulator-consumption assertion (kept for every mutant): a run out of reset
     # without a block entry steps and snapshots uncleared accumulators
     ("running out of reset", "run_r <= 1'b0;  runH_r <= 1'b0;", "run_r <= 1'b1;  runH_r <= 1'b1;"),
+    # --- margin pass H, copies of control registers (their equality check removed).
+    #     85, 86 are not observable: when the head's block is missing no entry happens
+    #     (run_r stays 0), and base/D, cb/cd loaded anyway are read only while running and
+    #     reloaded at the next entry. The copies keep the original rule exactly.
+    ("block-missing copy for base/D never set", "hmD_r <= cq_m[chW_r];", "hmD_r <= 1'b0;"),
+    ("block-missing copy for cb/cd never set", "hmC_r <= cq_m[chW_r];", "hmC_r <= 1'b0;"),
+    ("block-missing copy for the rA group always set", "hmA_r <= cq_m[chW_r];", "hmA_r <= 1'b1;"),
+    ("descriptor head copy for the emit reads not advanced", "dhpE_r <= dhpE_r + 1'b1;", "dhpE_r <= dhpE_r;"),
+    ("descriptor head copy for the horizon not advanced", "dhpH_r <= dhpH_r + 1'b1;", "dhpH_r <= dhpH_r;"),
+    ("RAM-not-empty copy for R[3] stuck at 0", "fmnzR_r <= toM || (fmnz_r && !(fromM && fmn_r == 1));", "fmnzR_r <= 1'b0;"),
+    ("payload read pointer copy (low half) not advanced", "prpL_r <= prpL_r + start_p;", "prpL_r <= prpL_r;"),
+    ("payload read pointer copy (high half) not advanced", "prpH_r <= prpH_r + start_p;", "prpH_r <= prpH_r;"),
     ("frame write selected ahead from frame 0", "pr.fwd <= fwd_d[FSD-1][r.fi*PW +: PW];", "pr.fwd <= fwd_d[FSD-1][0 +: PW];"),
     ("frame write selected ahead never valid", "pr.fwv <= fwe_d[FSD-1][r.fi];", "pr.fwv <= 1'b0;"),
 ]
@@ -199,7 +211,10 @@ COPY_CHECK = """      if (chW_r != ch_r || chX_r != ch_r || lkD_r != lk_r || lkA
 SPLIT_CHECK = """      if (rAlz_r != (rAl_r == 0) || rAhz_r != (rAh_r == 0) || rAhd_r != rAh_r - 1)
          $fatal(1, "qick2_player: split rA counter flags differ (t=%0d)", tm_r);
 """
-STEP3_CHECKS = ["""      if (|qzb_r && !(&qzb_r) && $countones(qst) != 1)
+STEP3_CHECKS = ["""      if (hmD_r != hm_r || hmC_r != hm_r || hmA_r != hm_r || dhpE_r != dhp_r || dhpH_r != dhp_r
+          || fmnzR_r != fmnz_r || prpL_r != prp_r || prpH_r != prp_r)
+         $fatal(1, "qick2_player: a control-register copy differs from its original (t=%0d)", tm_r);
+""", """      if (|qzb_r && !(&qzb_r) && $countones(qst) != 1)
          $fatal(1, "qick2_player: queued commands due now are not one run of slots (t=%0d)", tm_r);
 """, """      if (pr.v && (pr.fwv != fwe_d[FSD][pr.fi] || (pr.fwv && pr.fwd != fwd_d[FSD][pr.fi*PW +: PW])))
          $fatal(1, "qick2_player: frame write selected ahead differs (t=%0d)", tm_r);
