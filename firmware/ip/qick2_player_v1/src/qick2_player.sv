@@ -424,7 +424,7 @@ logic [QIW-1:0]        ch_r, ctl_r;
 (* keep = "true", dont_touch = "true" *) logic [QIW-1:0] chW_r, chX_r;
 logic [QNW-1:0]        cqn_r;
 logic                  lost_r;
-logic [BWW-1:0]        bqC;
+logic [BWW-1:0]        bqC, bq0;
 logic                  cw_v;  logic [QIW-1:0] cw_slot;
 // The head, prepared ahead: a start is never in the cycle after another, so the head's
 // registers may lag a pop by one cycle; the candidate's end count and time are formed in
@@ -739,7 +739,9 @@ always_ff @(posedge clk) begin
    cqn_r <= cqn_r + arr_ok - bF;
    if (i1.v && i1.cv && !arr_ok) lost_r <= 1'b1;
    // block word of an arrival: read now, stored next cycle
-   bqC <= bmemC[i1.cb];  cw_v <= arr_ok;  cw_slot <= ctl_r;
+   // (read with the input register, from the port: i1.cb = cmd_blk a cycle ago; bqC is
+   //  then the RAM's output register, so the word leaves a register, not the RAM array)
+   bq0 <= bmemC[cmd_blk];  bqC <= bq0;  cw_v <= arr_ok;  cw_slot <= ctl_r;
    wq = block_t'(bqC);
    if (cw_v) wst[cw_slot] <= wq;
    wq_r <= wq;  cw2_v <= cw_v;  cw2_slot <= cw_slot;

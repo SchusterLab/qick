@@ -220,6 +220,10 @@ MUTANTS = [
      "$signed({2'b0, cmd_time}) - $signed({2'b0, t_now}) - CNOTICE < 0,",
      "$signed({2'b0, cmd_time}) - $signed({2'b0, t_now}) - (CNOTICE - 1) < 0,"),
     ("arrival's on-time flag is dx <= KE + 1", "cq_z[i] <= i1.dle[2] && !i1.dle[1];", "cq_z[i] <= i1.dle[2];"),
+    # --- margin pass H, the arrival's block word read with the input register
+    ("arrival's block word read a cycle late (from i1.cb)", "bq0 <= bmemC[cmd_blk];", "bq0 <= bmemC[i1.cb];"),
+    ("arrival's block word without the output register", "bq0 <= bmemC[cmd_blk];  bqC <= bq0;",
+     "bq0 <= bmemC[cmd_blk];  bqC <= bmemC[cmd_blk];"),
     ("frame write selected ahead from frame 0", "pr.fwd <= fwd_d[FSD-1][r.fi*PW +: PW];", "pr.fwd <= fwd_d[FSD-1][0 +: PW];"),
     ("frame write selected ahead never valid", "pr.fwv <= fwe_d[FSD-1][r.fi];", "pr.fwv <= 1'b0;"),
 ]
