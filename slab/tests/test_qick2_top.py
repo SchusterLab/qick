@@ -459,3 +459,25 @@ def test_time_zero_flag_copies():
     for k in range(n):
         assert f".t_time_zero(t_zero[{k}]))" in v
     assert v.count(".TZ_FLAG(1)) u_gen") == n
+
+
+def test_player_pipe_field():
+    """player.pipe: 12 is left out of the normalized configuration (hashes unchanged); 13 sets the
+    player's PIPE (defparam on the player inside qick2_player_axi) and the description's
+    timing.player_pipe; the emulator gives each player model the image's pipe."""
+    raw = schema.load(os.path.join(Q2, "configs", "s3-bf1-chip.toml"))
+    c12, _ = schema.normalize(dict(raw, player={"pipe": 12}))
+    c0, _ = schema.normalize(raw)
+    assert "player" not in c12 and gen.cfg_hash(c12) == gen.cfg_hash(c0)
+    with pytest.raises(schema.ConfigErrors):
+        schema.normalize(dict(raw, player={"pipe": 14}))
+    c13, _ = schema.normalize(dict(raw, player={"pipe": 13}))
+    P = gen.plan(c13)
+    v = gen.gen_core(c13, P)
+    assert v.count(".player.PIPE = 13;") == len(P["tones"]) and "defparam" not in gen.gen_core(c0, gen.plan(c0))
+    assert gen.timing(c13)["player_pipe"] == 13 and gen.timing(c0)["player_pipe"] == 12
+    sys.path.insert(0, os.path.join(REPO, "qick_lib"))
+    from qick.qick2 import top_emu, player_drv
+    em = top_emu.Q2Emu(dict(timing=dict(gen.timing(c13)), tones=[], readouts=[]))
+    tb, _ = player_drv.compile_pulses([dict(t=0, freq=0, phase=0, gain=1000, dur=64)], player_drv.default_cfg())
+    assert tb.cfg.pipe == 12 and em._with_pipe(tb).cfg.pipe == 13 and tb.cfg.pipe == 12

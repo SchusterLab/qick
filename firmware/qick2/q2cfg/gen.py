@@ -73,6 +73,7 @@ def timing(c):
     n = schema.gen_pipe_clocks(c)
     t["gen_pipe_clocks"] = n
     t["dac_latency"] += n
+    t["player_pipe"] = schema.player_pipe(c)   # the model's Cfg.pipe (flags only; no time changes)
     return t
 
 
@@ -334,6 +335,9 @@ def gen_core(c, P):
         a(f"   .s_cmd_axis_tdata(pc_tdata[168*{i} +: 168]), .s_cmd_axis_tvalid(pc_tvalid[{i}]), .s_cmd_axis_tready(pc_tready[{i}]),")
         a(f"   .m_wave_axis_tdata(wave{i}_tdata), .m_wave_axis_tvalid(wave{i}_tvalid), .m_wave_axis_tready(wave{i}_tready),")
         a(f"   .t_clk(gclk), .t_time_abs(t_now));")
+        if schema.player_pipe(c) != 12:
+            # qick2_player_axi does not pass PIPE on: set it on the player inside (one more emitter stage)
+            a(f"defparam u_player{i}.player.PIPE = {schema.player_pipe(c)};")
         a(f"q2_axil_stream u_env{i} (.aclk(aclk), .aresetn(aresetn), {axi(idx['env%d' % i], prefix='s_')},")
         a(f"   .m_tdata(env{i}_tdata), .m_tvalid(env{i}_tvalid), .m_tready(env{i}_tready));")
         a(f"axis_sg_b_v1 #(.N({t['env_log2']}), .COMPAT_HALF(0), .TIME_ZERO(1), .TZ_LOAD(0), .EXTRA_LAT(0), "

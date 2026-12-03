@@ -323,6 +323,7 @@ def main():
         # Starts next to a write are logged
         # (tblnear, with kind same / before) to show the cases were exercised.
         ip = f"{pl}.player"
+        probes.append(f"initial $display(\"player {i} PIPE %0d\", {ip}.PIPE);")
         probes.append(
             f"logic [$bits({ip}.bt_data)-1:0] bsh{i} [0:(1<<$bits({ip}.bt_addr))-1]; "
             f"logic [$bits({ip}.bt_data)-1:0] bex{i}_1, bex{i}_2, bex{i}_3; logic [2:0] bev{i} = 0; "

@@ -742,3 +742,16 @@ equal to t_now == 0; a mutant without the wrap term fails it (2 cycles). Bench s
 conductor modes, time jumps on both G phases of R included: probe output (DAC words, generator
 time-zero edges 4 / 4 / 4 / 21 / 21) byte-identical to the same sources without the flag, and 0
 cycles where a generator's flag differs from t_now == 0.
+
+### Player PIPE (`player.pipe`, player c657644e)
+
+The player's PIPE (12, or 13: one more emitter stage after the pulse RAM, for M's pmem -> ep.r.inc
+paths) changes no time the outside sees: DAC latency, the player time offset and T_OFF stay. It
+changes the model's Cfg.pipe (a record emitted at t is in the dispatcher's FIFO from t + pipe), so
+which programs raise late / underrun flags. The configurator field sets it (defparam on the player
+inside qick2_player_axi, whose ports and parameters do not carry PIPE), the description carries
+timing.player_pipe, and the emulator builds each player model with it. At 12 nothing changes
+(configuration hash and generated sources identical; the description gains player_pipe = 12).
+Simulation of c657644e at PIPE 12 (measured): steps 1-3 in both conductor modes pass, probe output
+(DAC words, time-zero edges) byte-identical to the same sources with player 9a09d900; forced
+table-write runs: same 4/4 and before 4/4 read the new word, nobypass 4/4 caught.

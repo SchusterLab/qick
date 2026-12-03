@@ -45,9 +45,10 @@ SPC = 16
 WIDTHS = Widths(spc=16, pw=32, rf=16, gw=16, sw=32)
 
 
-def default_cfg() -> Cfg:
-    """The emulator configuration of qick2_player_axi's player."""
-    return Cfg(spc=16, pw=32, nFrames=2, nSlots=4, rf=16, gw=16, sw=32, nLevels=3)
+def default_cfg(pipe: int = 12) -> Cfg:
+    """The emulator configuration of qick2_player_axi's player (``pipe``: the image's
+    timing.player_pipe, 12 unless the configuration sets player.pipe)."""
+    return Cfg(spc=16, pw=32, nFrames=2, nSlots=4, rf=16, gw=16, sw=32, nLevels=3, pipe=pipe)
 
 
 # ----------------------------------------------------------------------------- tables

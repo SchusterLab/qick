@@ -3,6 +3,10 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-12-03 QICK II top: player c657644e, player.pipe field; build N queued
+
+Build N (UID 0x9406FF9C, 6a5abdb8: player 9a09d900, generator c940921d TZ_FLAG = 1, floorplan pairs, ExtraTimingOpt) queued. Player c657644e: steps 1-3 both modes pass, byte-identical to 9a09d900, forced runs as expected. `player.pipe` field added (12/13; description and emulator follow). The build after N uses c657644e at PIPE 12.
+
 ## 2026-12-03 QICK II top: time-zero flag copies, floorplan choice pairs
 
 Generator c940921d (TZ_FLAG) with q2_sys's registered t_now == 0 copies, one per generator: unit bench (reset, time zeros, two wraps) passes and catches a wrap mutant; steps 1-3 in both modes byte-identical to the sources without the flag, time-zero edges included, flag never differs from t_now == 0. `floorplan = "pairs"` added to the configurator, regions derived from the device layout, converter tiles and clock root. Next 599.04 MHz build waits for the player commit.

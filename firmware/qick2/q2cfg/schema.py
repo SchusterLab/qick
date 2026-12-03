@@ -31,6 +31,7 @@ SCHEMA = {
     "name": dict(type="str", required=True, doc="build name: lower-case letters, digits and '-' (it names the output files)"),
     "description": dict(type="str", default="", doc="one line for people"),
     "floorplan": dict(type="str", default="tone-rows", choices=("tone-rows", "none", "pairs"), doc="placement: tone-rows puts each tone's player and generator in one clock-region row by its UltraRAM (up to 5 tones); pairs gives each tone's player and generator two clock-region rows X0..X3 near its DAC tile, readouts and captures and the summing stages the columns beside the converters (up to 4 tones, 3 with UltraRAM envelopes; nothing else constrained); none leaves placement to Vivado"),
+    "player.pipe": dict(type="int", default=12, doc="12 or 13: the tone player's PIPE (lab/qick2-player-build c657644e). 13 adds an emitter stage after the pulse RAM (a record emitted at t reaches the dispatcher's FIFO at t + 13): the same pulses at the same times; which programs raise late / underrun flags follows the model's Cfg.pipe, carried in the description (timing.player_pipe) for the emulator. Left out of the normalized configuration at 12"),
     "place_directive": dict(type="str", default="EarlyBlockPlacement", doc="Vivado place_design directive of the build: " + ", ".join(PLACE_DIRECTIVES) + " (left out of the normalized configuration when it is the default, so existing configurations keep their hash)"),
     "board": dict(type="str", default="zcu216-rfbv2", choices=BOARDS, doc="the hardware: ZCU216 with the QICK-box RF board v2"),
     "clocks.plan": dict(type="str", default="integer", choices=("integer",), doc="clock plan (slab/notes/clock-plan.md); only the integer plan"),
@@ -106,6 +107,11 @@ def gen_pipe_clocks(c):
     return g.get("pipe_in", 0) + g.get("pipe_ph", 0) + g.get("pipe_out", 0) + bin(g.get("pipe_dsp", 0)).count("1")
 
 
+def player_pipe(c):
+    """The tone player's PIPE (12 unless the configuration sets player.pipe)."""
+    return (c.get("player") or {}).get("pipe", 12)
+
+
 def normalize(raw):
     """Defaults filled in, every field checked. Returns (config, warnings); raises ConfigErrors."""
     p, w = [], []          # problems, warnings
@@ -113,7 +119,7 @@ def normalize(raw):
         raise ConfigErrors(["the configuration must be a table of fields (see `q2cfg.py schema`)"])
     c = copy.deepcopy(raw)
     known_top = {"name", "description", "board", "clocks", "rf_board", "channels", "captures", "readouts",
-                 "conductor", "schema", "floorplan", "place_directive", "zone_guard_MHz", "generator"}
+                 "conductor", "schema", "floorplan", "place_directive", "zone_guard_MHz", "generator", "player"}
     for k in c:
         if k not in known_top:
             p.append(f"'{k}': not a field of the configuration. Known fields: {', '.join(sorted(known_top))}.")
@@ -131,6 +137,18 @@ def normalize(raw):
         p.append(f"floorplan = {c['floorplan']!r}: one of tone-rows (each tone's player and generator in one "
                  "clock-region row by its UltraRAM), pairs (each tone's player and generator in two rows near its "
                  "DAC tile; readouts, captures and summing stages beside the converters) or none (Vivado places freely).")
+    if "player" in c:
+        pl = c["player"]
+        if not isinstance(pl, dict):
+            p.append("player: a table, e.g. [player] pipe = 13.")
+        else:
+            _unknown(pl, {"pipe"}, "player", p)
+            if pl.get("pipe", 12) not in (12, 13):
+                p.append(f"player.pipe = {pl.get('pipe')!r}: 12 or 13.")
+            elif pl.get("pipe", 12) == 12:
+                pl.pop("pipe", None)
+            if not pl:
+                del c["player"]
     if c.get("place_directive") == "EarlyBlockPlacement":
         del c["place_directive"]
     elif "place_directive" in c and c["place_directive"] not in PLACE_DIRECTIVES:

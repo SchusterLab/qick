@@ -156,6 +156,12 @@ class Qick2Core:
             e.write(0, ((int(b) & 0xFFFF) << 16) | (int(a) & 0xFFFF))
         g.write(GEN_REGS['WE'], 0)
 
+    def player_cfg(self):
+        """The player model's configuration for this image (player_drv.default_cfg with the
+        image's PIPE, description timing.player_pipe): compile tables with it so that the
+        emulator predicts this image's flags."""
+        return drv.default_cfg(pipe=self.desc.get('timing', {}).get('player_pipe', 12))
+
     def load_tables(self, tone, tables):
         """Write a tone player's tables (player_drv.compile_pulses output) and release it.
         The player is held in reset for the whole load (Player.load): commands that reach it

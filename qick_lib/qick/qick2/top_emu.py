@@ -24,6 +24,8 @@ What is exact and what is modelled:
     bit come from the measurement model (on a board: the physics; in the bench: the readout's
     bit model on the logged ADC words).
 """
+import copy
+import dataclasses
 import json
 import struct
 
@@ -229,6 +231,16 @@ class Q2Emu:
         self.model = None
         self.ps_cmds = []          # (system time, target, word)
 
+    def _with_pipe(self, tb):
+        """The tables with the model's pipe set to the image's (description timing.player_pipe:
+        the player's PIPE, 12 or 13; tables compiled with the default config carry 12)."""
+        pp = self.desc["timing"].get("player_pipe", 12)
+        if tb.cfg.pipe == pp:
+            return tb
+        tb2 = copy.copy(tb)
+        tb2.cfg = dataclasses.replace(tb.cfg, pipe=pp)
+        return tb2
+
     def _tone(self, t):
         return t if isinstance(t, int) else self.tone_names.index(t)
 
@@ -394,7 +406,7 @@ class Q2Emu:
             if not sched:
                 continue
             t0 = sched[0][0] - 10
-            R.tones[name] = Player(tb).run(until + self.toff - t0, drv.cmd_inputs(sched, cfg, t0))
+            R.tones[name] = Player(self._with_pipe(tb)).run(until + self.toff - t0, drv.cmd_inputs(sched, cfg, t0))
             R.tones[name].t0 = t0
         R.flags = {n: dict(late=r.flags.late, overlap=r.flags.overlap, stale=r.flags.stale, underrun=r.flags.underrun)
                    for n, r in R.tones.items()}
