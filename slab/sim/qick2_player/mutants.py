@@ -32,8 +32,8 @@ MUTANTS = [
     ("toFrameStart treated as toFrame",
      "PW'(qm[MP-2] >> RF) - (rp[2*MP-2].ramp_end[0] ? pm[MP-2] : '0);",
      "PW'(qm[MP-2] >> RF) - pm[MP-2];"),
-    ("ramp end uses n^2/2 instead of n(n-1)/2",
-     "ddq <= ddp[MP-2] - (EPW+1)'(rp[MP-2].dur);", "ddq <= ddp[MP-2];"),
+    ("ramp end uses n^2/2 instead of n(n-1)/2", "ddp[0] <= CHIRP ? (EPW+1)'(rs.dur) * dm1_r : '0;",
+     "ddp[0] <= CHIRP ? (EPW+1)'(rs.dur) * (EPW+1)'(rs.dur) : '0;"),
     ("toFrame continues the starting frequency (the old rule)",
      "PW'(qm[MP-2] >> RF) - (rp[2*MP-2].ramp_end[0] ? pm[MP-2] : '0);",
      "PW'(qm[MP-2] >> RF);"),
@@ -154,8 +154,8 @@ MUTANTS = [
     # --- step 3B: ring write registered, snapshot rows read a stage ahead
     #     68 makes the record's sources X (a ring row not yet written); the replay stops on them
     ("time-offset row read a cycle earlier (ring written a cycle later)",
-     "trow_r[i] <= ring_r[e3.sid][i];", "trow_r[i] <= ring_r[e2.sid][i];"),
-    ("source row read a cycle earlier", "rrow_r[i] <= ring_r[e4.sid][i];", "rrow_r[i] <= ring_r[e3.sid][i];"),
+     "trow_r[i] <= ring_r[sidT_r[i]][i];", "trow_r[i] <= ring_r[e2.sid][i];"),
+    ("source row read a cycle earlier", "rrow_r[i] <= ring_r[sidR_r[i]][i];", "rrow_r[i] <= ring_r[e3b.sid][i];"),
     ("ring sum without the level steps", "ss_r[i] <= sa_r[i] + sb_r[i];", "ss_r[i] <= sa_r[i];"),
     ("ring written a cycle early", "sp3_v <= sp2_v;  sp3_id <= sp2_id;", "sp3_v <= sp1_v;  sp3_id <= sp1_id;"),
     ("time offset from slot 0", "e4.tof <= e.toff_en ? trow_r[e.toff % NS] : '0;", "e4.tof <= e.toff_en ? trow_r[0] : '0;"),
@@ -250,6 +250,12 @@ MUTANTS = [
      "D_succ_r <= {D_r[TW-1:LENW], sl[LENW-1:0]};"),
     ("successor end: high part not incremented", "DhP_r <= D_r[TW-1:LENW] + 1'b1;", "DhP_r <= D_r[TW-1:LENW];"),
     ("successor end: length copy not loaded", "Slen_r <= bq_w.len;  SlenD_r <= bq_w.len;", "Slen_r <= bq_w.len;"),
+    # --- the last paths below 0.1 ns out of context (119-122)
+    ("ring index copy for the time-offset row a cycle early", "sidT_r[i] <= e2.sid;", "sidT_r[i] <= e1.sid;"),
+    ("ring index copy for the source row a cycle early", "sidR_r[i] <= e3b.sid;", "sidR_r[i] <= e3.sid;"),
+    ("chirp: dur - 1 is dur - 2", "dm1_r <= (EPW+1)'(dsp_r.dur) - 1'b1;", "dm1_r <= (EPW+1)'(dsp_r.dur) - 2'd2;"),
+    ("chirp: end of pulse for the final-frequency term without the duration", "tdr <= (XW+1)'(rp[MP-2].endp);",
+     "tdr <= (XW+1)'(rp[MP-2].tabs);"),
     ("frame write selected ahead from frame 0", "pr.fwd <= fwd_d[FSD-1][r.fi*PW +: PW];", "pr.fwd <= fwd_d[FSD-1][0 +: PW];"),
     ("frame write selected ahead never valid", "pr.fwv <= fwe_d[FSD-1][r.fi];", "pr.fwv <= 1'b0;"),
 ]
@@ -263,7 +269,9 @@ COPY_CHECK = """      if (chW_r != ch_r || chX_r != ch_r || lkD_r != lk_r || lkA
 SPLIT_CHECK = """      if (rAlz_r != (rAl_r == 0) || rAhz_r != (rAh_r == 0) || rAhd_r != rAh_r - 1)
          $fatal(1, "qick2_player: split rA counter flags differ (t=%0d)", tm_r);
 """
-STEP3_CHECKS = ["""      if (SlenD_r != Slen_r || (run_r && wc_r >= 3 && D_succ_r != DsP_r))
+STEP3_CHECKS = ["""      for (int i = 0; i < NS; i++)
+         if (sidT_r[i] != e3.sid || sidR_r[i] != e4.sid) $fatal(1, "qick2_player: ring index copy differs (t=%0d)", tm_r);
+""", """      if (SlenD_r != Slen_r || (run_r && wc_r >= 3 && D_succ_r != DsP_r))
          $fatal(1, "qick2_player: successor end in two parts differs (t=%0d)", tm_r);
 """, """      if (dF_r && tad_r != TAWX'(cd_r.tbase + didx_r)) $fatal(1, "qick2_player: target address formed early differs (t=%0d)", tm_r);
       if (run_r && wc_r >= 3 && condC_r != condP_r) $fatal(1, "qick2_player: two-stage loop condition differs (t=%0d)", tm_r);

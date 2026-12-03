@@ -1043,6 +1043,9 @@ logic [TW-1:0] lstS_r; logic lstSv_r;
 // the snapshot row of the record's iteration, selected a stage before its fields are read
 // (E2 for the time offset in E3, E4 for the sources in E5): the field reads are NS-way
 logic [SW-1:0] trow_r [NS], rrow_r [NS];
+// copies of the iteration's ring index, one per slot column, for the two ring-row reads
+// (each drives the SW-bit 8-way muxes of one column)
+(* keep = "true", dont_touch = "true" *) logic [SIDW-1:0] sidT_r [NS], sidR_r [NS];
 // emitter records (E5)
 logic [1:0] c_kind; logic [TW-1:0] c_t; logic [BAW-1:0] c_b; logic [SAW+1:0] c_idx; logic [TW-1:0] c_S;
 
@@ -1053,7 +1056,8 @@ endfunction
 
 always_ff @(posedge clk) begin
    e2 <= e1;  e2.mE <= e1.a >= ns_r;  e3 <= e2;  e3b <= e3;
-   for (int i = 0; i < NS; i++) trow_r[i] <= ring_r[e3.sid][i];
+   for (int i = 0; i < NS; i++) begin sidT_r[i] <= e2.sid;  sidR_r[i] <= e3b.sid; end   // (= e3.sid, e4.sid)
+   for (int i = 0; i < NS; i++) trow_r[i] <= ring_r[sidT_r[i]][i];
    // s_q3: the schedule word leaves the RAM's output register (s_q2) into a register of
    // its own before the pulse RAM's address (the stage is taken from the ep delay line)
    s_q1 <= smem[SAW'(e1.a)];  s_q2 <= s_q1;  s_q3 <= s_q2;
@@ -1070,7 +1074,7 @@ always_ff @(posedge clk) begin
    // E4
    pq2 <= pq1;
    e5 <= e4;  e5.S <= e4.S + TW'(e4.tof);
-   for (int i = 0; i < NS; i++) rrow_r[i] <= ring_r[e4.sid][i];
+   for (int i = 0; i < NS; i++) rrow_r[i] <= ring_r[sidR_r[i]][i];
    // E5
    begin
       pulse_t p; rec_t r; logic good, bad; logic [SIDW-1:0] id;
@@ -1219,6 +1223,7 @@ res_t rp [2*MP];
 logic [PW-1:0]  ftp [2*MP];
 logic [EPW:0]   ddp [MP-1];
 logic [EPW:0]   ddq;
+logic [EPW:0]   dm1_r;                   // dur - 1, beside rs (dur^2 - dur = dur (dur - 1))
 logic [EPW-1:0] qm  [MP-1];
 // toFrame at the final frequency: dF = floor(frate dur / R), then dF (t_abs + dur)
 logic [EPW-1:0] fdp [MP-1];
@@ -1233,18 +1238,18 @@ always_ff @(posedge clk) begin
    r.freq = dsp_r.freq;  r.ph0 = dsp_r.ph0;  r.gain = dsp_r.gain;  r.env = dsp_r.env;  r.dur = dsp_r.dur;
    r.inc = dsp_r.inc;  r.frate = dsp_r.frate;  r.grate = dsp_r.grate;  r.fi = dsp_r.fi;
    r.when_ = dsp_r.when_;  r.ramp_end = dsp_r.ramp_end;  r.endp = '0;
-   rs <= r;
+   rs <= r;  dm1_r <= (EPW+1)'(dsp_r.dur) - 1'b1;
    rp[0] <= rs;  rp[0].v <= rs.v && !rst_i;  rp[0].endp <= BUW'(rs.tabs) + BUW'(rs.dur);
    ftp[0] <= PW'(rs.freq * PW'(rs.tabs));
-   ddp[0] <= CHIRP ? (EPW+1)'(rs.dur) * (EPW+1)'(rs.dur) : '0;   // dur^2 - dur: the product keeps its input register
+   ddp[0] <= CHIRP ? (EPW+1)'(rs.dur) * dm1_r : '0;   // dur^2 - dur as dur (dur - 1): no subtract before the next product
    for (int i = 1; i < 2*MP; i++) begin rp[i] <= rp[i-1]; rp[i].v <= rp[i-1].v && !rst_i; ftp[i] <= ftp[i-1]; end
    for (int i = 1; i < MP - 1; i++) ddp[i] <= ddp[i-1];
-   ddq <= ddp[MP-2] - (EPW+1)'(rp[MP-2].dur);
+   ddq <= ddp[MP-2];
    qm[0] <= CHIRP ? EPW'(rp[MP-1].frate * EPW'(ddq >> 1)) : '0;
    for (int i = 1; i < MP - 1; i++) qm[i] <= qm[i-1];
    fdp[0] <= CHIRP ? EPW'(rs.frate * EPW'(rs.dur)) : '0;
    for (int i = 1; i < MP - 1; i++) fdp[i] <= fdp[i-1];
-   dFr <= PW'(fdp[MP-2] >> RF);  tdr <= (XW+1)'(rp[MP-2].tabs) + (XW+1)'(rp[MP-2].dur);
+   dFr <= PW'(fdp[MP-2] >> RF);  tdr <= (XW+1)'(rp[MP-2].endp);   // (= tabs + dur: BUW >= XW + 1)
    pm[0] <= CHIRP ? PW'(dFr * PW'(tdr)) : '0;
    for (int i = 1; i < MP - 1; i++) pm[i] <= pm[i-1];
    qf <= (!CHIRP || rp[2*MP-2].ramp_end == 2'd0) ? '0 :
@@ -1520,6 +1525,8 @@ always @(posedge clk)
       for (int i = 0; i < NS; i++)
          if ((e3b.v && trow_r[i] != ring_r[e3b.sid][i]) || (e5.v && rrow_r[i] != ring_r[e5.sid][i]))
             $fatal(1, "qick2_player: snapshot row read ahead differs from the ring (t=%0d)", tm_r);
+      for (int i = 0; i < NS; i++)
+         if (sidT_r[i] != e3.sid || sidR_r[i] != e4.sid) $fatal(1, "qick2_player: ring index copy differs (t=%0d)", tm_r);
       for (int i = 0; i < CMDQ; i++)
          if (cq_v[i] && cq_lz[i] && (cq_hm[i] != cq_hd[i] - 1 || cq_dz[i] != (cq_hd[i] == 0) || cq_deq[i] != (cq_hd[i] == XHB)
                                      || cq_dgt[i] != (cq_hd[i] > XHB) || cq_dlt[i] != (cq_hd[i] < -XHB)))
