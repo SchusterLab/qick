@@ -281,6 +281,7 @@ initial begin
    if (RW - 2 < XLW) $fatal(1, "qick2_player: LENW too small for the split command counter");
    if (CNOTICE < KE + 4) $fatal(1, "qick2_player: CNOTICE must be at least KE + 4 (command word read)");
    if (KE < 1) $fatal(1, "qick2_player: KE must be at least 1");
+   if (LENW >= TW) $fatal(1, "qick2_player: LENW must be below TW (successor end in two parts)");
    if (D_LEAD - KE > 255) $fatal(1, "qick2_player: D_LEAD - KE must fit the rA counter's low part");
    if (RW - RL < 2) $fatal(1, "qick2_player: LENW too small for the split rA counter");
    if ((1 << QIW) != CMDQ) $fatal(1, "qick2_player: CMDQ must be a power of two");
@@ -483,6 +484,12 @@ block_t           S_r;
 // the successor's length in fabric (S_r may become the block RAM's output register; the
 // 48-bit adds that use the length then start at the RAM: routing)
 (* dont_touch = "true" *) logic [LENW-1:0] Slen_r;
+// D_succ = D_r + Slen in two parts: LENW low bits, and the high part plus the carry, chosen
+// from D_r's high part and its increment formed a cycle ahead (D_r is fixed from the cycle
+// after an entry; D_succ_r is used at a successor entry, at least L_MIN cycles later).
+// SlenD_r: a copy of Slen_r for this add (Slen_r's other add is c_succ_r's)
+(* keep = "true", dont_touch = "true" *) logic [LENW-1:0] SlenD_r;
+logic [TW-LENW-1:0] DhP_r;
 logic [BAW-1:0]   Si_r;
 logic             Sm_r, Sstop_r, Stm_r;
 logic [1:0]       lk_r;
@@ -815,7 +822,12 @@ always_ff @(posedge clk) begin
    c_rep_r  <= rA_r - 2 + $signed({4'b0, cd_r.len});
    c_succ_r <= rA_r - 2 + $signed({4'b0, Slen_r});
    D_rep_r  <= D_r + TW'(cd_r.len);
-   D_succ_r <= D_r + TW'(Slen_r);
+   begin : dsucc
+      logic [LENW:0] sl;
+      sl = {1'b0, D_r[LENW-1:0]} + {1'b0, SlenD_r};
+      D_succ_r <= {sl[LENW] ? DhP_r : D_r[TW-1:LENW], sl[LENW-1:0]};
+   end
+   DhP_r <= D_r[TW-1:LENW] + 1'b1;
    lastR_r  <= rem_r <= 1;
    lastS_r  <= reps1(S_r) <= 1;
    remS_r   <= reps1(S_r) - 1'b1;
@@ -882,7 +894,7 @@ always_ff @(posedge clk) begin
    // successor / target word
    b_q <= bmem[baddr];  bsrc_r <= bsrc_n;  bix_r <= baddr;  bstop_r <= bstop_n;  btm_r <= btm_n;
    if (bsrc_r != 2'd0) begin
-      S_r <= block_t'(b_q);  Slen_r <= bq_w.len;  Si_r <= bix_r;  Sm_r <= {1'b0, bix_r} >= nb_r;  Sstop_r <= bstop_r;  Stm_r <= btm_r;
+      S_r <= block_t'(b_q);  Slen_r <= bq_w.len;  SlenD_r <= bq_w.len;  Si_r <= bix_r;  Sm_r <= {1'b0, bix_r} >= nb_r;  Sstop_r <= bstop_r;  Stm_r <= btm_r;
    end
    if (rst_i) begin
       run_r <= 1'b0;  runH_r <= 1'b0;  evp_r <= 1'b0;  ent_r <= 1'b0;  push_r <= 1'b0;  nseen_r <= '0;  room_r <= 1'b1;
@@ -1466,9 +1478,10 @@ always @(posedge clk)
                   || rA_le(DK - 1) != (rA_xref <= DK - 1) || rA_eq(1) != (rA_xref == 1)
                   || rA_eq(DK - 1) != (rA_xref == DK - 1)))
       $fatal(1, "qick2_player: split rA counter differs from the exact countdown (t=%0d)", tm_r);
-// the loop condition in one stage (as before the two-stage form), for the check
-logic condP_r;
-always @(posedge clk) condP_r <= rst_i ? 1'b0 : condNow;
+// the loop condition in one stage (as before the two-stage form), and the successor end
+// in one add, for the checks
+logic condP_r;  logic [TW-1:0] DsP_r;
+always @(posedge clk) begin condP_r <= rst_i ? 1'b0 : condNow;  DsP_r <= D_r + TW'(Slen_r); end
 // the exact countdown, for the checks
 logic signed [XTW-1:0] cq_xref [CMDQ];
 always @(posedge clk) begin
@@ -1491,6 +1504,8 @@ always @(posedge clk)
       if (rAle1_r != (rA_r <= 1)) $fatal(1, "qick2_player: registered rA <= 1 differs (t=%0d)", tm_r);
       if (dF_r && tad_r != TAWX'(cd_r.tbase + didx_r)) $fatal(1, "qick2_player: target address formed early differs (t=%0d)", tm_r);
       if (run_r && wc_r >= 3 && condC_r != condP_r) $fatal(1, "qick2_player: two-stage loop condition differs (t=%0d)", tm_r);
+      if (SlenD_r != Slen_r || (run_r && wc_r >= 3 && D_succ_r != DsP_r))
+         $fatal(1, "qick2_player: successor end in two parts differs (t=%0d)", tm_r);
       if (rp[2*MP-1].v && rp[2*MP-1].endp != BUW'(rp[2*MP-1].tabs) + BUW'(rp[2*MP-1].dur))
          $fatal(1, "qick2_player: end of pulse formed early differs (t=%0d)", tm_r);
       for (int k = 0; k < 4; k++)

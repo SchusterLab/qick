@@ -245,6 +245,11 @@ MUTANTS = [
     ("target address without the table base", "tad_r <= TAWX'(cd_r.tbase + didx);", "tad_r <= TAWX'(didx);"),
     ("same-edge table write not bypassed", "wq = block_t'(bwy2 ? bwd2 : bqC);", "wq = block_t'(bqC);"),
     ("same-edge bypass on a write of any block", "bwy1 <= bt_we && bt_addr == cmd_blk;", "bwy1 <= bt_we;"),
+    # --- successor end in two parts (116-118)
+    ("successor end: carry into the high part ignored", "D_succ_r <= {sl[LENW] ? DhP_r : D_r[TW-1:LENW], sl[LENW-1:0]};",
+     "D_succ_r <= {D_r[TW-1:LENW], sl[LENW-1:0]};"),
+    ("successor end: high part not incremented", "DhP_r <= D_r[TW-1:LENW] + 1'b1;", "DhP_r <= D_r[TW-1:LENW];"),
+    ("successor end: length copy not loaded", "Slen_r <= bq_w.len;  SlenD_r <= bq_w.len;", "Slen_r <= bq_w.len;"),
     ("frame write selected ahead from frame 0", "pr.fwd <= fwd_d[FSD-1][r.fi*PW +: PW];", "pr.fwd <= fwd_d[FSD-1][0 +: PW];"),
     ("frame write selected ahead never valid", "pr.fwv <= fwe_d[FSD-1][r.fi];", "pr.fwv <= 1'b0;"),
 ]
@@ -258,7 +263,9 @@ COPY_CHECK = """      if (chW_r != ch_r || chX_r != ch_r || lkD_r != lk_r || lkA
 SPLIT_CHECK = """      if (rAlz_r != (rAl_r == 0) || rAhz_r != (rAh_r == 0) || rAhd_r != rAh_r - 1)
          $fatal(1, "qick2_player: split rA counter flags differ (t=%0d)", tm_r);
 """
-STEP3_CHECKS = ["""      if (dF_r && tad_r != TAWX'(cd_r.tbase + didx_r)) $fatal(1, "qick2_player: target address formed early differs (t=%0d)", tm_r);
+STEP3_CHECKS = ["""      if (SlenD_r != Slen_r || (run_r && wc_r >= 3 && D_succ_r != DsP_r))
+         $fatal(1, "qick2_player: successor end in two parts differs (t=%0d)", tm_r);
+""", """      if (dF_r && tad_r != TAWX'(cd_r.tbase + didx_r)) $fatal(1, "qick2_player: target address formed early differs (t=%0d)", tm_r);
       if (run_r && wc_r >= 3 && condC_r != condP_r) $fatal(1, "qick2_player: two-stage loop condition differs (t=%0d)", tm_r);
 """, """      if (rp[2*MP-1].v && rp[2*MP-1].endp != BUW'(rp[2*MP-1].tabs) + BUW'(rp[2*MP-1].dur))
          $fatal(1, "qick2_player: end of pulse formed early differs (t=%0d)", tm_r);
