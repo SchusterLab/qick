@@ -306,21 +306,23 @@ private build outside these trees; the nearest thing here is the DDR4 buffer.
 
 Assumptions (**est**): readout clock 299.52 MHz (integer clock plan, one
 complex sample per clock after decimation), 16-bit I and Q = 4 bytes per
-sample; PL DDR4 4 GB, 64-bit, 2400-2666 MT/s = 19-21 GB/s peak, about
-10-12 GB/s sustained for long sequential write bursts with refresh and
-turnaround (to be checked on the board's memory-controller settings); PS
+sample; PL DDR4 4 GB, 32-bit at 2666 MT/s = 10.67 GB/s peak (**read** from a
+lab build's hardware description: data width 32, clock period 750 ps;
+corrected 2026-12-03, this note first assumed 64-bit and 19-21 GB/s), about
+5-6 GB/s sustained for long sequential write bursts with refresh and
+turnaround (**est**); PS
 reached through the HP ports at a few GB/s; network 1 Gb/s on the PS (100 MB/s).
 
 | Quantity | Value |
 |---|---|
 | One channel, full rate | 299.52 MS/s x 4 B = 1.20 GB/s |
-| Channels that can trace continuously into PL DDR4 (10-12 GB/s) | 8-10 |
-| The stock design's ten readouts at their actual rates (2 x 1.23 + 8 x 0.154 GB/s) | 3.7 GB/s: all at once is feasible |
-| 16 ADC channels at full rate | 19 GB/s: not continuously; at a duty cycle d, 16 channels need 19 d GB/s, so d <= 0.5-0.6 |
-| Depth of 4 GB | 3.6 s of one channel; 0.36 s per channel with 10 tracing |
+| Channels that can trace continuously into PL DDR4 (5-6 GB/s) | 4-5 |
+| The stock design's ten readouts at their actual rates (2 x 1.23 + 8 x 0.154 GB/s) | 3.7 GB/s: all at once is feasible, with less room than first stated |
+| 16 ADC channels at full rate | 19 GB/s: not continuously; at a duty cycle d, 16 channels need 19 d GB/s, so d <= 0.25-0.3 |
+| Depth of 4 GB | 3.6 s of one channel; 0.7-0.9 s per channel with 4-5 tracing |
 | Per-shot storage, typical | 1 us trace = 300 samples = 1.2 kB; 10^6 shots = 1.2 GB per channel |
 | Real-time average per (measurement, sweep point) | 32-bit I and Q per sample = 8 B per sample per bin; on-chip RAM of the ZU49DR (about 4.75 MB block RAM + 2.8 MB UltraRAM, much of it used) gives 0.1-1 MB per channel = 16 k-128 k averaged samples, e.g. 100 points x 4 measurements x 1 us |
-| Averaging in DDR4 instead | read-modify-write: 16 B of DDR traffic per sample, 4.8 GB/s per channel: 2 channels at full rate |
+| Averaging in DDR4 instead | read-modify-write: 16 B of DDR traffic per sample, 4.8 GB/s per channel: 1 channel at full rate. Better: accumulate shots on chip and merge a row into DDR4 only when the row changes (`slab/notes/qick2-avgcap.md` on `lab/qick2-avgcap`) |
 | Host transfer | PL DDR to PS DDR by DMA: 1-4 GB/s; off the board by 1 GbE: 0.1 GB/s = 25 MS/s = 1/12 of one channel at full rate |
 
 The off-board link is the binding limit: per-shot traces must be buffered on
