@@ -89,6 +89,7 @@ Status: **idea** (voiced, nothing done) · **studied** (written up) · **in prog
 
 | # | Idea | Status | Where | Bring up again when |
 |---|---|---|---|---|
+| - | (agent proposal, not Dave's) Bench checks of table reads as a shadow comparison: the bench keeps its own copy of every table write and checks the word each read actually took, counting any word with X bits as a failure; prove each check with a forced run that must fail. It caught a check of ours that passed vacuously (X compared equal to X). Apply to the other QICK II tables (pulse, schedule, lookup) and to the readout templates | idea | `lab/qick2-top`: `firmware/qick2/sim/run_core.py`, `run_tblrace_neg.py` | the next bench change on the player or the readout |
 | F1 | One firmware for QICK boxes and bare boards; detect the box and the cards; do "box things" only after detection | waiting (board) | `lab/box-detect`, `lab/box-firmware` | a board is free |
 | F2 | Triggers must be available on a bare board; PMOD0 is a reasonable place | in progress | rebuild on `lab/box-firmware` | the build reports |
 | F3 | Lab releases numbered `<upstream>.<lab>` (0.2.450.x) | done | `main`; `README.md` | each release; each upstream sync |
