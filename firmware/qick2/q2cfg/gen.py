@@ -935,6 +935,10 @@ if {{ [wns] < $polish_floor }} {{
   puts "POLISH skipped: WNS=[wns] below $polish_floor ns (a design or floorplan change is needed)"
   set rounds 0
 }} elseif {{ [wns] < 0 }} {{ phys_opt_design -directive AggressiveExplore; puts "POLISH physopt WNS=[wns] WHS=[whs]" }}
+# keep the best state: a round can end worse than the one before (build J: -0.015, then -0.051)
+set best [wns]
+set best_at physopt
+if {{ $rounds > 0 && ([wns] < 0 || [whs] < 0) }} {{ write_checkpoint -force $here/polish_best.dcp }}
 for {{set i 0}} {{$i < $rounds && ([wns] < 0 || [whs] < 0)}} {{incr i}} {{
   place_design -post_place_opt
   phys_opt_design -directive AggressiveExplore
@@ -942,6 +946,12 @@ for {{set i 0}} {{$i < $rounds && ([wns] < 0 || [whs] < 0)}} {{incr i}} {{
   phys_opt_design -directive AggressiveExplore
   puts "POLISH round$i WNS=[wns] WHS=[whs]"
   stamp polish$i
+  if {{ [whs] >= 0 && [wns] > $best }} {{ set best [wns]; set best_at round$i; write_checkpoint -force $here/polish_best.dcp }}
+}}
+if {{ [file exists $here/polish_best.dcp] && [wns] < $best }} {{
+  puts "POLISH keeping $best_at (WNS=$best) over the last round (WNS=[wns])"
+  close_design
+  open_checkpoint $here/polish_best.dcp
 }}
 if {{ [get_property STATS.WNS $impl] < 0 || [get_property STATS.WHS $impl] < 0 }} {{
   source $here/usr_access.tcl

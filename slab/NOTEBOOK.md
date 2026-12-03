@@ -3,6 +3,10 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-12-03 QICK II top: build J result; polish keeps its best round
+
+Build J (0x98D8B8CE): post-route -0.020 ns (TNS -0.16); polish rounds -0.015, -0.051, -0.017; the build kept the last round (-0.017, NOT_MET). The generated build script now writes `polish_best.dcp` whenever a round improves and reopens it at the end if the last round is worse (from the next build after K). Build K started.
+
 ## 2026-12-02 QICK II top: build I result; K prepared (N = 35, time-copy and reset fixes)
 
 Build I (0x2FCA94A9) after route: G WNS -0.172 ns, TNS -52, 1177 failing (players -0.17 across X2..X5, generator issue stage -0.12, G->R time copies -0.068 with -1.17 ns skew); polish stopped. Build J (0x98D8B8CE) started 22:12. Build K: J's RTL plus R-aligned time copies with a 2-G multicycle and per-block reset copies, at N = 35 (G 537.6 MHz). Block design validated at N = 35. Steps 1-3 at N = 35, both conductor modes: RESULT ok, time jumps on both R phases, DAC latency 58, loop 234 / 201 G.
