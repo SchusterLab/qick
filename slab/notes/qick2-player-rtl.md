@@ -1184,6 +1184,71 @@ cycle; no lead or parameter changed.
   - 1 is equivalent (known).
   - 1 is not reached by any bench (hi - 1 < -XHB).
 
+## In-design margin, pass H: build H's player paths within 0.1 ns (2026-12-02)
+
+Build H (ff0568e0: steps 2 and 3, not 4) closed the G clock at -0.039 ns.
+- Player paths at or below +0.1 ns: 2,009, of which 117 fail. Taken across the three
+  players they form 233 groups (endpoint pairs).
+- Almost all are wire: nets of 1.0-1.3 ns against 0.1-0.3 ns of logic.
+- Every change below keeps every cycle: KE, D_LEAD, CNOTICE and PIPE are unchanged.
+- New copies are keep + dont_touch, each with a sim-only equality check.
+
+| Group (H) | H slack | Change | Cost | Commit |
+|---|---|---|---|---|
+| hm_r -> D_r / base_r | -0.038 (48) | copies of hm_r for the base/D, cb/cd and rA-group loads | 3 FF | 128b105b |
+| dhp_r -> hz[H], -> e4[dend] | -0.036, -0.024 | copies of dhp_r for the emit reads and the horizon | 4 FF | 128b105b |
+| fmnz_r -> R[S] | -0.024 (44) | copy for R[3]'s refill select | 1 FF | 128b105b |
+| prp_r -> rp / pr, le0p_r -> prp_r | -0.020 .. -0.005, -0.035 | payload RAM in two halves, each with its own read-pointer copy | 2 x PQW FF | 128b105b |
+| i1[v], i1[cv], cq_room_r -> cq_* | -0.006 .. +0.003 | per-slot copies of the arrival valid and room (each slot's write enable) | 2 x CMDQ FF | 1c489ecf |
+| bF_r -> hdT_r, cq_T -> hdT_r | -0.025 (39), -0.007 | registered head: both candidates read with index copies, bF selects last | 2 x QIW FF | 1c489ecf |
+| cq_lo -> cs_r | -0.017 (76) | satx's lo != 0 is !cq_lz | none | 1c489ecf |
+| i1[dx] -> cq_z, -> bFa_r | -0.030, -0.026 | dx <= KE - 1 .. KE + 2 and dx < CNOTICE as sign bits in the input register | 5 carry chains of 50 bits | 2777a5e1 |
+| bmemC -> wst[*], -> wq_r | -0.037 .. -0.003 (about 150) | block word read with the input register (address from cmd_blk), bqC = the RAM's output register | none (RAM register) | 0ac437b3 |
+| wa -> smem (wrapper) | -0.039 | table write address copied per table | 64 FF | 0ac437b3 |
+| rp[dur] -> pr[endp] | -0.015 (7 levels) | tabs + dur formed in rp[0], carried in res_t | BUW bits per product stage (SRL) | e46057b8 |
+| smem -> pmem, smem -> e4[mP] | -0.038 (5) | a register (s_q3) between the schedule RAM's output register and the pulse RAM address. The stage is taken from the ep delay line (ep starts at 7), so PIPE stays 12. Also moved: the arrival-compare constants (-1), the time-offset ring read (from e3), and the emitter's entry into the first-fault pipe (fc_q from 9) | SEW + e1_t FF, one SRL stage less | a32aa7cf |
+| rst_d / aF_r / bFa_r -> acc_r, qz_r -> q2_b, fwe_d / pr[fi] -> frm_r | -0.029 .. -0.002 | already in step 4 (not in H) | | ce024907, 65f19bf7 |
+
+New replay cases:
+- `ex_head_at_pop_{2,5,8,12}`: an arrival into the head slot in the cycle of a pop. The
+  horizon must see it in the next cycle.
+- `ex_queued_notice` with kE + 2 and kE + 3 of notice.
+Together: 368 cases.
+
+**Left, and why:**
+- **cq_hd -> cq_dz / cq_dgt / cq_hm, cq_lo -> cq_lz** (-0.036 .. -0.012, 5 paths): 33-bit
+  compares, recomputed from a register every cycle. They could be split over two cycles,
+  but the arrival's loaded values would then need to be held for two cycles. Not done.
+- **last_r / bF_r -> rAle1_r, bF_r -> rAhz_r** (-0.030, -0.016): the rA load compares the
+  selected source (c <= 1). The sources change every cycle, so flags formed beside them
+  would sit after their adds.
+- **condC_r / cd_r[next] -> bmem** (-0.024, -0.019): the successor address mux into the
+  block RAM. A register there delays the successor read; that is inside D_LEAD's budget
+  and was not measured here.
+- **Smaller ones**, all short arithmetic from registers: ent_r -> didx_r, xs_r -> c_cmd_r,
+  k_r -> kl_r, e5[S] -> c_kind, i1[x1] -> cq_heq, i1[xh] -> cq_dlt, rrow_r -> ep[freq].
+- **Outside the core:** ps_valid -> m_wave_axis_tdata (wrapper output) and g_rs -> prst.
+- **cmd_time -> i1[dx]** (-0.015) is the input subtract itself. The new flag chains add
+  load on cmd_time and t_now; watch it in the next build.
+
+**Checks** (xsim, after each commit):
+- Replay (362, then 366, then 368 cases) identical; early-9 identical.
+- integ_check, chirp_check and tb_split pass.
+- Accumulator poison (X, with --cut) on the final RTL: 368 cases identical, no X in any
+  record.
+- **Mutants:** 110 on the final RTL (a32aa7cf). 23 are new: 85-107 for this pass. Six
+  older patterns were brought up to date with the new RTL: 2, 34, 65, 66, 67, 73.
+  - 98 are caught by the replay.
+  - 8 are caught by `tb_split.sv`: rA saturation; four queue-counter mutants; room one
+    too many; room copies always set; satx above XHB.
+  - The wrapper's waS and waB copies, stuck, are caught by integ_check.
+  - 4 are not caught:
+    - "late compare on 8 bits of time": observationally equivalent, as before.
+    - "hi - 1 < -XHB never set": no bench reaches it, as before.
+    - 85 and 86, the block-missing copies for base/D and cb/cd never set: those loads
+      happen only at a missing-block entry, where the values are not used. Only the
+      removed equality check sees them.
+
 ## Open points
 
 - (fourth version, closed in the fifth) The command notice now has dedicated table

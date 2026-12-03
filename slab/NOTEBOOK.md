@@ -3,6 +3,28 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-12-02: player, margin pass on build H's paths (branch `lab/qick2-player-build`)
+
+H closed at -0.039 ns. Its player paths within 0.1 ns (233 groups, almost all wire) were
+taken in six commits, all keeping every cycle and every lead:
+- copies of hm_r, dhp_r, fmnz_r and prp_r (with the payload RAM split);
+- per-slot arrival enables, the head select with the pop last, and satx from the
+  low-zero flag;
+- the notice flags formed in the input register;
+- the block word through the RAM output register, and the write address per table;
+- the end of pulse formed early;
+- a register between the schedule RAM and the pulse RAM, with the stage taken from the ep
+  delay line (PIPE unchanged; the arrival compares, ring read and first-fault entry follow).
+
+Left: the counter-flag recompute, the rA load compare, the successor RAM address, and
+short arithmetic paths.
+
+Replay (368 cases with the new head-at-pop and notice cases), early-9, integ, chirp and
+tb_split pass. The poison run is identical, with no X. Mutants: 110. 98 are caught by the
+replay and 8 by tb_split. 4 are not caught: two known (one equivalent, one unreachable)
+and two copies whose loads are unused at the point they are taken. Details:
+`slab/notes/qick2-player-rtl.md`, "In-design margin, pass H".
+
 ## 2026-12-02: player, same-time commands and the accumulator reset (branch `lab/qick2-player-build`)
 
 - **Same-time commands.** Two or more commands for one time: the first sent wins, and
