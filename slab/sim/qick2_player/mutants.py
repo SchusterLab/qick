@@ -17,7 +17,7 @@ MUTANTS = [
     ("no queued comparator (late command flagged only when it starts)",
      "qz_r[i] <= i1.v && cq_v[i] && cq_z[i] && !(bF && QIW'(i) == ch_r);", "qz_r[i] <= 1'b0;"),
     ("an arrival due now not recorded as queued",
-     "arr_q  = arr_ok && (i1.dx == KE);", "arr_q  = 1'b0;"),
+     "arr_q  = arr_ok && i1.dle[1] && !i1.dle[0];", "arr_q  = 1'b0;"),
     ("slot writes applied a cycle late",
      "if (i1.swe[i]) sbase_r[i] <= i1.swd[i*SW +: SW];",
      "if (i2.swe[i]) sbase_r[i] <= i2.swd[i*SW +: SW];"),
@@ -87,7 +87,7 @@ MUTANTS = [
     ("re-entered lookup block keeps the old decision",
      "dec_e = ent_r ? 1'b0 : dec_r;", "dec_e = dec_r;"),
     ("missing pulse not detected",
-     "e4.mP <= !e3.mE && ({1'b0, e.pulse} >= np_r);", "e4.mP <= 1'b0;"),
+     "e4.mP <= !e3b.mE && ({1'b0, e.pulse} >= np_r);", "e4.mP <= 1'b0;"),
     ("late boundary not flagged",
      "la = aF && !zA_r;", "la = 1'b0;"),
     ("start command does not clear the loop counters",
@@ -149,19 +149,20 @@ MUTANTS = [
     ("arrival slot one-hot not advanced",
      "ctl_oh_r <= arr_ok ? {ctl_oh_r[CMDQ-2:0], ctl_oh_r[CMDQ-1]} : ctl_oh_r;", "ctl_oh_r <= ctl_oh_r;"),
     ("queue room allows one too many", "cq_room_r <= qn1 < CMDQ;", "cq_room_r <= qn1 <= CMDQ;"),
-    ("registered head: arrival not bypassed", "an = arr_ok && ctl_r == hn;", "an = 1'b0;"),
-    ("registered head: pop not followed", "hn = ch_r + bF;", "hn = ch_r;"),
+    ("registered head: arrival not bypassed", "an = arr_ok && (bF ? ctl_r == chT1_r : ctl_r == chT_r);", "an = 1'b0;"),
+    ("registered head: pop not followed", "chT_r <= chT_r + bF;", "chT_r <= chT_r;"),
     # --- step 3B: ring write registered, snapshot rows read a stage ahead
     #     68 makes the record's sources X (a ring row not yet written); the replay stops on them
     ("time-offset row read a cycle earlier (ring written a cycle later)",
-     "trow_r[i] <= ring_r[e2.sid][i];", "trow_r[i] <= ring_r[e1.sid][i];"),
+     "trow_r[i] <= ring_r[e3.sid][i];", "trow_r[i] <= ring_r[e2.sid][i];"),
     ("source row read a cycle earlier", "rrow_r[i] <= ring_r[e4.sid][i];", "rrow_r[i] <= ring_r[e3.sid][i];"),
     ("ring sum without the level steps", "ss_r[i] <= sa_r[i] + sb_r[i];", "ss_r[i] <= sa_r[i];"),
     ("ring written a cycle early", "sp3_v <= sp2_v;  sp3_id <= sp2_id;", "sp3_v <= sp1_v;  sp3_id <= sp1_id;"),
     ("time offset from slot 0", "e4.tof <= e.toff_en ? trow_r[e.toff % NS] : '0;", "e4.tof <= e.toff_en ? trow_r[0] : '0;"),
     ("frequency source from the wrong slot", "PW'(rrow_r[p.freq[SIW-1:0] % NS])", "PW'(rrow_r[(p.freq[SIW-1:0] + 1) % NS])"),
     # --- step 3C: timed slot write's flags formed in the input register
-    ("timed write due flag is xs < 0", "- $signed({2'b0, t_now}) - (KE + 1) < 0,", "- $signed({2'b0, t_now}) - KE < 0,"),
+    ("timed write due flag is xs < 0", "tslot_time}) - $signed({2'b0, t_now}) - (KE + 1) < 0,",
+     "tslot_time}) - $signed({2'b0, t_now}) - KE < 0,"),
     ("timed write one-hot ignores valid", "tio: tslot_valid ? NS'(1) << (tslot_idx % NS) : '0,",
      "tio: NS'(1) << (tslot_idx % NS),"),
     ("timed write held when due now", "th_v[i] <= !i1.xsle;", "th_v[i] <= i1.xs >= 0;"),
@@ -226,6 +227,11 @@ MUTANTS = [
      "bq0 <= bmemC[cmd_blk];  bqC <= bmemC[cmd_blk];"),
     ("end of pulse formed early without the duration", "rp[0].endp <= BUW'(rs.tabs) + BUW'(rs.dur);",
      "rp[0].endp <= BUW'(rs.tabs);"),
+    # --- margin pass H, a register between the schedule RAM and the pulse RAM (stage from ep)
+    ("pulse RAM addressed from the schedule RAM's output register", "e = entry_t'(s_q3);", "e = entry_t'(s_q2);"),
+    ("arrival compare offset not moved with the stage", "tA_r  <= t_now + TW'(PIPE - 7);", "tA_r  <= t_now + TW'(PIPE - 6);"),
+    ("emitter faults a cycle early in the first-fault pipe", "for (int k = 10; k <= FSD; k++) fc_q[k] <= fc_q[k-1];",
+     "fc_q[10] <= c; for (int k = 11; k <= FSD; k++) fc_q[k] <= fc_q[k-1];"),
     ("frame write selected ahead from frame 0", "pr.fwd <= fwd_d[FSD-1][r.fi*PW +: PW];", "pr.fwd <= fwd_d[FSD-1][0 +: PW];"),
     ("frame write selected ahead never valid", "pr.fwv <= fwe_d[FSD-1][r.fi];", "pr.fwv <= 1'b0;"),
 ]
@@ -258,7 +264,7 @@ STEP3_CHECKS = ["""      if (rp[2*MP-1].v && rp[2*MP-1].endp != BUW'(rp[2*MP-1].
 """, """      if (i1.v && i1.xsle != (i1.xs <= 0)) $fatal(1, "qick2_player: slot-write flag xs <= 0 differs (t=%0d)", tm_r);
       if (i1.tio != (i1.tv ? NS'(1) << i1.ti : '0)) $fatal(1, "qick2_player: slot-write one-hot differs (t=%0d)", tm_r);
 """, """      for (int i = 0; i < NS; i++)
-         if ((e3.v && trow_r[i] != ring_r[e3.sid][i]) || (e5.v && rrow_r[i] != ring_r[e5.sid][i]))
+         if ((e3b.v && trow_r[i] != ring_r[e3b.sid][i]) || (e5.v && rrow_r[i] != ring_r[e5.sid][i]))
             $fatal(1, "qick2_player: snapshot row read ahead differs from the ring (t=%0d)", tm_r);
 """, """      for (int i = 0; i < CMDQ; i++)
          if (cq_v[i] && cq_lz[i] && (cq_hm[i] != cq_hd[i] - 1 || cq_dz[i] != (cq_hd[i] == 0) || cq_deq[i] != (cq_hd[i] == XHB)
