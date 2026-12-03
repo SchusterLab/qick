@@ -73,6 +73,7 @@ Practical notes that may belong in upstream documentation:
 | T4 | Weighted readout buffers with a weight-loading DMA; larger program and buffer memories as build presets. | `main`, `lab/box-firmware` |
 | T5 | Lab version numbers (`<upstream>.<lab>`), release notes and a firmware manifest shipped in the package. | `main`: `slab/README.md` |
 | T7 | Vivado simulator note: `xelab --override_timeunit/--override_timeprecision` leaves the XPM async FIFO simulation model stuck in reset (`wr_rst_busy` stays 1). Remove the options when a bench contains XPM FIFOs. | `lab/qick2-generator` `slab/sim/qick2_generator/run_compare.py` |
+| T8 | Vivado build notes from closing a 599.04 MHz design on a ZU49DR (2024.1): (a) `CLOCK_DELAY_GROUP` set as an HDL attribute on paired `BUFGCE_DIV` buffers was dropped in synthesis; set it and `USER_CLOCK_ROOT` in the XDC or related-clock crossings see over 1 ns of skew. (b) `keep` does not stop replicated registers being merged; `dont_touch` does. (c) A post-route optimisation loop should checkpoint and reopen its best round, not keep its last. (d) A run launched with `-to_step` cannot be opened with `open_run`; open the routed checkpoint. (e) On one fixed netlist, four placer directives gave final slack from -0.017 to +0.006 ns (0.068 ns spread straight after routing). | `lab/qick2-top` `slab/notes/qick2-top.md` |
 
 ## New designs and the reasoning behind them
 
