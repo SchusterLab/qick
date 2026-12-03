@@ -7,12 +7,13 @@
 `timescale 1ns/1ps
 module tb_split;
 parameter int LENW = 14;
+parameter int PIPE = 12;   // the player's PIPE: 12 (default) or 13
 logic clk = 0; always #1 clk = ~clk;
 logic rst = 1;
 logic [47:0] t_now = 0;
 logic cmd_valid = 0; logic [47:0] cmd_time = 0;
 logic dp_we = 1;   // depths 0: every block is missing (a miss record per start)
-qick2_player #(.LENW(LENW)) dut (.clk(clk), .rst(rst), .t_now(t_now),
+qick2_player #(.LENW(LENW), .PIPE(PIPE)) dut (.clk(clk), .rst(rst), .t_now(t_now),
    .pt_we(1'b0), .pt_addr('0), .pt_data('0), .st_we(1'b0), .st_addr('0), .st_data('0),
    .bt_we(1'b0), .bt_addr('0), .bt_data('0), .tt_we(1'b0), .tt_addr('0), .tt_data('0),
    .sp_we(1'b0), .sp_slot('0), .sp_lvl('0), .sp_data('0), .dp_we(dp_we), .dp_np('0), .dp_ns('0), .dp_nb('0),

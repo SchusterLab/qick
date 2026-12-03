@@ -3,6 +3,29 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-12-03: player, full mutant regression at PIPE 12 and 13
+
+This is the full regression on c657644e (132 mutants) before an image with it is delivered.
+
+- **PIPE 12 (pipe-12 export):**
+  - the replay catches 110;
+  - tb_split catches 8, tb_tblrace 4 and tb_dcarry 2;
+  - the new ex_full_drop cases catch 122;
+  - 7 are not caught: the known 11, 62, 85 and 86, and 125-127. Those three mutate the
+    PIPE = 13 stage and are equivalent at 12.
+- **PIPE 13 (pipe-13 export, benches at PIPE 13):**
+  - the replay catches 113;
+  - the benches catch the same 14 as at 12, and ex_full_drop catches 122;
+  - 4 are not caught: the known ones.
+- No new mutant is left uncaught.
+- **Mutant 122** is caught by a directed replay case, ex_full_drop_4. It has eight
+  commands due together with the queue full, and a ninth command, given to the RTL only,
+  that is dropped in that cycle. The mutant puts the dropped command's block in the
+  queued record.
+- replay.py and layout.py take RTL-only commands (`rtlOnly`, `expectLost`).
+- The benches take a PIPE generic.
+- No RTL change.
+
 ## 2026-12-03: player, the last OOC paths below 0.1 ns
 
 - The ring-row reads have a copy of the ring index per slot column.

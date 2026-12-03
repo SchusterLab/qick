@@ -403,6 +403,37 @@ def same_time():
     return out
 
 
+def full_drop():
+    """same_time's full case, and a ninth start command (for another block) while the eight
+    fill the queue: the RTL drops it (fl_cmd_lost) and nothing else may change. The model
+    has no queue limit, so the ninth is given to the RTL only (rtlOnly; the case expects
+    CMD_LOST). It is at the port d cycles after T - kE - 4, d = 0..8: one of these puts it
+    in the input register in the cycle the eight are due now, where the head register
+    (hdB_r) must keep the head's block for the queued record (the room copy cq_roomH_r)."""
+    out = []
+    cfg = Cfg()
+    kE = cfg.kE
+    for d in range(9):
+        tb = Tables(cfg)
+        x = tb.pulse(freq=1, gain=100, dur=8)
+        y = tb.pulse(freq=2, gain=200, dur=8)
+        z = tb.pulse(freq=3, gain=300, dur=8)
+        long = tb.block([(x, 0)], length=40, reps=4)
+        b1 = tb.block([(y, 0)], length=10)
+        b2 = tb.block([(z, 0)], length=10)
+        b9 = tb.block([(x, 0)], length=10)
+        T = C + 100
+        inputs = {0: Inp(cmds=[Cmd.start(long)])}
+        for k in range(8):
+            inputs[T - C - 20 + k] = Inp(cmds=[Cmd.start_at(b1 if k == 0 else b2, T)])
+        case = to_case(f"ex_full_drop_{d}", tb, inputs, C + 4 * 40 + 160)
+        p = T - kE - 4 + d
+        case["rtlOnly"] = [[p, b9, p + C + 4]]
+        case["expectLost"] = True
+        out.append(case)
+    return out
+
+
 def head_at_pop():
     """A command for a missing block is popped at T - kE, and in that cycle another arrives
     with d cycles of notice (short): the queue head after the pop is the new arrival, and
@@ -428,7 +459,7 @@ def all_cases():
             active_reset(1, lat=-15, name="ex_reset_early15")]
     out = edge + [short_lookup(), rb(), active_reset(0), active_reset(1), active_reset(1, late_result=True), sweep(),
            sweep_late(), cmd_clears_counters(), chirp_exact(), chirp_frac(), chirp_start_freq(), late_by_256(), stream_wait(), short_fixed()] + \
-        slot_at() + queued_due_now() + late_when_due() + pair_rule() + notice() + same_time() + head_at_pop()
+        slot_at() + queued_due_now() + late_when_due() + pair_rule() + notice() + same_time() + full_drop() + head_at_pop()
     for c in out:
         c["cfg"] = cfg_dict(Cfg(**c["cfg"]))
     return out

@@ -246,18 +246,19 @@ MUTANTS = [
      "D_succ_r <= {D_r[TW-1:LENW], sl[LENW-1:0]};"),
     ("successor end: high part not incremented", "DhP_r <= D_r[TW-1:LENW] + 1'b1;", "DhP_r <= D_r[TW-1:LENW];"),
     ("successor end: length copy not loaded", "Slen_r <= bq_w.len;  SlenD_r <= bq_w.len;", "Slen_r <= bq_w.len;"),
-    # --- build M's paths (121-126)
+    # --- build M's paths (119-124; 119, 124: tb_tblrace; 122: examples.py's ex_full_drop_*,
+    # a dropped ninth command in the cycle the eight queued commands are due)
     ("block word bypass not in wq_r (late word store)", "wq_r <= wq;  cw2_v <= cw_v;", "wq_r <= block_t'(bqC);  cw2_v <= cw_v;"),
     ("c_cmd from len without the - 4", "wlm_r[cw2_slot] <= $signed({2'b0, wq_r.len}) - 4;", "wlm_r[cw2_slot] <= $signed({2'b0, wq_r.len});"),
     ("c_kind's fault-pipe copy never set", "c_kindF <= !e5.v ? 2'd0 : e5.mE ? 2'd1 : e5.mP ? 2'd2 : bad ? 2'd3 : 2'd0;", "c_kindF <= 2'd0;"),
     ("room copy for the head select always set", "cq_room_r <= qn1 < CMDQ;  cq_roomH_r <= qn1 < CMDQ;", "cq_room_r <= qn1 < CMDQ;  cq_roomH_r <= 1'b1;"),
     ("missing-block flag of the input never set", "cm: {1'b0, cmd_blk} >= nb_r,", "cm: 1'b0,"),
     ("word store written early without the bypass (CR = 4)", "if (!WLATE && cw_v) begin wst[cw_slot] <= wq;", "if (!WLATE && cw_v) begin wst[cw_slot] <= block_t'(bqC);"),
-    # --- the PIPE = 13 option (127-129; replayed on the pipe-13 export only)
+    # --- the PIPE = 13 option (125-127; caught only on the pipe-13 export)
     ("PIPE 13: arrival compare without the added stage", "tA_r  <= t_now + TW'(PIPE - 7 - EX);", "tA_r  <= t_now + TW'(PIPE - 7);"),
     ("PIPE 13: pulse word not delayed with the token", "p = pulse_t'(EX > 0 ? pq3 : pq2);", "p = pulse_t'(pq2);"),
     ("PIPE 13: source row read for the token a cycle early", "sidR_r[i] <= (EX > 0) ? e4.sid : e3b.sid;", "sidR_r[i] <= e3b.sid;"),
-    # --- the ring-row reads (119-120)
+    # --- the ring-row reads (128-129), the frame write selected ahead (130-131)
     ("ring index copy for the time-offset row a cycle early", "sidT_r[i] <= e2.sid;", "sidT_r[i] <= e1.sid;"),
     ("ring index copy for the source row a cycle early", "sidR_r[i] <= (EX > 0) ? e4.sid : e3b.sid;", "sidR_r[i] <= (EX > 0) ? e4b.sid : e3.sid;"),
     ("frame write selected ahead from frame 0", "pr.fwd <= fwd_d[FSD-1][r.fi*PW +: PW];", "pr.fwd <= fwd_d[FSD-1][0 +: PW];"),

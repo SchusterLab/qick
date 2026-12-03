@@ -1449,10 +1449,51 @@ that case. tb_tblrace runs at CNOTICE 24 (WLATE) and 20 (not) and checks the sam
 - Mutants 8, 17, 65, 95, 106 and 107 were retargeted; all are caught.
 - Of the new 119-129, the replay catches all but three:
   - 119 and 124 (the bypass in each word-store structure) are caught by tb_tblrace.
-  - 122 (the head-select room copy always set) is caught by no bench. The head registers it
-    feeds are read only when all eight slots started together; only its equality check
-    sees it.
+  - 122 (the head-select room copy always set) was caught by no bench at first; the
+    directed cases ex_full_drop_* now catch it (below).
 - 125-127 (the PIPE = 13 stage) are caught by the pipe-13 replay.
+
+**Full mutant regression on c657644e, at PIPE 12 and PIPE 13 (132 mutants).** The self-checks
+are removed as before. The replay inputs are 368 cases (Lean r1-r4 and examples.py): the
+pipe-12 export, and for PIPE 13 the pipe-13 export. The directed benches run on every mutant
+the replay misses, at the same PIPE (tb_split, tb_tblrace and tb_dcarry now take a PIPE
+generic).
+
+| Caught by | PIPE 12 | PIPE 13 |
+|---|---|---|
+| replay (368 cases) | 110 | 113 |
+| tb_split (LENW 14 / 24): 41, 57, 59, 60, 61, 64, 94, 97 | 8 | 8 |
+| tb_tblrace (CNOTICE 24 / 20): 114, 115, 119, 124 (124 at 20 only) | 4 | 4 |
+| tb_dcarry: 116, 117 | 2 | 2 |
+| ex_full_drop_* (new): 122 | 1 | 1 |
+| not caught | 7 | 4 |
+
+- **Not caught at both settings:** the 4 known ones.
+  - 11 is equivalent.
+  - 62 is not reached.
+  - 85 and 86 are copies that cannot be observed.
+- **Also not caught at PIPE 12:** 125-127. These mutate the PIPE = 13 stage; at
+  PIPE = 12 (EX = 0) each mutated line equals the original, so they are equivalent by
+  construction.
+- No new mutant is left uncaught.
+- 15 mutants at PIPE 12, and 18 at PIPE 13, are caught because their output cannot be
+  read (X values in a record). This is how earlier runs counted them too.
+
+**ex_full_drop_0..8 (examples.py; mutant 122).** These are same_time's full case: a long
+block runs, and eight start commands for one time T fill the queue (b1, then b2 seven times).
+A ninth command, for another block, comes at the port at cycle T - kE - 4 + d, for d = 0..8.
+
+- The model has no queue limit, so the ninth is given to the RTL only. The case carries
+  `rtlOnly`, which layout.py adds to the vectors. It also carries `expectLost`: replay.py
+  then requires CMD_LOST and compares everything else unchanged.
+- At d = 4 the ninth is in the input register in the cycle the eight are due now (all of
+  qzb_r set). There the queued record takes its block from hdB_r.
+- With the room copy stuck at 1, the dropped command passes the head select's room test.
+  hdB_r then takes its block, and the record reads ['queued', 3, ...] instead of
+  ['queued', 1, ...].
+- The correct RTL passes all 9 cases at both PIPE settings, and early-9 too. All 57
+  examples replay identically at PIPE 12 and 13.
+- tb_split's room mutants 64 and 94 also fail these cases.
 
 **Out of context** (the player alone, one run each; in context is what counts):
 

@@ -75,5 +75,11 @@ def case_vectors(case, W, nslots, nlevels, nframes, early=0):
             out.append(f"W {t} {tw[0]} {tw[1]} {tw[2]}")
         out += [f"f {t} {i} {v}" for i, v in fr.items()]
         out += [f"r {t} {i} {v}" for i, v in bs.items()]
+    # start commands for the RTL only (not in the model: one the RTL must drop, queue full)
+    used = {int(l.split()[1]) for l in out if l.startswith("c ")}
+    for p, b, tm in case.get("rtlOnly", []):
+        if p in used:
+            raise ValueError("an RTL-only start command in a cycle with another")
+        out.append(f"c {p} {b} {tm}")
     out.append("run")
     return out

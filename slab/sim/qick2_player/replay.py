@@ -120,8 +120,13 @@ def compare(case, got):
     exp = case["expect"]
     if got is None:
         return "no output"
-    if got["odd"]:
-        return f"bench: {got['odd'][:3]}"
+    odd = list(got["odd"])
+    if case.get("expectLost"):           # an RTL-only command the RTL must drop (queue full)
+        if ["CMD_LOST"] not in odd:
+            return "the RTL-only command not dropped (no CMD_LOST)"
+        odd.remove(["CMD_LOST"])
+    if odd:
+        return f"bench: {odd[:3]}"
     a, b = got["log"], rtl_log(exp["log"])
     for i, (x, y) in enumerate(zip(a, b)):
         if x != y:
