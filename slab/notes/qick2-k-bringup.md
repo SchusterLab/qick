@@ -1,4 +1,4 @@
-# QICK II image K: board bring-up sheet
+# QICK II images K and L: board bring-up sheet
 
 Image: `build/qick2_s3_bf1_chip_n35_2026-12-03_K-0x680BB8D2/` (written by
 `firmware/qick2/q2.py deliver`), configuration `firmware/qick2/configs/s3-bf1-chip-n35.toml`,
@@ -69,3 +69,21 @@ attenuators to maximum.
 A failure in q2t00 (UID, hash, PLLs, time rate) means the image or the clock setup is wrong and
 nothing after it is meaningful. A missing tone in q2t01 with q2t00 passing points at cabling,
 attenuation or the alias frequency first.
+
+## Image L (the same sheet at 599.04 MHz)
+
+`build/qick2_s3_bf1_chip_599MHz_2026-12-03_L-0x60904698/`: K's sources at N = 39 (commit
+`88d6fe9a`, configuration `s3-bf1-chip.toml` with `place_directive = "ExtraTimingOpt"`). Same order,
+scripts and pass criteria; the values that differ:
+
+| Item | Expected |
+|---|---|
+| UID | `0x60904698` |
+| configuration hash | `0x3B5CE3CF` |
+| clock plan | N = 39: DAC 9584.64 MS/s, ADC 2396.16 MS/s |
+| G / R | 599.04 MHz / 299.52 MHz (time rate within 0.2 % of 599.04 MHz) |
+| q2t01 alias | at 2396.16 MS/s |
+| q2t04 default feedback | window end + 198 G = 330 ns |
+
+Timing margin 5 ps (G WNS +0.005 ns): met as built, with less margin than K (+0.101 ns at
+537.6 MHz). Run K first; if K passes and L fails where K passed, report both.

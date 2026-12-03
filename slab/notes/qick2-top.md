@@ -548,6 +548,7 @@ Builds of step 3 (Vivado 2024.1 reports, measured):
 | 0x2FCA94A9 (`b9f3419c`, H + generator fc1f652d, player 60d61dc3) | none | polish stopped; 70 min to post-route phys_opt | -0.172 / 1177 | -0.068 (10) | +0.966 | +0.199 | +1.965 | +0.002 |
 | 0x98D8B8CE (`64ab1c12`, I + generator 7c94e665, player 75acd21b) | none | 2.42 h (synth 11 min, impl 56 min, polish 3 rounds 76 min) | -0.017 / 2 | +0.024 | +0.723 | +0.284 | +1.496 | +0.010 |
 | 0x680BB8D2 (`c72ed50c`, J + time copies at R edges, reset copies; N = 35, G 537.6 MHz) | none | 52 min (synth 10 min, impl 38 min, no polish) | +0.101 / 0 | +0.170 | +1.013 | +0.474 | +2.351 | +0.010 |
+| 0x60904698 (`88d6fe9a`, K's RTL at N = 39, place ExtraTimingOpt) | none | 1.83 h (shell 1 min, synth 11 min, impl 55 min, polish 1 round 40 min) | +0.005 / 0 | +0.061 | +1.168 | +0.405 | +3.664 | +0.009 |
 
 The second is after post-route phys_opt (polish skipped below -0.25 ns); 68.4k LUT (16.1 %),
 87.6k FF, 89.5 RAMB36, 24 URAM. G and R are rooted together (X2Y4, delay group q2_gr).
@@ -653,3 +654,13 @@ Three of four placements meet at 599.04 MHz, none by more than 6 ps: the design 
 edge, and which block limits moves with the placement (players, generator DSP chains). The
 polish closed both negative runs in its first round. Build L (K's RTL at N = 39) uses
 ExtraTimingOpt: tied with ExtraNetDelay_high on G, better on R and G->R, shorter run.
+
+Build 0x60904698 (build L, N = 39: G 599.04 MHz, R 299.52 MHz, DAC 9584.64 MS/s, ADC 2396.16 MS/s;
+measured): timing met in every group. After route G -0.010 ns (TNS -0.064); polish round 0 to
+G +0.005 ns, WHS +0.009 ns, pulse width +0.003 ns; R +0.405, G->R +0.061, R->G +1.168, AXI +3.664;
+every net routed. 76.8k LUT (18.1 %), 117.9k FF, 88 RAMB36, 24 URAM, 180 DSP. Worst paths per
+block: u_player0 +0.005 (Slen_r -> D_succ_r), u_player2 +0.016, u_player1 +0.021, u_gen1 +0.024,
+u_gen0 +0.026, u_gen2 +0.030. CDC report identical to K's. The margin is 5 ps, inside the
+measured placement spread: the image meets timing as built; another run of the same sources could
+miss. Delivered: `build/qick2_s3_bf1_chip_599MHz_2026-12-03_L-0x60904698/` (q2.py deliver; the
+five board tests pass in `--dry-run` against it). Not yet run on a board.
