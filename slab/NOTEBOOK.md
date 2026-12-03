@@ -10,6 +10,8 @@ results, and say where each number came from.
 - Output byte-identical in every configuration and bench. Mutants: 11, all killed.
 - PIPE_DSP does not reach this path; a P register on m1 would cost a clock on every
   latency.
+- OOC (sg_b_top at H options, routed): WNS +0.121 -> +0.205 ns. The worst path is now
+  n_vr -> zc_gn.
 
 ## 2026-12-02: generator timing, build H groups (branch `lab/qick2-generator`)
 

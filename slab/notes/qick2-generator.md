@@ -2150,6 +2150,15 @@ Checks (xsim):
 - Multi-tone: bit-exact, wrapper OK.
 - Mutants (`mut_step6.py`): 11, all killed.
 
+OOC, sg_b_top at build H's options (PIPE_IN/PH/OUT 1, PIPE_DSP 2), 599.04 MHz, routed:
+
+| | 7c94e665 | f143fb40 |
+|---|---|---|
+| WNS | +0.121 (m1 DSP into m12r) | +0.205 (n_vr → zc_gn) |
+| worst path ending in the f t registers | +0.252 | +0.300 |
+| endpoints below 0.15 ns | 4 or more, all m1 → m12r | 0 |
+| CLB LUTs / registers | 10139 / 19563 | 10146 / 19585 |
+
 ## Open questions
 
 - Does the RF-DC truncate or round the two bits it drops? It changes the −1.5 LSB16 DC
