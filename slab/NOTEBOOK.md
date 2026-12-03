@@ -3,6 +3,37 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-12-03: player, the last OOC paths below 0.1 ns
+
+- The ring-row reads have a copy of the ring index per slot column.
+- The adds in front of the chirp products' DSP inputs are gone: the end of pulse is
+  reused, and dur^2 - dur is formed as dur (dur - 1).
+- A first version registered dur - 1 too wide. It cost a DSP and made the OOC worse
+  (-0.047 ns), and 6bccf442 fixed it.
+- The full mutant regression (125) is as before: every mutant caught except the 4
+  known ones.
+- The OOC run of 6bccf442 was +0.014 (ddq -> qm), and c657644e reverts the chirp part.
+
+## 2026-12-03: player, build M's paths and the PIPE = 13 option
+
+Build M (player 9a09d900) missed at -0.023 ns. The out-of-context margin did not carry
+into the chip.
+
+Zero-latency changes (c657644e):
+- **Word store and bypass:** with CNOTICE - KE >= 5, the word store is written a cycle
+  later from wq_r, so the table-write bypass no longer sits in front of it.
+- **c_cmd:** a two-operand add, using len - 4 stored per slot.
+- **Copies:** c_kind for the first-fault pipe, and cq_room_r for the head select.
+- **Missing-block flag:** formed in the input register.
+
+The PIPE = 13 option (default 12):
+- adds one emitter stage after the pulse RAM, for pmem -> ep.r.inc;
+- the model's pipe becomes 13, with no other lead change;
+- flag-free runs are unchanged, and late or gap recoveries come a cycle later;
+- the replay with a pipe-13 export is identical.
+- It does not reach the bF_r loop, bmem -> SlenD_r or i2 -> tad_r, which are left.
+
+
 ## 2026-12-03: player, build J's last two paths (branch `lab/qick2-player-build`)
 
 Build J closed at -0.017 ns. Its two failing endpoints, both in one player, are fixed by

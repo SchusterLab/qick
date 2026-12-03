@@ -1348,6 +1348,126 @@ trow_r, e4.sid -> rrow_r: an 8-way row mux) and the chirp products' DSP inputs (
 pm, qm). That is +0.085 to +0.100 out of context.
 
 
+## The last OOC paths below 0.1 ns (2026-12-03)
+
+After ff94b176, 8 endpoints were still below 0.1 ns out of context (+0.085 to +0.100).
+Both changes below keep every cycle.
+
+**e3.sid -> trow_r, e4.sid -> rrow_r (ring-row reads).**
+- Each read now has a keep + dont_touch copy of the iteration's ring index per slot
+  column: sidT_r[i] is loaded from e2.sid and sidR_r[i] from e3b.sid, the same values a
+  cycle later. One copy then drives one column's SW-bit 8-way muxes.
+- A sim-only check compares the copies with e3.sid and e4.sid.
+- Cost: 2 x NS x SIDW flip-flops.
+
+**rp.dur -> pm, ddp -> qm (adds at the chirp products' DSP inputs).**
+- tdr is now the end of pulse already formed in rp[0] (endp = tabs + dur, and BUW >= XW + 1).
+- dur^2 - dur is formed as dur (dur - 1), with dur - 1 registered beside rs, so ddq is a
+  plain register.
+- dur - 1 must stay DVW bits wide (6bccf442). At EPW + 1 bits (3fb61fae) synthesis built
+  the product with one more DSP, and the OOC run of 3fb61fae ended at -0.047 ns on DSP-to-DSP
+  paths of the chirp products: 230 endpoints below 0.1 ns, against 8 before.
+- Modulo 2^DVW the product is the same modulo 2^(EPW+1); for dur = 0 it is 0 either way.
+
+**Checks** (6bccf442):
+- replay 368 and early-9 identical;
+- integ, chirp, tb_split, tb_tblrace and tb_dcarry pass;
+- accumulator poison (X, --cut) identical with no X.
+
+**Mutants:** the full regression on this RTL has 125 mutants.
+- 109 are caught by the replay.
+- 8 by tb_split, 2 by tb_tblrace, 2 by tb_dcarry.
+- 4 are not caught, as before: 11 (equivalent), 62 (unreached), 85 and 86 (unobservable
+  copies).
+- Mutants 12 and 13 (loop test) had targeted the one-stage condition, which now only
+  feeds the check. They are moved to the two-stage lines and are caught.
+- 8, 67, 68 and 121 follow this change.
+
+**Out of context, 6bccf442:**
+- WNS +0.014 on ddq -> qm, 49 endpoints below 0.05 ns. ddq had become a plain register in
+  front of the qm product.
+- Those DSP paths were never failing in a chip build, so c657644e reverts the chirp part:
+  tdr and ddq are as in 9a09d900. The ring-index copies stay.
+- A lesson from build M: in context the wire between blocks and RAMs dominates, and the
+  OOC margin does not carry over.
+
+## Build M's player paths, and the PIPE = 13 option (2026-12-03)
+
+Build M (player 9a09d900, ExtraTimingOpt) missed at -0.023 ns. The players were at -0.023,
+-0.022 and -0.013. The changes below are judged on M's in-context paths: levels, net delay,
+fanout. All are in c657644e.
+
+| Path (build M, in context) | Slack | What it was | Change (zero latency) |
+|---|---|---|---|
+| bwy2 -> wst | -0.009 | bypass select, fanout 145 (0.56 ns), then a LUT3 and 0.77 ns to the LUTRAM | with CNOTICE - KE >= 5 (WLATE, the build has 8): wst is written from wq_r a cycle later; the select feeds only wq_r, beside the RAM |
+| bmemC -> wq_r, wst (through the select) | -0.005, -0.004 | phys_opt had pulled the RAM output register into fabric (psbram) for the select | as above: the RAM register can feed wq_r's select directly |
+| hl_r -> c_cmd_r | -0.018 | three-operand add (xs - 4 + len) after the pop select | len - 4 stored per slot (wlm_r): a two-operand add |
+| c_kind -> fc_q | -0.010 | 1.0 ns net, fanout 5 | keep + dont_touch copy c_kindF for the first-fault pipe |
+| cq_room_r -> hdB_r, hdT_r | -0.009 .. -0.003 | fanout 15 (0.64 ns), then the arrival-select net (fanout 35) | keep + dont_touch copy cq_roomH_r for the head select |
+| i1.cb -> cq_m | -0.010 | compare against nb_r after a 0.70 ns net | missing-block flag formed in the input register (i1.cm) |
+| pmem -> ep.r.inc | -0.022, -0.015 | RAM output register, 0.93 ns to the slot-source mux (select fanout 32) | PIPE = 13 option only (below) |
+| bF_r self-loop | -0.023 | 5 LUT levels and two nets of fanout 44/11 (0.56, 0.47 ns) | not changed: the start decision of the same cycle; no lead covers it |
+| bmem -> SlenD_r | -0.013 | RAM without output register (0.84 ns) and 0.82 ns to the copy | not changed: a register costs the successor fetch a cycle; a loop link has none to spare at L_MIN = 6 |
+| i2.bwd -> tad_r | -0.013 | bus gather (16:1) and the table-base add in one cycle | not changed: the add sits on one side of the decision/read pair; J had it on the read side (-0.017) |
+
+**The word store, WLATE.** wst is read at least 4 cycles after an arrival, and wl_r etc.
+were already written a cycle after the RAM's output register. At CNOTICE - KE = 4 (the least
+allowed) the head reads the word one cycle after that, so the old structure is kept for
+that case. tb_tblrace runs at CNOTICE 24 (WLATE) and 20 (not) and checks the same rule.
+
+**PIPE = 13 (parameter, default 12; at 12 the RTL is the same, cycle for cycle).**
+- **What changes in the RTL:** one more emitter stage after the pulse RAM's output register
+  (pq3, with the token e4b). The ep delay line starts a stage later, so its length is
+  unchanged. The arrival compares, the source-row read and the emitter's entry into the
+  first-fault pipe follow.
+- **What changes in the model:** Cfg.pipe = 13. A record emitted at t is in the dispatcher's
+  FIFO from t + 13. No other lead changes: KE, D_LEAD, CNOTICE and L_MIN stay as they are.
+  The model's relation kE >= pipe + 2 needs KE >= 15; the build has 16. The RTL checks it.
+- **Effect on runs:** the same seeds, exported at pipe 12 and 13, give identical traces for
+  all 88 flag-free cases. Of the 200 flagged cases, 112 differ: a late or gap recovery one
+  cycle later (for example ex_short_lookup: the late pulse at 31 instead of 30).
+- **Driver:** no change to programs that run without flags. The emulator / Lean Cfg used for
+  flag predictions must say pipe = 13. Export:
+  `lake exe player export N SEED FILE ... KE 13 ...`. For examples.py, set QICK2_PIPE=13.
+- **What it buys in context (build M):** pmem -> ep.r.inc was 1.36 ns of path: the RAM
+  register (0.29), a 0.93 ns net and a LUT3. With pq3 the RAM -> pq3 hop can be local, and
+  pq3 -> mux -> ep is about 0.08 + 0.93 + 0.07 ns at worst, about +0.2 ns. Placing pq3
+  between them shortens both.
+- **What it does not touch:** the bF_r loop, bmem -> SlenD_r, the bmemC paths and
+  i2 -> tad_r. Those belong to the entry / decision phases, which KE, CNOTICE, D_LEAD and
+  L_MIN govern, not PIPE. A cycle for SlenD_r would need L_MIN = 7.
+- **Cost:** PWW + e4_t flip-flops (OOC: 12,907 registers, against 12,473 at 12).
+
+**Checks** (c657644e):
+- replay 368 and early-9 identical at PIPE 12;
+- at PIPE 13, a new export of the same cases with pipe 13 (Lean r1-r4, examples.py with
+  QICK2_PIPE=13): replay 368 and early-9 identical;
+- integ, chirp, tb_split, tb_tblrace (CNOTICE 24 and 20) and tb_dcarry pass;
+- poison, X and random, identical with no X.
+
+**Mutants:**
+- Mutants 8, 17, 65, 95, 106 and 107 were retargeted; all are caught.
+- Of the new 119-129, the replay catches all but three:
+  - 119 and 124 (the bypass in each word-store structure) are caught by tb_tblrace.
+  - 122 (the head-select room copy always set) is caught by no bench. The head registers it
+    feeds are read only when all eight slots started together; only its equality check
+    sees it.
+- 125-127 (the PIPE = 13 stage) are caught by the pipe-13 replay.
+
+**Out of context** (the player alone, one run each; in context is what counts):
+
+| | 6bccf442 | c657644e, PIPE 12 | c657644e, PIPE 13 |
+|---|---|---|---|
+| WNS | +0.014 | +0.062 (qm DSP) | +0.039 (ddp -> qm) |
+| endpoints below 0.05 / 0.1 ns | 49 / 59 | 0 / 103 | 2 / 16 |
+| pmem -> ep (or pq3) | | +0.247 | +0.332 (into pq3) |
+| into bF_r | | +0.188 | +0.187 |
+| into tad_r | | +0.181 | +0.090 |
+| into SlenD_r | | +0.220 | +0.226 |
+| into c_cmd_r | | +0.448 | +0.376 |
+| into hdB_r/hdT_r | | +0.169 | +0.167 |
+| CLB LUTs / registers | | 9,226 / 12,473 | 9,275 / 12,907 |
+
 ## Open points
 
 - (fourth version, closed in the fifth) The command notice now has dedicated table
