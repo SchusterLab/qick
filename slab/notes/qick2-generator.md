@@ -2083,6 +2083,48 @@ Checks (xsim):
 - Multi-tone `check_mt.py`: all bit-exact, latency 42. `check_axis_mt.py`: wrapper OK.
 - Mutants (`mut_step4.py`, 15): **15 killed**.
 
+### 16.4 Build H's generator groups (zero latency, simulation only)
+
+Build H (step 2 + PIPE_IN/PH/OUT = 1, PIPE_DSP = 2) closed at −0.039 ns. The generator
+groups within 0.1 ns of failing, and what this step does about them:
+
+| Group (H) | Slack, paths | Change |
+|---|---|---|
+| n_vr → c_g | −0.035, 31 | n_vr grows from 6 to 13 copies: c_g has its own; c_kg/c_gr/c_d2, c_w/c_s/c_rem/c_act and the rest of c_* one each; zc_g/zc_gr/zc_d2/zc_phi one per lane group beside the existing one |
+| n_vr → c_w | −0.025, 11 | as above, and c_w loads n_w + 1 from a register (`n_w1`, from pk[PD-1]) |
+| act_c → left | −0.018, 11 | `left` in its own block on a fifth act/lastc copy; nsamp0 − 1 precomputed (`nsamp0m`) for the periodic replay |
+| q11 → sinv, c11 → sinv | −0.017, 13; −0.011, 2 | one quadrant copy per side (`q11c`, `q11s`); option FOLD_NEG adds −s11 and −c11 as registers, so the fold is a select |
+| g_rs → pinc_a | −0.001, 11 | the word data registers (addr0, nsamp0, pinc_a, phase_a, gain_a, outsel_a) have no reset |
+| n_vr → zc_g | +0.019, 26 | the zc_g group copies above |
+| lastc_c → tcnt | −0.010, 27 | not changed (below) |
+| pp2 → yp DSP | +0.005, 6 | PIPE_DSP bit 0 (+1 clock), if wanted |
+
+Notes:
+- **Copies:** all new copies are keep + dont_touch.
+- **Word registers without reset:** a word's fields are used only from the clock the word
+  starts: ev_v and the load happen in the same clock, and the periodic replay needs
+  mode_a, which still resets. So their value before the first load after a reset is never
+  seen. The differential bench, which resets after time-zero edges and in the middle of
+  words, gives 0 mismatches.
+- **FOLD_NEG** (default 0) costs 72 flip-flops per lane (−s12, −c12, −s11, −c11; 1152 per
+  generator) and changes no output. It is an area choice, for when q11/c11 → cosv/sinv
+  still fails.
+- **lastc_c → tcnt:** in H the path starts at lastc_c[0], the FIFO-read copy, although the
+  sample count reads copy 3. Synthesis appears to have pointed the logic at an equal copy.
+  The path is 2 levels with 1.29 ns of wire. It is left until H's netlist shows which copy
+  drives what.
+- **Prefetch:** the next-word prefetch is still not done. The issue-stage groups are
+  within 0.02 ns and the copies fix them without moving any word time.
+
+Checks (xsim):
+- `check_rtl.py`, all 15 configurations, default and FOLD_NEG = 1: byte-identical to
+  fc1f652d.
+- All options on with FOLD_NEG: byte-identical to the step-3 run.
+- `run_tzdiff.py` against fc1f652d: 0 mismatches.
+- `run_compare.py`: identical.
+- Multi-tone: bit-exact, wrapper OK.
+- Mutants (`mut_step5.py`): 28: 27 killed, 1 equivalent by argument (left counting down while idle, never read).
+
 ## Open questions
 
 - Does the RF-DC truncate or round the two bits it drops? It changes the −1.5 LSB16 DC

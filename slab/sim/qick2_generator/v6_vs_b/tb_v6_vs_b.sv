@@ -4,7 +4,7 @@
 module tb_v6_vs_b;
    parameter COMPAT_HALF = 1;
    parameter TZ = 0;               // 1: B's counter also restarts at tProc time zero
-   parameter PIPE_IN = 0, PIPE_PH = 0, PIPE_DSP = 0, PIPE_OUT = 0;   // B's pipeline options
+   parameter PIPE_IN = 0, PIPE_PH = 0, PIPE_DSP = 0, PIPE_OUT = 0, FOLD_NEG = 0;   // B's pipeline options
    localparam NENV = 4096, NWMAX = 64, NCYC = 700;
    reg aclk = 0, sclk = 0, rstn = 0;
    always #0.8347 aclk = ~aclk;   // 599.04 MHz
@@ -45,7 +45,7 @@ module tb_v6_vs_b;
       .m_axis_tvalid(tv_a), .m_axis_tdata(dout_a));
 
    axis_sg_b_v1 #(.N(12), .COMPAT_HALF(COMPAT_HALF), .TIME_ZERO(TZ),
-      .PIPE_IN(PIPE_IN), .PIPE_PH(PIPE_PH), .PIPE_DSP(PIPE_DSP), .PIPE_OUT(PIPE_OUT)) b (
+      .PIPE_IN(PIPE_IN), .PIPE_PH(PIPE_PH), .PIPE_DSP(PIPE_DSP), .PIPE_OUT(PIPE_OUT), .FOLD_NEG(FOLD_NEG)) b (
       .s_axi_aclk(sclk), .s_axi_aresetn(rstn), .s_axi_awaddr(awaddr), .s_axi_awprot(3'd0),
       .s_axi_awvalid(awvalid), .s_axi_awready(awready_b), .s_axi_wdata(wdata), .s_axi_wstrb(4'hf),
       .s_axi_wvalid(wvalid), .s_axi_wready(wready_b), .s_axi_bresp(), .s_axi_bvalid(bvalid_b),

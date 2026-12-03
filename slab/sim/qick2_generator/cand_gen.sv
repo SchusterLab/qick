@@ -24,7 +24,7 @@ module cand_gen #(
    parameter COMPAT_HALF = 0,
    parameter GORD = 2,
    parameter MOD = 0,
-   parameter PIPE_IN = 0, PIPE_PH = 0, PIPE_DSP = 0, PIPE_OUT = 0
+   parameter PIPE_IN = 0, PIPE_PH = 0, PIPE_DSP = 0, PIPE_OUT = 0, FOLD_NEG = 0
 )(
    input  wire               clk,
    input  wire               rst,
@@ -91,7 +91,7 @@ end else begin : G_env16
 end endgenerate
 
 cand_gen_core #(.L(L), .NE(NE), .ENV_LAT(6), .COMPAT_HALF(COMPAT_HALF), .SR(SR), .RAMPS(RAMPS), .BB(BB), .GORD(GORD), .MOD(MOD),
-   .PIPE_IN(PIPE_IN), .PIPE_PH(PIPE_PH), .PIPE_DSP(PIPE_DSP), .PIPE_OUT(PIPE_OUT)) core (
+   .PIPE_IN(PIPE_IN), .PIPE_PH(PIPE_PH), .PIPE_DSP(PIPE_DSP), .PIPE_OUT(PIPE_OUT), .FOLD_NEG(FOLD_NEG)) core (
    .clk(clk), .t(tcnt), .ev_valid(cv_2), .ev_sub(cs_2), .ev_dur(tab_q2[116:96]),
    .ev_pinc(tab_q2[31:0]), .ev_phase(tab_q2[63:32]), .ev_gain(tab_q2[79:64]),
    .ev_grate(tab_q2[227:196]), .ev_gacc(tab_q2[255:228]), .ev_frate(tab_q2[195:148]), .ev_dc(tab_q2[143:128]),

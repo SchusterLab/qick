@@ -3,6 +3,16 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-12-02: generator timing, build H groups (branch `lab/qick2-generator`)
+
+- Build H at −0.039 ns. The generator's residual groups (n_vr → c_g/c_w, act_c → left,
+  q11 → sinv, g_rs → pinc_a) have zero-latency fixes (note §16.4). FOLD_NEG is an area-only
+  option.
+- Byte-identical to fc1f652d in all 15 configurations, with FOLD_NEG and with all options.
+  The differential bench, v6 comparison and multi-tone are unchanged.
+- Mutants: 28: 27 killed, 1 equivalent by argument (left counting down while idle, never read).
+- lastc_c → tcnt starts at the wrong copy in H; left for the netlist.
+
 ## 2026-12-02: generator timing, the last two groups (branch `lab/qick2-generator`)
 
 - Note §16.3, simulation only, zero latency: phi_n5 → n_phi1 (pre-added phase + 16 pinc)

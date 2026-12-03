@@ -12,7 +12,8 @@ module axis_sg_b_v1 #(
    parameter PIPE_IN     = 0,    // core pipeline options (cand_gen_core.sv), 0 = off
    parameter PIPE_PH     = 0,
    parameter PIPE_DSP    = 0,
-   parameter PIPE_OUT    = 0
+   parameter PIPE_OUT    = 0,
+   parameter FOLD_NEG    = 0     // carrier fold negations precomputed (area only, same output)
 )(
    (* X_INTERFACE_INFO = "xilinx.com:signal:clock:1.0 s_axi_aclk CLK" *)
    (* X_INTERFACE_PARAMETER = "ASSOCIATED_BUSIF s_axi, ASSOCIATED_RESET s_axi_aresetn" *)
@@ -76,7 +77,7 @@ axi_slv_sg_v6 axi_slv_i (
    .START_ADDR_REG(START_ADDR_REG), .WE_REG(WE_REG));
 
 sg_b_top #(.N(N), .COMPAT_HALF(COMPAT_HALF), .TIME_ZERO(TIME_ZERO), .TZ_LOAD(TZ_LOAD), .EXTRA_LAT(EXTRA_LAT),
-   .PIPE_IN(PIPE_IN), .PIPE_PH(PIPE_PH), .PIPE_DSP(PIPE_DSP), .PIPE_OUT(PIPE_OUT)) sg_b_top_i (
+   .PIPE_IN(PIPE_IN), .PIPE_PH(PIPE_PH), .PIPE_DSP(PIPE_DSP), .PIPE_OUT(PIPE_OUT), .FOLD_NEG(FOLD_NEG)) sg_b_top_i (
    .aresetn(aresetn), .aclk(aclk),
    .s0_axis_aresetn(s0_axis_aresetn), .s0_axis_aclk(s0_axis_aclk),
    .s0_axis_tdata_i(s0_axis_tdata), .s0_axis_tvalid_i(s0_axis_tvalid), .s0_axis_tready_o(s0_axis_tready),
