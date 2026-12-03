@@ -3,6 +3,10 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-12-02 QICK II top: build H result; generator fc1f652d and player 1d7e32a3 in (build I)
+
+Build H (0x3BDB49DA): G WNS -0.039 ns after polish (post-route -0.054), 136 failing, TNS -2.0 ns; not delivered. Copied generator `fc1f652d` and player `1d7e32a3` (zero latency; the player's slot accumulators lose their reset). The bench now logs X DAC words (`!==` instead of `!=`, which had hidden them) and fails on any after the first defined word: 38/76 X words at start-up, before reset, in H's sources and I's alike; none after. Register reads with X: 0. Steps 1-3, both conductor modes: RESULT ok, DAC latency 58, loop 234 / 201 G.
+
 ## 2026-12-02 QICK II top: dont_touch copies in; build H started
 
 Build G stopped in polish; its post-route numbers are its result (G -0.221 ns, 4020 failing). Its keep copies did survive (corrected count: players 25/25, generators 300-302/302); the generator and player grew about 5-6 % in LUTs from F to G. Copied generator `b85470c4` and player `ff0568e0` (dont_touch added). Step-3 simulation: RESULT ok, DAC latency 58, loop 234 G. Build H regenerated and started.

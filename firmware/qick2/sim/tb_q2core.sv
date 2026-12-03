@@ -89,7 +89,7 @@ always @(posedge gclk) begin
    watchdog <= watchdog + 1;
    if (watchdog > 4000000) $fatal(1, "tb_q2core: watchdog (token %s)", tok);
    for (int k = 0; k < `ND; k++)
-      if (dac[k] != 256'd0) $fdisplay(fo, "dac %0d %0d %h", k, `T_PLAYER, dac[k]);
+      if (dac[k] !== 256'd0) $fdisplay(fo, "dac %0d %0d %h", k, `T_PLAYER, dac[k]);   // !==: an X word is logged (and fails)
 end
 `PROBES
 always @(posedge gclk)

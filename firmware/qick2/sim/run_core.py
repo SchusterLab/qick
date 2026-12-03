@@ -990,7 +990,8 @@ def parse(path):
         if f[0] == "rd":
             g["rd"].append((int(f[1], 16), int(f[2], 16) if "x" not in f[2].lower() else None, len(g["marks"])))
         elif f[0] in ("dac", "adc") and any(ch in f[3] for ch in "xXzZ"):
-            g.setdefault("unknown", []).append(line)
+            # before the first defined DAC word: the output registers' start-up value (no reset)
+            g.setdefault("unknown" if g["dac"] else "unknown_startup", []).append(line)
         elif f[0] == "dac":
             g["dac"].setdefault(int(f[1]), {})[int(f[2])] = int(f[3], 16)
         elif f[0] == "adc":
@@ -1045,6 +1046,12 @@ def check(c, P, desc, work, v, progs, pushed, envs, starts, T_CAP, cond=None, ro
     g["gdir"] = os.path.join(work, "gen")
     fails = []
     marks = g["marks"]
+    unk = [l for l in g.get("unknown", []) if l.startswith("dac")]
+    nsu = len([l for l in g.get("unknown_startup", []) if l.startswith("dac")])
+    print(f"DAC words with X or Z bits after the first defined word: {len(unk)}"
+          + (f" (first: {unk[0].strip()})" if unk else ": ok") + f"; at start-up, before it: {nsu}")
+    if unk:
+        fails.append(f"{len(unk)} DAC words with X/Z")
 
     def reads(mark):
         k = marks.index(mark) + 1
