@@ -545,6 +545,8 @@ Builds of step 3 (Vivado 2024.1 reports, measured):
 | 0xBA40FB2C (`a21604bd`, conductor on G/2, R->G at R edges) | none | 1.93 h (shell 1 min, synth 11 min, impl 54 min, polish 3 rounds 47 min) | -0.192 / 2512 | +0.020 | +0.776 | +0.348 | +2.171 | +0.001 |
 | 0x50FA5757 (`9dcd955f`, F + zero-latency copies) | none | stopped in polish; to post-route phys_opt 2.26 h (synth 15 min, impl 2.0 h) | -0.221 / 4020 | +0.042 | +0.683 | +0.161 | +2.072 | +0.002 |
 | 0x3BDB49DA (`8ba404d6`, G + generator pipe_in/ph/out 1, pipe_dsp 2, q2_sum split, dont_touch copies) | none | 2.89 h (synth 21 min, impl 1.68 h, polish 3 rounds 47 min) | -0.039 / 136 | +0.002 | +0.790 | +0.098 | +1.169 | +0.007 |
+| 0x2FCA94A9 (`b9f3419c`, H + generator fc1f652d, player 60d61dc3) | none | polish stopped; 70 min to post-route phys_opt | -0.172 / 1177 | -0.068 (10) | +0.966 | +0.199 | +1.965 | +0.002 |
+| 0x98D8B8CE (`64ab1c12`, I + generator 7c94e665, player 75acd21b) | none | 2.42 h (synth 11 min, impl 56 min, polish 3 rounds 76 min) | -0.017 / 2 | +0.024 | +0.723 | +0.284 | +1.496 | +0.010 |
 
 The second is after post-route phys_opt (polish skipped below -0.25 ns); 68.4k LUT (16.1 %),
 87.6k FF, 89.5 RAMB36, 24 URAM. G and R are rooted together (X2Y4, delay group q2_gr).
@@ -608,3 +610,17 @@ stage: n_vr -> c_g / c_w, lastc_c -> tcnt), u_sys -0.012 (1). Summing stage +0.0
 copies each, players 25 each). Per instance F -> G -> H: generator 8.2k -> 8.7k -> 10.2k LUT,
 12.2k -> 12.8k -> 19.8k FF (the pipeline options); player wrapper 8.6k -> 9.1k -> 8.9k LUT.
 Not delivered (timing not met; also carries the player's queued-record bug, f8f73abc).
+
+Build I (0x2FCA94A9; measured after post-route phys_opt, polish stopped): G -0.172 ns, TNS -52,
+1177 failing, mostly players spread over X2..X5 (pr.endp -> busy_r, g_rs -> t_now, t_now ->
+tA_r) and the generator issue stage; G->R time copies -0.068 ns with -1.17 ns of G-to-R skew in
+X5Y2. Its RTL had fewer failing groups than H's, so the step from -0.039 to -0.172 is placement.
+
+Build J (0x98D8B8CE; measured): 76.8k LUT, 118.6k FF, 88 RAMB36, 24 URAM. Post-route -0.020 ns;
+polish rounds -0.015, -0.051, -0.017, and the build kept the last (now fixed: it keeps the
+best). G WNS -0.017 ns, TNS -0.019 ns, 2 failing endpoints, both in u_player2 (didx_r -> p_1_out
+-0.017, cd_r -> condC_r -0.002); every other block positive: players +0.009 / +0.033, generators
++0.044 / +0.023 / +0.011, readout +0.064, summing +0.081. G->R +0.024, R->G +0.723, R +0.284,
+WHS +0.010. Copies: generators 13 n_vr, 5 act_c / lastc_c, all PIPE_IN copies; players 25.
+Per instance: generator 10.5k LUT, 20.9k FF; player wrapper 9.1k LUT, 11.1k FF. Not delivered
+(timing not met by 0.017 ns).
