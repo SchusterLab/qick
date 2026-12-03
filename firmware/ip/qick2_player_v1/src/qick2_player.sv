@@ -337,6 +337,9 @@ typedef struct packed {
    logic             v;                // a model cycle (not reset)
    logic             cv;  logic [BAW-1:0] cb;  logic [TW-1:0] ct;
    logic signed [TW:0] dx;             // ct - t (t: the model cycle of this input)
+   logic [3:0]       dle;              // dx <= KE - 1 + k (k = 0..3): sign bits of their own
+   logic             dlc;              // dx <= CNOTICE - 1     carry chains beside dx's (no
+                                       //                       compare of dx after the register)
    logic signed [TW:0] x1;             // ct - t - (KE + 1): the queue slot's x a cycle later
    logic signed [TW:0] xh;             // x1 - 2^XLW: its high part is x1's high part - 1
    logic signed [TW:0] xm;             // x1 - 2^(XLW+1): its high part is x1's high part - 2
@@ -353,6 +356,11 @@ always_ff @(posedge clk) begin
    if (rst) i1 <= '0;
    else i1 <= '{v: 1'b1, cv: cmd_valid, cb: cmd_blk, ct: cmd_time,
                 dx: $signed({1'b0, cmd_time}) - $signed({1'b0, t_now}),
+                dle: {$signed({2'b0, cmd_time}) - $signed({2'b0, t_now}) - (KE + 3) < 0,
+                      $signed({2'b0, cmd_time}) - $signed({2'b0, t_now}) - (KE + 2) < 0,
+                      $signed({2'b0, cmd_time}) - $signed({2'b0, t_now}) - (KE + 1) < 0,
+                      $signed({2'b0, cmd_time}) - $signed({2'b0, t_now}) - KE < 0},
+                dlc: $signed({2'b0, cmd_time}) - $signed({2'b0, t_now}) - CNOTICE < 0,
                 x1: $signed({1'b0, cmd_time}) - $signed({1'b0, t_now}) - (KE + 1),
                 xh: $signed({1'b0, cmd_time}) - $signed({1'b0, t_now}) - (KE + 1) - (TW+1)'(1 << XLW),
                 xm: $signed({1'b0, cmd_time}) - $signed({1'b0, t_now}) - (KE + 1) - (TW+1)'(2 << XLW),
@@ -609,7 +617,7 @@ logic arr_ok, arrH, arr_q, arr_short;
 always_comb begin
    roomn = (nseen_r - fin1_r) < DQ;
    vHn   = arrH || hdV_r;                  // (hdV_r = cq_v[ch_r])
-   dueHn = arrH ? (i1.dx <= KE + 1) : cq_due2[ch_r];
+   dueHn = arrH ? i1.dle[2] : cq_due2[ch_r];        // (dx <= KE + 1)
    rdHn  = arrH ? (1 >= CR) : (cq_age[ch_r] + 1 >= CR);
    case (cd_r.next)
       NX_STOP:   lk_n = LK_IDLE;
@@ -624,8 +632,8 @@ end
 always_comb begin
    arr_ok = i1.v && i1.cv && cq_room_r;   // (cq_room_r = cqn_r < CMDQ)
    arrH   = arr_ok && ctl_r == ch_r;              // into the head slot (queue empty)
-   arr_q  = arr_ok && (i1.dx == KE);
-   arr_short = i1.v && i1.cv && (i1.dx < CNOTICE);
+   arr_q  = arr_ok && i1.dle[1] && !i1.dle[0];      // (dx == KE)
+   arr_short = i1.v && i1.cv && i1.dlc;              // (dx < CNOTICE)
 end
 
 // queued records of model cycle t (commands due now, x = 0, and not started; an arrival
@@ -704,8 +712,8 @@ always_ff @(posedge clk) begin
          cq_hgt[i] <= $signed(i1.x1[XTW-1:XLW]) > XHB;  cq_hlt[i] <= $signed(i1.x1[XTW-1:XLW]) < -XHB;
          cq_dz[i] <= i1.xh[XTW-1:XLW] == 0;  cq_deq[i] <= $signed(i1.xh[XTW-1:XLW]) == XHB;
          cq_dgt[i] <= $signed(i1.xh[XTW-1:XLW]) > XHB;  cq_dlt[i] <= $signed(i1.xh[XTW-1:XLW]) < -XHB;
-         cq_due[i] <= i1.dx <= KE + 1;  cq_z[i] <= i1.dx == KE + 1;
-         cq_due2[i] <= i1.dx <= KE + 2;  cq_z2[i] <= i1.dx == KE + 2;
+         cq_due[i] <= i1.dle[2];  cq_z[i] <= i1.dle[2] && !i1.dle[1];     // dx <= KE + 1, = KE + 1
+         cq_due2[i] <= i1.dle[3];  cq_z2[i] <= i1.dle[3] && !i1.dle[2];   // dx <= KE + 2, = KE + 2
          cq_age[i] <= 4'd1;  cq_rd[i] <= 1 >= CR;
          cq_m[i] <= {1'b0, i1.cb} >= nb_r;
       end
@@ -747,7 +755,7 @@ always_ff @(posedge clk) begin
    // used in the next cycle)
    vH_r   <= vHn;
    dueH_r <= dueHn;
-   zH_r   <= arrH ? (i1.dx == KE + 1) : z_n[ch_r];
+   zH_r   <= arrH ? (i1.dle[2] && !i1.dle[1]) : z_n[ch_r];   // (dx == KE + 1)
    rdH_r  <= rdHn;
    aF_r   <= aFn;
    bF_r   <= bFn;
@@ -1454,6 +1462,9 @@ always @(posedge clk)
                          || cq_hgt[i] != (cq_hi[i] > XHB) || cq_hlt[i] != (cq_hi[i] < -XHB)))
             $fatal(1, "qick2_player: split command counter %0d differs (t=%0d)", i, tm_r);
       if (rAle1_r != (rA_r <= 1)) $fatal(1, "qick2_player: registered rA <= 1 differs (t=%0d)", tm_r);
+      for (int k = 0; k < 4; k++)
+         if (i1.v && i1.dle[k] != (i1.dx <= KE - 1 + k)) $fatal(1, "qick2_player: command flag dx <= KE - 1 + %0d differs (t=%0d)", k, tm_r);
+      if (i1.v && i1.dlc != (i1.dx < CNOTICE)) $fatal(1, "qick2_player: command flag dx < CNOTICE differs (t=%0d)", tm_r);
       if (|qzb_r && !(&qzb_r) && $countones(qst) != 1)
          $fatal(1, "qick2_player: queued commands due now are not one run of slots (t=%0d)", tm_r);
       if (pr.v && (pr.fwv != fwe_d[FSD][pr.fi] || (pr.fwv && pr.fwd != fwd_d[FSD][pr.fi*PW +: PW])))

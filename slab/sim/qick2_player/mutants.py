@@ -209,6 +209,17 @@ MUTANTS = [
     #  keeps the formula exact; dropping it is equivalent)
     ("satx: high part above XHB not saturated",
      "(cq_hgt[i] || (cq_heq[i] && !cq_lz[i])) ? RMAX", "(cq_heq[i] && !cq_lz[i]) ? RMAX"),
+    # --- margin pass H, command flags formed in the input register
+    ("command flag dx <= KE is dx <= KE + 1",
+     "$signed({2'b0, cmd_time}) - $signed({2'b0, t_now}) - (KE + 1) < 0,",
+     "$signed({2'b0, cmd_time}) - $signed({2'b0, t_now}) - (KE + 2) < 0,"),
+    ("command flag dx <= KE + 2 is dx <= KE + 3",
+     "$signed({2'b0, cmd_time}) - $signed({2'b0, t_now}) - (KE + 3) < 0,",
+     "$signed({2'b0, cmd_time}) - $signed({2'b0, t_now}) - (KE + 4) < 0,"),
+    ("short notice is dx < CNOTICE - 1",
+     "$signed({2'b0, cmd_time}) - $signed({2'b0, t_now}) - CNOTICE < 0,",
+     "$signed({2'b0, cmd_time}) - $signed({2'b0, t_now}) - (CNOTICE - 1) < 0,"),
+    ("arrival's on-time flag is dx <= KE + 1", "cq_z[i] <= i1.dle[2] && !i1.dle[1];", "cq_z[i] <= i1.dle[2];"),
     ("frame write selected ahead from frame 0", "pr.fwd <= fwd_d[FSD-1][r.fi*PW +: PW];", "pr.fwd <= fwd_d[FSD-1][0 +: PW];"),
     ("frame write selected ahead never valid", "pr.fwv <= fwe_d[FSD-1][r.fi];", "pr.fwv <= 1'b0;"),
 ]
@@ -222,7 +233,10 @@ COPY_CHECK = """      if (chW_r != ch_r || chX_r != ch_r || lkD_r != lk_r || lkA
 SPLIT_CHECK = """      if (rAlz_r != (rAl_r == 0) || rAhz_r != (rAh_r == 0) || rAhd_r != rAh_r - 1)
          $fatal(1, "qick2_player: split rA counter flags differ (t=%0d)", tm_r);
 """
-STEP3_CHECKS = ["""      if (cvA_r != {CMDQ{i1.v && i1.cv}} || roomA_r != {CMDQ{cq_room_r}} || chT_r != ch_r || chT1_r != ch_r + 1'b1)
+STEP3_CHECKS = ["""      for (int k = 0; k < 4; k++)
+         if (i1.v && i1.dle[k] != (i1.dx <= KE - 1 + k)) $fatal(1, "qick2_player: command flag dx <= KE - 1 + %0d differs (t=%0d)", k, tm_r);
+      if (i1.v && i1.dlc != (i1.dx < CNOTICE)) $fatal(1, "qick2_player: command flag dx < CNOTICE differs (t=%0d)", tm_r);
+""", """      if (cvA_r != {CMDQ{i1.v && i1.cv}} || roomA_r != {CMDQ{cq_room_r}} || chT_r != ch_r || chT1_r != ch_r + 1'b1)
          $fatal(1, "qick2_player: a queue-control copy differs from its original (t=%0d)", tm_r);
 """, """      if (hmD_r != hm_r || hmC_r != hm_r || hmA_r != hm_r || dhpE_r != dhp_r || dhpH_r != dhp_r
           || fmnzR_r != fmnz_r || prpL_r != prp_r || prpH_r != prp_r)

@@ -326,10 +326,11 @@ def slot_at():
 def queued_due_now():
     """A start command that arrives with exactly kE of notice (short, so late) while a
     block is still running: it cannot start at its time, and the model records it as
-    queued in its arrival cycle. Also with kE + 1 and kE - 1 of notice."""
+    queued in its arrival cycle. Also with kE - 1, kE + 1, kE + 2 and kE + 3 of notice (the
+    last two: due one and two cycles after the arrival's first queue cycle)."""
     out = []
     cfg = Cfg()
-    for d in (cfg.kE - 1, cfg.kE, cfg.kE + 1):
+    for d in (cfg.kE - 1, cfg.kE, cfg.kE + 1, cfg.kE + 2, cfg.kE + 3):
         tb = Tables(cfg)
         x = tb.pulse(freq=1, gain=100, dur=16)
         b = tb.block([(x, 0)], length=40, reps=4)
