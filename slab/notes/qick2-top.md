@@ -754,4 +754,6 @@ timing.player_pipe, and the emulator builds each player model with it. At 12 not
 (configuration hash and generated sources identical; the description gains player_pipe = 12).
 Simulation of c657644e at PIPE 12 (measured): steps 1-3 in both conductor modes pass, probe output
 (DAC words, time-zero edges) byte-identical to the same sources with player 9a09d900; forced
-table-write runs: same 4/4 and before 4/4 read the new word, nobypass 4/4 caught.
+table-write runs: same 4/4 and before 4/4 read the new word, nobypass 4/4 caught. At PIPE 13 (`[player]
+pipe = 13`, defparam): step 3 passes, every player reports PIPE 13 in xsim, and the probe output is
+identical to PIPE 12 except the configuration-hash register read (the configuration differs).
