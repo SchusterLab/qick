@@ -506,6 +506,7 @@ Builds of step 3 (Vivado 2024.1 reports, measured):
 | 0x79F57738 (`e827cd2e`) | none | 1.74 h (synth 18 min, impl 84 min) | -0.334 / 8563 | +0.053 | -0.059 (4) | +0.432 | +2.297 | +0.008 |
 | 0xBA40FB2C (`a21604bd`, conductor on G/2, R->G at R edges) | none | 1.93 h (shell 1 min, synth 11 min, impl 54 min, polish 3 rounds 47 min) | -0.192 / 2512 | +0.020 | +0.776 | +0.348 | +2.171 | +0.001 |
 | 0x50FA5757 (`9dcd955f`, F + zero-latency copies) | none | stopped in polish; to post-route phys_opt 2.26 h (synth 15 min, impl 2.0 h) | -0.221 / 4020 | +0.042 | +0.683 | +0.161 | +2.072 | +0.002 |
+| 0x3BDB49DA (`8ba404d6`, G + generator pipe_in/ph/out 1, pipe_dsp 2, q2_sum split, dont_touch copies) | none | 2.89 h (synth 21 min, impl 1.68 h, polish 3 rounds 47 min) | -0.039 / 136 | +0.002 | +0.790 | +0.098 | +1.169 | +0.007 |
 
 The second is after post-route phys_opt (polish skipped below -0.25 ns); 68.4k LUT (16.1 %),
 87.6k FF, 89.5 RAMB36, 24 URAM. G and R are rooted together (X2Y4, delay group q2_gr).
@@ -558,3 +559,14 @@ generator 8.22k -> 8.68k LUT (+5.5 %), 12.0k -> 12.8k FF, SRL 826 -> 952; player
 8.65k -> 9.19k LUT (+6 %), 10.1k -> 10.2k FF. The generator commits between F's copy and G's
 (order-2 gain ramp, modulation input, envelope-memory module) and the copies themselves added
 logic on paths of the same depth. Not delivered.
+
+Build 0x3BDB49DA (build H; measured): 75.0k LUT, 115.3k FF, 88 RAMB36, 24 URAM, 180 DSP.
+Post-route phys_opt -0.054 ns (TNS -5.0); polish round 0 -0.039, rounds 1-2 no change. G TNS
+-2.0 ns over 136 endpoints, every one within 0.04 ns. Worst per block: players -0.039 / -0.035 /
+-0.036 (117 endpoints over some 20 small groups: rst_d -> acc_r, fmnz_r -> R[S], cq_lo -> cs_r,
+hm_r -> base_r, block-RAM and LUT-RAM reads), generators -0.035 / -0.001 / -0.018 (issue
+stage: n_vr -> c_g / c_w, lastc_c -> tcnt), u_sys -0.012 (1). Summing stage +0.059, R->G
++0.790, G->R +0.002, R +0.098. Every dont_touch copy survived (generators 302 + 6976 PIPE_IN
+copies each, players 25 each). Per instance F -> G -> H: generator 8.2k -> 8.7k -> 10.2k LUT,
+12.2k -> 12.8k -> 19.8k FF (the pipeline options); player wrapper 8.6k -> 9.1k -> 8.9k LUT.
+Not delivered (timing not met; also carries the player's queued-record bug, f8f73abc).
