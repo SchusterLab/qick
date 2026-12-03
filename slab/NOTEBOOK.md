@@ -3,6 +3,10 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-12-02 QICK II top: negative runs of the table-write check
+
+`firmware/qick2/sim/run_tblrace_neg.py` (not in the pass set): forced block-table writes of the started block in the cycle of each start, and in the cycle before; step 1 with H's options reported 4 `same` and 4 `before` races (caught). The pass run still reports none.
+
 ## 2026-12-02 QICK II top: build I restarted; generator 7c94e665 and player 75acd21b in (build J)
 
 Build I (0x2FCA94A9) was killed by a session restart during placement; restarted 20:55 in a fresh directory, detached (setsid). Copied generator `7c94e665` and player `75acd21b` for build J. New player rule: no block-table write in the cycle before (or of) a start of the same block; documented in `Qick2Core.load_tables` and the notes, and the step-3 bench fails on it (`tblrace`). Steps 1-3, both conductor modes: RESULT ok, no table race, no X after the first DAC word, no X reads, DAC latency 58, loop 234 / 201 G.

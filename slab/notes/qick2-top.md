@@ -410,7 +410,8 @@ command port (through the RAM's output register), so a block-table write in the 
 arrival of the same block is seen one cycle earlier than before. Rule: do not write a block's
 table in the cycle before (or of) its start command; tables are loaded before runs
 (`Qick2Core.load_tables`, through AXI and the player's loader), never during one. The step-3
-bench logs any such pair (`tblrace`) and fails on it.
+bench logs any such pair (`tblrace`, with its kind: same cycle or cycle before) and fails on it. `sim/run_tblrace_neg.py` proves the check catches both kinds: it forces writes of the started block in
+the cycle of each start, then in every cycle but the start; on step 1 each run reported 4 races of its kind.
 
 ### Nyquist zones of declared bands
 

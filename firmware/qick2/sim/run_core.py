@@ -312,8 +312,18 @@ def main():
         probes.append(
             f"logic bw{i}_v = 0; logic [$bits({ip}.bt_addr)-1:0] bw{i}_a; "
             f"always @(posedge gclk) begin bw{i}_v <= {ip}.bt_we; bw{i}_a <= {ip}.bt_addr; "
-            f"if ({ip}.cmd_valid && (({ip}.bt_we && {ip}.bt_addr == {ip}.cmd_blk) || (bw{i}_v && bw{i}_a == {ip}.cmd_blk))) "
-            f"$fdisplay(fo, \"tblrace {i} %0d %0d\", {pl}.t_now, {ip}.cmd_blk); end")
+            f"if ({ip}.cmd_valid && {ip}.bt_we && {ip}.bt_addr == {ip}.cmd_blk) "
+            f"$fdisplay(fo, \"tblrace {i} %0d %0d same\", {pl}.t_now, {ip}.cmd_blk); "
+            f"if ({ip}.cmd_valid && bw{i}_v && bw{i}_a == {ip}.cmd_blk) "
+            f"$fdisplay(fo, \"tblrace {i} %0d %0d before\", {pl}.t_now, {ip}.cmd_blk); end")
+        # negative run (Q2_TBLRACE_NEG=same|before, not part of the pass set): force block-table writes
+        # of the started block in the cycle of each start, or in every other cycle (so in the cycle
+        # before a start); the check above must report them
+        neg = os.environ.get("Q2_TBLRACE_NEG")
+        if neg == "same":
+            probes.append(f"initial begin force {ip}.bt_we = {ip}.cmd_valid; force {ip}.bt_addr = {ip}.cmd_blk; end")
+        elif neg == "before":
+            probes.append(f"initial begin force {ip}.bt_we = !{ip}.cmd_valid; force {ip}.bt_addr = {ip}.cmd_blk; end")
     if c.get("conductor"):
         u = "u_core.u_cond"
         cclk = "rclk" if c["conductor"].get("clock") == "G/2" else "gclk"
