@@ -11,6 +11,7 @@ parameter int SPC = 16, PW = 32, RF = 16, GW = 16, SW = 32, NF = 2, NS = 4, NL =
 parameter bit OVERLAP_OK = 1'b0;
 parameter int KE = 16, D_LEAD = 24, CNOTICE = 24, FIFO = 32;
 parameter int LW = 4;
+parameter int PIPE = 12;
 localparam int TW = 48, PAW = 8, SAW = 12, BAW = 8, TAW = 8, BIW = 4;
 localparam int SUBW = (SPC > 1) ? $clog2(SPC) : 1, NBUS = 1 << BIW;
 localparam int MAXC = 16384;
@@ -52,7 +53,7 @@ wire [TW-1:0] tr_s_sched, tr_seq_t, tr_q_t, tr_a_sched, tr_b_sched, tr_q_sched, 
 wire [1:0] tr_am_kind, tr_c_kind; wire [QNW-1:0] tr_q_n; wire [SAW+1:0] tr_c_idx;
 
 qick2_player #(.SPC(SPC), .PW(PW), .RF(RF), .GW(GW), .SW(SW), .NF(NF), .NS(NS), .NL(NL),
-               .OVERLAP_OK(OVERLAP_OK), .LW(LW), .KE(KE), .D_LEAD(D_LEAD), .CNOTICE(CNOTICE), .FIFO(FIFO),
+               .OVERLAP_OK(OVERLAP_OK), .LW(LW), .KE(KE), .D_LEAD(D_LEAD), .CNOTICE(CNOTICE), .FIFO(FIFO), .PIPE(PIPE),
                .TW(TW), .PAW(PAW), .SAW(SAW), .BAW(BAW), .TAW(TAW), .BIW(BIW)) dut (
    .clk(clk), .rst(rst), .t_now(t_now),
    .pt_we(pt_we), .pt_addr(pt_addr), .pt_data(wdata),

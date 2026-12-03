@@ -32,8 +32,8 @@ MUTANTS = [
     ("toFrameStart treated as toFrame",
      "PW'(qm[MP-2] >> RF) - (rp[2*MP-2].ramp_end[0] ? pm[MP-2] : '0);",
      "PW'(qm[MP-2] >> RF) - pm[MP-2];"),
-    ("ramp end uses n^2/2 instead of n(n-1)/2", "ddp[0] <= CHIRP ? (EPW+1)'(rs.dur) * (EPW+1)'(dm1_r) : '0;",
-     "ddp[0] <= CHIRP ? (EPW+1)'(rs.dur) * (EPW+1)'(rs.dur) : '0;"),
+    ("ramp end uses n^2/2 instead of n(n-1)/2",
+     "ddq <= ddp[MP-2] - (EPW+1)'(rp[MP-2].dur);", "ddq <= ddp[MP-2];"),
     ("toFrame continues the starting frequency (the old rule)",
      "PW'(qm[MP-2] >> RF) - (rp[2*MP-2].ramp_end[0] ? pm[MP-2] : '0);",
      "PW'(qm[MP-2] >> RF);"),
@@ -49,8 +49,7 @@ MUTANTS = [
      "gAn = !last_r || (isLook ? (dec_e && lrn) :", "gAn = !last_r || (isLook ? dec_e :"),
     ("minimum block length not waited for",
      "(isFetch ? (((wc_r == 3'd7) ? 3'd7 : wc_r + 1'b1) >= L_MIN) : 1'b1));", "(isFetch ? 1'b1 : 1'b1));"),
-    ("time offset left out of the start time",
-     "e5.S <= e4.S + TW'(e4.tof);", "e5.S <= e4.S;"),
+    ("time offset left out of the start time", "n.S = e4.S + TW'(e4.tof);", "n.S = e4.S;"),
     ("iteration entered one cycle early",
      "rAle1_r <= rA_le(2);", "rAle1_r <= rA_le(3);"),   # (retargeted 2026-12-02: the pattern was stale)
     ("command started one cycle early",
@@ -147,7 +146,7 @@ MUTANTS = [
     ("arrival slot one-hot not advanced",
      "ctl_oh_r <= arr_ok ? {ctl_oh_r[CMDQ-2:0], ctl_oh_r[CMDQ-1]} : ctl_oh_r;", "ctl_oh_r <= ctl_oh_r;"),
     ("queue room allows one too many", "cq_room_r <= qn1 < CMDQ;", "cq_room_r <= qn1 <= CMDQ;"),
-    ("registered head: arrival not bypassed", "an = arr_ok && (bF ? ctl_r == chT1_r : ctl_r == chT_r);", "an = 1'b0;"),
+    ("registered head: arrival not bypassed", "an = i1.v && i1.cv && cq_roomH_r && (bF ? ctl_r == chT1_r : ctl_r == chT_r);", "an = 1'b0;"),
     ("registered head: pop not followed", "chT_r <= chT_r + bF;", "chT_r <= chT_r;"),
     # --- step 3B: ring write registered, snapshot rows read a stage ahead
     #     68 makes the record's sources X (a ring row not yet written); the replay stops on them
@@ -202,7 +201,7 @@ MUTANTS = [
      "always_ff @(posedge clk) cvA_r <= {{(CMDQ-1){!rst && cmd_valid}}, 1'b0};"),
     ("room copies always set", "roomA_r <= {CMDQ{qn1 < CMDQ}};", "roomA_r <= '1;"),
     ("registered head: arrival bypass ignores the pop",
-     "an = arr_ok && (bF ? ctl_r == chT1_r : ctl_r == chT_r);", "an = arr_ok && ctl_r == chT_r;"),
+     "an = i1.v && i1.cv && cq_roomH_r && (bF ? ctl_r == chT1_r : ctl_r == chT_r);", "an = i1.v && i1.cv && cq_roomH_r && ctl_r == chT_r;"),
     ("registered head: head + 1 copy not advanced", "chT1_r <= chT1_r + bF;", "chT1_r <= chT1_r;"),
     # (with the low part 0 and the high part XHB, x is RMAX itself: "lo != 0" there only
     #  keeps the formula exact; dropping it is equivalent)
@@ -227,9 +226,8 @@ MUTANTS = [
      "rp[0].endp <= BUW'(rs.tabs);"),
     # --- margin pass H, a register between the schedule RAM and the pulse RAM (stage from ep)
     ("pulse RAM addressed from the schedule RAM's output register", "e = entry_t'(s_q3);", "e = entry_t'(s_q2);"),
-    ("arrival compare offset not moved with the stage", "tA_r  <= t_now + TW'(PIPE - 7);", "tA_r  <= t_now + TW'(PIPE - 6);"),
-    ("emitter faults a cycle early in the first-fault pipe", "for (int k = 10; k <= FSD; k++) fc_q[k] <= fc_q[k-1];",
-     "fc_q[10] <= c; for (int k = 11; k <= FSD; k++) fc_q[k] <= fc_q[k-1];"),
+    ("arrival compare offset not moved with the stage", "tA_r  <= t_now + TW'(PIPE - 7 - EX);", "tA_r  <= t_now + TW'(PIPE - 6 - EX);"),
+    ("emitter faults a cycle early in the first-fault pipe", "for (int k = 10 + EX; k <= FSD; k++) fc_q[k] <= fc_q[k-1];", "fc_q[10 + EX] <= c; for (int k = 11 + EX; k <= FSD; k++) fc_q[k] <= fc_q[k-1];"),
     # --- build J's last two paths: two-stage loop condition, early target address, the
     # same-edge table-write bypass of the arrival's word (108-115; 114, 115: tb_tblrace)
     ("loop condition: level select fixed at level 0", "condO_r[j] <= (cd_r.l_lvl % NL) == j;", "condO_r[j] <= j == 0;"),
@@ -248,12 +246,20 @@ MUTANTS = [
      "D_succ_r <= {D_r[TW-1:LENW], sl[LENW-1:0]};"),
     ("successor end: high part not incremented", "DhP_r <= D_r[TW-1:LENW] + 1'b1;", "DhP_r <= D_r[TW-1:LENW];"),
     ("successor end: length copy not loaded", "Slen_r <= bq_w.len;  SlenD_r <= bq_w.len;", "Slen_r <= bq_w.len;"),
-    # --- the last paths below 0.1 ns out of context (119-122)
+    # --- build M's paths (121-126)
+    ("block word bypass not in wq_r (late word store)", "wq_r <= wq;  cw2_v <= cw_v;", "wq_r <= block_t'(bqC);  cw2_v <= cw_v;"),
+    ("c_cmd from len without the - 4", "wlm_r[cw2_slot] <= $signed({2'b0, wq_r.len}) - 4;", "wlm_r[cw2_slot] <= $signed({2'b0, wq_r.len});"),
+    ("c_kind's fault-pipe copy never set", "c_kindF <= !e5.v ? 2'd0 : e5.mE ? 2'd1 : e5.mP ? 2'd2 : bad ? 2'd3 : 2'd0;", "c_kindF <= 2'd0;"),
+    ("room copy for the head select always set", "cq_room_r <= qn1 < CMDQ;  cq_roomH_r <= qn1 < CMDQ;", "cq_room_r <= qn1 < CMDQ;  cq_roomH_r <= 1'b1;"),
+    ("missing-block flag of the input never set", "cm: {1'b0, cmd_blk} >= nb_r,", "cm: 1'b0,"),
+    ("word store written early without the bypass (CR = 4)", "if (!WLATE && cw_v) begin wst[cw_slot] <= wq;", "if (!WLATE && cw_v) begin wst[cw_slot] <= block_t'(bqC);"),
+    # --- the PIPE = 13 option (127-129; replayed on the pipe-13 export only)
+    ("PIPE 13: arrival compare without the added stage", "tA_r  <= t_now + TW'(PIPE - 7 - EX);", "tA_r  <= t_now + TW'(PIPE - 7);"),
+    ("PIPE 13: pulse word not delayed with the token", "p = pulse_t'(EX > 0 ? pq3 : pq2);", "p = pulse_t'(pq2);"),
+    ("PIPE 13: source row read for the token a cycle early", "sidR_r[i] <= (EX > 0) ? e4.sid : e3b.sid;", "sidR_r[i] <= e3b.sid;"),
+    # --- the ring-row reads (119-120)
     ("ring index copy for the time-offset row a cycle early", "sidT_r[i] <= e2.sid;", "sidT_r[i] <= e1.sid;"),
-    ("ring index copy for the source row a cycle early", "sidR_r[i] <= e3b.sid;", "sidR_r[i] <= e3.sid;"),
-    ("chirp: dur - 1 is dur - 2", "dm1_r <= dsp_r.dur - 1'b1;", "dm1_r <= dsp_r.dur - 2'd2;"),
-    ("chirp: end of pulse for the final-frequency term without the duration", "tdr <= (XW+1)'(rp[MP-2].endp);",
-     "tdr <= (XW+1)'(rp[MP-2].tabs);"),
+    ("ring index copy for the source row a cycle early", "sidR_r[i] <= (EX > 0) ? e4.sid : e3b.sid;", "sidR_r[i] <= (EX > 0) ? e4b.sid : e3.sid;"),
     ("frame write selected ahead from frame 0", "pr.fwd <= fwd_d[FSD-1][r.fi*PW +: PW];", "pr.fwd <= fwd_d[FSD-1][0 +: PW];"),
     ("frame write selected ahead never valid", "pr.fwv <= fwe_d[FSD-1][r.fi];", "pr.fwv <= 1'b0;"),
 ]
@@ -267,8 +273,10 @@ COPY_CHECK = """      if (chW_r != ch_r || chX_r != ch_r || lkD_r != lk_r || lkA
 SPLIT_CHECK = """      if (rAlz_r != (rAl_r == 0) || rAhz_r != (rAh_r == 0) || rAhd_r != rAh_r - 1)
          $fatal(1, "qick2_player: split rA counter flags differ (t=%0d)", tm_r);
 """
-STEP3_CHECKS = ["""      for (int i = 0; i < NS; i++)
-         if (sidT_r[i] != e3.sid || sidR_r[i] != e4.sid) $fatal(1, "qick2_player: ring index copy differs (t=%0d)", tm_r);
+STEP3_CHECKS = ["""      if (c_kindF != c_kind || cq_roomH_r != cq_room_r) $fatal(1, "qick2_player: a pass-M copy differs (t=%0d)", tm_r);
+      if (i1.v && i1.cm != ({1'b0, i1.cb} >= nb_r)) $fatal(1, "qick2_player: missing-block flag of the input differs (t=%0d)", tm_r);
+""", """      for (int i = 0; i < NS; i++)
+         if (sidT_r[i] != e3.sid || sidR_r[i] != (EX > 0 ? e4b.sid : e4.sid)) $fatal(1, "qick2_player: ring index copy differs (t=%0d)", tm_r);
 """, """      if (SlenD_r != Slen_r || (run_r && wc_r >= 3 && D_succ_r != DsP_r))
          $fatal(1, "qick2_player: successor end in two parts differs (t=%0d)", tm_r);
 """, """      if (dF_r && tad_r != TAWX'(cd_r.tbase + didx_r)) $fatal(1, "qick2_player: target address formed early differs (t=%0d)", tm_r);

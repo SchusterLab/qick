@@ -73,7 +73,8 @@ module qick2_player #(
    parameter int FIW  = 2,      // frame index field (taken mod NF)
    parameter int LIW  = 2,      // loop level field (taken mod NL)
    parameter int CMDQ = 8,      // start-command queue depth (power of two)
-   localparam int PIPE = 12,    // Cfg.pipe: emitted at t, in the FIFO from t + PIPE
+   parameter int PIPE = 12,     // Cfg.pipe: emitted at t, in the FIFO from t + PIPE. 12, or 13:
+                                // one more emitter stage, after the pulse RAM's output (EX)
    localparam int L_MIN = 6,    // Cfg.lmin
    localparam int DQ   = 4,     // Cfg.dq: iterations outstanding at the emitter
    localparam int SUBW = (SPC > 1) ? $clog2(SPC) : 1,
@@ -269,7 +270,9 @@ localparam int XHW  = XTW - XLW;
 localparam int XHB  = 1 << (RW - 2 - XLW);     // RMAX >> XLW
 localparam int QIW  = $clog2(CMDQ);
 localparam int DK   = D_LEAD - KE;             // decision lead beyond the entry lead
+localparam int EX   = PIPE - 12;               // emitter stages added after the pulse RAM (0 or 1)
 localparam int CR   = CNOTICE - KE;            // cycles to read a command's block word
+localparam bit WLATE = CR >= 5;                // the queue's word store written a cycle later
 localparam int FXW  = $clog2(NF > 1 ? NF : 2);
 localparam int FQW  = $clog2(FIFO);
 localparam int SIDW = 3;                       // snapshot ring: 8 iterations
@@ -281,6 +284,8 @@ initial begin
    if (RW - 2 < XLW) $fatal(1, "qick2_player: LENW too small for the split command counter");
    if (CNOTICE < KE + 4) $fatal(1, "qick2_player: CNOTICE must be at least KE + 4 (command word read)");
    if (KE < 1) $fatal(1, "qick2_player: KE must be at least 1");
+   if (PIPE != 12 && PIPE != 13) $fatal(1, "qick2_player: PIPE must be 12 or 13");
+   if (KE < PIPE + 2) $fatal(1, "qick2_player: KE must be at least PIPE + 2");
    if (LENW >= TW) $fatal(1, "qick2_player: LENW must be below TW (successor end in two parts)");
    if (D_LEAD - KE > 255) $fatal(1, "qick2_player: D_LEAD - KE must fit the rA counter's low part");
    if (RW - RL < 2) $fatal(1, "qick2_player: LENW too small for the split rA counter");
@@ -328,15 +333,16 @@ logic [TW-1:0] tm_r, tHz_r, tA_r, tA1_r, tA2_r, tD2_r;
 always_ff @(posedge clk) begin
    tm_r  <= t_now;
    tHz_r <= t_now + TW'(PIPE - 2);     // horizon compare (cycle e + 3): e + PIPE
-   tA_r  <= t_now + TW'(PIPE - 7);     // arrival compares (cycle e + 8): e + PIPE
-   tA1_r <= t_now + TW'(PIPE - 6);     //                                  e + PIPE + 1
-   tA2_r <= t_now + TW'(PIPE - 5);     //                                  e + PIPE + 2
+   tA_r  <= t_now + TW'(PIPE - 7 - EX);  // arrival compares (cycle e + 8 + EX): e + PIPE
+   tA1_r <= t_now + TW'(PIPE - 6 - EX);  //                                  e + PIPE + 1
+   tA2_r <= t_now + TW'(PIPE - 5 - EX);     //                                  e + PIPE + 2
    tD2_r <= t_now + 2'd2;              // dispatcher: t + 2
 end
 
 typedef struct packed {
    logic             v;                // a model cycle (not reset)
    logic             cv;  logic [BAW-1:0] cb;  logic [TW-1:0] ct;
+   logic             cm;               // cb >= nb (the block is not loaded)
    logic signed [TW:0] dx;             // ct - t (t: the model cycle of this input)
    logic [3:0]       dle;              // dx <= KE - 1 + k (k = 0..3): sign bits of their own
    logic             dlc;              // dx <= CNOTICE - 1     carry chains beside dx's (no
@@ -355,7 +361,7 @@ typedef struct packed {
 inp_t i1, i2;
 always_ff @(posedge clk) begin
    if (rst) i1 <= '0;
-   else i1 <= '{v: 1'b1, cv: cmd_valid, cb: cmd_blk, ct: cmd_time,
+   else i1 <= '{v: 1'b1, cv: cmd_valid, cb: cmd_blk, ct: cmd_time, cm: {1'b0, cmd_blk} >= nb_r,
                 dx: $signed({1'b0, cmd_time}) - $signed({1'b0, t_now}),
                 dle: {$signed({2'b0, cmd_time}) - $signed({2'b0, t_now}) - (KE + 3) < 0,
                       $signed({2'b0, cmd_time}) - $signed({2'b0, t_now}) - (KE + 2) < 0,
@@ -404,6 +410,7 @@ logic [CMDQ-1:0]       cq_dz, cq_dgt, cq_deq, cq_dlt;
 // writes need no decode of ctl_r or compare of cqn_r
 logic [CMDQ-1:0]       ctl_oh_r;
 logic                  cq_room_r;
+(* keep = "true", dont_touch = "true" *) logic cq_roomH_r;   // its copy for the head select
 // per-slot copies of the arrival's valid (i1.v && i1.cv) and of the room, so that each
 // slot's write enable (cvA && roomA && ctl_oh) has its own drivers (fanout: every slot
 // field)
@@ -441,6 +448,7 @@ logic                  lastH_r, nzH_r, hm_r;
 logic [CNTW:0]         remH_r;
 logic signed [RW-1:0]  xs_r [2];
 logic [LENW-1:0]       hl_r [2];
+logic signed [LENW+1:0] wlm_r [CMDQ], hm4_r [2];   // the word's len - 4 (c_cmd's add has two operands)
 logic [TW-1:0]         hT2_r [2];
 logic                  pop_r;
 logic [TW-1:0]         D_cmd_r;
@@ -732,14 +740,14 @@ always_ff @(posedge clk) begin
          cq_due[i] <= i1.dle[2];  cq_z[i] <= i1.dle[2] && !i1.dle[1];     // dx <= KE + 1, = KE + 1
          cq_due2[i] <= i1.dle[3];  cq_z2[i] <= i1.dle[3] && !i1.dle[2];   // dx <= KE + 2, = KE + 2
          cq_age[i] <= 4'd1;  cq_rd[i] <= 1 >= CR;
-         cq_m[i] <= {1'b0, i1.cb} >= nb_r;
+         cq_m[i] <= i1.cm;
       end
    // the head's valid, time and block for the next cycle: slot ch_r + bF after this cycle's
    // writes (a pop clears ch_r, not ch_r + 1; an arrival into it is bypassed)
    // (slot ch_r + bF: both candidates read with registered indexes, bF selects last)
    begin
       logic an;
-      an = arr_ok && (bF ? ctl_r == chT1_r : ctl_r == chT_r);
+      an = i1.v && i1.cv && cq_roomH_r && (bF ? ctl_r == chT1_r : ctl_r == chT_r);   // (arr_ok && ...)
       hdV_r <= an || (bF ? cq_v[chT1_r] : cq_v[chT_r]);
       hdT_r <= an ? i1.ct : (bF ? cq_T[chT1_r] : cq_T[chT_r]);
       hdB_r <= an ? i1.cb : (bF ? cq_b[chT1_r] : cq_b[chT_r]);
@@ -748,7 +756,7 @@ always_ff @(posedge clk) begin
    begin
       logic [QNW-1:0] qn1;
       qn1 = cqn_r + arr_ok - bF;
-      cq_room_r <= qn1 < CMDQ;
+      cq_room_r <= qn1 < CMDQ;  cq_roomH_r <= qn1 < CMDQ;
       roomA_r <= {CMDQ{qn1 < CMDQ}};
    end
    ch_r  <= ch_r + bF;  chW_r <= chW_r + bF;  chX_r <= chX_r + bF;  chT_r <= chT_r + bF;  chT1_r <= chT1_r + bF;
@@ -762,10 +770,15 @@ always_ff @(posedge clk) begin
    // a write of the same block on the read's edge: the written word, as when the read was
    // a cycle later (a RAM gives no defined word for the collision)
    bwy1 <= bt_we && bt_addr == cmd_blk;  bwd1 <= bt_data;  bwy2 <= bwy1;  bwd2 <= bwd1;
+   // With CNOTICE - KE >= 5 (WLATE) the queue's word store wst is written from wq_r, a
+   // cycle later, with the word's flags: the bypass then selects into wq_r, a register
+   // beside the RAM, not in front of wst. With 4 (the least allowed) wst is written from
+   // the select in the cycle after the RAM's output register, as before.
    wq = block_t'(bwy2 ? bwd2 : bqC);
-   if (cw_v) wst[cw_slot] <= wq;
+   if (!WLATE && cw_v) begin wst[cw_slot] <= wq;  wlm_r[cw_slot] <= $signed({2'b0, wq.len}) - 4; end
    wq_r <= wq;  cw2_v <= cw_v;  cw2_slot <= cw_slot;
    if (cw2_v) begin
+      if (WLATE) begin wst[cw2_slot] <= wq_r;  wlm_r[cw2_slot] <= $signed({2'b0, wq_r.len}) - 4; end
       wl_r[cw2_slot] <= reps1(wq_r) <= 1;  wz_r[cw2_slot] <= wq_r.n != 0;  wr_r[cw2_slot] <= reps1(wq_r) - 1'b1;
    end
    // satx(x) from the parts: below RMIN iff hi < -XHB; above RMAX iff hi > XHB, or hi = XHB
@@ -788,13 +801,13 @@ always_ff @(posedge clk) begin
    // its end count and end time, two stages (head and head + 1, chosen by the pop)
    h1 = chX_r + 1'b1;
    // (x two cycles ago: the word and x of a slot are used at least 4 cycles after arrival)
-   xs_r[0] <= cs_r[chX_r];  hl_r[0] <= wst[chX_r].len;  hT2_r[0] <= cq_T[chX_r];
-   xs_r[1] <= cs_r[h1];    hl_r[1] <= wst[h1].len;    hT2_r[1] <= cq_T[h1];
+   xs_r[0] <= cs_r[chX_r];  hl_r[0] <= wst[chX_r].len;  hT2_r[0] <= cq_T[chX_r];  hm4_r[0] <= wlm_r[chX_r];
+   xs_r[1] <= cs_r[h1];    hl_r[1] <= wst[h1].len;    hT2_r[1] <= cq_T[h1];     hm4_r[1] <= wlm_r[h1];
    pop_r <= bF;
-   c_cmd_r <= xs_r[pop_r] - 4 + $signed({4'b0, hl_r[pop_r]});
+   c_cmd_r <= xs_r[pop_r] + hm4_r[pop_r];   // (= xs - 4 + len)
    D_cmd_r <= hT2_r[pop_r] + TW'(hl_r[pop_r]);
    if (rst_i) begin cq_v <= '0; ch_r <= '0; chW_r <= '0; chX_r <= '0; chT_r <= '0; chT1_r <= QIW'(1); roomA_r <= '1;
-                    hdV_r <= 1'b0; ctl_oh_r <= CMDQ'(1); cq_room_r <= 1'b1; ctl_r <= '0; cqn_r <= '0; lost_r <= 1'b0; cw_v <= 1'b0; cw2_v <= 1'b0;
+                    hdV_r <= 1'b0; ctl_oh_r <= CMDQ'(1); cq_room_r <= 1'b1; cq_roomH_r <= 1'b1; ctl_r <= '0; cqn_r <= '0; lost_r <= 1'b0; cw_v <= 1'b0; cw2_v <= 1'b0;
                     vH_r <= 1'b0; pop_r <= 1'b0; aF_r <= 1'b0; bF_r <= 1'b0; bFa_r <= '0; end
 end
 
@@ -1020,12 +1033,12 @@ end
 // E1, E2: schedule read (two cycles); E3: entry -> pulse read (two cycles), time offset
 // from the snapshot; E4: S; E5: sources resolved, order check; E6..E11: to the FIFO.
 logic [SEW-1:0] s_q1, s_q2, s_q3;
-logic [PWW-1:0] pq1, pq2;
+logic [PWW-1:0] pq1, pq2, pq3;
 typedef struct packed {
    logic v; logic mE; logic mP; logic [TW-1:0] t; logic [BAW-1:0] b; logic [SAW:0] a;
    logic [TW-1:0] dend; logic [SIDW-1:0] sid; entry_t e; logic [TW-1:0] S; logic [SW-1:0] tof;
 } e4_t;
-e4_t e4;
+e4_t e4, e4b;
 (* max_fanout = 24 *) e4_t e5;            // its slot index selects every slot-sourced field
 typedef struct packed {
    logic [TW-1:0] S; logic [SUBW-1:0] sub; logic [BAW-1:0] blk; logic [SAW:0] a; logic [PAW-1:0] pulse;
@@ -1038,7 +1051,7 @@ typedef struct packed { logic v; logic good; logic [TW-1:0] t; logic le, le1, le
 // ep[k]: registered at the end of E(k-1). The middle stages may become SRLs; the first and
 // last stay flip-flops (an SRL's data input has a long setup: the E5 muxes and the pulse
 // table's output ended there).
-(* srl_style = "reg_srl_reg" *) tok_t ep [7:PIPE];
+(* srl_style = "reg_srl_reg" *) tok_t ep [7+EX:PIPE];
 logic [TW-1:0] lstS_r; logic lstSv_r;
 // the snapshot row of the record's iteration, selected a stage before its fields are read
 // (E2 for the time offset in E3, E4 for the sources in E5): the field reads are NS-way
@@ -1047,6 +1060,7 @@ logic [SW-1:0] trow_r [NS], rrow_r [NS];
 // (each drives the SW-bit 8-way muxes of one column)
 (* keep = "true", dont_touch = "true" *) logic [SIDW-1:0] sidT_r [NS], sidR_r [NS];
 // emitter records (E5)
+(* keep = "true", dont_touch = "true" *) logic [1:0] c_kindF;   // c_kind's copy for the first-fault pipe
 logic [1:0] c_kind; logic [TW-1:0] c_t; logic [BAW-1:0] c_b; logic [SAW+1:0] c_idx; logic [TW-1:0] c_S;
 
 function automatic logic [SW-1:0] snap(input logic [SW-1:0] r [1<<SIDW][NS], input logic [SIDW-1:0] id,
@@ -1056,7 +1070,7 @@ endfunction
 
 always_ff @(posedge clk) begin
    e2 <= e1;  e2.mE <= e1.a >= ns_r;  e3 <= e2;  e3b <= e3;
-   for (int i = 0; i < NS; i++) begin sidT_r[i] <= e2.sid;  sidR_r[i] <= e3b.sid; end   // (= e3.sid, e4.sid)
+   for (int i = 0; i < NS; i++) begin sidT_r[i] <= e2.sid;  sidR_r[i] <= (EX > 0) ? e4.sid : e3b.sid; end   // (= e3.sid; the sid of E5's next token)
    for (int i = 0; i < NS; i++) trow_r[i] <= ring_r[sidT_r[i]][i];
    // s_q3: the schedule word leaves the RAM's output register (s_q2) into a register of
    // its own before the pulse RAM's address (the stage is taken from the ep delay line)
@@ -1071,14 +1085,19 @@ always_ff @(posedge clk) begin
       e4.S <= e3b.base + TW'(e.dt);
       e4.tof <= e.toff_en ? trow_r[e.toff % NS] : '0;
    end
-   // E4
+   // E4 (with EX, E4b: the pulse word and the token one cycle more, pq3 and e4b)
    pq2 <= pq1;
-   e5 <= e4;  e5.S <= e4.S + TW'(e4.tof);
+   begin
+      e4_t n;
+      n = e4;  n.S = e4.S + TW'(e4.tof);
+      if (EX > 0) begin e4b <= n;  e5 <= e4b;  pq3 <= pq2; end
+      else e5 <= n;
+   end
    for (int i = 0; i < NS; i++) rrow_r[i] <= ring_r[sidR_r[i]][i];
    // E5
    begin
       pulse_t p; rec_t r; logic good, bad; logic [SIDW-1:0] id;
-      p = pulse_t'(pq2);  id = e5.sid;
+      p = pulse_t'(EX > 0 ? pq3 : pq2);  id = e5.sid;
       good = e5.v && !e5.mE && !e5.mP;
       bad  = good && ((lstSv_r && e5.S <= lstS_r) || e5.dend <= e5.S);
       r.S = e5.S;  r.sub = SUBW'(e5.e.sub % SPC);  r.blk = e5.b;  r.a = e5.a;  r.pulse = e5.e.pulse;
@@ -1091,19 +1110,20 @@ always_ff @(posedge clk) begin
       r.grate = !CHIRP ? '0 : p.grate_s ? GRW'(rrow_r[p.grate[SIW-1:0] % NS])  : p.grate;
       r.env   = p.env;  r.fi = FXW'(p.frame % NF);  r.when_ = p.when_;
       r.ramp_end = CHIRP ? p.ramp_end : 2'd0;
-      ep[7] <= '{v: e5.v && !rst_i, good: good, t: e5.t, le: 1'b0, le1: 1'b0, le2: 1'b0, r: r};
+      ep[7+EX] <= '{v: e5.v && !rst_i, good: good, t: e5.t, le: 1'b0, le1: 1'b0, le2: 1'b0, r: r};
       if (good) begin lstS_r <= e5.S; lstSv_r <= 1'b1; end
       c_kind <= !e5.v ? 2'd0 : e5.mE ? 2'd1 : e5.mP ? 2'd2 : bad ? 2'd3 : 2'd0;
+      c_kindF <= !e5.v ? 2'd0 : e5.mE ? 2'd1 : e5.mP ? 2'd2 : bad ? 2'd3 : 2'd0;
       c_t <= e5.t;  c_b <= e5.b;  c_S <= e5.S;
       c_idx <= e5.mP ? (SAW+2)'(e5.e.pulse) : (SAW+2)'(e5.a);
    end
    // E6: arrival compares (the record is in the FIFO from t + PIPE)
-   ep[8] <= ep[7];
-   ep[8].le <= ep[7].r.S <= tA_r;  ep[8].le1 <= ep[7].r.S <= tA1_r;  ep[8].le2 <= ep[7].r.S <= tA2_r;
-   if (rst_i) ep[8].v <= 1'b0;
-   for (int k = 9; k <= PIPE; k++) begin ep[k] <= ep[k-1]; if (rst_i) ep[k].v <= 1'b0; end
-   if (rst_i) begin e2.v <= 1'b0; e3.v <= 1'b0; e3b.v <= 1'b0; e4.v <= 1'b0; e5.v <= 1'b0; ep[7].v <= 1'b0;
-                    lstSv_r <= 1'b0; c_kind <= '0; end
+   ep[8+EX] <= ep[7+EX];
+   ep[8+EX].le <= ep[7+EX].r.S <= tA_r;  ep[8+EX].le1 <= ep[7+EX].r.S <= tA1_r;  ep[8+EX].le2 <= ep[7+EX].r.S <= tA2_r;
+   if (rst_i) ep[8+EX].v <= 1'b0;
+   for (int k = 9 + EX; k <= PIPE; k++) begin ep[k] <= ep[k-1]; if (rst_i) ep[k].v <= 1'b0; end
+   if (rst_i) begin e2.v <= 1'b0; e3.v <= 1'b0; e3b.v <= 1'b0; e4.v <= 1'b0; e4b.v <= 1'b0; e5.v <= 1'b0; ep[7+EX].v <= 1'b0;
+                    lstSv_r <= 1'b0; c_kind <= '0; c_kindF <= '0; end
 end
 
 // ===================================================================== horizon
@@ -1223,8 +1243,6 @@ res_t rp [2*MP];
 logic [PW-1:0]  ftp [2*MP];
 logic [EPW:0]   ddp [MP-1];
 logic [EPW:0]   ddq;
-logic [DVW-1:0] dm1_r;                   // dur - 1 (mod 2^DVW: dur = 0 gives 0 either way), beside rs:
-                                         // dur^2 - dur = dur (dur - 1), a DVW x DVW product as before
 logic [EPW-1:0] qm  [MP-1];
 // toFrame at the final frequency: dF = floor(frate dur / R), then dF (t_abs + dur)
 logic [EPW-1:0] fdp [MP-1];
@@ -1239,18 +1257,18 @@ always_ff @(posedge clk) begin
    r.freq = dsp_r.freq;  r.ph0 = dsp_r.ph0;  r.gain = dsp_r.gain;  r.env = dsp_r.env;  r.dur = dsp_r.dur;
    r.inc = dsp_r.inc;  r.frate = dsp_r.frate;  r.grate = dsp_r.grate;  r.fi = dsp_r.fi;
    r.when_ = dsp_r.when_;  r.ramp_end = dsp_r.ramp_end;  r.endp = '0;
-   rs <= r;  dm1_r <= dsp_r.dur - 1'b1;
+   rs <= r;
    rp[0] <= rs;  rp[0].v <= rs.v && !rst_i;  rp[0].endp <= BUW'(rs.tabs) + BUW'(rs.dur);
    ftp[0] <= PW'(rs.freq * PW'(rs.tabs));
-   ddp[0] <= CHIRP ? (EPW+1)'(rs.dur) * (EPW+1)'(dm1_r) : '0;   // dur^2 - dur as dur (dur - 1): no subtract before the next product
+   ddp[0] <= CHIRP ? (EPW+1)'(rs.dur) * (EPW+1)'(rs.dur) : '0;   // dur^2 - dur: the product keeps its input register
    for (int i = 1; i < 2*MP; i++) begin rp[i] <= rp[i-1]; rp[i].v <= rp[i-1].v && !rst_i; ftp[i] <= ftp[i-1]; end
    for (int i = 1; i < MP - 1; i++) ddp[i] <= ddp[i-1];
-   ddq <= ddp[MP-2];
+   ddq <= ddp[MP-2] - (EPW+1)'(rp[MP-2].dur);
    qm[0] <= CHIRP ? EPW'(rp[MP-1].frate * EPW'(ddq >> 1)) : '0;
    for (int i = 1; i < MP - 1; i++) qm[i] <= qm[i-1];
    fdp[0] <= CHIRP ? EPW'(rs.frate * EPW'(rs.dur)) : '0;
    for (int i = 1; i < MP - 1; i++) fdp[i] <= fdp[i-1];
-   dFr <= PW'(fdp[MP-2] >> RF);  tdr <= (XW+1)'(rp[MP-2].endp);   // (= tabs + dur: BUW >= XW + 1)
+   dFr <= PW'(fdp[MP-2] >> RF);  tdr <= (XW+1)'(rp[MP-2].tabs) + (XW+1)'(rp[MP-2].dur);
    pm[0] <= CHIRP ? PW'(dFr * PW'(tdr)) : '0;
    for (int i = 1; i < MP - 1; i++) pm[i] <= pm[i-1];
    qf <= (!CHIRP || rp[2*MP-2].ramp_end == 2'd0) ? '0 :
@@ -1265,7 +1283,7 @@ typedef struct packed {
    logic fv; logic [1:0] fk; logic [BAW-1:0] fb; logic fav; logic [SAW+1:0] fa;  // first
    logic fsl;                                       // ... is a timed slot write (fb: the slot)
 } flt_t;
-flt_t fs_q [2:FSD], fd_q [4:FSD], fc_q [9:FSD], fg_q [2:FSD];
+flt_t fs_q [2:FSD], fd_q [4:FSD], fc_q [9+EX:FSD], fg_q [2:FSD];
 logic [TW-1:0] ft_q [2:FSD];
 always_ff @(posedge clk) begin
    flt_t s, d, c, g; logic la, lb;
@@ -1299,21 +1317,21 @@ always_ff @(posedge clk) begin
    fd_q[4] <= d;
    // emitter, cycle t + 7 (its records registered at E5)
    c = '0;  c.v = 1'b1;
-   c.under = c_kind == 2'd1 || c_kind == 2'd2;  c.late = c_kind == 2'd3;
-   c.fv = c_kind != 2'd0;  c.fk = c.late ? 2'd0 : 2'd3;  c.fb = c_b;
-   c.fav = c_kind != 2'd2;  c.fa = c_idx;
-   fc_q[9] <= c;
+   c.under = c_kindF == 2'd1 || c_kindF == 2'd2;  c.late = c_kindF == 2'd3;
+   c.fv = c_kindF != 2'd0;  c.fk = c.late ? 2'd0 : 2'd3;  c.fb = c_b;
+   c.fav = c_kindF != 2'd2;  c.fa = c_idx;
+   fc_q[9+EX] <= c;
    // dispatcher gap, cycle t + 1
    g = '0;  g.v = 1'b1;  g.late = gap && i1.v;  g.fv = g.late;  g.fk = 2'd0;  g.fb = hz[PIPE-2].b;
    fg_q[2] <= g;
    for (int k = 5; k <= FSD; k++) fs_q[k] <= fs_q[k-1];
    for (int k = 3; k <= FSD; k++) begin fg_q[k] <= fg_q[k-1]; ft_q[k] <= ft_q[k-1]; end
    for (int k = 5; k <= FSD; k++) fd_q[k] <= fd_q[k-1];
-   for (int k = 10; k <= FSD; k++) fc_q[k] <= fc_q[k-1];
+   for (int k = 10 + EX; k <= FSD; k++) fc_q[k] <= fc_q[k-1];
    if (rst_i) begin
       for (int k = 2; k <= FSD; k++) begin fs_q[k] <= '0; fg_q[k] <= '0; end
       for (int k = 4; k <= FSD; k++) fd_q[k] <= '0;
-      for (int k = 9; k <= FSD; k++) fc_q[k] <= '0;
+      for (int k = 9 + EX; k <= FSD; k++) fc_q[k] <= '0;
    end
 end
 
@@ -1509,6 +1527,8 @@ always @(posedge clk)
             $fatal(1, "qick2_player: split command counter %0d differs (t=%0d)", i, tm_r);
       if (rAle1_r != (rA_r <= 1)) $fatal(1, "qick2_player: registered rA <= 1 differs (t=%0d)", tm_r);
       if (dF_r && tad_r != TAWX'(cd_r.tbase + didx_r)) $fatal(1, "qick2_player: target address formed early differs (t=%0d)", tm_r);
+      if (c_kindF != c_kind || cq_roomH_r != cq_room_r) $fatal(1, "qick2_player: a pass-M copy differs (t=%0d)", tm_r);
+      if (i1.v && i1.cm != ({1'b0, i1.cb} >= nb_r)) $fatal(1, "qick2_player: missing-block flag of the input differs (t=%0d)", tm_r);
       if (run_r && wc_r >= 3 && condC_r != condP_r) $fatal(1, "qick2_player: two-stage loop condition differs (t=%0d)", tm_r);
       if (SlenD_r != Slen_r || (run_r && wc_r >= 3 && D_succ_r != DsP_r))
          $fatal(1, "qick2_player: successor end in two parts differs (t=%0d)", tm_r);
@@ -1527,7 +1547,7 @@ always @(posedge clk)
          if ((e3b.v && trow_r[i] != ring_r[e3b.sid][i]) || (e5.v && rrow_r[i] != ring_r[e5.sid][i]))
             $fatal(1, "qick2_player: snapshot row read ahead differs from the ring (t=%0d)", tm_r);
       for (int i = 0; i < NS; i++)
-         if (sidT_r[i] != e3.sid || sidR_r[i] != e4.sid) $fatal(1, "qick2_player: ring index copy differs (t=%0d)", tm_r);
+         if (sidT_r[i] != e3.sid || sidR_r[i] != (EX > 0 ? e4b.sid : e4.sid)) $fatal(1, "qick2_player: ring index copy differs (t=%0d)", tm_r);
       for (int i = 0; i < CMDQ; i++)
          if (cq_v[i] && cq_lz[i] && (cq_hm[i] != cq_hd[i] - 1 || cq_dz[i] != (cq_hd[i] == 0) || cq_deq[i] != (cq_hd[i] == XHB)
                                      || cq_dgt[i] != (cq_hd[i] > XHB) || cq_dlt[i] != (cq_hd[i] < -XHB)))

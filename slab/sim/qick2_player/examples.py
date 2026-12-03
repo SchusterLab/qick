@@ -18,6 +18,15 @@ sys.path.insert(0, os.path.join(HERE, "..", "..", "..", "qick_lib"))
 from qick.qick2.player_emu import (  # noqa: E402
     Cfg, Tables, Player, Slot, Stop, Fixed, Lookup, Loop, Inp, Cmd, Entry, Block)
 
+# QICK2_PIPE=13: every example with the model's pipe one cycle longer (the RTL's PIPE = 13
+# option); the default is the model's 12
+if os.environ.get("QICK2_PIPE"):
+    _Cfg, _PIPE = Cfg, int(os.environ["QICK2_PIPE"])
+
+    def Cfg(**kw):  # noqa: F811
+        kw.setdefault("pipe", _PIPE)
+        return _Cfg(**kw)
+
 
 def _src(v):
     return {"slot": v.i} if isinstance(v, Slot) else {"imm": v}

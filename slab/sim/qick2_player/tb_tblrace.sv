@@ -13,16 +13,18 @@
 //            the read was a cycle later.
 // A last trial writes word B to block 1 in the command's cycle (d = 0): the command for
 // block 0 must take A. Each trial resets the player.
-//   xvlog -sv qick2_player.sv tb_tblrace.sv; xelab tb_tblrace; xsim -R
+// Run at CN = 24 and CN = 20: the word store is written a cycle later when CNOTICE - KE >= 5.
+//   xvlog -sv qick2_player.sv tb_tblrace.sv; xelab tb_tblrace -generic_top CN=24; xsim -R
 `timescale 1ns/1ps
 module tb_tblrace;
+parameter int CN = 24;   // CNOTICE: 24 (the build's; CNOTICE - KE = 8), 20 (4, the least)
 localparam int SAW = 12, LENW = 24, CNTW = 16;
 logic clk = 0; always #1 clk = ~clk;
 logic rst = 1;
 logic [47:0] t_now = 0;
 logic cmd_valid = 0; logic [47:0] cmd_time = 0;
 logic dp_we = 0;  logic bt_we = 0;  logic [7:0] bt_addr = 0;  logic [511:0] bt_data = '0;   // (wider than the word; the port takes the low bits)
-qick2_player #(.SAW(SAW), .LENW(LENW), .CNTW(CNTW)) dut (.clk(clk), .rst(rst), .t_now(t_now),
+qick2_player #(.SAW(SAW), .LENW(LENW), .CNTW(CNTW), .CNOTICE(CN)) dut (.clk(clk), .rst(rst), .t_now(t_now),
    .pt_we(1'b0), .pt_addr('0), .pt_data('0), .st_we(1'b0), .st_addr('0), .st_data('0),
    .bt_we(bt_we), .bt_addr(bt_addr), .bt_data(bt_data[dut.BWW-1:0]), .tt_we(1'b0), .tt_addr('0), .tt_data('0),
    .sp_we(1'b0), .sp_slot('0), .sp_lvl('0), .sp_data('0), .dp_we(dp_we), .dp_np('0), .dp_ns('0), .dp_nb(9'd2),
@@ -78,7 +80,7 @@ initial begin
       else $display("tb_tblrace: d = %0d%s: word %s", d, o, idx == 9 ? "B" : "A");
    end
    if (fails) $fatal(1, "tb_tblrace: %0d trials failed", fails);
-   $display("tb_tblrace: passed (a write in cycle w is seen by a command at the port in cycle w or later)");
+   $display("tb_tblrace CNOTICE %0d: passed (a write in cycle w is seen by a command at the port in cycle w or later)", CN);
    $finish;
 end
 endmodule

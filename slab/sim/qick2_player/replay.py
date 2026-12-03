@@ -37,9 +37,9 @@ RTL = os.environ.get("QICK2_PLAYER_RTL",            # another copy, e.g. a mutan
 
 
 KEYS = ("spc", "pw", "rf", "gw", "sw", "nFrames", "nSlots", "nLevels", "overlapOK", "kE", "dlead",
-        "cnotice", "fifo", "lw")
+        "cnotice", "fifo", "lw", "pipe")
 NAMES = ("SPC", "PW", "RF", "GW", "SW", "NF", "NS", "NL", "OVERLAP_OK", "KE", "D_LEAD", "CNOTICE",
-         "FIFO", "LW")
+         "FIFO", "LW", "PIPE")
 
 
 def cfg_key(c):
@@ -161,9 +161,9 @@ def main():
     keys = sorted(groups)
     for i, k in enumerate(keys):
         cfg = groups[k][0]["cfg"]
-        if cfg["pipe"] != 12 or cfg["lmin"] != 6 or cfg["dq"] != 4:
+        if cfg["pipe"] not in (12, 13) or cfg["lmin"] != 6 or cfg["dq"] != 4:
             raise SystemExit("the RTL's pipeline, minimum block length and descriptor queue "
-                             "are 12, 6 and 4 cycles/iterations")
+                             "are 12 or 13, 6 and 4 cycles/iterations")
         W = Widths(spc=cfg["spc"], pw=cfg["pw"], rf=cfg["rf"], gw=cfg["gw"], sw=cfg["sw"], LW=cfg.get("lw", 4))
         with open(os.path.join(work, f"vec{i}.txt"), "w") as f:
             for c in groups[k]:
