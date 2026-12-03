@@ -198,6 +198,17 @@ MUTANTS = [
     ("RAM-not-empty copy for R[3] stuck at 0", "fmnzR_r <= toM || (fmnz_r && !(fromM && fmn_r == 1));", "fmnzR_r <= 1'b0;"),
     ("payload read pointer copy (low half) not advanced", "prpL_r <= prpL_r + start_p;", "prpL_r <= prpL_r;"),
     ("payload read pointer copy (high half) not advanced", "prpH_r <= prpH_r + start_p;", "prpH_r <= prpH_r;"),
+    # --- margin pass H, command queue (copies' equality check removed)
+    ("arrival valid copy of slot 0 stuck at 0", "always_ff @(posedge clk) cvA_r <= {CMDQ{!rst && cmd_valid}};",
+     "always_ff @(posedge clk) cvA_r <= {{(CMDQ-1){!rst && cmd_valid}}, 1'b0};"),
+    ("room copies always set", "roomA_r <= {CMDQ{qn1 < CMDQ}};", "roomA_r <= '1;"),
+    ("registered head: arrival bypass ignores the pop",
+     "an = arr_ok && (bF ? ctl_r == chT1_r : ctl_r == chT_r);", "an = arr_ok && ctl_r == chT_r;"),
+    ("registered head: head + 1 copy not advanced", "chT1_r <= chT1_r + bF;", "chT1_r <= chT1_r;"),
+    # (with the low part 0 and the high part XHB, x is RMAX itself: "lo != 0" there only
+    #  keeps the formula exact; dropping it is equivalent)
+    ("satx: high part above XHB not saturated",
+     "(cq_hgt[i] || (cq_heq[i] && !cq_lz[i])) ? RMAX", "(cq_heq[i] && !cq_lz[i]) ? RMAX"),
     ("frame write selected ahead from frame 0", "pr.fwd <= fwd_d[FSD-1][r.fi*PW +: PW];", "pr.fwd <= fwd_d[FSD-1][0 +: PW];"),
     ("frame write selected ahead never valid", "pr.fwv <= fwe_d[FSD-1][r.fi];", "pr.fwv <= 1'b0;"),
 ]
@@ -211,7 +222,9 @@ COPY_CHECK = """      if (chW_r != ch_r || chX_r != ch_r || lkD_r != lk_r || lkA
 SPLIT_CHECK = """      if (rAlz_r != (rAl_r == 0) || rAhz_r != (rAh_r == 0) || rAhd_r != rAh_r - 1)
          $fatal(1, "qick2_player: split rA counter flags differ (t=%0d)", tm_r);
 """
-STEP3_CHECKS = ["""      if (hmD_r != hm_r || hmC_r != hm_r || hmA_r != hm_r || dhpE_r != dhp_r || dhpH_r != dhp_r
+STEP3_CHECKS = ["""      if (cvA_r != {CMDQ{i1.v && i1.cv}} || roomA_r != {CMDQ{cq_room_r}} || chT_r != ch_r || chT1_r != ch_r + 1'b1)
+         $fatal(1, "qick2_player: a queue-control copy differs from its original (t=%0d)", tm_r);
+""", """      if (hmD_r != hm_r || hmC_r != hm_r || hmA_r != hm_r || dhpE_r != dhp_r || dhpH_r != dhp_r
           || fmnzR_r != fmnz_r || prpL_r != prp_r || prpH_r != prp_r)
          $fatal(1, "qick2_player: a control-register copy differs from its original (t=%0d)", tm_r);
 """, """      if (|qzb_r && !(&qzb_r) && $countones(qst) != 1)

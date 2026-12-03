@@ -395,6 +395,13 @@ logic [CMDQ-1:0]       cq_dz, cq_dgt, cq_deq, cq_dlt;
 // writes need no decode of ctl_r or compare of cqn_r
 logic [CMDQ-1:0]       ctl_oh_r;
 logic                  cq_room_r;
+// per-slot copies of the arrival's valid (i1.v && i1.cv) and of the room, so that each
+// slot's write enable (cvA && roomA && ctl_oh) has its own drivers (fanout: every slot
+// field)
+(* keep = "true", dont_touch = "true" *) logic [CMDQ-1:0] cvA_r, roomA_r;
+always_ff @(posedge clk) cvA_r <= {CMDQ{!rst && cmd_valid}};   // (= i1.v && i1.cv, registered with i1)
+// copies of the head index and head + 1 for the registered head's selects
+(* keep = "true", dont_touch = "true" *) logic [QIW-1:0] chT_r, chT1_r;
 // the head's valid, time and block for this cycle (= cq_v/cq_T/cq_b at ch_r), registered a
 // cycle ahead with the arrival bypassed in: the horizon reads them without the 8-way select
 logic                  hdV_r;  logic [TW-1:0] hdT_r;  logic [BAW-1:0] hdB_r;
@@ -689,7 +696,7 @@ always_ff @(posedge clk) begin
    end
    if (bF) cq_v[ch_r] <= 1'b0;
    for (int i = 0; i < CMDQ; i++)
-      if (i1.v && i1.cv && cq_room_r && ctl_oh_r[i]) begin     // (= arr_ok && ctl_r == i)
+      if (cvA_r[i] && roomA_r[i] && ctl_oh_r[i]) begin     // (= arr_ok && ctl_r == i)
          cq_v[i] <= 1'b1;  cq_T[i] <= i1.ct;  cq_b[i] <= i1.cb;
          cq_lo[i] <= i1.x1[XLW-1:0];  cq_lz[i] <= i1.x1[XLW-1:0] == 0;
          cq_hi[i] <= i1.x1[XTW-1:XLW];  cq_hd[i] <= i1.xh[XTW-1:XLW];  cq_hm[i] <= i1.xm[XTW-1:XLW];
@@ -704,21 +711,22 @@ always_ff @(posedge clk) begin
       end
    // the head's valid, time and block for the next cycle: slot ch_r + bF after this cycle's
    // writes (a pop clears ch_r, not ch_r + 1; an arrival into it is bypassed)
+   // (slot ch_r + bF: both candidates read with registered indexes, bF selects last)
    begin
-      logic [QIW-1:0] hn;  logic an;
-      hn = ch_r + bF;
-      an = arr_ok && ctl_r == hn;
-      hdV_r <= an || cq_v[hn];
-      hdT_r <= an ? i1.ct : cq_T[hn];
-      hdB_r <= an ? i1.cb : cq_b[hn];
+      logic an;
+      an = arr_ok && (bF ? ctl_r == chT1_r : ctl_r == chT_r);
+      hdV_r <= an || (bF ? cq_v[chT1_r] : cq_v[chT_r]);
+      hdT_r <= an ? i1.ct : (bF ? cq_T[chT1_r] : cq_T[chT_r]);
+      hdB_r <= an ? i1.cb : (bF ? cq_b[chT1_r] : cq_b[chT_r]);
    end
    ctl_oh_r <= arr_ok ? {ctl_oh_r[CMDQ-2:0], ctl_oh_r[CMDQ-1]} : ctl_oh_r;
    begin
       logic [QNW-1:0] qn1;
       qn1 = cqn_r + arr_ok - bF;
       cq_room_r <= qn1 < CMDQ;
+      roomA_r <= {CMDQ{qn1 < CMDQ}};
    end
-   ch_r  <= ch_r + bF;  chW_r <= chW_r + bF;  chX_r <= chX_r + bF;
+   ch_r  <= ch_r + bF;  chW_r <= chW_r + bF;  chX_r <= chX_r + bF;  chT_r <= chT_r + bF;  chT1_r <= chT1_r + bF;
    ctl_r <= ctl_r + arr_ok;
    cqn_r <= cqn_r + arr_ok - bF;
    if (i1.v && i1.cv && !arr_ok) lost_r <= 1'b1;
@@ -733,7 +741,7 @@ always_ff @(posedge clk) begin
    // satx(x) from the parts: below RMIN iff hi < -XHB; above RMAX iff hi > XHB, or hi = XHB
    // and lo > 0; else x fits in RW bits
    for (int i = 0; i < CMDQ; i++)
-      cs_r[i] <= cq_hlt[i] ? RMIN : (cq_hgt[i] || (cq_heq[i] && cq_lo[i] != 0)) ? RMAX
+      cs_r[i] <= cq_hlt[i] ? RMIN : (cq_hgt[i] || (cq_heq[i] && !cq_lz[i])) ? RMAX
                  : $signed({cq_hi[i][RW-XLW-1:0], cq_lo[i]});
    // the head's flags for the next cycle (from the head now: after a pop they are not
    // used in the next cycle)
@@ -755,7 +763,8 @@ always_ff @(posedge clk) begin
    pop_r <= bF;
    c_cmd_r <= xs_r[pop_r] - 4 + $signed({4'b0, hl_r[pop_r]});
    D_cmd_r <= hT2_r[pop_r] + TW'(hl_r[pop_r]);
-   if (rst_i) begin cq_v <= '0; ch_r <= '0; chW_r <= '0; chX_r <= '0; hdV_r <= 1'b0; ctl_oh_r <= CMDQ'(1); cq_room_r <= 1'b1; ctl_r <= '0; cqn_r <= '0; lost_r <= 1'b0; cw_v <= 1'b0; cw2_v <= 1'b0;
+   if (rst_i) begin cq_v <= '0; ch_r <= '0; chW_r <= '0; chX_r <= '0; chT_r <= '0; chT1_r <= QIW'(1); roomA_r <= '1;
+                    hdV_r <= 1'b0; ctl_oh_r <= CMDQ'(1); cq_room_r <= 1'b1; ctl_r <= '0; cqn_r <= '0; lost_r <= 1'b0; cw_v <= 1'b0; cw2_v <= 1'b0;
                     vH_r <= 1'b0; pop_r <= 1'b0; aF_r <= 1'b0; bF_r <= 1'b0; bFa_r <= '0; end
 end
 
@@ -1470,6 +1479,8 @@ always @(posedge clk)
       if (hmD_r != hm_r || hmC_r != hm_r || hmA_r != hm_r || dhpE_r != dhp_r || dhpH_r != dhp_r
           || fmnzR_r != fmnz_r || prpL_r != prp_r || prpH_r != prp_r)
          $fatal(1, "qick2_player: a control-register copy differs from its original (t=%0d)", tm_r);
+      if (cvA_r != {CMDQ{i1.v && i1.cv}} || roomA_r != {CMDQ{cq_room_r}} || chT_r != ch_r || chT1_r != ch_r + 1'b1)
+         $fatal(1, "qick2_player: a queue-control copy differs from its original (t=%0d)", tm_r);
       if (push_r && dv_r[dtp_r]) $fatal(1, "qick2_player: descriptor queue overflow (t=%0d)", tm_r);
       if (aF_r != (i1.v && run_r && dueA_r && !evp_r && room_r && gA_r))
          $fatal(1, "qick2_player: registered boundary decision differs (t=%0d)", tm_r);

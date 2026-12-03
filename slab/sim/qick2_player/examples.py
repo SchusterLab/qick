@@ -393,6 +393,24 @@ def same_time():
     return out
 
 
+def head_at_pop():
+    """A command for a missing block is popped at T - kE, and in that cycle another arrives
+    with d cycles of notice (short): the queue head after the pop is the new arrival, and
+    the horizon (the head's time while idle) must see it in the next cycle (gap records).
+    d = 2, 5, 8, 12."""
+    out = []
+    cfg = Cfg()
+    for d in (2, 5, 8, 12):
+        tb = Tables(cfg)
+        x = tb.pulse(freq=1, gain=100, dur=8)
+        b = tb.block([(x, 0)], length=10)
+        T = 100
+        p = T - cfg.kE
+        inputs = {T - C - 4: Inp(cmds=[Cmd.start_at(5, T)]), p: Inp(cmds=[Cmd.start_at(b, p + d)])}
+        out.append(to_case(f"ex_head_at_pop_{d}", tb, inputs, T + 60))
+    return out
+
+
 def all_cases():
     # the result at the decision cycle (MEAS block start + 36) counts; one cycle later it
     # is stale; one written 15 cycles before the start (after the entry) counts
@@ -400,7 +418,7 @@ def all_cases():
             active_reset(1, lat=-15, name="ex_reset_early15")]
     out = edge + [short_lookup(), rb(), active_reset(0), active_reset(1), active_reset(1, late_result=True), sweep(),
            sweep_late(), cmd_clears_counters(), chirp_exact(), chirp_frac(), chirp_start_freq(), late_by_256(), stream_wait(), short_fixed()] + \
-        slot_at() + queued_due_now() + late_when_due() + pair_rule() + notice() + same_time()
+        slot_at() + queued_due_now() + late_when_due() + pair_rule() + notice() + same_time() + head_at_pop()
     for c in out:
         c["cfg"] = cfg_dict(Cfg(**c["cfg"]))
     return out
