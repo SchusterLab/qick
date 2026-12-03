@@ -54,7 +54,7 @@ module tb_v6_vs_b;
       .s0_axis_aclk(sclk), .s0_axis_aresetn(rstn), .s0_axis_tdata(s0_tdata), .s0_axis_tvalid(s0_tvalid),
       .s0_axis_tready(s0r_b), .aclk(aclk), .aresetn(rstn), .s1_axis_tdata(s1_tdata),
       .s1_axis_tvalid(s1_tvalid), .s1_axis_tready(s1r_b), .m_axis_tready(1'b1),
-      .m_axis_tvalid(tv_b), .m_axis_tdata(dout_b), .t_clk(tclk), .t_time_abs(ttime));
+      .m_axis_tvalid(tv_b), .m_axis_tdata(dout_b), .t_clk(tclk), .t_time_abs(ttime), .t_time_zero(ttime == 48'd0));
 
    integer f, n, i, r;
    initial begin

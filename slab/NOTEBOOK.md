@@ -3,6 +3,14 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-12-03: generator time-zero flag option (branch `lab/qick2-generator`)
+
+- Build M's generator failures were t_now → tz_tog: the 48-bit zero compare on the wire
+  from the time source. Option TZ_FLAG takes a flag registered at the source instead
+  (note §16.6). The edges are the same; the default is unchanged.
+- The differential bench never left zero to a time with zero low 32 bits: its `$urandom`
+  draws did not vary. It now uses `$random(seed)`; 4 mutants, all killed.
+
 ## 2026-12-03: generator f t regrouped (branch `lab/qick2-generator`)
 
 - Build L's worst generator path was the DSP m1 → m12r cascade: two ALUs in one clock.

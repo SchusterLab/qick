@@ -6,18 +6,19 @@
 module tb_tzdiff;
 parameter int NCYC = 200000;
 parameter int SEED = 1;
+parameter int TZF = 0;            // the new sg_b_top's TZ_FLAG (its zero flag driven from ttime)
 reg aclk = 0, tclk = 0, aresetn = 0;
 always #0.8347 aclk = ~aclk;          // 599.04 MHz
 always #1.3021 tclk = ~tclk;          // 384 MHz
 reg  [47:0]  ttime = 0;
 reg  [159:0] wd = 0; reg wv = 0;
 wire [255:0] d_new, d_old; wire v_new, v_old; wire rdy_new, rdy_old;
-sg_b_top #(.N(12), .COMPAT_HALF(1), .TIME_ZERO(1), .TZ_LOAD(32'h7B3C_9A12)) dut (
+sg_b_top #(.N(12), .COMPAT_HALF(1), .TIME_ZERO(1), .TZ_LOAD(32'h7B3C_9A12), .TZ_FLAG(TZF)) dut (
   .aresetn(aresetn), .aclk(aclk), .s0_axis_aresetn(1'b1), .s0_axis_aclk(aclk),
   .s0_axis_tdata_i(32'd0), .s0_axis_tvalid_i(1'b0), .s0_axis_tready_o(),
   .s1_axis_tdata_i(wd), .s1_axis_tvalid_i(wv), .s1_axis_tready_o(rdy_new),
   .m_axis_tready_i(1'b1), .m_axis_tvalid_o(v_new), .m_axis_tdata_o(d_new),
-  .START_ADDR_REG(32'd0), .WE_REG(1'b0), .t_clk(tclk), .t_time_abs_i(ttime));
+  .START_ADDR_REG(32'd0), .WE_REG(1'b0), .t_clk(tclk), .t_time_abs_i(ttime), .t_time_zero_i(TZF != 0 ? (ttime == 48'd0) : 1'b1));   // TZF 0: the port must be ignored
 sg_b_top_old #(.N(12), .COMPAT_HALF(1), .TIME_ZERO(1), .TZ_LOAD(32'h7B3C_9A12)) ref_i (
   .aresetn(aresetn), .aclk(aclk), .s0_axis_aresetn(1'b1), .s0_axis_aclk(aclk),
   .s0_axis_tdata_i(32'd0), .s0_axis_tvalid_i(1'b0), .s0_axis_tready_o(),
@@ -27,7 +28,8 @@ sg_b_top_old #(.N(12), .COMPAT_HALF(1), .TIME_ZERO(1), .TZ_LOAD(32'h7B3C_9A12)) 
 // tProc time: zero for 1..8 cycles, then counting for 1..60 cycles, again and again
 integer zl = 3, cl = 0, seed = SEED;
 always @(posedge tclk) begin
-  if (ttime == 0) begin if (zl == 0) begin ttime <= 1; cl = 1 + ($urandom(seed) % 60); end else zl = zl - 1; end
+  // leaving zero: mostly to 1, sometimes to 2^32 (a time whose low 32 bits are zero)
+  if (ttime == 0) begin if (zl == 0) begin ttime <= (($random(seed) & 7) == 0) ? 48'h1_0000_0000 : 48'd1; cl = 1 + ($urandom(seed) % 60); end else zl = zl - 1; end
   else if (cl == 0) begin ttime <= 0; zl = 1 + ($urandom % 8); end
   else begin ttime <= ttime + 1; cl = cl - 1; end
 end

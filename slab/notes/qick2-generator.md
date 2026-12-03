@@ -2159,6 +2159,29 @@ OOC, sg_b_top at build H's options (PIPE_IN/PH/OUT 1, PIPE_DSP 2), 599.04 MHz, r
 | endpoints below 0.15 ns | 48, all m1 → m12r | 0 |
 | CLB LUTs / registers | 10139 / 19563 | 10146 / 19585 |
 
+### 16.6 Time zero from a flag (option TZ_FLAG; build M)
+
+**Problem.** Build M's two generator failures (−0.005, −0.003 ns) run from the system time
+t_now to tz_tog: a 48-bit "time is zero" compare in four LUT levels, 1.13 ns of it wire
+from the time source to each generator. In the one-chip build the generators run on the
+time source's clock, so the compare sits on the inter-block wire.
+
+**Option TZ_FLAG** (default 0 = today's compare). With TZ_FLAG = 1, sg_b_top takes
+`t_time_zero_i` instead of comparing the 48 bits. This is a flag the time source registers
+beside the time, from its next value: zero_r <= (t_next == 0). The edges are the same, and
+nothing is added to latency or the TZ_LOAD calibration. The compare moves inside the time
+source, before its register, so the wire between blocks carries only one flag bit.
+`axis_sg_b_v1` has the matching port `t_time_zero`, used only when TZ_FLAG = 1.
+
+**Bench.** `tb_tzdiff.sv` now drives the flag from the bench time when TZF = 1, and ties it
+to 1 when TZF = 0 (the port must then be ignored). The time sometimes leaves zero to 2^32,
+a non-zero time whose low 32 bits are zero. The bench's random draws now use `$random(seed)`:
+the earlier `$urandom` calls never produced the 2^32 case, and its counting lengths are now
+random too (3444 edges in 200000 clocks).
+
+Checks: `run_tzdiff.py` against 4d41967e, TZ_FLAG 0 and 1: 0 mismatches. v6 comparison:
+identical. Mutants (`mut_tzflag.py`): 4, all killed.
+
 ## Open questions
 
 - Does the RF-DC truncate or round the two bits it drops? It changes the −1.5 LSB16 DC
