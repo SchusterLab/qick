@@ -3,6 +3,36 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-12-03: QICK II capture for whole experiments at full duty (branch `lab/qick2-avgcap`, IDEAS A31)
+
+Dave: today's capture is short and cannot stream, so the duty cycle is poor; he wants a
+whole experiment, with per-parameter and round-robin averaging, at full duty without
+software reloads (example: single-photon emission in time versus a parameter). Later inputs:
+reduction before the network is fine; about 1 s of raw is enough; readout needs at most
+about 100 MS/s; keep a full-rate burst for scope-like use; add a streaming-analysis mode (an
+averaged power spectrum); check against SMuRF-style readout. Design note only:
+`slab/notes/qick2-avgcap.md`. Nothing built, simulated or run on a board.
+
+- Four paths on one front end per ADC: raw burst; decimated complex stream (CIC order 5 /8
+  then 96-tap FIR /3: 89.6 MS/s at N = 35, 99.84 at N = 39; 76 dB alias rejection in the
+  floating-point model `slab/sim/qick2_avgcap/decim_filter.py`); accumulation into a
+  (parameter, bin) table; an analysis stage feeding the same table.
+- Board fact corrected: the ZCU216 PL DDR4 as the stock preset builds it is 32-bit,
+  MT40A1G8WE-075E, 2666 MT/s, AXI 256 bit (read from the `.hwh` of the 2026-11-26 lab tProc
+  build; its timing summary shows the 333.27 MHz user clock), so 10.67 GB/s peak, not the
+  19-21 GB/s assumed in `readout-limits.md` section 6. 4 GiB addressed.
+- Sizes (`sizing.py`): example 1 (2 us, 11.16 ns bins, 1000 points) is a 3.6 MB table, so
+  DDR4, merge traffic at most 1.44 GB/s; at 100 points it fits 10 URAM. 1 s of raw is 4.30 /
+  4.79 GB, so 4 GiB holds 1.0 / 0.90 s; 1 s of the decimated stream is 358-399 MB.
+- The readout's per-clock boxcar gives only about -16 dB alias rejection whatever FIR
+  follows (model); fine as a cheap first source, not as the final front end.
+- Item 3 (sweeps): linear sweeps of frequency, amplitude and delay are expressible today in
+  player tables (slots stepped by three loop levels). Windows still need one conductor push
+  per shot. There is no parameter field and no averager.
+- Proposed first step for the one-chip image: an on-chip averager on the readout's trace
+  output, with p in the tag and late windows skipped, plus a URAM raw burst. 1-3 DSP,
+  16-32 URAM (est).
+
 ## 2026-11-29: readout chain timing limits and trace capture (branch `lab/readout-limits`)
 
 Dave: many very fast readouts may hit buffer overflows or timing issues; and
