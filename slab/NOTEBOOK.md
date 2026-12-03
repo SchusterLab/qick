@@ -3,6 +3,10 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-12-02 QICK II top: player 60d61dc3 for build I (queued-record bug fix)
+
+Switched build I's player from `1d7e32a3` to `60d61dc3` before I started: it fixes the queued record's block when several commands are due in one cycle (slots wrapping 7 -> 0 or a full queue; trace and first-fault block wrong, starts unaffected). Notes: "Player bug fixed before build I".
+
 ## 2026-12-02 QICK II top: build H result; generator fc1f652d and player 1d7e32a3 in (build I)
 
 Build H (0x3BDB49DA): G WNS -0.039 ns after polish (post-route -0.054), 136 failing, TNS -2.0 ns; not delivered. Copied generator `fc1f652d` and player `1d7e32a3` (zero latency; the player's slot accumulators lose their reset). The bench now logs X DAC words (`!==` instead of `!=`, which had hidden them) and fails on any after the first defined word: 38/76 X words at start-up, before reset, in H's sources and I's alike; none after. Register reads with X: 0. Steps 1-3, both conductor modes: RESULT ok, DAC latency 58, loop 234 / 201 G.

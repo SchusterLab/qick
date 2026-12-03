@@ -482,6 +482,16 @@ logic [CNTW:0]    remS_r;
 // stepped by the loop link (lb; from 0 if also reset: lbs), cleared at the last (lc)
 logic [CNTW-1:0]  cnt_r [NL], cnt1_r [NL];
 logic [SW-1:0]    acc_r [NS][NL], accS_r [NS][NL];
+// pragma translate_off
+// Simulation only: the accumulators have no reset (see the reset below). +ACC_POISON=1 sets
+// them to X in every reset cycle, +ACC_POISON=2 to random values (+ACC_SEED=n), to show
+// that no output depends on their value before the first block entry clears them.
+int acc_poison = 0, acc_seed = 1;
+initial begin
+   void'($value$plusargs("ACC_POISON=%d", acc_poison));
+   void'($value$plusargs("ACC_SEED=%d", acc_seed));
+end
+// pragma translate_on
 logic [SW-1:0]    sbase_r [NS];
 // timed slot writes held per slot (rule 20): value, cycles left + 1 (no subtract after the
 // arrival's xs: routing), last cycle flag
@@ -614,6 +624,7 @@ end
 (* keep = "true" *) logic [CMDQ-1:0] qzT_r;
 logic [CMDQ-1:0] qz_r;  logic qa_r;  logic [BAW-1:0] qab_r;  logic [TW-1:0] qaT_r, qtm_r;
 logic [QNW-1:0] qn;  logic [BAW-1:0] qb;  logic [TW-1:0] qT;
+logic [CMDQ-1:0] qst;                       // the first queued command due now (one-hot)
 logic sh_r;  logic [BAW-1:0] sh_b;          // a short-notice arrival (merged a stage later)
 always_ff @(posedge clk) begin
    for (int i = 0; i < CMDQ; i++) begin
@@ -627,8 +638,17 @@ always_ff @(posedge clk) begin
 end
 always_comb begin
    qn = '0; qb = '0; qT = '0;
+   // The queued block is the first in arrival (queue) order. Commands are in time order, so
+   // the ones due now (one time) are a run of consecutive slots in ring order; its first is
+   // the slot whose predecessor is not in it. All CMDQ in it: the queue is full and none was
+   // started, so the first is the head (hdB_r = cq_b[ch_r]). (Before: the lowest slot index,
+   // wrong when the run wraps from slot CMDQ - 1 to 0.) The times are all t + kE: qT from
+   // any of them.
+   qst = qzb_r & ~{qzb_r[CMDQ-2:0], qzb_r[CMDQ-1]};
+   for (int i = 0; i < CMDQ; i++) if (qst[i]) qb = qb | cq_b[i];
+   if (&qzb_r) qb = hdB_r;
    for (int i = CMDQ - 1; i >= 0; i--)
-      begin if (qz_r[i]) qn = qn + 1'b1; if (qzb_r[i]) qb = cq_b[i]; if (qzT_r[i]) qT = cq_T[i]; end
+      begin if (qz_r[i]) qn = qn + 1'b1; if (qzT_r[i]) qT = cq_T[i]; end
    // an arrival due now is the queued block only if no command is (qn = 0 before it, from
    // each select's own copy: no path from the count)
    if (qa_r) begin if (!(|qzb_r)) qb = qab_r; if (!(|qzT_r)) qT = qaT_r; qn = qn + 1'b1; end
@@ -831,6 +851,11 @@ always_ff @(posedge clk) begin
       // or aLast; sa_r/sb_r into the ring at a hand-over), and a run starts only with a block
       // entry (bF), which clears every accumulator (bFa_r). Before that their value is unused.
       for (int i = 0; i < NS; i++) sbase_r[i] <= '0;
+      // pragma translate_off
+      for (int i = 0; i < NS; i++) for (int j = 0; j < NL; j++)
+         if (acc_poison == 1) acc_r[i][j] <= 'x;
+         else if (acc_poison == 2) acc_r[i][j] <= SW'({$random(acc_seed), $random(acc_seed)});
+      // pragma translate_on
    end
 end
 
@@ -1352,7 +1377,7 @@ assign st_run = run_r;  assign st_blk = cb_r;  assign st_pending = cqn_r;
 // the exact rA countdown (the 28-bit saturating rule the split counter replaces), for the checks
 logic signed [RW-1:0] rA_xref;
 // accumulators with the reset (as before), compared once a block entry has followed the reset
-logic [SW-1:0] acc_x [NS][NL], accS_x [NS][NL];  logic accx_on;
+logic [SW-1:0] acc_x [NS][NL], accS_x [NS][NL];  logic accx_on, accx_on_d;
 always_ff @(posedge clk) begin
    for (int i = 0; i < NS; i++) for (int j = 0; j < NL; j++) begin
       accS_x[i][j] <= acc_x[i][j] + step_r[i][j];
@@ -1366,7 +1391,15 @@ always_ff @(posedge clk) begin
    end
    if (bF_r) accx_on <= 1'b1;
    if (rst_i) accx_on <= 1'b0;
+   accx_on_d <= accx_on;
    if (run_r && !accx_on) $fatal(1, "qick2_player: running without a block entry since reset (t=%0d)", tm_r);
+   // no accumulator value is consumed between a reset and the first clearing block entry:
+   // accS_r (this cycle: from last cycle's acc_r) is taken under aRep && rs_r or
+   // aLast && lb_r && !lbs_r; acc_r goes to the snapshot (sa_r, sb_r) in the cycle sp1_v
+   if (!accx_on_d && ((aRep && |rs_r) || (aLast && |(lb_r & ~lbs_r))))
+      $fatal(1, "qick2_player: accumulator stepped before its first clear since reset (t=%0d)", tm_r);
+   if (!accx_on && sp1_v)
+      $fatal(1, "qick2_player: accumulator snapshot before its first clear since reset (t=%0d)", tm_r);
 end
 always @(posedge clk) begin
    rA_xref <= (rA_xref[RW-1] && !rA_xref[RW-2]) ? rA_xref : rA_xref - 1'b1;
@@ -1400,6 +1433,8 @@ always @(posedge clk)
                          || cq_hgt[i] != (cq_hi[i] > XHB) || cq_hlt[i] != (cq_hi[i] < -XHB)))
             $fatal(1, "qick2_player: split command counter %0d differs (t=%0d)", i, tm_r);
       if (rAle1_r != (rA_r <= 1)) $fatal(1, "qick2_player: registered rA <= 1 differs (t=%0d)", tm_r);
+      if (|qzb_r && !(&qzb_r) && $countones(qst) != 1)
+         $fatal(1, "qick2_player: queued commands due now are not one run of slots (t=%0d)", tm_r);
       if (pr.v && (pr.fwv != fwe_d[FSD][pr.fi] || (pr.fwv && pr.fwd != fwd_d[FSD][pr.fi*PW +: PW])))
          $fatal(1, "qick2_player: frame write selected ahead differs (t=%0d)", tm_r);
       if (i1.v && i1.xsle != (i1.xs <= 0)) $fatal(1, "qick2_player: slot-write flag xs <= 0 differs (t=%0d)", tm_r);

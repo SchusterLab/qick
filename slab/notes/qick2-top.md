@@ -395,6 +395,14 @@ steps 1-3 with these options: loop total 234 G on G/2 and 201 G on G, push-to-st
 saturates in the next clock, with the clip flag registered per lane first (its pulse one clock
 later; it only feeds the sticky flag); the data latency stays PIPE + 2.
 
+### Player bug fixed before build I (lab/qick2-player-build f8f73abc)
+
+With several queued commands due in one cycle, the player took the queued record's block from
+the lowest slot index. That is wrong when the due slots wrap from 7 to 0 or the queue is full:
+the trace block and the first-fault block were wrong; started commands were not affected. Found
+by the new same-time replay cases; fixed at the same logic depth (replay 362 cases). Builds up to
+H (and an I with player 1d7e32a3) carry the bug; the top takes the fix at `60d61dc3`.
+
 ### Nyquist zones of declared bands
 
 `channels[].band_MHz` and `readouts[].band_MHz` (optional, [low, high] MHz) are checked
