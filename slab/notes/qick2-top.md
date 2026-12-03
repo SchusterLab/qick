@@ -374,6 +374,34 @@ and start, less than the player's notice, and the pulses started late: the defau
 per clock. Minimum loop (estimate: start - push down to about 32 G, the command delay plus
 the player's 24-G notice): about 165 G (275 ns) on G, about 224 G (374 ns) on G/2.
 
+### Time copies into R and reset copies (build K)
+
+Build I showed the G-to-R time copies (`tg2` -> `t_r`, `t0`, `t_jump`, `t_c`) failing by up to
+0.068 ns with -1.17 ns of G-to-R clock skew: `u_ro0` and `u_cap0` sit in X5Y2, far from the
+G/R root (X2Y4), where the /1 and /2 buffers differ most. `tg2` now loads only at G edges that
+are R edges (`g_redge`) and holds two G periods; the constraints give that step two G periods
+(`set_multicycle_path 2 -setup -start` from `*tg2_reg*` to R). The value is one G older, so the
+compensation grows by one (`q2_ro` and `q2_cond_cdc` + 5, `q2_capture` + 3): R sees the same
+times as before (time-jump bench on both R phases, captures and loop unchanged).
+
+Build I also had 43 paths from the reset synchroniser (`g_rs`) to the players' `t_now` at
+-0.145 ns with 1.5 ns of route: one net reached every block. Each block now has its own
+registered, dont_touch copy (`gr_sys`, `gr_cmd`, `gr_cond`, `gr_core`, `gr_p<i>`, `gr_g<i>`,
+`gr_ro<k>`); every block leaves reset one G later, all together.
+
+### Clock plan N = 35 for the first fridge image
+
+Single builds at 599.04 MHz land within about +-0.1 ns of zero from placement alone (H -0.039,
+I -0.172 with fewer failing groups in the RTL), so the first image goes to N = 35: DAC
+8601.6 MS/s, ADC 2150.4 MS/s, G 537.6 MHz, R 268.8 MHz, 0.191 ns more G period
+(`configs/s3-bf1-chip-n35.toml`). The RF data converter accepts it (block design validated:
+PLLs on the 245.76 MHz references, DAC tiles 0-2 at 8.6016 GS/s, ADC tile 2 at 2.1504 GS/s,
+output clocks 537.6 and 268.8 MHz). Every latency is in G or R cycles, so the description's
+timing, the C header and the emulator are unchanged in cycles; frequencies, words and the board
+tests' times follow the description's clocks. A 6.5-7.05 GHz readout band stays inside one ADC
+zone (6451.2-7526.4 MHz); the configurator warns because the lower edge is 48.8 MHz away,
+inside its 50 MHz guard (accepted for the first image).
+
 ### Generator pipeline options (`[generator]`)
 
 `pipe_in`, `pipe_ph`, `pipe_out` (0 or 1) and `pipe_dsp` (0..3, one bit per multiply) are the

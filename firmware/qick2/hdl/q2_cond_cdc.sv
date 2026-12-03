@@ -42,8 +42,10 @@ module q2_cond_cdc #(
    input  wire            m_tready
 );
 // ---------------------------------------------------------------- time
+// tg2 taken only at R edges and held two G (multicycle in the constraints): + 5, one G more
+// than a copy loaded every G, gives t_c the same values as before
 (* shreg_extract = "no" *) reg [47:0] tg1 = 48'd0, tg2 = 48'd0;
-always_ff @(posedge gclk) begin tg1 <= t_now + 48'd4; tg2 <= tg1; end
+always_ff @(posedge gclk) begin tg1 <= t_now + 48'd5; if (g_redge) tg2 <= tg1; end
 always_ff @(posedge rclk) t_c <= tg2;
 
 // ---------------------------------------------------------------- results

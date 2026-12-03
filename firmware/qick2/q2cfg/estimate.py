@@ -69,18 +69,22 @@ def estimate(c):
     avail = (board.DEVICE["lut"], board.DEVICE["ff"], board.DEVICE["bram36"], board.DEVICE["uram"], board.DEVICE["dsp"])
     pct = [100.0 * t / a for t, a in zip(total, avail)]
     risks = []
+    gm = 7.68 * c["clocks"]["N"] * 2          # G and R from the plan (B = 7.68 N MHz)
+    gl, rl = f"G {gm:.2f} MHz", f"R {gm / 2:.2f} MHz"
+    slow = gm < 599.04 - 1e-6
+    hi = "medium (slower G than measured)" if slow else "high"
     if ntone:
-        risks.append(("generator", "G 599.04 MHz", "high",
+        risks.append(("generator", gl, hi,
                       "+0.169 ns out of context; +0.003 ns in the tProc v2 lab design (measured)"))
-        risks.append(("player", "G 599.04 MHz", "high", "+0.053 ns out of context with its AXI wrapper; players and generators -0.111 ns routed in the step-1 QICK II build, not closed (measured)"))
+        risks.append(("player", gl, hi, "+0.053 ns out of context with its AXI wrapper; at 599.04 MHz the full step-3 builds missed by -0.04 to -0.17 ns (measured)"))
     if any(len(ch["tones"]) > 1 for ch in c["channels"]):
-        risks.append(("summing stage", "G 599.04 MHz", "low (est)", "one adder and a saturation per register stage"))
+        risks.append(("summing stage", gl, "low (est)", "one adder and a saturation per register stage"))
     if c.get("conductor"):
-        risks.append(("conductor", "G 599.04 MHz", "high", "+0.012 ns out of context as a system (measured)"))
+        risks.append(("conductor", gl if c["conductor"].get("clock") == "G" else rl, hi if c["conductor"].get("clock") == "G" else "low", "+0.012 ns out of context as a system (measured)"))
     if c.get("readouts"):
-        risks.append(("readout", "R 299.52 MHz", "low", "+0.954 ns routed out of context at 307.2 MHz (measured)"))
+        risks.append(("readout", rl, "low", "+0.954 ns routed out of context at 307.2 MHz (measured)"))
     if c["captures"]:
-        risks.append(("capture", "R 299.52 MHz", "low (est)", "block RAM write, compare of a 48-bit time"))
+        risks.append(("capture", rl, "low (est)", "block RAM write, compare of a 48-bit time"))
     names = ("LUT", "FF", "RAMB36", "URAM", "DSP")
     for n, p in zip(names, pct):
         if p > 70:

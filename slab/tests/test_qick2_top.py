@@ -316,7 +316,7 @@ def test_conductor_clock():
     raw["conductor"]["clock"] = "G"
     cg, _ = schema.normalize(raw)
     vg = gen.gen_core(cg, gen.plan(cg))
-    assert "q2_cond_cdc" not in vg and ".gclk(gclk), .gresetn(gresetn), .t_now(t_now), .res_set_g" in vg
+    assert "q2_cond_cdc" not in vg and ".gclk(gclk), .gresetn(gr_cond), .t_now(t_now), .res_set_g" in vg
     raw["conductor"]["clock"] = "G/4"
     with pytest.raises(schema.ConfigErrors):
         schema.normalize(raw)
@@ -365,3 +365,16 @@ def test_generator_pipeline_options():
         raw["generator"] = bad
         with pytest.raises(schema.ConfigErrors):
             schema.normalize(raw)
+
+
+def test_reset_copies_and_time_multicycle():
+    """One registered G reset copy per block (dont_touch); the G-to-R time copies (tg2) load at R
+    edges and have a 2-G multicycle into R."""
+    c, _ = schema.normalize(schema.load(os.path.join(Q2, "configs", "s3-bf1-chip.toml")))
+    P = gen.plan(c)
+    v = gen.gen_core(c, P)
+    assert "(* dont_touch = \"true\" *) reg gr_sys" in v and ".aresetn(gr_p0)" in v and ".aresetn(gr_g0)" in v
+    assert ".gresetn(gr_ro0)" in v and ".gresetn(gresetn)" not in v and ".aresetn(gresetn)" not in v
+    x = gen.gen_xdc(c, P)
+    assert "set_multicycle_path 2 -setup -start -from [get_cells -hier -filter {NAME =~ *tg2_reg*" in x
+    assert ".g_redge(g_redge), .t_now_g(t_now)" in v

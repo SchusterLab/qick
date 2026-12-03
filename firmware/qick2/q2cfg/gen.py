@@ -206,6 +206,13 @@ def gen_core(c, P):
     a("always @(posedge gclk or negedge aresetn) if (!aresetn) g_rs <= 4'd0; else g_rs <= {g_rs[2:0], 1'b1};")
     a("always @(posedge rclk or negedge aresetn) if (!aresetn) r_rs <= 4'd0; else r_rs <= {r_rs[2:0], 1'b1};")
     a("wire gresetn = g_rs[3];")
+    # one registered copy of the G reset per block (dont_touch): the single net reached every
+    # block across the device (build I: g_rs -> player t_now, -0.145 ns, 1.5 ns of route);
+    # every block leaves reset one G later, all together
+    grs = ["sys", "cmd", "cond", "core"] + [f"p{t['index']}" for t in P["tones"]] + \
+          [f"g{t['index']}" for t in P["tones"]] + [f"ro{r['index']}" for r in P.get("readouts", [])]
+    a("(* dont_touch = \"true\" *) reg " + ", ".join(f"gr_{x} = 1'b0" for x in grs) + ";")
+    a("always @(posedge gclk) begin " + " ".join(f"gr_{x} <= g_rs[3];" for x in grs) + " end")
     a("wire rresetn = r_rs[3];")
     a("// R phase in G without a per-cycle R-to-G path: gph toggles every G; R samples it at every R")
     a("// edge (G to R, a plain register path) and always sees the same value, which reaches G through a")
@@ -259,7 +266,7 @@ def gen_core(c, P):
       f".GCLK_KHZ(32'd{ghz_khz}), .NF({NF})) u_sys (")
     a(f"   .aclk(aclk), .aresetn(aresetn), {axi(idx['sys'], prefix='s_')},")
     a("   .uid(uid), .uid_valid(uid_valid), .r_ready(rresetn),")
-    a("   .gclk(gclk), .gresetn(gresetn), .g_redge(g_redge), .t_now(t_now), .flag_g(flag_g), .clr_g(clr_g));")
+    a("   .gclk(gclk), .gresetn(gr_sys), .g_redge(g_redge), .t_now(t_now), .flag_g(flag_g), .clr_g(clr_g));")
     a("")
     if NTT:
         a("// ---------------------------------------------------------------- command port (software)")
@@ -267,7 +274,7 @@ def gen_core(c, P):
         a(f"wire [{NTT}*168-1:0] cmd_tdata;")
         a(f"wire [{NTT}-1:0] cmd_tvalid, cmd_tready;")
         a(f"q2_cmd_sw #(.NT({NTT})) u_cmd (.aclk(aclk), .aresetn(aresetn), {axi(idx['cmd'], prefix='s_')},")
-        a("   .gclk(gclk), .gresetn(gresetn), .m_tdata(cmd_tdata), .m_tvalid(cmd_tvalid), .m_tready(cmd_tready));")
+        a("   .gclk(gclk), .gresetn(gr_cmd), .m_tdata(cmd_tdata), .m_tvalid(cmd_tvalid), .m_tready(cmd_tready));")
         a("")
         a(f"wire [{NTT}*168-1:0] pc_tdata;")
         a(f"wire [{NTT}-1:0] pc_tvalid, pc_tready;")
@@ -295,7 +302,7 @@ def gen_core(c, P):
             else:
                 a(f"q2_cond #(.AW({aw}), .NT({NTT}), .HELPER({int(bool(cd['helper']))})) u_cond (.aclk(aclk), .aresetn(aresetn),")
                 a(f"   {axi(idx['cond'], prefix='s_')},")
-                a("   .gclk(gclk), .gresetn(gresetn), .t_now(t_now), .res_set_g(res_set_g), .res_bits_g(res_bits_g),")
+                a("   .gclk(gclk), .gresetn(gr_cond), .t_now(t_now), .res_set_g(res_set_g), .res_bits_g(res_bits_g),")
                 a("   .m_tdata(c_tdata), .m_target(c_target), .m_sel(c_onehot), .m_bad(c_bad), .m_tvalid(c_tvalid), .m_tready(c_tready));")
             a(f"wire [{NTT}-1:0] c_sel;")
             a("genvar gi;")
@@ -320,7 +327,7 @@ def gen_core(c, P):
         prm = ", ".join(f".{k}({v})" for k, v in PLAYER.items())
         a(f"qick2_player_axi #({prm}) u_player{i} (")
         a(f"   .s_axi_aclk(aclk), .s_axi_aresetn(aresetn), {axi(idx['player%d' % i], aw=8, prot=True)},")
-        a(f"   .aclk(gclk), .aresetn(gresetn),")
+        a(f"   .aclk(gclk), .aresetn(gr_p{i}),")
         a(f"   .s_cmd_axis_tdata(pc_tdata[168*{i} +: 168]), .s_cmd_axis_tvalid(pc_tvalid[{i}]), .s_cmd_axis_tready(pc_tready[{i}]),")
         a(f"   .m_wave_axis_tdata(wave{i}_tdata), .m_wave_axis_tvalid(wave{i}_tvalid), .m_wave_axis_tready(wave{i}_tready),")
         a(f"   .t_clk(gclk), .t_time_abs(t_now));")
@@ -330,7 +337,7 @@ def gen_core(c, P):
           f".PIPE_IN({gpp['pipe_in']}), .PIPE_PH({gpp['pipe_ph']}), .PIPE_DSP({gpp['pipe_dsp']}), .PIPE_OUT({gpp['pipe_out']})) u_gen{i} (")
         a(f"   .s_axi_aclk(aclk), .s_axi_aresetn(aresetn), {axi(idx['gen%d' % i], aw=6, prot=True)},")
         a(f"   .s0_axis_aclk(aclk), .s0_axis_aresetn(aresetn), .s0_axis_tdata(env{i}_tdata), .s0_axis_tvalid(env{i}_tvalid), .s0_axis_tready(env{i}_tready),")
-        a(f"   .aclk(gclk), .aresetn(gresetn), .s1_axis_tdata(wave{i}_tdata), .s1_axis_tvalid(wave{i}_tvalid), .s1_axis_tready(wave{i}_tready),")
+        a(f"   .aclk(gclk), .aresetn(gr_g{i}), .s1_axis_tdata(wave{i}_tdata), .s1_axis_tvalid(wave{i}_tvalid), .s1_axis_tready(wave{i}_tready),")
         a(f"   .m_axis_tready(1'b1), .m_axis_tvalid(tone{i}_tvalid), .m_axis_tdata(tone{i}_tdata),")
         a(f"   .t_clk(gclk), .t_time_abs(t_now));")
         a("")
@@ -356,14 +363,14 @@ def gen_core(c, P):
         a(f"q2_capture #(.L(8), .AW({aw})) u_cap{i} (.aclk(aclk), .aresetn(aresetn),")
         a(f"   {axi(idx['cap%d' % i], prefix='s_')},")
         a(f"   {axi(idx['cap%d_data' % i], prefix='m_')},")
-        a(f"   .rclk(rclk), .rresetn(rresetn), .gclk(gclk), .t_now_g(t_now), .x(adc{cp['adc']}_tdata));")
+        a(f"   .rclk(rclk), .rresetn(rresetn), .gclk(gclk), .g_redge(g_redge), .t_now_g(t_now), .x(adc{cp['adc']}_tdata));")
         a("")
     for r in ROs:
         k = r["index"]
         a(f"// ---------------------------------------------------------------- readout {k}: {r['name']}, ADC {r['adc']} (command target {r['target']})")
         a(f"q2_ro #(.NW({r['nw']}), .TL({r['tl']}), .FD({r['fd']})) u_ro{k} (.aclk(aclk), .aresetn(aresetn),")
         a(f"   {axi(idx['ro%d' % k], prefix='s_')},")
-        a(f"   .gclk(gclk), .g_redge(g_redge), .gresetn(gresetn), .t_now(t_now), .clr_g(clr_g),")
+        a(f"   .gclk(gclk), .g_redge(g_redge), .gresetn(gr_ro{k}), .t_now(t_now), .clr_g(clr_g),")
         a(f"   .s_tdata(pc_tdata[168*{r['target']} +: 168]), .s_tvalid(pc_tvalid[{r['target']}]), .s_tready(pc_tready[{r['target']}]),")
         a(f"   .rb_valid_g(ro{k}_rbv), .rb_bit_g(ro{k}_bit), .rb_tag_g(ro{k}_tag), .fault_g(ro{k}_fault),")
         a(f"   .rclk(rclk), .rresetn(rresetn), .x(adc{r['adc']}_tdata));")
@@ -379,8 +386,8 @@ def gen_core(c, P):
         for r in ROs:
             k = r["index"]
             a(f"   if (ro{k}_rbv) begin acc[ro{k}_tag[3:0]] = ro{k}_bit; fire = fire | ro{k}_tag[15]; end")
-        a("   res_fire <= gresetn & fire; res_word <= acc;")
-        a("   res_acc <= (!gresetn || fire) ? 16'd0 : acc;")
+        a("   res_fire <= gr_core & fire; res_word <= acc;")
+        a("   res_acc <= (!gr_core || fire) ? 16'd0 : acc;")
         a("end")
         a("assign res_set_g = res_fire; assign res_bits_g = res_word;")
         a("")
@@ -800,7 +807,12 @@ def gen_xdc(c, P):
             "# them from R has two G periods; nothing else crosses from R to G except the static R phase.",
             "set_multicycle_path 2 -setup -end -from $clk_r -to [get_cells -hier -filter {NAME =~ *_r2g_reg* && IS_SEQUENTIAL}]",
             "set_multicycle_path 1 -hold -end -from $clk_r -to [get_cells -hier -filter {NAME =~ *_r2g_reg* && IS_SEQUENTIAL}]",
-            ] if (P["readouts"] or (c.get("conductor") or {}).get("clock") == "G/2") else []) + [
+            ] if (P["readouts"] or (c.get("conductor") or {}).get("clock") == "G/2") else []) + ([
+            "# G to R time copies: tg2 (q2_ro, q2_capture, q2_cond_cdc) loads only at G edges that are R edges",
+            "# and holds two G periods, so the step into R has two G periods of setup",
+            "set_multicycle_path 2 -setup -start -from [get_cells -hier -filter {NAME =~ *tg2_reg* && IS_SEQUENTIAL}] -to $clk_r",
+            "set_multicycle_path 1 -hold -start -from [get_cells -hier -filter {NAME =~ *tg2_reg* && IS_SEQUENTIAL}] -to $clk_r",
+            ] if (P["readouts"] or c["captures"] or (c.get("conductor") or {}).get("clock") == "G/2") else []) + [
             "# the R phase seen in R is the same at every R edge (static after start-up): synchronised, untimed",
             "set_false_path -from [get_cells -hier -filter {NAME =~ *r_gph_reg}] -to [get_cells -hier -filter {NAME =~ *gph_s_reg*}]",
             ] + ([

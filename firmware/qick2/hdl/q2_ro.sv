@@ -221,10 +221,13 @@ end
 // ================================================================ R side: time, records
 reg [47:0] t_r;
 reg        t_jump = 1'b1;
-// time into R: tg1 = t_now + 4 one G earlier, tg2 = tg1 one G later; at an R edge (t_now
-// = 2m there, time running) tg2 = (2m - 2) + 4 = 2m + 2, so tg2 >> 1 = m + 1 = t_now / 2 + 1.
+// time into R: tg1 = t_now + 5 every G; tg2 takes tg1 only at R edges (g_redge) and holds it
+// two G, so the G-to-R step has two G periods (multicycle in the constraints: the blocks sit
+// far from the G/R clock root, where the /1 and /2 buffers differ by about 1.2 ns). At an R
+// edge (t_now = 2m there, time running) tg2 was taken two G earlier from tg1 = (2m - 3) + 5,
+// so tg2 >> 1 = m + 1 = t_now / 2 + 1, as before.
 (* shreg_extract = "no" *) reg [47:0] tg1 = 48'd0, tg2 = 48'd0;
-always_ff @(posedge gclk) begin tg1 <= t_now + 48'd4; tg2 <= tg1; end
+always_ff @(posedge gclk) begin tg1 <= t_now + 48'd5; if (g_redge) tg2 <= tg1; end
 reg        tog_r = 1'b0;               // g_tog seen in R one clock before the take
 reg        g_pend_r = 1'b0;            // g_pend seen in R (a word is between push and take)
 reg        c_w_v = 1'b0;               // c_w holds a word taken this clock (template read next)

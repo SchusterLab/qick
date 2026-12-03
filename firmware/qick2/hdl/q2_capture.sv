@@ -69,6 +69,7 @@ module q2_capture #(
    input  wire            rclk,
    input  wire            rresetn,
    input  wire            gclk,
+   input  wire            g_redge,      // G: the coming G edge is an R edge (q2_core)
    input  wire [47:0]     t_now_g,      // G-domain time base (synchronous to rclk)
    input  wire [L*16-1:0] x
 );
@@ -123,9 +124,10 @@ reg armed = 1'b0, writing = 1'b0, done = 1'b0, late = 1'b0, first = 1'b0;
 reg [47:0] t0;
 reg we;
 // t_now through two G registers (by the capture): tg2 = t_now at every R edge while time
-// runs (t_now + 2, two G late), so the G-to-R step is register to register.
+// runs (t_now + 3, taken at R edges only and held two G, so the G-to-R step has two G
+// periods: multicycle in the constraints).
 (* shreg_extract = "no" *) reg [47:0] tg1 = 48'd0, tg2 = 48'd0;
-always_ff @(posedge gclk) begin tg1 <= t_now_g + 48'd2; tg2 <= tg1; end
+always_ff @(posedge gclk) begin tg1 <= t_now_g + 48'd3; if (g_redge) tg2 <= tg1; end
 reg [L*16-1:0] xd;
 always_ff @(posedge rclk) begin
    arm_s <= {arm_s[1:0], arm_tog};

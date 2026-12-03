@@ -1,0 +1,56 @@
+# Step 3: one chip of the BF1 setup with the readout and the feedback loop. DAC 00 (RF Out,
+# slot 0) carries a drive tone and a readout tone that can play at once; ADC 20 (RF In,
+# slot 2) is read out (window integration with weights, a bit per window to the conductor)
+# and captured raw; the conductor closes the loop (active reset). DAC 10 (DC Out card, slot 1,
+# channel 0) is the chip's bias / flux line: a tone player at zero frequency, i.e. levels and
+# pulses from the envelope (no hold between pulses yet: a static level is a repeating program).
+name = "s3-bf1-chip-n35"
+description = "step 3 at N = 35 (G 537.6 MHz; first fridge image candidate, build K): DAC 00 drive + readout tone, DAC 10 bias, readout and raw capture on ADC 20, conductor"
+
+# Placement left to Vivado: the control build after the tone-row build (the rows were half
+# full and their tone paths failed at -0.41 ns, against -0.11 ns without them in step 1).
+floorplan = "none"
+
+# generator pipeline options (build H): the three register groups that failed in build F
+# (y -> dout, ph2 -> th, zc_f -> f1) and the carrier x envelope multiply's input (ia1 -> DSP,
+# still failing in build G); +4 G of DAC latency
+[generator]
+pipe_in = 1
+pipe_ph = 1
+pipe_out = 1
+pipe_dsp = 2
+
+# N = 35: DAC 8601.6 MS/s, ADC 2150.4 MS/s, G 537.6 MHz, R 268.8 MHz: 0.191 ns more G period than
+# N = 39 (the 599.04 MHz builds missed by 0.04 to 0.17 ns with floorplan none)
+[clocks]
+N = 35
+
+[rf_board]
+present = true
+dac_slots = ["rf_out", "dc_out", "rf_out", "none"]
+adc_slots = ["rf_in", "none", "rf_in", "rf_in"]
+
+[[channels]]
+name = "q0"
+dac = "00"
+  [[channels.tones]]
+  name = "drive"
+  [[channels.tones]]
+  name = "readout"
+
+[[channels]]
+name = "q0flux"
+dac = "10"
+  [[channels.tones]]
+  name = "bias"
+
+[[readouts]]
+name = "ro0"
+adc = "20"
+
+[[captures]]
+name = "cap0"
+adc = "20"
+
+[conductor]
+memory_kb = 16
