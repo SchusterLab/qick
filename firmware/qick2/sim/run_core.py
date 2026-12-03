@@ -306,6 +306,15 @@ def main():
             f"if ({gg}.fifo_rd_en) $fdisplay(fo, \"issue {i} %0d\", {gg}.tcnt + 16); "
             f"if ({pl}.cmd_valid || {pl}.tslot_valid || {pl}.slot_we != 0 || {pl}.frame_we != 0 || {pl}.bus_we != 0) "
             f"$fdisplay(fo, \"arr {i} %0d\", {pl}.t_now); end")
+        # time zero at the generator: every edge of its "time leaves zero" toggle, and (generator
+        # option TZ_FLAG) every cycle where the flag it uses differs from t_now == 0
+        probes.append(
+            f"logic tzp{i} = 0; always @(posedge gclk) begin tzp{i} <= {gg}.tz_tog; "
+            f"if ({gg}.tz_tog !== tzp{i}) $fdisplay(fo, \"tzedge {i} %0d\", u_core.u_sys.t_now); end")
+        if getattr(gen, "generator_tz_flag_option", lambda: False)():
+            probes.append(
+                f"always @(posedge gclk) if (u_core.u_sys.g_ready && ({gg}.t_zero !== ({gg}.t_time_abs_i == 48'd0))) "
+                f"$fdisplay(fo, \"tzmis {i} %0d %b\", {gg}.t_time_abs_i, {gg}.t_zero);")
         # player rule (lab/qick2-player-build ff94b176): a block-table write in cycle w is seen by a
         # start command of that block in cycle w or later. The bench keeps a shadow of the block
         # table (every bt_we write), takes the entry each start should read (a write in the
@@ -1095,6 +1104,12 @@ def check(c, P, desc, work, v, progs, pushed, envs, starts, T_CAP, cond=None, ro
           f"{near.count('before')} cycle before")
     if races or nal:
         fails.append(f"{len(races)} starts read a stale or wrong block entry, {len(nal)} unaligned")
+    tzl = [l for l in open(os.path.join(work, "out.txt")) if l.startswith("tz")]
+    tzm = [l for l in tzl if l.startswith("tzmis")]
+    print(f"generator time-zero edges: {len([l for l in tzl if l.startswith('tzedge')])}; cycles where the generator's "
+          f"zero flag differs from t_now == 0: {len(tzm)}" + (f" (first: {tzm[0].strip()})" if tzm else ""))
+    if tzm:
+        fails.append(f"{len(tzm)} cycles with a wrong time-zero flag at a generator")
     unk = [l for l in g.get("unknown", []) if l.startswith("dac")]
     nsu = len([l for l in g.get("unknown_startup", []) if l.startswith("dac")])
     print(f"DAC words with X or Z bits after the first defined word: {len(unk)}"

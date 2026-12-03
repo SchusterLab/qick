@@ -8,6 +8,11 @@
 // (players, generators, captures, readouts, conductor) sees t_now leave 0 in the same G
 // cycle. Before the first request t_now counts from the end of reset (also R-aligned).
 // A time zero also clears the sticky flags of the blocks (clr_g).
+// t_zero: NZ registered copies of (t_now == 0), updated on the same edge as t_now (one per
+// generator, dont_touch, so each generator takes a 1-bit flag instead of a 48-bit compare of
+// the shared t_now: generator option TZ_FLAG). Formed from the cause, not from a compare of the
+// next value: 1 after reset and a time zero, unchanged while t_now holds, and on a step 1 only
+// when t_now wraps (all ones -> 0, after 2^48 G cycles).
 //
 // Registers (32-bit, byte offsets; AXI clock):
 //   0x00 ID        r   0x51325450 ("Q2TP")
@@ -29,7 +34,8 @@ module q2_sys #(
    parameter logic [31:0] VERSION  = 32'h0001_0001,
    parameter logic [31:0] GCLK_KHZ = 32'd599040,
    parameter int          NF       = 1,
-   parameter int          HOLD     = 4
+   parameter int          HOLD     = 4,
+   parameter int          NZ       = 1        // copies of the time-zero flag (t_zero)
 )(
    // AXI-Lite (aclk)
    input  wire          aclk,
@@ -59,6 +65,7 @@ module q2_sys #(
    input  wire          gresetn,
    input  wire          g_redge,        // G: the coming G edge is an R edge (R = G / 2, same root; q2_core)
    output reg  [47:0]   t_now,
+   output wire [NZ-1:0] t_zero,         // t_now == 0, registered beside t_now (copies)
    input  wire [NF-1:0] flag_g,         // sticky sources in G (pulses or levels)
    output wire          clr_g           // one G cycle: clear the sticky flags of the blocks
 );
@@ -118,6 +125,8 @@ reg [31:0] ntz = 32'd0;
 reg [NF-1:0] fl = '0;
 reg clr_p = 1'b0, tz_p = 1'b0;
 reg run = 1'b0;
+(* dont_touch = "true" *) reg [NZ-1:0] zero_r = '1;
+assign t_zero = zero_r;
 assign clr_g = clr_p | tz_p;   // also at time zero
 always_ff @(posedge gclk) begin
    tz_s <= {tz_s[1:0], tz_tog};
@@ -126,15 +135,18 @@ always_ff @(posedge gclk) begin
    tz_p <= tz_s[2] ^ tz_s[1];
    if (!gresetn) begin
       t_now <= 48'd0; hold <= 4'd0; ntz <= 32'd0; fl <= '0; g_ready <= 1'b0; run <= 1'b0;
+      zero_r <= '1;
    end else begin
       g_ready <= 1'b1;
       if (tz_s[2] ^ tz_s[1]) begin
          t_now <= 48'd0; hold <= 4'(HOLD); ntz <= ntz + 1; run <= 1'b0;
+         zero_r <= '1;
       end else if (hold != 0) begin
          hold <= hold - 1;
       end else if (run || g_redge) begin
          // the first step (0 -> 1) is taken at an R edge, so every R edge samples an even t_now
          t_now <= t_now + 1; run <= 1'b1;
+         zero_r <= {NZ{&t_now}};   // the step lands on 0 only from all ones
       end
       fl <= (clr_p || (tz_s[2] ^ tz_s[1])) ? '0 : (fl | flag_g);   // cleared by CTRL[1] and by time zero
    end

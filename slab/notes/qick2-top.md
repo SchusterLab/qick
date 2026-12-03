@@ -718,3 +718,27 @@ the top 100 and moved the limit into the generators' DSP chains, which generator
 Gain on G +0.024 ns against L (+0.039 after route): below the 0.05 ns bar, so not yet a configurator
 choice. Run time 41 min place and route. (An earlier estimate here that one row X0..X3, 360 DSP,
 cannot hold a generator was wrong: the generator is 51 DSP48E2; the 459 counted DSP sub-primitives.)
+
+The configurator now has this as `floorplan = "pairs"` (q2cfg/gen.py `pairs_plan`), derived rather
+than written for this configuration: bands of two clock-region rows across X0..X3 (board.CR_ROWS,
+PAIR_COLS), each tone's pair in the free band nearest its DAC tile's row (board.dac_row; ties toward
+the clock-root row), UltraRAM tones only in bands with UltraRAM (board.URAM_ROWS); readouts and
+captures in X4..X5 at the ADC tiles' rows, summing stages in X4..X5 at the DAC tiles' rows (at least
+two rows, widened toward the root). For s3-bf1-chip it gives the experiment's regions (plus the bias
+channel's summing stage u_sum1 in pb_sum, unconstrained in the experiment). Up to 4 pairs, 3 with
+UltraRAM envelopes; a configuration that does not fit stops `generate`.
+
+### Time zero at the generators (generator option TZ_FLAG, c940921d)
+
+Build M's two generator failures were the shared 48-bit "time is zero" compare of t_now inside each
+generator (u_sys t_now -> tz_tog, 4 levels, 1.13 ns of wire). q2_sys now keeps NZ registered,
+dont_touch copies of t_now == 0 (`t_zero`), one per generator, updated on the same edge as t_now
+from the cause rather than a compare of the next value: 1 after reset and a time zero, unchanged
+while t_now holds (hold, before the first R-aligned step), and on a step 1 only when t_now wraps
+from all ones (2^48 G cycles, about 5.4 days at 599.04 MHz). Each generator takes its copy with
+TZ_FLAG = 1 (only when the generator source has the option). Simulation (measured): unit bench
+`sim/run_q2sys_tz.sh`, 1281 G cycles through reset, 4 time-zero requests and 2 wraps, every copy
+equal to t_now == 0; a mutant without the wrap term fails it (2 cycles). Bench steps 1-3 in both
+conductor modes, time jumps on both G phases of R included: probe output (DAC words, generator
+time-zero edges 4 / 4 / 4 / 21 / 21) byte-identical to the same sources without the flag, and 0
+cycles where a generator's flag differs from t_now == 0.

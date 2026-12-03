@@ -18,6 +18,25 @@ BLOCKS = (0, 1, 2, 3)
 DAC_CLOCK_TILE = 2           # the DAC reference enters here and is distributed
 ADC_CLOCK_TILE = 2
 
+# Clock-region layout of the xczu49dr (measured with get_sites / get_clock_regions on a routed
+# build, 2026-12-03): columns X0..X5, rows Y0..Y7. UltraRAM only in column X0, rows 3..7 (16 each);
+# X0Y0..X0Y2 hold no fabric; DSP in every other region (48..120 each); 24 RAMB36 per region (not
+# X0Y0..2). RF-ADC tile t in X5Y<t>, RF-DAC tile t in X5Y<4 + t>. Fabric columns for tone pairs:
+# X0..X3; the column pair next to the converters: X4..X5.
+CR_ROWS = 8
+URAM_ROWS = (3, 4, 5, 6, 7)
+PAIR_COLS = (0, 3)
+SIDE_COLS = (4, 5)
+
+
+def adc_row(tile):
+    return tile
+
+
+def dac_row(tile):
+    return 4 + tile
+
+
 # Converter limits used by the checks (DS926 / PG269, as quoted in slab/notes/clock-plan.md)
 DAC_FS_MAX_BYPASS = 9850.0   # MS/s, datapath modes 2-4
 ADC_FS_MAX = 2500.0

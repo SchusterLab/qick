@@ -26,7 +26,8 @@ module sg_b_top #(
    parameter PIPE_PH     = 0,    // each adds clocks of latency (PIPE_DSP: one per bit set)
    parameter PIPE_DSP    = 0,
    parameter PIPE_OUT    = 0,
-   parameter FOLD_NEG    = 0     // carrier fold negations precomputed (area only, same output)
+   parameter FOLD_NEG    = 0,    // carrier fold negations precomputed (area only, same output)
+   parameter TZ_FLAG     = 0     // 1: time zero from t_time_zero_i (registered by the time source) instead of a 48-bit compare
 )(
    input  wire               aresetn,
    input  wire               aclk,
@@ -44,7 +45,8 @@ module sg_b_top #(
    input  wire [31:0]        START_ADDR_REG,
    input  wire               WE_REG,
    input  wire               t_clk,
-   input  wire [47:0]        t_time_abs_i
+   input  wire [47:0]        t_time_abs_i,
+   input  wire               t_time_zero_i   // TZ_FLAG = 1: t_time_abs_i == 0, a register at the source
 );
 localparam L = 16;
 
@@ -105,10 +107,14 @@ sg_b_envmem #(.N(N), .L(L), .MEM(ENV_MEM)) env_mem_i (
    .raddr(env_raddr), .rdata(env_rdata));
 
 // ------------------------------------------------------------------ tProc time zero (optional)
+// TZ_FLAG = 1: the time source supplies the zero flag beside the time (a register there, from
+// its next value), so no 48-bit compare sits on the wire from the time source to each
+// generator (in the one-chip build that compare and route was a failing path). Same edges.
 reg  tz_tog = 1'b0, tz_prev = 1'b0;
+wire t_zero = (TZ_FLAG != 0) ? t_time_zero_i : (t_time_abs_i == 48'd0);
 always @(posedge t_clk) begin
-   tz_prev <= (t_time_abs_i == 48'd0);
-   if ((t_time_abs_i != 48'd0) && tz_prev) tz_tog <= ~tz_tog;   // time leaves zero
+   tz_prev <= t_zero;
+   if (!t_zero && tz_prev) tz_tog <= ~tz_tog;   // time leaves zero
 end
 (* ASYNC_REG = "TRUE" *) reg tz_s1 = 1'b0, tz_s2 = 1'b0;
 reg tz_s3 = 1'b0;

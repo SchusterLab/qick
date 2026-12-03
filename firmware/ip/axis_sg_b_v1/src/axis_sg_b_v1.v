@@ -13,7 +13,8 @@ module axis_sg_b_v1 #(
    parameter PIPE_PH     = 0,
    parameter PIPE_DSP    = 0,
    parameter PIPE_OUT    = 0,
-   parameter FOLD_NEG    = 0     // carrier fold negations precomputed (area only, same output)
+   parameter FOLD_NEG    = 0,    // carrier fold negations precomputed (area only, same output)
+   parameter TZ_FLAG     = 0     // 1: time zero from t_time_zero (see sg_b_top.sv)
 )(
    (* X_INTERFACE_INFO = "xilinx.com:signal:clock:1.0 s_axi_aclk CLK" *)
    (* X_INTERFACE_PARAMETER = "ASSOCIATED_BUSIF s_axi, ASSOCIATED_RESET s_axi_aresetn" *)
@@ -61,7 +62,8 @@ module axis_sg_b_v1 #(
    // optional: tProc time base (t_clk domain); leave unconnected when TIME_ZERO = 0
    (* X_INTERFACE_INFO = "xilinx.com:signal:clock:1.0 t_clk CLK" *)
    input  wire          t_clk,
-   input  wire [47:0]   t_time_abs
+   input  wire [47:0]   t_time_abs,
+   input  wire          t_time_zero     // TZ_FLAG = 1 only: t_time_abs == 0, registered at the source
 );
 
 wire [31:0] START_ADDR_REG;
@@ -77,13 +79,13 @@ axi_slv_sg_v6 axi_slv_i (
    .START_ADDR_REG(START_ADDR_REG), .WE_REG(WE_REG));
 
 sg_b_top #(.N(N), .COMPAT_HALF(COMPAT_HALF), .TIME_ZERO(TIME_ZERO), .TZ_LOAD(TZ_LOAD), .EXTRA_LAT(EXTRA_LAT),
-   .PIPE_IN(PIPE_IN), .PIPE_PH(PIPE_PH), .PIPE_DSP(PIPE_DSP), .PIPE_OUT(PIPE_OUT), .FOLD_NEG(FOLD_NEG)) sg_b_top_i (
+   .PIPE_IN(PIPE_IN), .PIPE_PH(PIPE_PH), .PIPE_DSP(PIPE_DSP), .PIPE_OUT(PIPE_OUT), .FOLD_NEG(FOLD_NEG), .TZ_FLAG(TZ_FLAG)) sg_b_top_i (
    .aresetn(aresetn), .aclk(aclk),
    .s0_axis_aresetn(s0_axis_aresetn), .s0_axis_aclk(s0_axis_aclk),
    .s0_axis_tdata_i(s0_axis_tdata), .s0_axis_tvalid_i(s0_axis_tvalid), .s0_axis_tready_o(s0_axis_tready),
    .s1_axis_tdata_i(s1_axis_tdata), .s1_axis_tvalid_i(s1_axis_tvalid), .s1_axis_tready_o(s1_axis_tready),
    .m_axis_tready_i(m_axis_tready), .m_axis_tvalid_o(m_axis_tvalid), .m_axis_tdata_o(m_axis_tdata),
    .START_ADDR_REG(START_ADDR_REG), .WE_REG(WE_REG),
-   .t_clk(t_clk), .t_time_abs_i(t_time_abs));
+   .t_clk(t_clk), .t_time_abs_i(t_time_abs), .t_time_zero_i(t_time_zero));
 
 endmodule

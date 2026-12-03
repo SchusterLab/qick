@@ -30,7 +30,7 @@ PLACE_DIRECTIVES = ("EarlyBlockPlacement", "Default", "Explore", "ExtraTimingOpt
 SCHEMA = {
     "name": dict(type="str", required=True, doc="build name: lower-case letters, digits and '-' (it names the output files)"),
     "description": dict(type="str", default="", doc="one line for people"),
-    "floorplan": dict(type="str", default="tone-rows", choices=("tone-rows", "none"), doc="placement: tone-rows puts each tone's player and generator in one clock-region row by its UltraRAM (up to 5 tones); none leaves placement to Vivado"),
+    "floorplan": dict(type="str", default="tone-rows", choices=("tone-rows", "none", "pairs"), doc="placement: tone-rows puts each tone's player and generator in one clock-region row by its UltraRAM (up to 5 tones); pairs gives each tone's player and generator two clock-region rows X0..X3 near its DAC tile, readouts and captures and the summing stages the columns beside the converters (up to 4 tones, 3 with UltraRAM envelopes; nothing else constrained); none leaves placement to Vivado"),
     "place_directive": dict(type="str", default="EarlyBlockPlacement", doc="Vivado place_design directive of the build: " + ", ".join(PLACE_DIRECTIVES) + " (left out of the normalized configuration when it is the default, so existing configurations keep their hash)"),
     "board": dict(type="str", default="zcu216-rfbv2", choices=BOARDS, doc="the hardware: ZCU216 with the QICK-box RF board v2"),
     "clocks.plan": dict(type="str", default="integer", choices=("integer",), doc="clock plan (slab/notes/clock-plan.md); only the integer plan"),
@@ -127,9 +127,10 @@ def normalize(raw):
     c.setdefault("description", "")
     c.setdefault("board", "zcu216-rfbv2")
     c.setdefault("floorplan", "tone-rows")
-    if c["floorplan"] not in ("tone-rows", "none"):
+    if c["floorplan"] not in ("tone-rows", "none", "pairs"):
         p.append(f"floorplan = {c['floorplan']!r}: one of tone-rows (each tone's player and generator in one "
-                 "clock-region row by its UltraRAM) or none (Vivado places freely).")
+                 "clock-region row by its UltraRAM), pairs (each tone's player and generator in two rows near its "
+                 "DAC tile; readouts, captures and summing stages beside the converters) or none (Vivado places freely).")
     if c.get("place_directive") == "EarlyBlockPlacement":
         del c["place_directive"]
     elif "place_directive" in c and c["place_directive"] not in PLACE_DIRECTIVES:

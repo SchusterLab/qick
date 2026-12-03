@@ -358,7 +358,7 @@ def test_generator_pipeline_options():
     assert t["player_time_offset"] == t0["player_time_offset"]
     core = gen.gen_core(c, gen.plan(c))
     n = len(gen.plan(c)["tones"])
-    assert core.count(".PIPE_IN(1), .PIPE_PH(1), .PIPE_DSP(3), .PIPE_OUT(1)) u_gen") == n
+    assert core.count(".PIPE_IN(1), .PIPE_PH(1), .PIPE_DSP(3), .PIPE_OUT(1)") == n
     h = gen.gen_c_header(c, gen.plan(c))
     assert f"#define Q2_DAC_LATENCY {t['dac_latency']} " in h and "#define Q2_GEN_PIPE 5 " in h
     for bad in (dict(pipe_in=2), dict(pipe_dsp=4), dict(pipe_x=1)):
@@ -417,3 +417,45 @@ def test_place_directive():
     assert c["place_directive"] == "ExtraTimingOpt"
     with pytest.raises(schema.ConfigErrors):
         schema.normalize(dict(base, place_directive="Bogus"))
+
+
+def test_floorplan_pairs():
+    """floorplan "pairs": each tone's player and generator get the two-row band nearest its DAC
+    tile (UltraRAM tones only bands with UltraRAM), readouts/captures and summing stages the side
+    columns at the converter rows; a configuration with more pairs than bands is refused."""
+    raw = schema.load(os.path.join(Q2, "configs", "s3-bf1-chip.toml"))
+    raw["floorplan"] = "pairs"
+    c, _ = schema.normalize(raw)
+    P = gen.plan(c)
+    fp, prob = gen.pairs_plan(c, P)
+    assert prob is None
+    # DAC 00 (tile 0, row 4): tones 0 and 1; DAC 10 (tile 1, row 5): tone 2; ADC 20 (row 2)
+    assert fp["pairs"] == [(0, 4, 5), (1, 2, 3), (2, 6, 7)] and fp["adc"] == (2, 3) and fp["dac"] == (4, 5)
+    x = gen.gen_xdc(c, P)
+    assert "resize_pblock pb_pair0 -add {CLOCKREGION_X0Y4:CLOCKREGION_X3Y5}" in x
+    assert "add_cells_to_pblock pb_ro [get_cells [list u_core/u_ro0 u_core/u_cap0]]" in x
+    assert "add_cells_to_pblock pb_sum [get_cells [list u_core/u_sum0 u_core/u_sum1]]" in x
+    # four UltraRAM tones: only three bands have UltraRAM
+    raw2 = copy.deepcopy(raw)
+    ch = raw2["channels"][1]
+    ch["tones"] = ch["tones"] + [dict(copy.deepcopy(ch["tones"][0]), name="extra")]
+    c2, _ = schema.normalize(raw2)
+    if sum(board_ultra for board_ultra in (gen.board.env_memory(t["env_words"]) == "ultra" for t in gen.plan(c2)["tones"])) > 3:
+        with pytest.raises(ValueError):
+            gen.gen_xdc(c2, gen.plan(c2))
+
+
+def test_time_zero_flag_copies():
+    """With a generator that has option TZ_FLAG, q2_sys makes one registered copy of t_now == 0 per
+    generator and each generator takes its own copy (TZ_FLAG = 1)."""
+    c, _ = schema.normalize(schema.load(os.path.join(Q2, "configs", "s3-bf1-chip.toml")))
+    P = gen.plan(c)
+    v = gen.gen_core(c, P)
+    n = len(P["tones"])
+    if not gen.generator_tz_flag_option():
+        assert "t_zero" not in v
+        return
+    assert f".NZ({n})) u_sys" in v and ".t_zero(t_zero)" in v
+    for k in range(n):
+        assert f".t_time_zero(t_zero[{k}]))" in v
+    assert v.count(".TZ_FLAG(1)) u_gen") == n

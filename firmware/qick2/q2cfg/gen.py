@@ -259,14 +259,17 @@ def gen_core(c, P):
     idx = {r["name"]: k for k, r in enumerate(regs)}
     a("// ---------------------------------------------------------------- system registers, time base")
     a("wire [47:0] t_now;")
+    nz = max(1, len(tones))
+    tzf = generator_tz_flag_option()
+    a(f"wire [{nz}-1:0] t_zero;   // t_now == 0, one registered copy per generator (q2_sys)")
     a("wire clr_g;")
     a(f"wire [{NF}-1:0] flag_g;")
     ghz_khz = int(round(P["clocks"]["G_MHz"] * 1000))
     a(f"q2_sys #(.CFG_HASH(32'h{cfg_hash(c):08X}), .VERSION(32'h{REGMAP_VERSION:04X}{DESC_VERSION:04X}), "
-      f".GCLK_KHZ(32'd{ghz_khz}), .NF({NF})) u_sys (")
+      f".GCLK_KHZ(32'd{ghz_khz}), .NF({NF}), .NZ({nz})) u_sys (")
     a(f"   .aclk(aclk), .aresetn(aresetn), {axi(idx['sys'], prefix='s_')},")
     a("   .uid(uid), .uid_valid(uid_valid), .r_ready(rresetn),")
-    a("   .gclk(gclk), .gresetn(gr_sys), .g_redge(g_redge), .t_now(t_now), .flag_g(flag_g), .clr_g(clr_g));")
+    a("   .gclk(gclk), .gresetn(gr_sys), .g_redge(g_redge), .t_now(t_now), .t_zero(t_zero), .flag_g(flag_g), .clr_g(clr_g));")
     a("")
     if NTT:
         a("// ---------------------------------------------------------------- command port (software)")
@@ -334,12 +337,13 @@ def gen_core(c, P):
         a(f"q2_axil_stream u_env{i} (.aclk(aclk), .aresetn(aresetn), {axi(idx['env%d' % i], prefix='s_')},")
         a(f"   .m_tdata(env{i}_tdata), .m_tvalid(env{i}_tvalid), .m_tready(env{i}_tready));")
         a(f"axis_sg_b_v1 #(.N({t['env_log2']}), .COMPAT_HALF(0), .TIME_ZERO(1), .TZ_LOAD(0), .EXTRA_LAT(0), "
-          f".PIPE_IN({gpp['pipe_in']}), .PIPE_PH({gpp['pipe_ph']}), .PIPE_DSP({gpp['pipe_dsp']}), .PIPE_OUT({gpp['pipe_out']})) u_gen{i} (")
+          f".PIPE_IN({gpp['pipe_in']}), .PIPE_PH({gpp['pipe_ph']}), .PIPE_DSP({gpp['pipe_dsp']}), .PIPE_OUT({gpp['pipe_out']})"
+          + (", .TZ_FLAG(1)" if tzf else "") + f") u_gen{i} (")
         a(f"   .s_axi_aclk(aclk), .s_axi_aresetn(aresetn), {axi(idx['gen%d' % i], aw=6, prot=True)},")
         a(f"   .s0_axis_aclk(aclk), .s0_axis_aresetn(aresetn), .s0_axis_tdata(env{i}_tdata), .s0_axis_tvalid(env{i}_tvalid), .s0_axis_tready(env{i}_tready),")
         a(f"   .aclk(gclk), .aresetn(gr_g{i}), .s1_axis_tdata(wave{i}_tdata), .s1_axis_tvalid(wave{i}_tvalid), .s1_axis_tready(wave{i}_tready),")
         a(f"   .m_axis_tready(1'b1), .m_axis_tvalid(tone{i}_tvalid), .m_axis_tdata(tone{i}_tdata),")
-        a(f"   .t_clk(gclk), .t_time_abs(t_now));")
+        a(f"   .t_clk(gclk), .t_time_abs(t_now)" + (f", .t_time_zero(t_zero[{tones.index(t)}])" if tzf else "") + ");")
         a("")
     flags = []
     for ci, ch in enumerate(c["channels"]):
@@ -843,6 +847,8 @@ def floorplan(c, P):
     and away from the DAC-side logic (sum, readout, capture, shell); the summing stage's
     pipeline registers carry the words across. Only for up to 5 tones (5 rows have
     UltraRAM); larger builds are left to the placer."""
+    if c.get("floorplan", "tone-rows") == "pairs":
+        return floorplan_pairs(c, P)
     tones = [t for t in P["tones"] if board.env_memory(t["env_words"]) == "ultra"]   # only UltraRAM tones
     if not tones or len(tones) > 5 or c.get("floorplan", "tone-rows") == "none":
         return []
@@ -852,6 +858,70 @@ def floorplan(c, P):
         out += [f"create_pblock pb_tone{i}",
                 f"resize_pblock pb_tone{i} -add {{CLOCKREGION_X0Y{r}:CLOCKREGION_X3Y{r}}}",
                 f"add_cells_to_pblock pb_tone{i} [get_cells [list u_core/u_player{i} u_core/u_gen{i}]]"]
+    return out
+
+
+def pairs_plan(c, P):
+    """Regions of the "pairs" floorplan, derived from the device layout (board.CR_ROWS, URAM_ROWS,
+    PAIR_COLS, SIDE_COLS), the converter tiles the configuration uses and the clock root.
+    Each tone's player and generator share one band of two clock-region rows across the pair
+    columns (X0..X3: UltraRAM, DSP and block RAM within reach), the band nearest the tone's DAC
+    tile row (ties: nearer the clock-root row); a tone with an UltraRAM envelope only gets a band
+    with UltraRAM. Readouts and captures get the side columns (X4..X5) at the ADC tiles' rows, the
+    summing stages the side columns at the DAC tiles' rows; each at least two rows, widened toward
+    the clock root. Nothing else is constrained; the pblocks are not exclusive.
+    Returns (dict(pairs=[(tone index, row0, row1)], adc=(row0, row1) or None, dac=(row0, row1)), problem
+    or None)."""
+    root = int(CLOCK_ROOT.split("Y")[1])
+    bands = [(r, r + 1) for r in range(0, board.CR_ROWS, 2)]
+    has_uram = lambda b: any(r in board.URAM_ROWS for r in b)
+    free = list(bands)
+    pairs = []
+    order = sorted(P["tones"], key=lambda t: (int(c["channels"][t["channel"]]["dac"][0]), t["index"]))
+    for t in order:
+        want = board.dac_row(int(c["channels"][t["channel"]]["dac"][0]))
+        ultra = board.env_memory(t["env_words"]) == "ultra"
+        ok = [b for b in free if has_uram(b) or not ultra]
+        if not ok:
+            return None, (f"floorplan pairs: no free two-row band{' with UltraRAM' if ultra else ''} for tone "
+                          f"{t['name']} ({len(P['tones'])} tones, {len(bands)} bands)")
+        b = min(ok, key=lambda b: (abs((b[0] + b[1]) / 2 - want), abs((b[0] + b[1]) / 2 - root)))
+        free.remove(b)
+        pairs.append((t["index"], b[0], b[1]))
+
+    def side(rows):
+        lo, hi = min(rows), max(rows)
+        if hi == lo:
+            lo, hi = (lo, lo + 1) if lo < root else (lo - 1, lo) if lo > root else (lo, lo + 1)
+        return (max(lo, 0), min(hi, board.CR_ROWS - 1))
+    adc_tiles = sorted({int(x["adc"][0]) for x in list(c["captures"]) + list(c.get("readouts", []))})
+    adc = side([board.adc_row(t) for t in adc_tiles]) if adc_tiles else None
+    dac = side([board.dac_row(int(ch["dac"][0])) for ch in c["channels"]])
+    if adc and not (adc[1] < dac[0] or dac[1] < adc[0]):
+        return None, f"floorplan pairs: the readout rows {adc} and the summing-stage rows {dac} overlap"
+    return dict(pairs=sorted(pairs), adc=adc, dac=dac), None
+
+
+def floorplan_pairs(c, P):
+    fp, prob = pairs_plan(c, P)
+    if fp is None:
+        raise ValueError(prob + ": choose floorplan = \"none\" or \"tone-rows\" for this configuration")
+    x0, x1 = board.PAIR_COLS
+    s0, s1 = board.SIDE_COLS
+    out = ["# placement \"pairs\" (q2cfg/gen.py pairs_plan): each tone's player and generator in two clock-region",
+           f"# rows X{x0}..X{x1} near its DAC tile; readouts and captures, and the summing stages, beside the converters"]
+    for i, r0, r1 in fp["pairs"]:
+        out += [f"create_pblock pb_pair{i}",
+                f"resize_pblock pb_pair{i} -add {{CLOCKREGION_X{x0}Y{r0}:CLOCKREGION_X{x1}Y{r1}}}",
+                f"add_cells_to_pblock pb_pair{i} [get_cells [list u_core/u_player{i} u_core/u_gen{i}]]"]
+    adc_cells = [f"u_core/u_ro{k}" for k in range(len(c.get("readouts", [])))] + [f"u_core/u_cap{k}" for k in range(len(c["captures"]))]
+    if fp["adc"] and adc_cells:
+        out += ["create_pblock pb_ro",
+                f"resize_pblock pb_ro -add {{CLOCKREGION_X{s0}Y{fp['adc'][0]}:CLOCKREGION_X{s1}Y{fp['adc'][1]}}}",
+                f"add_cells_to_pblock pb_ro [get_cells [list {' '.join(adc_cells)}]]"]
+    out += ["create_pblock pb_sum",
+            f"resize_pblock pb_sum -add {{CLOCKREGION_X{s0}Y{fp['dac'][0]}:CLOCKREGION_X{s1}Y{fp['dac'][1]}}}",
+            f"add_cells_to_pblock pb_sum [get_cells [list {' '.join(f'u_core/u_sum{ci}' for ci in range(len(c['channels'])))}]]"]
     return out
 
 
@@ -1073,6 +1143,13 @@ def git(*a):
         return subprocess.run(["git", "-C", REPO] + list(a), capture_output=True, text=True, check=True).stdout.strip()
     except (OSError, subprocess.CalledProcessError):
         return None
+
+
+def generator_tz_flag_option():
+    """Whether this tree's generator takes the time-zero flag (option TZ_FLAG, lab/qick2-generator
+    c940921d): then each generator gets its own registered copy of t_now == 0 from q2_sys instead
+    of comparing the shared 48-bit t_now itself."""
+    return "TZ_FLAG" in open(os.path.join(FW, "ip", "axis_sg_b_v1", "src", "sg_b_top.sv")).read()
 
 
 def generator_memory_option():
