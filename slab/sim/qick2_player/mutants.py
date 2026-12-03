@@ -232,6 +232,19 @@ MUTANTS = [
     ("arrival compare offset not moved with the stage", "tA_r  <= t_now + TW'(PIPE - 7);", "tA_r  <= t_now + TW'(PIPE - 6);"),
     ("emitter faults a cycle early in the first-fault pipe", "for (int k = 10; k <= FSD; k++) fc_q[k] <= fc_q[k-1];",
      "fc_q[10] <= c; for (int k = 11; k <= FSD; k++) fc_q[k] <= fc_q[k-1];"),
+    # --- build J's last two paths: two-stage loop condition, early target address, the
+    # same-edge table-write bypass of the arrival's word (108-115; 114, 115: tb_tblrace)
+    ("loop condition: level select fixed at level 0", "condO_r[j] <= (cd_r.l_lvl % NL) == j;", "condO_r[j] <= j == 0;"),
+    ("loop condition: lvl_en at the loop's level ignored", "condC_r  <= condZ_r ? cond1_r : |(condO_r & condL_r);",
+     "condC_r  <= |(condO_r & condL_r);"),
+    ("loop condition: per-level compare without the + 1", "condL_r[j] <= ({1'b0, cnt_r[j]} + 1'b1) < {1'b0, cd_r.l_count};",
+     "condL_r[j] <= {1'b0, cnt_r[j]} < {1'b0, cd_r.l_count};"),
+    ("loop condition: zero-counter case is 0 < l_count", "cond1_r  <= cd_r.l_count > 1;", "cond1_r  <= cd_r.l_count > 0;"),
+    ("loop condition: one stage less (from the per-level registers a cycle late)", "condC_r  <= condZ_r ? cond1_r : |(condO_r & condL_r);",
+     "condC_r  <= condC_r;"),
+    ("target address without the table base", "tad_r <= TAWX'(cd_r.tbase + didx);", "tad_r <= TAWX'(didx);"),
+    ("same-edge table write not bypassed", "wq = block_t'(bwy2 ? bwd2 : bqC);", "wq = block_t'(bqC);"),
+    ("same-edge bypass on a write of any block", "bwy1 <= bt_we && bt_addr == cmd_blk;", "bwy1 <= bt_we;"),
     ("frame write selected ahead from frame 0", "pr.fwd <= fwd_d[FSD-1][r.fi*PW +: PW];", "pr.fwd <= fwd_d[FSD-1][0 +: PW];"),
     ("frame write selected ahead never valid", "pr.fwv <= fwe_d[FSD-1][r.fi];", "pr.fwv <= 1'b0;"),
 ]
@@ -245,7 +258,9 @@ COPY_CHECK = """      if (chW_r != ch_r || chX_r != ch_r || lkD_r != lk_r || lkA
 SPLIT_CHECK = """      if (rAlz_r != (rAl_r == 0) || rAhz_r != (rAh_r == 0) || rAhd_r != rAh_r - 1)
          $fatal(1, "qick2_player: split rA counter flags differ (t=%0d)", tm_r);
 """
-STEP3_CHECKS = ["""      if (rp[2*MP-1].v && rp[2*MP-1].endp != BUW'(rp[2*MP-1].tabs) + BUW'(rp[2*MP-1].dur))
+STEP3_CHECKS = ["""      if (dF_r && tad_r != TAWX'(cd_r.tbase + didx_r)) $fatal(1, "qick2_player: target address formed early differs (t=%0d)", tm_r);
+      if (run_r && wc_r >= 3 && condC_r != condP_r) $fatal(1, "qick2_player: two-stage loop condition differs (t=%0d)", tm_r);
+""", """      if (rp[2*MP-1].v && rp[2*MP-1].endp != BUW'(rp[2*MP-1].tabs) + BUW'(rp[2*MP-1].dur))
          $fatal(1, "qick2_player: end of pulse formed early differs (t=%0d)", tm_r);
 """, """      for (int k = 0; k < 4; k++)
          if (i1.v && i1.dle[k] != (i1.dx <= KE - 1 + k)) $fatal(1, "qick2_player: command flag dx <= KE - 1 + %0d differs (t=%0d)", k, tm_r);
