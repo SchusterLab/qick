@@ -3,6 +3,10 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-12-03 QICK II top: build M sources and simulation
+
+Player 9a09d900 and generator f143fb40 (coordinator-confirmed). Steps 1-3 pass in both conductor modes at N = 39 (22/22 starts read the latest block entry in step 3); probe output (DAC words included) byte-identical to the same set with generator 7c94e665. Block-table check rewritten for the new rule; forced runs: same and before read the new word 4/4, nobypass caught 4/4 (a first, vacuous version of the forced runs was found and fixed).
+
 ## 2026-12-03 QICK II top: same-cycle table write on K and L, reachability
 
 Player 75acd21b (K, L): a block-table write in the cycle of a start of that block collides in the block RAM (player agent; fixed in ff94b176). Not reachable through the library or the board tests (the load holds the player, held players drop commands, commits are acknowledged before release); reachable only by direct register writes while the player runs. Known-limitation section added to the bring-up sheet; docs in top.py and player_drv.

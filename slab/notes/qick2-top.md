@@ -451,6 +451,18 @@ a write meet a command. Only direct register writes while the player runs (Playe
 without the hold) can, with starts from Python pushes or a conductor program; the conductor cannot
 write tables. Documented in `top.py`, `player_drv.load_ops` and the bring-up sheet; no rebuild.
 
+From build M (player 9a09d900) the rule is: a block-table write in cycle w is seen by a start of
+that block in cycle w or later (the written word bypasses the RAM on a same-cycle collision). The
+bench keeps a shadow of each block table (every bt_we) and compares the word each start took
+(`wq_r` at `cw2_v`, three cycles after the start at the port; a word with X bits counts as wrong)
+with the latest entry, a write in the start's own cycle included. `sim/run_tblrace_neg.py` forces
+writes of a changed word, merged with the loader's (which keeps priority): in each start's cycle
+and in every other cycle, every start must read the new word; with the player's bypass forced
+off, the check must report the stale reads. On step 1 (M's sources): same 4/4 read the new word,
+before 4/4, nobypass 4/4 caught. A first version of these forced runs replaced the write port
+from time zero, so the tables were never loaded and X compared equal to X: vacuous; fixed by the
+merge and the X rule.
+
 ### Nyquist zones of declared bands
 
 `channels[].band_MHz` and `readouts[].band_MHz` (optional, [low, high] MHz) are checked

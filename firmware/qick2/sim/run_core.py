@@ -306,24 +306,44 @@ def main():
             f"if ({gg}.fifo_rd_en) $fdisplay(fo, \"issue {i} %0d\", {gg}.tcnt + 16); "
             f"if ({pl}.cmd_valid || {pl}.tslot_valid || {pl}.slot_we != 0 || {pl}.frame_we != 0 || {pl}.bus_we != 0) "
             f"$fdisplay(fo, \"arr {i} %0d\", {pl}.t_now); end")
-        # player rule (lab/qick2-player-build 0ac437b3): no block-table write in the cycle before,
-        # or the cycle of, a start command for the same block (the arrival reads the table from the port)
+        # player rule (lab/qick2-player-build ff94b176): a block-table write in cycle w is seen by a
+        # start command of that block in cycle w or later. The bench keeps a shadow of the block
+        # table (every bt_we write), takes the entry each start should read (a write in the
+        # start's own cycle included), and compares it with the word the player took (wq_r, valid
+        # with cw2_v: 3 cycles after the start at the port; a word with X bits counts as wrong).
+        # Starts next to a write are logged
+        # (tblnear, with kind same / before) to show the cases were exercised.
         ip = f"{pl}.player"
         probes.append(
+            f"logic [$bits({ip}.bt_data)-1:0] bsh{i} [0:(1<<$bits({ip}.bt_addr))-1]; "
+            f"logic [$bits({ip}.bt_data)-1:0] bex{i}_1, bex{i}_2, bex{i}_3; logic [2:0] bev{i} = 0; "
             f"logic bw{i}_v = 0; logic [$bits({ip}.bt_addr)-1:0] bw{i}_a; "
-            f"always @(posedge gclk) begin bw{i}_v <= {ip}.bt_we; bw{i}_a <= {ip}.bt_addr; "
+            f"always @(posedge gclk) begin "
+            f"bw{i}_v <= {ip}.bt_we; bw{i}_a <= {ip}.bt_addr; "
+            f"if ({ip}.bt_we) bsh{i}[{ip}.bt_addr] <= {ip}.bt_data; "
+            f"bex{i}_1 <= ({ip}.bt_we && {ip}.bt_addr == {ip}.cmd_blk) ? {ip}.bt_data : bsh{i}[{ip}.cmd_blk]; "
+            f"bex{i}_2 <= bex{i}_1; bex{i}_3 <= bex{i}_2; bev{i} <= {{bev{i}[1:0], {ip}.cmd_valid}}; "
             f"if ({ip}.cmd_valid && {ip}.bt_we && {ip}.bt_addr == {ip}.cmd_blk) "
-            f"$fdisplay(fo, \"tblrace {i} %0d %0d same\", {pl}.t_now, {ip}.cmd_blk); "
+            f"$fdisplay(fo, \"tblnear {i} %0d %0d same\", {pl}.t_now, {ip}.cmd_blk); "
             f"if ({ip}.cmd_valid && bw{i}_v && bw{i}_a == {ip}.cmd_blk) "
-            f"$fdisplay(fo, \"tblrace {i} %0d %0d before\", {pl}.t_now, {ip}.cmd_blk); end")
-        # negative run (Q2_TBLRACE_NEG=same|before, not part of the pass set): force block-table writes
-        # of the started block in the cycle of each start, or in every other cycle (so in the cycle
-        # before a start); the check above must report them
+            f"$fdisplay(fo, \"tblnear {i} %0d %0d before\", {pl}.t_now, {ip}.cmd_blk); "
+            f"if ({ip}.cw2_v) begin "
+            f"if (!bev{i}[2]) $fdisplay(fo, \"tblalign {i} %0d\", {pl}.t_now); "
+            f"else if ({ip}.wq_r !== bex{i}_3 || ^{ip}.wq_r === 1'bx) $fdisplay(fo, \"tblrace {i} %0d %h %h\", {pl}.t_now, {ip}.wq_r, bex{i}_3); "
+            f"else $fdisplay(fo, \"tblok {i}\"); end end")
+        # negative and forced runs (Q2_TBLRACE_NEG, not part of the pass set): force block-table
+        # writes of the started block, with a word that differs from the table's, in the cycle of
+        # each start (same) or in every other cycle (before); nobypass also removes the player's
+        # same-cycle bypass, so the starts read the old word and the check must report it
         neg = os.environ.get("Q2_TBLRACE_NEG")
-        if neg == "same":
-            probes.append(f"initial begin force {ip}.bt_we = {ip}.cmd_valid; force {ip}.bt_addr = {ip}.cmd_blk; end")
-        elif neg == "before":
-            probes.append(f"initial begin force {ip}.bt_we = !{ip}.cmd_valid; force {ip}.bt_addr = {ip}.cmd_blk; end")
+        # (the loader's own writes keep priority, so the tables are loaded as usual first)
+        if neg in ("same", "nobypass", "before"):
+            fw = f"{ip}.cmd_valid" if neg != "before" else f"!{ip}.cmd_valid"
+            probes.append(f"initial begin force {ip}.bt_we = {pl}.bt_we || {fw}; "
+                          f"force {ip}.bt_addr = {pl}.bt_we ? {pl}.waB[$bits({ip}.bt_addr)-1:0] : {ip}.cmd_blk; "
+                          f"force {ip}.bt_data = {pl}.bt_we ? {pl}.wd : bsh{i}[{ip}.cmd_blk] ^ 1; end")
+        if neg == "nobypass":
+            probes.append(f"initial force {ip}.bwy1 = 1'b0;")
     if c.get("conductor"):
         u = "u_core.u_cond"
         cclk = "rclk" if c["conductor"].get("clock") == "G/2" else "gclk"
@@ -1064,11 +1084,17 @@ def check(c, P, desc, work, v, progs, pushed, envs, starts, T_CAP, cond=None, ro
     g["gdir"] = os.path.join(work, "gen")
     fails = []
     marks = g["marks"]
-    races = [l for l in open(os.path.join(work, "out.txt")) if l.startswith("tblrace")]
-    print(f"block-table writes in the cycle before or of a start of the same block: {len(races)}"
-          + (f" (first: {races[0].strip()})" if races else ": ok"))
-    if races:
-        fails.append(f"{len(races)} block-table writes next to a start of the same block")
+    tl = [l for l in open(os.path.join(work, "out.txt")) if l.startswith("tbl")]
+    races = [l for l in tl if l.startswith("tblrace ")]
+    nal = [l for l in tl if l.startswith("tblalign ")]
+    nok = len([l for l in tl if l.startswith("tblok ")])
+    near = [l.split()[-1] for l in tl if l.startswith("tblnear ")]
+    print(f"starts reading the latest block-table entry (a write in the start's cycle included): {nok} ok, "
+          f"{len(races)} wrong" + (f" (first: {races[0].strip()})" if races else "")
+          + f", {len(nal)} unaligned; starts next to a write: {near.count('same')} same cycle, "
+          f"{near.count('before')} cycle before")
+    if races or nal:
+        fails.append(f"{len(races)} starts read a stale or wrong block entry, {len(nal)} unaligned")
     unk = [l for l in g.get("unknown", []) if l.startswith("dac")]
     nsu = len([l for l in g.get("unknown_startup", []) if l.startswith("dac")])
     print(f"DAC words with X or Z bits after the first defined word: {len(unk)}"
