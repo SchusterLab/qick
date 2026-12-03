@@ -306,6 +306,14 @@ def main():
             f"if ({gg}.fifo_rd_en) $fdisplay(fo, \"issue {i} %0d\", {gg}.tcnt + 16); "
             f"if ({pl}.cmd_valid || {pl}.tslot_valid || {pl}.slot_we != 0 || {pl}.frame_we != 0 || {pl}.bus_we != 0) "
             f"$fdisplay(fo, \"arr {i} %0d\", {pl}.t_now); end")
+        # player rule (lab/qick2-player-build 0ac437b3): no block-table write in the cycle before,
+        # or the cycle of, a start command for the same block (the arrival reads the table from the port)
+        ip = f"{pl}.player"
+        probes.append(
+            f"logic bw{i}_v = 0; logic [$bits({ip}.bt_addr)-1:0] bw{i}_a; "
+            f"always @(posedge gclk) begin bw{i}_v <= {ip}.bt_we; bw{i}_a <= {ip}.bt_addr; "
+            f"if ({ip}.cmd_valid && (({ip}.bt_we && {ip}.bt_addr == {ip}.cmd_blk) || (bw{i}_v && bw{i}_a == {ip}.cmd_blk))) "
+            f"$fdisplay(fo, \"tblrace {i} %0d %0d\", {pl}.t_now, {ip}.cmd_blk); end")
     if c.get("conductor"):
         u = "u_core.u_cond"
         cclk = "rclk" if c["conductor"].get("clock") == "G/2" else "gclk"
@@ -1046,6 +1054,11 @@ def check(c, P, desc, work, v, progs, pushed, envs, starts, T_CAP, cond=None, ro
     g["gdir"] = os.path.join(work, "gen")
     fails = []
     marks = g["marks"]
+    races = [l for l in open(os.path.join(work, "out.txt")) if l.startswith("tblrace")]
+    print(f"block-table writes in the cycle before or of a start of the same block: {len(races)}"
+          + (f" (first: {races[0].strip()})" if races else ": ok"))
+    if races:
+        fails.append(f"{len(races)} block-table writes next to a start of the same block")
     unk = [l for l in g.get("unknown", []) if l.startswith("dac")]
     nsu = len([l for l in g.get("unknown_startup", []) if l.startswith("dac")])
     print(f"DAC words with X or Z bits after the first defined word: {len(unk)}"

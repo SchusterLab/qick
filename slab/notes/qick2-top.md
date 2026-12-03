@@ -403,6 +403,15 @@ the trace block and the first-fault block were wrong; started commands were not 
 by the new same-time replay cases; fixed at the same logic depth (replay 362 cases). Builds up to
 H (and an I with player 1d7e32a3) carry the bug; the top takes the fix at `60d61dc3`.
 
+### Block-table writes and starts (player 75acd21b)
+
+Since lab/qick2-player-build 0ac437b3 a start command reads its block's table word from the
+command port (through the RAM's output register), so a block-table write in the cycle before an
+arrival of the same block is seen one cycle earlier than before. Rule: do not write a block's
+table in the cycle before (or of) its start command; tables are loaded before runs
+(`Qick2Core.load_tables`, through AXI and the player's loader), never during one. The step-3
+bench logs any such pair (`tblrace`) and fails on it.
+
 ### Nyquist zones of declared bands
 
 `channels[].band_MHz` and `readouts[].band_MHz` (optional, [low, high] MHz) are checked

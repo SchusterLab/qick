@@ -3,7 +3,7 @@
 // {valid, sub[3:0], idx}) into cand_gen, dumps dout per cycle and the ramp-end reports.
 module tb_cand_gen;
    parameter SR = 0, RAMPS = 0, BB = 0, COMPAT_HALF = 0, GORD = 2, MOD = 0, NC = 700;
-   parameter PIPE_IN = 0, PIPE_PH = 0, PIPE_DSP = 0, PIPE_OUT = 0;
+   parameter PIPE_IN = 0, PIPE_PH = 0, PIPE_DSP = 0, PIPE_OUT = 0, FOLD_NEG = 0;
    localparam L=16, NE=12, NT=9;
    reg clk=0, rst=1;
    always #0.8346 clk = ~clk;     // 599.04 MHz
@@ -17,7 +17,7 @@ module tb_cand_gen;
    reg env_we=0; reg [NE-1:0] env_waddr=0; reg [L*32-1:0] env_din=0;
    wire [L*16-1:0] dout; wire q_valid; wire [31:0] q;
    cand_gen #(.L(L), .NE(NE), .NT(NT), .SR(SR), .RAMPS(RAMPS), .BB(BB), .COMPAT_HALF(COMPAT_HALF), .GORD(GORD), .MOD(MOD),
-      .PIPE_IN(PIPE_IN), .PIPE_PH(PIPE_PH), .PIPE_DSP(PIPE_DSP), .PIPE_OUT(PIPE_OUT)) dut (
+      .PIPE_IN(PIPE_IN), .PIPE_PH(PIPE_PH), .PIPE_DSP(PIPE_DSP), .PIPE_OUT(PIPE_OUT), .FOLD_NEG(FOLD_NEG)) dut (
       .clk(clk), .rst(rst), .cmd_valid(cmd_valid), .cmd_idx(cmd_idx), .cmd_sub(cmd_sub),
       .tab_we(tab_we), .tab_addr(tab_addr), .tab_din(tab_din), .env_we(env_we), .env_waddr(env_waddr),
       .env_din(env_din), .mod_freq(mod_freq), .mod_phase(mod_phase), .mod_amp(mod_amp), .dout(dout), .q_valid(q_valid), .q(q));

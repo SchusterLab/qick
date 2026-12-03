@@ -71,6 +71,7 @@ module cand_gen_core
    parameter PIPE_PH     = 0,
    parameter PIPE_DSP    = 0,
    parameter PIPE_OUT    = 0,
+   parameter FOLD_NEG    = 0,    // 1: the carrier fold's negations precomputed (area only, same output)
    parameter DURW        = 21
 )(
    input  wire               clk,
@@ -213,14 +214,18 @@ assign {n_v, n_s, n_end, n_pinc, n_fr, n_gr, n_g, n_dc, n_w, n_os, n_hold} = pk[
 // (one register fanned out to every lane-stage-0 select was a long route in the full
 // design). keep and dont_touch stop synthesis and opt_design from merging the copies.
 wire [DURW:0] p_end = pk[PD-1][PW-1-1-4 -: (DURW+1)];
-// n_vr: [0..3] the lane-group registers zc_* (group g), [4] the pulse state c_*, [5] z_act
-// and zc_w. (No initial values, like pk.)
-localparam NG_V = 6;
+// n_vr: [0..3] the lane-group registers zc_* (group g) other than [9..12]; [4] the pulse
+// state c_phi, c_f, c_k, c_fr, c_gn, c_dc, c_os, c_hold; [5] z_act and zc_w; [6] c_g;
+// [7] c_kg, c_gr, c_d2; [8] c_w, c_s, c_rem, c_act; [9..12] zc_g, zc_gr, zc_d2, zc_phi of
+// group g. (No initial values, like pk.) n_w1 = n_w + 1, from pk[PD-1].
+localparam NG_V = 13;
 reg n_nz, n_gt16;
+reg [NE-1:0] n_w1;
 (* keep = "true", dont_touch = "true" *) reg [NG_V-1:0] n_vr;
 always @(posedge clk) begin
    n_nz <= (p_end != 0);  n_gt16 <= (p_end > 16);
    n_vr <= {NG_V{pk[PD-1][PW-1]}};
+   n_w1 <= pk[PD-1][2+1 +: NE] + 1'b1;
 end
 
 // f t + phase (32x32 -> low 32 bits from three 17x17 partial products), P2..P5
@@ -429,13 +434,16 @@ always @(posedge clk) begin
    // values of both states for this clock (SR = 0: one state, new if it starts)
    for (gq = 0; gq < NG; gq = gq + 1) begin
       if (SR == 0 && n_vr[gq]) begin
-         zc_phi[gq] <= n_phi0; zc_f[gq] <= n_f0; zc_fr[gq] <= n_fr; zc_g[gq] <= n_g0;
-         zc_gr[gq] <= G2 ? n_d10 : n_gr; zc_gn[gq] <= n_g; zc_dc[gq] <= n_dc; zc_os[gq] <= n_os; zc_hold[gq] <= n_hold;
-         zc_d2[gq] <= n_d2;
+         zc_f[gq] <= n_f0; zc_fr[gq] <= n_fr;
+         zc_gn[gq] <= n_g; zc_dc[gq] <= n_dc; zc_os[gq] <= n_os; zc_hold[gq] <= n_hold;
       end else begin
-         zc_phi[gq] <= c_phi; zc_f[gq] <= c_f; zc_fr[gq] <= c_fr; zc_g[gq] <= c_g;
-         zc_gr[gq] <= c_gr; zc_gn[gq] <= c_gn; zc_dc[gq] <= c_dc; zc_os[gq] <= c_os; zc_hold[gq] <= c_hold;
-         zc_d2[gq] <= c_d2;
+         zc_f[gq] <= c_f; zc_fr[gq] <= c_fr;
+         zc_gn[gq] <= c_gn; zc_dc[gq] <= c_dc; zc_os[gq] <= c_os; zc_hold[gq] <= c_hold;
+      end
+      if (SR == 0 && n_vr[9+gq]) begin
+         zc_phi[gq] <= n_phi0; zc_g[gq] <= n_g0; zc_gr[gq] <= G2 ? n_d10 : n_gr; zc_d2[gq] <= n_d2;
+      end else begin
+         zc_phi[gq] <= c_phi; zc_g[gq] <= c_g; zc_gr[gq] <= c_gr; zc_d2[gq] <= c_d2;
       end
       zn_phi[gq] <= n_phi0; zn_f[gq] <= n_f0; zn_fr[gq] <= n_fr; zn_g[gq] <= n_g0;
       zn_gr[gq] <= G2 ? n_d10 : n_gr; zn_gn[gq] <= n_g; zn_dc[gq] <= n_dc; zn_os[gq] <= n_os; zn_hold[gq] <= n_hold;
@@ -445,19 +453,26 @@ always @(posedge clk) begin
    else begin zc_w <= c_w; zc_s <= c_s; end
    zn_w <= n_w;  zn_s <= n_s;
    // advance the current state by one clock, or take the new one (advanced past its start clock)
+   // (one copy of the valid bit per group of state registers, see n_vr)
    if (n_vr[4]) begin
-      c_phi <= n_phi1; c_f <= n_f1; c_k <= n_k1; c_fr <= n_fr; c_g <= n_g1; c_gr <= G2 ? n_d11 : n_gr;
-      c_kg <= n_kg1; c_d2 <= n_d2;
+      c_phi <= n_phi1; c_f <= n_f1; c_k <= n_k1; c_fr <= n_fr;
       c_gn <= n_g; c_dc <= n_dc; c_os <= n_os; c_hold <= n_hold;
-      c_w <= n_w + 1'b1; c_s <= n_s;
-      c_rem <= $signed({1'b0, n_end}) - 16;  c_act <= n_gt16;
    end else begin
       c_phi <= (RAMPS != 0) ? (c_phi + c_k) : (c_phi + (c_f << 4));
       c_f <= c_f + (c_fr << 4);  c_k <= c_k + (c_fr << 8);
-      if (G2) begin
-         c_g <= c_g + c_kg;  c_kg <= c_kg + (c_d2 << 8);  c_gr <= c_gr + (c_d2 << 4);
-      end else
-         c_g <= c_g + ({{(GA-32){c_gr[GRW-1]}}, c_gr} << 4);
+   end
+   if (n_vr[6]) c_g <= n_g1;
+   else if (G2) c_g <= c_g + c_kg;
+   else c_g <= c_g + ({{(GA-32){c_gr[GRW-1]}}, c_gr} << 4);
+   if (n_vr[7]) begin
+      c_gr <= G2 ? n_d11 : n_gr;  c_kg <= n_kg1;  c_d2 <= n_d2;
+   end else if (G2) begin
+      c_kg <= c_kg + (c_d2 << 8);  c_gr <= c_gr + (c_d2 << 4);
+   end
+   if (n_vr[8]) begin
+      c_w <= n_w1; c_s <= n_s;
+      c_rem <= $signed({1'b0, n_end}) - 16;  c_act <= n_gt16;
+   end else begin
       c_w <= c_w + 1'b1;
       c_rem <= c_rem - 16;  c_act <= c_act && (c_rem > 16);
    end
@@ -747,21 +762,42 @@ generate for (j = 0; j < L; j = j + 1) begin : G_lane
          csr <= (cs + 19'sd512) >>> 10;  ccr <= (cc + 19'sd512) >>> 10;
          s12 <= s10; c12 <= c10; q12 <= q10;
       end
-      reg signed [17:0] s11, c11; reg [1:0] q11;
+      reg signed [17:0] s11, c11;
+      // quadrant: one copy for cosv, one for sinv (each drives 18 select bits)
+      (* keep = "true", dont_touch = "true" *) reg [1:0] q11c, q11s;
       always @(posedge clk) begin
          s11 <= $signed({1'b0, s12}) + csr;
          c11 <= $signed({1'b0, c12}) - ccr;
-         q11 <= q12;
+         q11c <= q12;  q11s <= q12;
+      end
+      // FOLD_NEG: -s11 and -c11 formed beside s11 and c11 (from -s12 and -c12, registered a
+      // stage earlier), so the fold below is a select only
+      wire signed [17:0] ns11w, nc11w;
+      if (FOLD_NEG != 0) begin : G_fneg
+         reg signed [17:0] ns12, nc12, ns11, nc11;
+         always @(posedge clk) begin
+            ns12 <= -$signed({1'b0, s10});  nc12 <= -$signed({1'b0, c10});
+            ns11 <= ns12 - csr;             nc11 <= nc12 + ccr;
+         end
+         assign ns11w = ns11;  assign nc11w = nc11;
+      end else begin : G_fnn
+         assign ns11w = -s11;  assign nc11w = -c11;
       end
       // fold result kept in fabric: otherwise synthesis pulls cosv/sinv and ca/sa into the
       // DSP's A1/A2 registers and the fold's negation (3 CARRY8) feeds the DSP A port
       (* dont_touch = "true" *) reg signed [17:0] cosv, sinv;
       always @(posedge clk) begin
-         case (q11)
-            2'd0: begin cosv <=  c11; sinv <=  s11; end
-            2'd1: begin cosv <= -s11; sinv <=  c11; end
-            2'd2: begin cosv <= -c11; sinv <= -s11; end
-            2'd3: begin cosv <=  s11; sinv <= -c11; end
+         case (q11c)
+            2'd0: cosv <=  c11;
+            2'd1: cosv <= ns11w;
+            2'd2: cosv <= nc11w;
+            2'd3: cosv <=  s11;
+         endcase
+         case (q11s)
+            2'd0: sinv <=  s11;
+            2'd1: sinv <=  c11;
+            2'd2: sinv <= ns11w;
+            2'd3: sinv <= nc11w;
          endcase
       end
       // CA .. XS: x = c*I - s*Q (two DSPs, cascade), rounded (XD: a second input register)

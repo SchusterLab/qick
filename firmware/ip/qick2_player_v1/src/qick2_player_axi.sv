@@ -236,11 +236,13 @@ end
 wire [255:0] stage = {data_r[7], data_r[6], data_r[5], data_r[4], data_r[3], data_r[2], data_r[1], data_r[0]};
 reg pt_we, st_we, bt_we, tt_we, sp_we, dp_we;
 reg [255:0] wd;  reg [15:0] wa;
+// copies of the write address, one per table (each RAM gets its own drivers)
+(* keep = "true", dont_touch = "true" *) reg [15:0] waP, waS, waB, waT;
 always @(posedge aclk) begin
    pt_we <= commit && sel_r[2:0] == 3'd0;  st_we <= commit && sel_r[2:0] == 3'd1;
    bt_we <= commit && sel_r[2:0] == 3'd2;  tt_we <= commit && sel_r[2:0] == 3'd3;
    sp_we <= commit && sel_r[2:0] == 3'd4;  dp_we <= commit && sel_r[2:0] == 3'd5;
-   wd <= stage;  wa <= addr_r[15:0];
+   wd <= stage;  wa <= addr_r[15:0];  waP <= addr_r[15:0];  waS <= addr_r[15:0];  waB <= addr_r[15:0];  waT <= addr_r[15:0];
    if (commit) c_ack_t <= ~c_ack_t;
 end
 
@@ -294,10 +296,10 @@ qick2_player #(.SPC(SPC), .PW(PW), .RF(RF), .GW(GW), .SW(SW), .NF(NF), .NS(NS), 
                .CHIRP(CHIRP), .LW(LW), .KE(KE), .D_LEAD(D_LEAD), .CNOTICE(CNOTICE), .FIFO(FIFO),
                .TW(TW), .PAW(PAW), .SAW(SAW), .BAW(BAW), .TAW(TAW), .BIW(BIW), .SIW(SIW)) player (
    .clk(aclk), .rst(prst), .t_now(t_now),
-   .pt_we(pt_we), .pt_addr(wa[PAW-1:0]), .pt_data(wd),
-   .st_we(st_we), .st_addr(wa[SAW-1:0]), .st_data(wd),
-   .bt_we(bt_we), .bt_addr(wa[BAW-1:0]), .bt_data(wd),
-   .tt_we(tt_we), .tt_addr(wa[TAW-1:0]), .tt_data(wd),
+   .pt_we(pt_we), .pt_addr(waP[PAW-1:0]), .pt_data(wd),
+   .st_we(st_we), .st_addr(waS[SAW-1:0]), .st_data(wd),
+   .bt_we(bt_we), .bt_addr(waB[BAW-1:0]), .bt_data(wd),
+   .tt_we(tt_we), .tt_addr(waT[TAW-1:0]), .tt_data(wd),
    .sp_we(sp_we), .sp_slot(wa[4:2]), .sp_lvl(wa[1:0]), .sp_data(wd[SW-1:0]),
    .dp_we(dp_we), .dp_np(wd[PAW:0]), .dp_ns(wd[32 +: SAW+1]), .dp_nb(wd[64 +: BAW+1]),
    .cmd_valid(cmd_valid), .cmd_blk(cmd_blk), .cmd_time(cmd_time),

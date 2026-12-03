@@ -25,7 +25,8 @@ module sg_b_top #(
    parameter PIPE_IN     = 0,    // core pipeline options for in-design timing (cand_gen_core.sv);
    parameter PIPE_PH     = 0,    // each adds clocks of latency (PIPE_DSP: one per bit set)
    parameter PIPE_DSP    = 0,
-   parameter PIPE_OUT    = 0
+   parameter PIPE_OUT    = 0,
+   parameter FOLD_NEG    = 0     // carrier fold negations precomputed (area only, same output)
 )(
    input  wire               aresetn,
    input  wire               aclk,
@@ -129,8 +130,8 @@ wire        w_phrst  = fifo_dout[148];
 // act and lastc are kept as NCP identical copies, one per consumer group (one register
 // fanned out to the FIFO read and to every word register was a long route in the full
 // design); keep and dont_touch stop synthesis and opt from merging them. Copy 0: FIFO read; 1: issue control;
-// 2: word registers; 3: sample count.
-localparam NCP = 4;
+// 2: word registers; 3: sample count; 4: the samples-left count.
+localparam NCP = 5;
 (* keep = "true", dont_touch = "true" *) reg [NCP-1:0] act_c = 0, lastc_c = 0;
 wire [NCP-1:0] done_c = ~act_c | lastc_c;
 wire        act = act_c[1], lastc = lastc_c[1];
@@ -146,6 +147,8 @@ reg         tze = 1'b0;            // tzero, one clock later
 
 assign fifo_rd_en = done_c[0] & ~fifo_empty;
 wire rd1 = done_c[1] & ~fifo_empty, rd2 = done_c[2] & ~fifo_empty, rd3 = done_c[3] & ~fifo_empty;
+wire rd4 = done_c[4] & ~fifo_empty;
+reg  [15:0] nsamp0m;               // nsamp0 - 1
 
 // issue control
 always @(posedge aclk) begin : ISSUE
@@ -157,27 +160,41 @@ always @(posedge aclk) begin : ISSUE
       ev_v <= 1'b0;
       if (rd1) begin
          ev_v <= 1'b1;
-         act_n = 1'b1;  left <= w_nsamp - 1;  lastc_n = (w_nsamp == 16'd1);
+         act_n = 1'b1;  lastc_n = (w_nsamp == 16'd1);
       end else if (done_c[1] && act_c[1] && mode_a) begin   // periodic: replay the word
          ev_v <= 1'b1;
-         left <= nsamp0 - 1;  lastc_n = (nsamp0 == 16'd1);
+         lastc_n = (nsamp0 == 16'd1);
       end else if (done_c[1]) begin
          act_n = 1'b0;
       end else begin
-         left <= left - 1;  lastc_n = (left == 16'd1);
+         lastc_n = (left == 16'd1);
       end
    end
    act_c <= {NCP{act_n}};  lastc_c <= {NCP{lastc_n}};
 end
 
-// word registers
+// samples left in the word (copy 4 of act/lastc; same updates as the issue control's)
+always @(posedge aclk) begin
+   if (aresetn) begin
+      if (rd4) left <= w_nsamp - 1;
+      else if (done_c[4] && act_c[4] && mode_a) left <= nsamp0m;
+      else if (!done_c[4]) left <= left - 1;
+   end
+end
+
+// word registers. The data fields have no reset: they are used only from the clock their
+// word starts (ev_v and the load in the same clock), so their value before the first load
+// after a reset is never seen (a reset fanned out to their enables was a long route).
 always @(posedge aclk) begin
    if (!aresetn) begin
       mode_a <= 1'b0; stdy_a <= 1'b0;
    end else if (rd2) begin
-      addr0 <= w_addr[N-1:0];  nsamp0 <= w_nsamp;
+      mode_a <= w_mode;  stdy_a <= w_stdy;
+   end
+   if (rd2) begin
+      addr0 <= w_addr[N-1:0];  nsamp0 <= w_nsamp;  nsamp0m <= w_nsamp - 1;
       pinc_a <= w_pinc;  phase_a <= w_phase;  gain_a <= w_gain;
-      outsel_a <= w_outsel;  mode_a <= w_mode;  stdy_a <= w_stdy;
+      outsel_a <= w_outsel;
    end
 end
 
@@ -205,7 +222,7 @@ wire [31:0] t_core = tze ? TZ_LOAD : tcnt;
 wire [255:0] core_dout; wire core_dvalid;
 wire [L*N-1:0] env_raddr_c;
 cand_gen_core #(.L(L), .NE(N), .ENV_LAT(ENV_LAT), .COMPAT_HALF(COMPAT_HALF), .SR(0), .RAMPS(0), .BB(0),
-              .PIPE_IN(PIPE_IN), .PIPE_PH(PIPE_PH), .PIPE_DSP(PIPE_DSP), .PIPE_OUT(PIPE_OUT)) core (
+              .PIPE_IN(PIPE_IN), .PIPE_PH(PIPE_PH), .PIPE_DSP(PIPE_DSP), .PIPE_OUT(PIPE_OUT), .FOLD_NEG(FOLD_NEG)) core (
    .clk(aclk), .t(t_core), .ev_valid(ev_v), .ev_sub(4'd0),
    .ev_dur({(nsamp0 == 16'd0), nsamp0, 4'd0}), .ev_pinc(pinc_a), .ev_phase(phase_a),
    .ev_gain(gain_a), .ev_grate(32'd0), .ev_gacc(28'd0), .mod_freq(32'd0), .mod_phase(32'd0), .mod_amp(16'd0), .ev_frate(48'd0), .ev_dc(16'd0), .ev_addr(addr0),

@@ -44,7 +44,7 @@ names = sys.argv[2:] or list(CONFIGS)
 # the expected latencies follow them (gen_model.latency)
 PIPE = dict(kv.split("=") for kv in os.environ.get("GEN_PIPE", "").split())
 PIPE = {k: int(v) for k, v in PIPE.items()}
-assert set(PIPE) <= {"PIPE_IN", "PIPE_PH", "PIPE_DSP", "PIPE_OUT"}, PIPE
+assert set(PIPE) <= {"PIPE_IN", "PIPE_PH", "PIPE_DSP", "PIPE_OUT", "FOLD_NEG"}, PIPE   # FOLD_NEG: area only
 if PIPE: print(f"pipeline options {PIPE}: +{gm.pipe_clocks(PIPE)} clocks")
 os.makedirs(work, exist_ok=True)
 

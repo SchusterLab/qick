@@ -157,6 +157,12 @@ class Qick2Core:
         g.write(GEN_REGS['WE'], 0)
 
     def load_tables(self, tone, tables):
+        """Write a tone player's tables (player_drv.compile_pulses output) and release it.
+        Load tables before the run, not during one: since lab/qick2-player-build 0ac437b3 a start
+        command reads its block's table entry from the command port, so a block-table write in
+        the cycle before (or of) a start of the same block is seen one cycle earlier than before.
+        Loads from here go through AXI and the player's loader, far from any start; the step-3
+        bench checks the rule (`tblrace`)."""
         p = self.player(tone)
         p.load(tables)
         p.release()
