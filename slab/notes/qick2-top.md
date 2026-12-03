@@ -441,6 +441,16 @@ table in the cycle before (or of) its start command; tables are loaded before ru
 bench logs any such pair (`tblrace`, with its kind: same cycle or cycle before) and fails on it. `sim/run_tblrace_neg.py` proves the check catches both kinds: it forces writes of the started block in
 the cycle of each start, then in every cycle but the start; on step 1 each run reported 4 races of its kind.
 
+Reachability on the images (K and L, player 75acd21b; checked 2026-12-03): the player found that
+the same-cycle case is a block-RAM read/write collision (undefined entry), fixed in ff94b176. Block-
+table writes reach the player only through its AXI COMMIT register, which the hold does not gate;
+commands are dropped at the player's input while it is held (`cv <= tvalid && !prst` in
+qick2_player_axi.sv). `load_tables` / `Player.load` hold the player for the whole load and wait
+for every commit's acknowledge before the release, so no library call and no board test can make
+a write meet a command. Only direct register writes while the player runs (Player.mmio, load_ops
+without the hold) can, with starts from Python pushes or a conductor program; the conductor cannot
+write tables. Documented in `top.py`, `player_drv.load_ops` and the bring-up sheet; no rebuild.
+
 ### Nyquist zones of declared bands
 
 `channels[].band_MHz` and `readouts[].band_MHz` (optional, [low, high] MHz) are checked

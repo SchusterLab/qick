@@ -158,11 +158,15 @@ class Qick2Core:
 
     def load_tables(self, tone, tables):
         """Write a tone player's tables (player_drv.compile_pulses output) and release it.
-        Load tables before the run, not during one: since lab/qick2-player-build 0ac437b3 a start
-        command reads its block's table entry from the command port, so a block-table write in
-        the cycle before (or of) a start of the same block is seen one cycle earlier than before.
-        Loads from here go through AXI and the player's loader, far from any start; the step-3
-        bench checks the rule (`tblrace`)."""
+        The player is held in reset for the whole load (Player.load): commands that reach it
+        while held are dropped (not queued), and every table write is acknowledged before the
+        release, so a load from here cannot meet a command. Load before the run: a load during
+        one stops that tone and drops what the conductor pushes to it meanwhile.
+        Do not write tables any other way while the player runs (Player.mmio, or load_ops
+        without the hold): in the player of images K and L (lab/qick2-player-build 75acd21b) a
+        block-table write in the same clock cycle as a start command for that block is a
+        block-RAM read/write collision and the start reads an undefined entry (fixed in
+        ff94b176: the written entry is seen by a command in the same cycle or later)."""
         p = self.player(tone)
         p.load(tables)
         p.release()

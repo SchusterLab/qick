@@ -56,6 +56,19 @@ The scripts enforce the cold-sample limits (amplitude <= 0.05 of full scale, RF 
 att1 + att2 >= 30 dB, RF In attenuation >= 10 dB) and on exit hold every player and set the RF Out
 attenuators to maximum.
 
+## Known limitation (K and L): table writes during a run
+
+In the player of both images (lab/qick2-player-build 75acd21b), a block-table write in the same
+clock cycle as a start command for that block is a block-RAM read/write collision: the start
+reads an undefined entry. The library cannot reach it: `load_tables` holds the player for the
+whole load, commands arriving while it is held are dropped, and each write is acknowledged
+before the release; the board tests load every table before their run. A user reaches it only
+by writing the player's registers directly (`Player.mmio`, or `load_ops` without the hold) while
+the player runs and starts arrive for that block, from Python pushes or from a conductor
+program. The conductor itself cannot write tables (it only pushes command words). So: load
+tables only with `load_tables`, before the run; a load during a run also stops that tone and
+drops the conductor's pushes to it. Fixed in the player for later images (ff94b176).
+
 ## If a step fails, send back
 
 - the script's result files (`board-test-results/<script>_<image>_<time>.json` and `.npz`) and its

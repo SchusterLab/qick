@@ -93,7 +93,9 @@ def compile_pulses(pulses: Sequence[dict], cfg: Optional[Cfg] = None, reps: int 
 
 def load_ops(tb: Tables, W: Widths = WIDTHS) -> List[Tuple[str, int, int]]:
     """Register operations that load the tables: ("w", offset, value) writes and
-    ("wait", STATUS, 1) (wait until STATUS bit 0, commit pending, is clear)."""
+    ("wait", STATUS, 1) (wait until STATUS bit 0, commit pending, is clear). Commits are not
+    gated by the hold: run them with the player held (Player.load does), or a block-table
+    commit can meet a start command of the same block (undefined entry in player 75acd21b)."""
     img = table_images(tables_dict(tb), W)
     ops: List[Tuple[str, int, int]] = []
 

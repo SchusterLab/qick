@@ -3,6 +3,10 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-12-03 QICK II top: same-cycle table write on K and L, reachability
+
+Player 75acd21b (K, L): a block-table write in the cycle of a start of that block collides in the block RAM (player agent; fixed in ff94b176). Not reachable through the library or the board tests (the load holds the player, held players drop commands, commits are acknowledged before release); reachable only by direct register writes while the player runs. Known-limitation section added to the bring-up sheet; docs in top.py and player_drv.
+
 ## 2026-12-03 QICK II top: build L met at 599.04 MHz, delivered
 
 Build L (K's RTL, N = 39, place ExtraTimingOpt, UID 0x60904698): after route G -0.010 ns, polish round 0 to +0.005 ns; every group at or above 0 (R +0.405, G->R +0.061, R->G +1.168, AXI +3.664, WHS +0.009, pulse width +0.003). 1.83 h. Delivered with `q2.py deliver` next to K as the 599.04 MHz image; board tests pass in dry-run. The margin is inside the measured placement spread.
