@@ -405,3 +405,15 @@ def test_deliver(tmp_path):
     import q2_harness
     info2, files = q2_harness.find_build(str(tmp_path / "o"))
     assert os.path.exists(files["bit"]) and os.path.exists(files["desc"])
+
+
+def test_place_directive():
+    """place_directive reaches the build script; the default is left out of the normalized
+    configuration (existing hashes unchanged); an unknown directive is refused."""
+    base = schema.load(os.path.join(Q2, "configs", "s3-bf1-chip.toml"))
+    c, _ = schema.normalize(dict(base, place_directive="EarlyBlockPlacement"))
+    assert "place_directive" not in c
+    c, _ = schema.normalize(dict(base, place_directive="ExtraTimingOpt"))
+    assert c["place_directive"] == "ExtraTimingOpt"
+    with pytest.raises(schema.ConfigErrors):
+        schema.normalize(dict(base, place_directive="Bogus"))

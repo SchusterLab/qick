@@ -22,12 +22,16 @@ READOUT_KINDS = ("full-band", "ddc")
 IMPLEMENTED_READOUT_KINDS = ("full-band",)
 CONDUCTOR_CORES = ("riscq",)
 
+PLACE_DIRECTIVES = ("EarlyBlockPlacement", "Default", "Explore", "ExtraTimingOpt", "ExtraNetDelay_high",
+                    "AltSpreadLogic_high", "AltSpreadLogic_medium", "SSI_SpreadLogic_high", "WLDrivenBlockPlacement")
+
 # Field-by-field description (also what a web form would show). Types: str, int, bool,
 # list, table; "default" is used when the field is absent.
 SCHEMA = {
     "name": dict(type="str", required=True, doc="build name: lower-case letters, digits and '-' (it names the output files)"),
     "description": dict(type="str", default="", doc="one line for people"),
     "floorplan": dict(type="str", default="tone-rows", choices=("tone-rows", "none"), doc="placement: tone-rows puts each tone's player and generator in one clock-region row by its UltraRAM (up to 5 tones); none leaves placement to Vivado"),
+    "place_directive": dict(type="str", default="EarlyBlockPlacement", doc="Vivado place_design directive of the build: " + ", ".join(PLACE_DIRECTIVES) + " (left out of the normalized configuration when it is the default, so existing configurations keep their hash)"),
     "board": dict(type="str", default="zcu216-rfbv2", choices=BOARDS, doc="the hardware: ZCU216 with the QICK-box RF board v2"),
     "clocks.plan": dict(type="str", default="integer", choices=("integer",), doc="clock plan (slab/notes/clock-plan.md); only the integer plan"),
     "clocks.N": dict(type="int", default=39, doc="tile PLL feedback divider: B = 7.68 N MHz, DAC 32 B, ADC 8 B, generator clock G = 2 B, readout clock R = B. 39: DAC 9584.64 MS/s, G 599.04 MHz (the measured blocks' clock)"),
@@ -109,7 +113,7 @@ def normalize(raw):
         raise ConfigErrors(["the configuration must be a table of fields (see `q2cfg.py schema`)"])
     c = copy.deepcopy(raw)
     known_top = {"name", "description", "board", "clocks", "rf_board", "channels", "captures", "readouts",
-                 "conductor", "schema", "floorplan", "zone_guard_MHz", "generator"}
+                 "conductor", "schema", "floorplan", "place_directive", "zone_guard_MHz", "generator"}
     for k in c:
         if k not in known_top:
             p.append(f"'{k}': not a field of the configuration. Known fields: {', '.join(sorted(known_top))}.")
@@ -126,6 +130,10 @@ def normalize(raw):
     if c["floorplan"] not in ("tone-rows", "none"):
         p.append(f"floorplan = {c['floorplan']!r}: one of tone-rows (each tone's player and generator in one "
                  "clock-region row by its UltraRAM) or none (Vivado places freely).")
+    if c.get("place_directive") == "EarlyBlockPlacement":
+        del c["place_directive"]
+    elif "place_directive" in c and c["place_directive"] not in PLACE_DIRECTIVES:
+        p.append(f"place_directive = {c['place_directive']!r}: one of {', '.join(PLACE_DIRECTIVES)}.")
     if c["board"] not in BOARDS:
         p.append(f"board = {c['board']!r}: only {', '.join(BOARDS)} is known.")
 

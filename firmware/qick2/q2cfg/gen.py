@@ -902,7 +902,7 @@ puts $fp "set_property BITSTREAM.CONFIG.USR_ACCESS $uid \\[current_design\\]"
 close $fp
 set impl [get_runs impl_1]
 set_property STEPS.SYNTH_DESIGN.ARGS.DIRECTIVE PerformanceOptimized [get_runs synth_1]
-set_property STEPS.PLACE_DESIGN.ARGS.DIRECTIVE EarlyBlockPlacement $impl
+set_property STEPS.PLACE_DESIGN.ARGS.DIRECTIVE {c.get('place_directive', 'EarlyBlockPlacement')} $impl
 set_property STEPS.PHYS_OPT_DESIGN.IS_ENABLED true $impl
 set_property STEPS.PHYS_OPT_DESIGN.ARGS.DIRECTIVE AggressiveExplore $impl
 set_property STEPS.ROUTE_DESIGN.ARGS.DIRECTIVE AggressiveExplore $impl
