@@ -100,3 +100,11 @@ scripts and pass criteria; the values that differ:
 
 Timing margin 5 ps (G WNS +0.005 ns): met as built, with less margin than K (+0.101 ns at
 537.6 MHz). Run K first; if K passes and L fails where K passed, report both.
+
+## Image N (599.04 MHz, player with the same-cycle bypass)
+
+`build/qick2_s3_bf1_chip_599MHz_2026-12-03_N-0x9406FF9C/`: commit `6a5abdb8` (player 9a09d900,
+generator c940921d, floorplan pairs). Same order, scripts and pass criteria as L. UID `0x9406FF9C`,
+configuration hash `0xA3158809`; clocks as L (G 599.04 MHz, DAC 9584.64 MS/s, ADC 2396.16 MS/s).
+Timing margin +0.020 ns (G). The known limitation of K and L does not apply: in this player a
+block-table write is seen by a start in the same cycle or later.

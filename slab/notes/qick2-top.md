@@ -572,6 +572,7 @@ Builds of step 3 (Vivado 2024.1 reports, measured):
 | 0x680BB8D2 (`c72ed50c`, J + time copies at R edges, reset copies; N = 35, G 537.6 MHz) | none | 52 min (synth 10 min, impl 38 min, no polish) | +0.101 / 0 | +0.170 | +1.013 | +0.474 | +2.351 | +0.010 |
 | 0x60904698 (`88d6fe9a`, K's RTL at N = 39, place ExtraTimingOpt) | none | 1.83 h (shell 1 min, synth 11 min, impl 55 min, polish 1 round 40 min) | +0.005 / 0 | +0.061 | +1.168 | +0.405 | +3.664 | +0.009 |
 | 0xC40F4E07 (`991de8d3`, L + player 9a09d900, generator f143fb40; place ExtraTimingOpt) | none | 2.32 h (shell 1 min, synth 10 min, impl 57 min, polish 3 rounds 71 min) | -0.023 / 29 | +0.003 | +1.035 | +0.346 | +3.232 | 0.000 |
+| 0x9406FF9C (`6a5abdb8`, M + generator c940921d TZ_FLAG = 1, time-zero copies; floorplan pairs, ExtraTimingOpt) | pairs | 57 min (shell 1 min, synth 12 min, impl 41 min, no polish) | +0.020 / 0 | +0.140 | +0.812 | +0.231 | +1.659 | +0.007 |
 
 The second is after post-route phys_opt (polish skipped below -0.25 ns); 68.4k LUT (16.1 %),
 87.6k FF, 89.5 RAMB36, 24 URAM. G and R are rooted together (X2Y4, delay group q2_gr).
@@ -718,6 +719,18 @@ the top 100 and moved the limit into the generators' DSP chains, which generator
 Gain on G +0.024 ns against L (+0.039 after route): below the 0.05 ns bar, so not yet a configurator
 choice. Run time 41 min place and route. (An earlier estimate here that one row X0..X3, 360 DSP,
 cannot hold a generator was wrong: the generator is 51 DSP48E2; the 459 counted DSP sub-primitives.)
+
+Build 0x9406FF9C (build N: M's player 9a09d900, generator c940921d with the time-zero flag
+copies, floorplan pairs, ExtraTimingOpt; N = 39; measured): **timing met in every group, no polish
+needed.** G WNS +0.020 ns, TNS 0, WHS +0.007 ns, pulse width +0.003 ns; R +0.231, G->R +0.140,
+R->G +0.812, AXI +1.659, AXI->G +3.103, AXI->R +2.833, G->AXI +1.115, R->AXI +2.931; every net
+routed. 77.3k LUT, 118.5k FF, 88 RAMB36, 24 URAM. Worst per block (100 worst paths): u_gen2 +0.020,
+u_player0 +0.023, u_player1 +0.025, u_player2 +0.025, u_gen1 +0.044, u_gen0 +0.045. Against M (same
+player, no floorplan, generator f143fb40): G -0.023 -> +0.020 (+0.043), the players -0.013..-0.023 ->
++0.023..+0.025, the generators' time-zero paths gone. Against L (+0.005): +0.015. Wire share of the 100
+worst paths 56.8 % (49 fabric paths at 68.5 %, 51 DSP-chain paths at 45.7 %; M: 100 fabric at
+74.8 %). Delivered: `build/qick2_s3_bf1_chip_599MHz_2026-12-03_N-0x9406FF9C/` (q2.py deliver; the five
+board tests pass in `--dry-run`). Not yet run on a board.
 
 The configurator now has this as `floorplan = "pairs"` (q2cfg/gen.py `pairs_plan`), derived rather
 than written for this configuration: bands of two clock-region rows across X0..X3 (board.CR_ROWS,

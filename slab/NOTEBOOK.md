@@ -3,6 +3,10 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-12-03 QICK II top: build N met at 599.04 MHz, delivered
+
+Build N (UID 0x9406FF9C; player 9a09d900, generator c940921d with time-zero flag copies, floorplan pairs, ExtraTimingOpt): G +0.020 ns after route with no polish, every group at or above 0 (R +0.231, G->R +0.140, R->G +0.812, AXI +1.659, WHS +0.007). 57 min. +0.043 against M (same player), +0.015 against L. Delivered with q2.py deliver; board tests pass in dry-run. Build O (player c657644e) queued behind it.
+
 ## 2026-12-03 QICK II top: player c657644e, player.pipe field; build N queued
 
 Build N (UID 0x9406FF9C, 6a5abdb8: player 9a09d900, generator c940921d TZ_FLAG = 1, floorplan pairs, ExtraTimingOpt) queued. Player c657644e: steps 1-3 both modes pass, byte-identical to 9a09d900, forced runs as expected. `player.pipe` field added (12/13; description and emulator follow). The build after N uses c657644e at PIPE 12.
