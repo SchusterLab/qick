@@ -547,6 +547,7 @@ Builds of step 3 (Vivado 2024.1 reports, measured):
 | 0x3BDB49DA (`8ba404d6`, G + generator pipe_in/ph/out 1, pipe_dsp 2, q2_sum split, dont_touch copies) | none | 2.89 h (synth 21 min, impl 1.68 h, polish 3 rounds 47 min) | -0.039 / 136 | +0.002 | +0.790 | +0.098 | +1.169 | +0.007 |
 | 0x2FCA94A9 (`b9f3419c`, H + generator fc1f652d, player 60d61dc3) | none | polish stopped; 70 min to post-route phys_opt | -0.172 / 1177 | -0.068 (10) | +0.966 | +0.199 | +1.965 | +0.002 |
 | 0x98D8B8CE (`64ab1c12`, I + generator 7c94e665, player 75acd21b) | none | 2.42 h (synth 11 min, impl 56 min, polish 3 rounds 76 min) | -0.017 / 2 | +0.024 | +0.723 | +0.284 | +1.496 | +0.010 |
+| 0x680BB8D2 (`c72ed50c`, J + time copies at R edges, reset copies; N = 35, G 537.6 MHz) | none | 52 min (synth 10 min, impl 38 min, no polish) | +0.101 / 0 | +0.170 | +1.013 | +0.474 | +2.351 | +0.010 |
 
 The second is after post-route phys_opt (polish skipped below -0.25 ns); 68.4k LUT (16.1 %),
 87.6k FF, 89.5 RAMB36, 24 URAM. G and R are rooted together (X2Y4, delay group q2_gr).
@@ -624,3 +625,11 @@ best). G WNS -0.017 ns, TNS -0.019 ns, 2 failing endpoints, both in u_player2 (d
 WHS +0.010. Copies: generators 13 n_vr, 5 act_c / lastc_c, all PIPE_IN copies; players 25.
 Per instance: generator 10.5k LUT, 20.9k FF; player wrapper 9.1k LUT, 11.1k FF. Not delivered
 (timing not met by 0.017 ns).
+
+Build 0x680BB8D2 (build K, N = 35: G 537.6 MHz, R 268.8 MHz, DAC 8601.6 MS/s, ADC 2150.4 MS/s;
+measured): timing met. G WNS +0.101 ns, R +0.474, G->R +0.170, R->G +1.013, AXI +2.351, WHS
++0.010 ns; every net routed. 76.1k LUT (17.9 %), 117.6k FF, 88 RAMB36, 24 URAM. Worst G paths in
+the players (+0.101 / +0.106 / +0.116) and generator 2 (+0.145). CDC report identical to build
+J's (quasi-static AXI crossings); 4 input ports without input delay, as in every build.
+Delivered: `build/qick2_s3_bf1_chip_n35_2026-12-03_K-0x680BB8D2/` in the main checkout (bit,
+hwh, description, header, constraints, reports, SHA256SUMS). Not yet run on a board.

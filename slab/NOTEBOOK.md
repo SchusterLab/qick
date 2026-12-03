@@ -3,6 +3,10 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-12-03 QICK II top: build K meets timing at N = 35; delivered
+
+Build K (0x680BB8D2, `c72ed50c`, G 537.6 MHz): G WNS +0.101 ns, WHS +0.010, every clock group positive, 52 min. Delivered to `build/qick2_s3_bf1_chip_n35_2026-12-03_K-0x680BB8D2/`. Board test next (q2t01..q2t04 with the BF1 setup).
+
 ## 2026-12-03 QICK II top: build J result; polish keeps its best round
 
 Build J (0x98D8B8CE): post-route -0.020 ns (TNS -0.16); polish rounds -0.015, -0.051, -0.017; the build kept the last round (-0.017, NOT_MET). The generated build script now writes `polish_best.dcp` whenever a round improves and reopens it at the end if the last round is worse (from the next build after K). Build K started.
