@@ -701,3 +701,20 @@ mux (-0.005, -0.004), bwy2 -> wst (-0.009), bmem -> SlenD_r (-0.013), i2.bwd -> 
 the rest are the players' usual groups (bF_r self-loop -0.023, pmem -> ep.r.inc -0.022,
 hl_r -> c_cmd_r -0.018, cq_room_r -> hdB_r/hdT_r) and system time -> generator tz_tog (-0.005).
 OOC margins (+0.085 player, +0.205 generator) did not carry into the full design at this placement.
+
+**Light floorplan "pairs" on build L's netlist (experiment, measured).** L's synthesized design,
+ExtraTimingOpt, one loose pblock per player + generator pair (two clock-region rows X0..X3 each:
+tone 0 X0Y4:X3Y5 at the clock root and DAC 00, tone 1 X0Y2:X3Y3, tone 2 X0Y6:X3Y7 by DAC 10),
+readout + capture in X4Y2:X5Y3 (ADC 20) and the summing stage in X4Y4:X5Y5; nothing else
+constrained. The pair blocks are filled 25-32 % (LUT), 7 % (DSP: a generator is 51 DSP48E2), 25-50 %
+(UltraRAM). Result after route, no polish needed: G +0.029 ns (L: -0.010 after route, +0.005 final),
+TNS 0, WHS +0.010; R +0.380 (L +0.405), G->R +0.086 (+0.061), R->G +0.800 (+1.168), AXI +0.438
+(+3.664), AXI->G +3.257, G->AXI +1.140. Worst per block (3000 worst paths): players +0.044 / +0.065 /
++0.049 (L +0.005 / +0.021 / +0.016), generators +0.042 / +0.029 / +0.051 (L +0.026 / +0.024 /
++0.030), readout +0.089, capture +0.143. The 100 worst paths: 98 inside generator DSP chains (2.4 %
+wire), 2 fabric paths (74.5 % wire); L: 86 DSP-chain (1.8 % wire), 14 fabric (69.7 %, worst +0.005);
+M: 100 fabric (74.8 %). So keeping each pair together removed the fabric (wire-dominated) paths from
+the top 100 and moved the limit into the generators' DSP chains, which generator f143fb40 regroups.
+Gain on G +0.024 ns against L (+0.039 after route): below the 0.05 ns bar, so not yet a configurator
+choice. Run time 41 min place and route. (An earlier estimate here that one row X0..X3, 360 DSP,
+cannot hold a generator was wrong: the generator is 51 DSP48E2; the 459 counted DSP sub-primitives.)

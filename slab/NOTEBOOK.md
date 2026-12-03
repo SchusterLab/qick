@@ -3,6 +3,10 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-12-03 QICK II top: pairs floorplan on L's netlist
+
+One loose pblock per player + generator pair (two rows X0..X3), readout/capture and sum next to the root: G +0.029 ns after route without polish (L +0.005 final). Players gain about +0.04 ns each; the 100 worst paths are now generator DSP-chain paths (2.4 % wire) instead of fabric paths. +0.024 ns: below the 0.05 ns bar for a configurator choice.
+
 ## 2026-12-03 QICK II top: build M did not meet timing
 
 Build M (UID 0xC40F4E07, player 9a09d900, generator f143fb40, N = 39, ExtraTimingOpt): after route G -0.097 ns; best polish round -0.023 ns, 29 failing endpoints (27 in the players, 2 generator tz_tog from system time), WHS 0.000. Not delivered. Generator DSP paths gone from the worst list; player paths worse than L, several through 9a09d900's new bypass, SlenD and early target-address logic.
