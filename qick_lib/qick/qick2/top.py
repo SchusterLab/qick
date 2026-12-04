@@ -34,8 +34,17 @@ SYS_REGS = dict(ID=0x00, VERSION=0x04, CFG_HASH=0x08, UID=0x0C, CTRL=0x10, STATU
                 TIME_HI=0x1C, FLAGS=0x20, GCLK_KHZ=0x24, NTZ=0x28)
 # q2_cmd_sw
 CMD_REGS = dict(DATA0=0x00, TARGET=0x18, PUSH=0x1C, STATUS=0x20, NPUSH=0x24, INFO=0x28, NBAD=0x2C)
-# q2_capture
-CAP_REGS = dict(CTRL=0x00, START_LO=0x04, START_HI=0x08, LEN=0x0C, STATUS=0x10, INFO=0x14, T0_LO=0x18, T0_HI=0x1C)
+# q2_capture (q2_rawcap: the same, plus PAGE)
+CAP_REGS = dict(CTRL=0x00, START_LO=0x04, START_HI=0x08, LEN=0x0C, STATUS=0x10, INFO=0x14, T0_LO=0x18, T0_HI=0x1C,
+                PAGE=0x20)
+# q2_avg (slab/notes/qick2-avgcap.md section 12.4)
+AVG_REGS = dict(CTRL=0x00, CMD=0x04, STATUS=0x08, INFO=0x0C, NBINS=0x10, NROWS=0x14, PRESUM=0x18, SHIFT=0x1C,
+                RADDR=0x20, RDATA=0x24)
+AVG_SPACE = dict(entry=0, header=1, status=2)
+# window tags (q2_core's result collector, sw/qick2.h)
+TAG_LAST = 0x8000         # the bit goes to bit tag[3:0] of the result word and the word is complete
+TAG_BIT = 0x4000          # the bit goes to bit tag[3:0]; more windows follow
+                          # tag[15:14] = 00: an averaged window, tag[14:0] = its row; its bit goes nowhere
 # q2_cond (PS side)
 COND_REGS = dict(CTRL=0x00, STATUS=0x04, LADDR=0x08, LDATA=0x0C, LREAD=0x10, RDATA=0x14, MARK=0x18, NMARK=0x1C,
                  MODE=0x20, RES=0x24, INFO=0x28, NPUSH=0x2C)
@@ -95,6 +104,16 @@ class Qick2Core:
             p.append('UID 0x%08X, the description says %s' % (i['uid'], self.desc['uid']))
         if i['gclk_khz'] != int(round(self.f_g * 1000)):
             p.append('G clock %d kHz, the description says %.3f MHz' % (i['gclk_khz'], self.f_g))
+        for av in self.desc.get('averagers', []):
+            v = self.regions[av['name']].read(AVG_REGS['INFO'])
+            want = av['AW'] | (av['RB'] << 8) | (av['RL'] << 16) | (int(av['mem'] == 'ultra') << 20) | (av['version'] << 24)
+            if v != want:
+                p.append('averager %s: INFO 0x%08X, the description says 0x%08X' % (av['name'], v, want))
+        for c in self.desc.get('captures', []):
+            if c.get('type') == 'q2_rawcap':
+                v = self.regions['cap%d' % c['index']].read(CAP_REGS['INFO'])
+                if v >> 29 != c['version'] or ((v >> 8) & 0xFF) != c['words'].bit_length() - 1:
+                    p.append('capture %s: INFO 0x%08X, not a q2_rawcap of %d words' % (c['name'], v, c['words']))
         return p
 
     def time(self):
@@ -242,11 +261,27 @@ class Qick2Core:
             r.write(RO_REGS['WDATA'], ((int(b) & 0xFFFF) << 16) | (int(a) & 0xFFFF))
             self._ro_wait(r, timeout)
 
-    def ro_window(self, ro, tpl, t_sys, sub=0, tag=0x8000):
+    def ro_window(self, ro, tpl, t_sys, sub=0, tag=TAG_LAST):
         """A window with template tpl whose first ADC sample is 4 t_sys + sub (system time,
-        G cycles). tag[3:0]: bit of the conductor's result word; tag[15]: completes the word."""
+        G cycles). tag[3:0]: bit of the conductor's result word, written when tag[15] (TAG_LAST:
+        completes the word) or tag[14] (TAG_BIT) is set; tag[15:14] = 00: an averaged window
+        (row tag[14:0]), whose bit goes nowhere."""
         rr = self.readout(ro)
         self.push(None, ro_word(tpl, t_sys, sub, tag), target=rr['target'])
+
+    def ro_avg_window(self, ro, tpl, t_sys, p, sub=0):
+        """An averaged window: the averager on this readout adds its trace (template tpl must
+        have trace on) to row p. Start every shot's window at the same phase (same offset from
+        the pulse, same sub, even t_sys) so the bins line up."""
+        if not 0 <= p < 1 << 14:
+            raise ValueError('row 0 .. 16383')
+        self.ro_window(ro, tpl, t_sys, sub, tag=p)
+
+    def ro_skip_averaged_results(self, ro, skip=True):
+        """RMODE[0]: results of averaged windows (tag[15:14] = 00) are not written to the result
+        FIFO, so a long averaging run neither fills it nor sets LOST (and the readout's fault
+        flag). Set while no window is being issued."""
+        self._ro(ro).write(RO_REGS['RMODE'], int(bool(skip)))
 
     def ro_status(self, ro):
         st = self._ro(ro).read(RO_REGS['STATUS'])
@@ -275,6 +310,8 @@ class Qick2Core:
         raise KeyError('no capture %r' % (name_or_index,))
 
     def capture_arm(self, cap, t_start, nwords=None):
+        """Capture nwords words of 8 ADC samples from the first R clock whose system time is at
+        or after t_start (T0 = t_start or t_start + 1; see capture_status)."""
         c = self.capture(cap)
         n = c['words'] if nwords is None else int(nwords)
         if not 1 <= n <= c['words']:
@@ -303,11 +340,121 @@ class Qick2Core:
             if time.time() - t1 > timeout:
                 raise TimeoutError('capture %s not done: %s' % (c['name'], st))
         d = self.regions['cap%d_data' % c['index']]
-        words = np.array([d.read(4 * k) for k in range(n * c['samples_per_word'] // 2)], dtype=np.uint32)
+        r = self.regions['cap%d' % c['index']]
+        spw = c['samples_per_word'] // 2                  # 32-bit reads per word
+        pw = c.get('page_words', c['words'])              # q2_rawcap: words shown per page (PAGE register)
+        words = []
+        for pg in range((n + pw - 1) // pw):
+            if c.get('type') == 'q2_rawcap':
+                r.write(CAP_REGS['PAGE'], pg)
+            k = min(pw, n - pw * pg) * spw
+            words += [d.read(4 * j) for j in range(k)]
+        words = np.array(words, dtype=np.uint32)
         x = np.empty(2 * len(words), dtype=np.int16)
         x[0::2] = (words & 0xFFFF).astype(np.uint16).view(np.int16)
         x[1::2] = (words >> 16).astype(np.uint16).view(np.int16)
         return x, st['t0']
+
+    # ------------------------------------------------------------------ averagers (q2_avg)
+    def averager(self, name_or_index):
+        """The averager's description entry, by its name ('avg0'), its index, or its readout's name."""
+        for a in self.desc.get('averagers', []):
+            if name_or_index in (a['name'], a['index'], a['readout_name']):
+                return a
+        raise KeyError('no averager %r; averagers: %s' % (name_or_index, [a['name'] for a in self.desc.get('averagers', [])]))
+
+    def _av(self, av):
+        return self.regions[self.averager(av)['name']]
+
+    def avg_configure(self, av, nbins, nrows, presum=1, shift=0, clear=True, timeout=0.1):
+        """Disable, write the configuration (nbins bins of presum trace samples per row, nrows rows,
+        right shift before rounding to 18 bits), clear the table if asked, enable. A window gives
+        one trace sample per R clock (8 ADC samples): choose nbins * presum = its length / 8."""
+        a = self.averager(av)
+        if not (1 <= nbins and 1 <= nrows <= a['rows_max'] and nbins * nrows <= a['entries']):
+            raise ValueError('averager %s: nbins x nrows <= %d, nrows <= %d' % (a['name'], a['entries'], a['rows_max']))
+        if not (1 <= presum <= 16 and 0 <= shift <= 15):
+            raise ValueError('presum 1..16, shift 0..15')
+        r = self._av(av)
+        r.write(AVG_REGS['CTRL'], 0)
+        for k, v in (('NBINS', nbins), ('NROWS', nrows), ('PRESUM', presum), ('SHIFT', shift)):
+            r.write(AVG_REGS[k], v)
+        if clear:
+            self.avg_clear(av, timeout=timeout)
+        r.write(AVG_REGS['CTRL'], 1)
+        st = self.avg_status(av)
+        if not st['config_valid']:
+            raise RuntimeError('averager %s refused the configuration: %s' % (a['name'], st))
+        self._avg_cfg = getattr(self, '_avg_cfg', {})
+        self._avg_cfg[a['name']] = dict(nbins=nbins, nrows=nrows, presum=presum, shift=shift)
+
+    def avg_enable(self, av, on=True):
+        self._av(av).write(AVG_REGS['CTRL'], int(bool(on)))
+
+    def avg_clear(self, av, counters_only=False, timeout=0.1):
+        """Clear the table, row headers, counters and flags (or only the counters and flags);
+        a clear waits for the window being summed."""
+        r = self._av(av)
+        r.write(AVG_REGS['CMD'], 2 if counters_only else 1)
+        t0 = time.time()
+        while r.read(AVG_REGS['STATUS']) & 2:
+            if time.time() - t0 > timeout:
+                raise TimeoutError('averager clear not done')
+
+    def avg_status(self, av):
+        s = self._av(av).read(AVG_REGS['STATUS'])
+        return dict(running=bool(s & 1), clearing=bool(s & 2), read_busy=bool(s & 4), config_valid=bool(s & 8),
+                    sat_in=bool(s & 16), sat_acc=bool(s & 32), length=bool(s & 64), abort=bool(s & 128))
+
+    def avg_read6(self, av, space, index):
+        """The six RDATA words of one entry (space 'entry', index p * nbins + b), row header
+        ('header', p) or status block ('status', 0 or 1)."""
+        r = self._av(av)
+        r.write(AVG_REGS['RADDR'], (AVG_SPACE.get(space, space) << 28) | index)
+        return [r.read(AVG_REGS['RDATA'] + 4 * k) for k in range(6)]
+
+    def avg_counters(self, av):
+        acc, late, row, off, ign, fl = self.avg_read6(av, 'status', 0)
+        fs = self.avg_read6(av, 'status', 1)
+        return dict(accepted=acc, late=late, row=row, off=off, ignored=ign, sat_in=bool(fl & 1),
+                    sat_acc=bool(fl & 2), length=bool(fl & 4), abort=bool(fl & 8),
+                    first_sat=(fs[0], fs[1]) if fl & 16 else None)
+
+    def avg_row(self, av, p, nbins=None, tries=10):
+        """Row p, consistent while windows keep arriving (header, entries, header again: equal
+        even sequence numbers). Returns dict count, I, Q, P (int arrays of sums over windows of
+        the per-bin values), ovf, bad, seq, and mean = (I + jQ) / count in the averager's
+        units (one bin value = round(sum of presum trace samples >> shift))."""
+        a = self.averager(av)
+        nb = nbins or getattr(self, '_avg_cfg', {}).get(a['name'], {}).get('nbins')
+        if nb is None:
+            raise ValueError('nbins: configure the averager first (avg_configure) or give it')
+
+        def s64(lo, hi):
+            v = (hi << 32) | lo
+            return v - (1 << 64) if v >> 63 else v
+        for _ in range(tries):
+            h1 = self.avg_read6(av, 'header', p)
+            if h1[1] & 1:
+                continue                     # a window is writing the row
+            ent = [self.avg_read6(av, 'entry', p * nb + b) for b in range(nb)]
+            h2 = self.avg_read6(av, 'header', p)
+            if h2[:3] == h1[:3]:
+                I = np.array([s64(e[0], e[1]) for e in ent], dtype=np.int64)
+                Q = np.array([s64(e[2], e[3]) for e in ent], dtype=np.int64)
+                P = np.array([(e[5] << 32) | e[4] for e in ent], dtype=np.uint64)
+                cnt = h1[0]
+                mean = (I + 1j * Q) / cnt if cnt else np.full(nb, np.nan + 0j)
+                return dict(count=cnt, seq=h1[1], ovf=bool(h1[2] & 1), bad=bool(h1[2] & 2), I=I, Q=Q, P=P, mean=mean)
+        raise TimeoutError('averager row %d kept changing over %d tries' % (p, tries))
+
+    def avg_rows(self, av, nrows=None, nbins=None):
+        """Every row: (count array, mean complex array nrows x nbins, list of row dicts)."""
+        a = self.averager(av)
+        cfg = getattr(self, '_avg_cfg', {}).get(a['name'], {})
+        nr = nrows or cfg.get('nrows')
+        rows = [self.avg_row(av, p, nbins=nbins) for p in range(nr)]
+        return np.array([r['count'] for r in rows]), np.array([r['mean'] for r in rows]), rows
 
     # ------------------------------------------------------------------ conductor
     def cond_load(self, words, verify=True):
@@ -364,7 +511,7 @@ class Qick2Core:
 
 RO_REGS = dict(CTRL=0x00, STATUS=0x04, INFO=0x08, NRES=0x0C, TADDR=0x10, TPINC=0x14, TPHASE=0x18, TNM1=0x1C,
                TCTL=0x20, TTHR_LO=0x24, TTHR_HI=0x28, TWRITE=0x2C, WADDR=0x30, WDATA=0x34, FF_TIME=0x38,
-               FF_TAG=0x3C, RES0=0x40)
+               FF_TAG=0x3C, RES0=0x40, RMODE=0x5C)
 RO_WINDOW = 1
 PARAMS_OFFSET = 2048        # conductor parameter block: RAM end - 2 KB (firmware/qick2/sw/qick2.h)
 

@@ -29,6 +29,8 @@ class FakeWindow:
         self.writes = []
         self.ro = {}              # per readout: queued fake results (seven words each)
         self.ro_bits = None       # fake bits for windows, cycled (see push_window)
+        self.page = {}            # q2_rawcap PAGE per capture
+        self.avg = {}             # per averager: registers, rows' window counts
 
     def inject(self, tones):
         """Tones the fake captures will contain: [(f_MHz, amplitude_lsb)]."""
@@ -54,18 +56,27 @@ class FakeWindow:
                     S['TIME_LO']: self._now() & 0xFFFFFFFF, S['TIME_HI']: self._now() >> 32}.get(o, 0)
         if t == 'q2_cmd_sw':
             return {top.CMD_REGS['STATUS']: 0x4, top.CMD_REGS['INFO']: len(self.desc['tones'])}.get(o, 0)
-        if t == 'q2_capture':
+        if t in ('q2_capture', 'q2_rawcap'):
             k = r['capture']
+            cap = self.desc['captures'][k]
             if o == top.CAP_REGS['STATUS']:
                 return 0x4 if k in self.cap_start else 0
             if o == top.CAP_REGS['T0_LO']:
                 return self.cap_start.get(k, 0) & 0xFFFFFFFF
+            if o == top.CAP_REGS['INFO']:
+                v = 8 | ((cap['words'].bit_length() - 1) << 8) | (16 << 16)
+                return v | ((1 << 29) | (1 << 28) | (cap.get('RL', 4) << 24) if t == 'q2_rawcap' else 0)
+            if o == top.CAP_REGS['PAGE']:
+                return self.page.get(k, 0)
             return 0
-        if t == 'q2_capture_data':
+        if t in ('q2_capture_data', 'q2_rawcap_data'):
             k = r['capture']
-            n = o // 4
+            cap = self.desc['captures'][k]
+            n = o // 4 + (self.page.get(k, 0) * cap.get('page_words', cap['words']) * 4 if t == 'q2_rawcap_data' else 0)
             x = self._samples(k, 2 * n + 2)
             return (int(x[2 * n]) & 0xFFFF) | ((int(x[2 * n + 1]) & 0xFFFF) << 16)
+        if t == 'q2_avg':
+            return self._avg_read(r, o)
         if t == 'q2_ro':
             q = self.ro.setdefault(r['readout'], dict(res=[]))
             if o == top.RO_REGS['STATUS']:
@@ -102,9 +113,15 @@ class FakeWindow:
         r, o = self._region(off)
         if r is None:
             return
-        if r['type'] == 'q2_capture' and o == top.CAP_REGS['CTRL'] and value & 1:
+        if r['type'] == 'q2_rawcap' and o == top.CAP_REGS['PAGE']:
+            self.page[r['capture']] = value
+        if r['type'] == 'q2_avg':
+            self._avg_write(r, o, value)
+        if r['type'] in ('q2_capture', 'q2_rawcap') and o == top.CAP_REGS['CTRL'] and value & 1:
             self.cap_start[r['capture']] = self._now()
             self.mem.pop(('cap', r['capture']), None)
+        if r['type'] == 'q2_ro' and o == top.RO_REGS['RMODE']:
+            self.ro.setdefault(r['readout'], dict(res=[]))['rmode'] = value & 1
         if r['type'] == 'q2_ro' and o == top.RO_REGS['CTRL'] and value & 1:
             q = self.ro.get(r['readout'])
             if q and q['res']:
@@ -138,7 +155,19 @@ class FakeWindow:
         if tgt is None or tgt < nt:
             return
         k = tgt - nt
+        d0w = cmd.get(base, 0)
+        for a in self.desc.get('averagers', []):
+            st = self.avg.get(a['name'])
+            if a['readout'] == k and st and st['regs'].get(0, 0) & 1 and not (d0w >> 30) & 3:
+                p = (d0w >> 16) & 0x7FFF
+                if p < st['regs'].get(top.AVG_REGS['NROWS'], 0):
+                    st['count'][p] = st['count'].get(p, 0) + 1
+                    st['acc'] += 1
+                else:
+                    st['row'] += 1
         q = self.ro.setdefault(k, dict(res=[]))
+        if q.get('rmode') and not (d0w >> 30) & 3:
+            return                        # RMODE: an averaged window's result skips the FIFO
         q['n'] = q.get('n', 0) + 1
         d0 = cmd.get(base, 0)
         bit = 0
@@ -148,3 +177,47 @@ class FakeWindow:
         Q = int(self.rng.normal(0, 1e4)) & ((1 << 48) - 1)
         q['res'].append([(d0 >> 16) | (bit << 31), q['n'] - 1, 0, (I & 0xFFFF) << 16, I >> 16, Q & 0xFFFFFFFF, Q >> 32])
 
+
+    # ------------------------------------------------------------------ q2_avg stand-in
+    def _avg_state(self, r):
+        a = next(x for x in self.desc['averagers'] if x['name'] == r['name'])
+        return a, self.avg.setdefault(a['name'], dict(regs={}, count={}, acc=0, row=0, raddr=0))
+
+    def _avg_write(self, r, o, value):
+        a, st = self._avg_state(r)
+        A = top.AVG_REGS
+        if o == A['CMD'] and value & 1:
+            st['count'], st['acc'], st['row'] = {}, 0, 0
+        elif o == A['RADDR']:
+            st['raddr'] = value
+        else:
+            st['regs'][o] = value
+
+    def _avg_read(self, r, o):
+        a, st = self._avg_state(r)
+        A, g = top.AVG_REGS, st['regs']
+        nb, nr = g.get(A['NBINS'], 0), g.get(A['NROWS'], 0)
+        if o == A['STATUS']:
+            ok = 1 <= nb and 1 <= nr <= a['rows_max'] and nb * nr <= a['entries']
+            return (g.get(A['CTRL'], 0) & 1) | (int(ok) << 3)
+        if o == A['INFO']:
+            return a['AW'] | (a['RB'] << 8) | (a['RL'] << 16) | (int(a['mem'] == 'ultra') << 20) | (a['version'] << 24)
+        if o in (A['CTRL'], A['NBINS'], A['NROWS'], A['PRESUM'], A['SHIFT']):
+            return g.get(o, 0)
+        if o == A['RADDR']:
+            return st['raddr']
+        if A['RDATA'] <= o < A['RDATA'] + 24:
+            k = (o - A['RDATA']) // 4
+            space, idx = (st['raddr'] >> 28) & 3, st['raddr'] & 0xFFFFFFF
+            if space == 1:
+                n = st['count'].get(idx, 0)
+                return [n, 2 * n, 0, 0, 0, 0][k]
+            if space == 2:
+                return ([st['acc'], 0, st['row'], 0, 0, 0] if idx == 0 else [0] * 6)[k]
+            p = idx // nb if nb else 0
+            n = st['count'].get(p, 0)
+            v = [int(self.rng.normal(0, 100 * max(n, 1) ** 0.5)) for _ in range(2)]
+            w = [v[0] & 0xFFFFFFFF, (v[0] >> 32) & 0xFFFFFFFF, v[1] & 0xFFFFFFFF, (v[1] >> 32) & 0xFFFFFFFF,
+                 (n * 10000) & 0xFFFFFFFF, 0]
+            return w[k]
+        return 0
