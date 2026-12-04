@@ -284,6 +284,8 @@ MUTANTS = [
     ("missing target's fault block from the successor index", "else if (fr_mt)   begin s.fk = 2'd3; s.fb = fr_cb; end",
      "else if (fr_mt)   begin s.fk = 2'd3; s.fb = fr_si; end"),
     ("missing block at a command start not a fault", "fr_bm <= bF && hm_r;", "fr_bm <= 1'b0;"),
+    # (146 is not observable: a late command start is always preceded by its queued or
+    #  short record in an earlier cycle, so its fault word is never the first fault)
     ("late command start's block from the running block", "else if (fr_lb)   begin s.fk = 2'd0; s.fb = fr_hb; end",
      "else if (fr_lb)   begin s.fk = 2'd0; s.fb = fr_cb; end"),
     # D: len - 4 written from a register a cycle after the word store

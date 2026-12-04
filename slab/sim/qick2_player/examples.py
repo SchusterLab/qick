@@ -452,6 +452,20 @@ def head_at_pop():
     return out
 
 
+def miss_target():
+    """A lookup in block 2 whose index (bit 0 set) has no target: the first fault is the
+    underrun of block 2. The RTL's fault word takes the running block (cb), not the
+    successor index read from the missing table row (block 1 here: the next
+    lookup's table follows L's)."""
+    tb = Tables(Cfg())
+    x = tb.pulse(freq=1, gain=100, dur=8)
+    tb.block([(x, 0)], length=10)
+    tb.block([(x, 0)], length=10)
+    L = tb.block([(x, 0)], length=20, next=Lookup((0,), (0,)))
+    tb.block([(x, 0)], length=10, next=Lookup((0,), (1, 1)))    # never run: its rows follow L's
+    return to_case("ex_miss_target", tb, {0: Inp(cmds=[Cmd.start(L)]), 12: Inp(bus=[(0, True)])}, C + 60)
+
+
 def all_cases():
     # the result at the decision cycle (MEAS block start + 36) counts; one cycle later it
     # is stale; one written 15 cycles before the start (after the entry) counts
@@ -459,7 +473,7 @@ def all_cases():
             active_reset(1, lat=-15, name="ex_reset_early15")]
     out = edge + [short_lookup(), rb(), active_reset(0), active_reset(1), active_reset(1, late_result=True), sweep(),
            sweep_late(), cmd_clears_counters(), chirp_exact(), chirp_frac(), chirp_start_freq(), late_by_256(), stream_wait(), short_fixed()] + \
-        slot_at() + queued_due_now() + late_when_due() + pair_rule() + notice() + same_time() + full_drop() + head_at_pop()
+        slot_at() + queued_due_now() + late_when_due() + pair_rule() + notice() + same_time() + full_drop() + head_at_pop() + [miss_target()]
     for c in out:
         c["cfg"] = cfg_dict(Cfg(**c["cfg"]))
     return out
