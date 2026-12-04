@@ -161,17 +161,19 @@ GCC = os.path.join(os.environ.get("GCC_BIN", os.path.expanduser("~/.local/opt/xp
                    "riscv-none-elf-gcc")
 
 
-@pytest.mark.parametrize("script", ["q2t00_identify", "q2t01_tone", "q2t02_overlap", "q2t03_conductor", "q2t04_feedback"])
+@pytest.mark.parametrize("script", ["q2t00_identify", "q2t01_tone", "q2t02_overlap", "q2t03_conductor", "q2t04_feedback",
+                                    "q2t05_avg"])
 def test_board_test_dry_runs(script, tmp_path):
-    cfg = "s3-bf1-chip.toml"
+    cfg = "s3-bf1-chip-n35-avg.toml" if script == "q2t05_avg" else "s3-bf1-chip.toml"
     c, _ = schema.normalize(schema.load(os.path.join(Q2, "configs", cfg)))
     img = tmp_path / "img"
     gen.generate(c, str(img), uid=0x12345678)
     open(img / "s2_test.hex", "w").write("00000013\n" * 8)
-    if script == "q2t04_feedback":
+    if script in ("q2t04_feedback", "q2t05_avg"):
         if not os.path.exists(GCC):
-            pytest.skip("no RISC-V GCC to build the feedback program")
-        subprocess.run([os.path.join(Q2, "sw", "build.sh"), str(img / "s3_reset"), os.path.join(Q2, "sw", "s3_reset.c"),
+            pytest.skip("no RISC-V GCC to build the conductor program")
+        prog = "s3_reset" if script == "q2t04_feedback" else "s3_avg"
+        subprocess.run([os.path.join(Q2, "sw", "build.sh"), str(img / prog), os.path.join(Q2, "sw", prog + ".c"),
                         "16", f"-I{img}"], check=True)
     env = dict(os.environ, PYTHONPATH=os.path.join(REPO, "qick_lib"))
     r = subprocess.run([sys.executable, os.path.join(REPO, "slab", "board-tests", "qick2", script + ".py"),
@@ -481,3 +483,100 @@ def test_player_pipe_field():
     em = top_emu.Q2Emu(dict(timing=dict(gen.timing(c13)), tones=[], readouts=[]))
     tb, _ = player_drv.compile_pulses([dict(t=0, freq=0, phase=0, gain=1000, dur=64)], player_drv.default_cfg())
     assert tb.cfg.pipe == 12 and em._with_pipe(tb).cfg.pipe == 13 and tb.cfg.pipe == 12
+
+
+# ------------------------------------------------------------------ averager and UltraRAM raw burst (build P)
+def _avg_cfg(**over):
+    c = schema.load(os.path.join(Q2, "configs", "s3-bf1-chip-n35-avg.toml"))
+    for k, v in over.items():
+        exec(k, {"c": c, "v": v})
+    return c
+
+
+def test_avg_config_checks():
+    c, _ = schema.normalize(_avg_cfg())
+    assert c["readouts"][0]["averager"] == dict(aw=15, rb=12, mem="ultra")
+    assert c["captures"][0]["type"] == "q2_rawcap"
+    bad = [("c['readouts'][0]['averager']['aw'] = v", 17, "averager.aw"),
+           ("c['readouts'][0]['averager']['rb'] = v", 13, "averager.rb"),
+           ("c['readouts'][0]['averager']['mem'] = v", "lut", "averager.mem"),
+           ("c['readouts'][0]['averager'].update(mem='block', aw=v)", 14, "block RAM only up to aw = 12"),
+           ("c['readouts'][0]['averager']['x'] = v", 1, "averager.x"),
+           ("c['captures'][0]['words'] = v", 2048, "with type q2_rawcap"),
+           ("c['captures'][0]['type'] = v", "q2_ddr", "captures[0].type"),
+           ("c['readouts'][0]['averager']['aw'] = v", 16, None)]
+    for stmt, val, msg in bad:
+        cc = _avg_cfg(**{stmt: val})
+        if msg is None:
+            schema.normalize(cc)
+            continue
+        with pytest.raises(schema.ConfigErrors) as e:
+            schema.normalize(cc)
+        assert msg in str(e.value), (stmt, str(e.value))
+    # UltraRAM: 24 (envelopes) + 64 (two 32768-word bursts would be 32) ... a 65536-word burst and aw 16: 24 + 32 + 32 = 88
+    cc = _avg_cfg(**{"c['captures'][0]['words'] = v; c['readouts'][0]['averager']['aw'] = 16": 65536})
+    with pytest.raises(schema.ConfigErrors) as e:
+        schema.normalize(cc)
+    assert "UltraRAM: envelopes 24 + raw captures 32 + averagers 32 = 88" in str(e.value)
+    # q2_capture is the default and leaves the normalized configuration (and the hash) unchanged
+    c0, _ = schema.normalize(schema.load(os.path.join(Q2, "configs", "s3-bf1-chip.toml")))
+    raw = schema.load(os.path.join(Q2, "configs", "s3-bf1-chip.toml"))
+    raw["captures"][0]["type"] = "q2_capture"
+    c1, _ = schema.normalize(raw)
+    assert gen.cfg_hash(c0) == gen.cfg_hash(c1) and "type" not in c1["captures"][0]
+
+
+def test_avg_generate(tmp_path):
+    c, _ = schema.normalize(_avg_cfg())
+    out = gen.generate(c, str(tmp_path), uid=1)
+    core = open(tmp_path / "q2_core_s3_bf1_chip_n35_avg.sv").read()
+    assert "q2_avg #(.AW(15), .RB(12), .MEM(\"ultra\"), .MEMH(\"block\"), .RL(4), .EVD(22)) u_avg0" in core
+    assert "q2_rawcap #(.L(8), .AW(15), .MEM(\"ultra\"), .RL(4)) u_cap0" in core
+    assert "(ro0_rbv && (ro0_tag[15] || ro0_tag[14]))" in core          # averaged windows leave the result word alone
+    srcs = open(tmp_path / "sources_s3_bf1_chip_n35_avg.f").read()
+    assert "src/q2_avg.sv" in srcs and "src/q2_rawcap.sv" in srcs
+    xdc = open(tmp_path / "s3-bf1-chip-n35-avg.xdc").read()
+    assert "u_core/u_cap0" not in xdc                                     # UltraRAM capture not in the side pblock
+    d = out["desc"]
+    av = d["averagers"][0]
+    assert (av["name"], av["region"], av["AW"], av["evd"], av["readout_name"]) == ("avg0", 192, 15, 22, "ro0")
+    assert av["regs"] == gen.Q2_BASE + (192 << 16)
+    assert d["captures"][0]["type"] == "q2_rawcap" and d["captures"][0]["page_words"] == 4096
+    assert {r["name"]: r["type"] for r in d["regions"]}["cap0_data"] == "q2_rawcap_data"
+
+
+def test_generate_src_at(tmp_path):
+    c, _ = schema.normalize(schema.load(os.path.join(Q2, "configs", "s3-bf1-chip.toml")))
+    p = "ip/qick2_player_v1/src/qick2_player.sv"
+    gen.generate(c, str(tmp_path), src_at={p: "6a5abdb8"})
+    old = subprocess.run(["git", "-C", REPO, "show", "6a5abdb8:firmware/" + p], capture_output=True, text=True).stdout
+    assert open(tmp_path / "src" / "qick2_player.sv").read() == old
+    bj = json.load(open(tmp_path / "build.json"))
+    assert bj["source_at"][p].startswith("6a5abdb8")
+    with pytest.raises(ValueError):
+        gen.generate(c, str(tmp_path / "x"), src_at={"no/such.sv": "6a5abdb8"})
+
+
+def test_collector_rule_in_emulator(tmp_path):
+    """top_emu: a window with tag[15:14] = 00 does not write its bit into the result word."""
+    if not os.path.exists(GCC):
+        pytest.skip("no RISC-V GCC")
+    sys.path.insert(0, os.path.join(REPO, "qick_lib"))
+    from qick.qick2 import top_emu, player_drv as drv
+    from qick.qick2.player_emu import Slot
+    c, _ = schema.normalize(_avg_cfg())
+    img = tmp_path / "img"
+    gen.generate(c, str(img), uid=1)
+    subprocess.run([os.path.join(Q2, "sw", "build.sh"), str(img / "s3_avg"), os.path.join(Q2, "sw", "s3_avg.c"), "16",
+                    f"-I{img}"], check=True)
+    words = [int(x, 16) for x in open(img / "s3_avg.hex").read().split()]
+    em = top_emu.Q2Emu(json.load(open(img / "s3-bf1-chip-n35-avg.q2.json")))
+    cfg = drv.default_cfg()
+    em.tables(1, (cfg, drv.compile_pulses([dict(t=0, freq=1, gain=Slot(0), env=0, dur=1024)], cfg, reps=1, length=72)))
+    em.template("ro0", 0, 1, 0, 127)
+    em.template("ro0", 1, 1, 0, 127, trace=1)
+    em.averager("ro0", 8, 4, 2, 7)
+    em.measure_with(lambda w: 1 if w.tag == 0x4001 else 0)   # only the round's first window gives 1
+    r = em.run_aligned(words, 0 | (4 << 8) | (3 << 16), 2000)
+    assert r.marks[1:] == [2, 2, 2]                          # bit 1 kept although rows 0..3 had bit 0
+    assert r.avg["ro0"]["count"] == [3, 3, 3, 3] and r.avg["ro0"]["accepted"] == 12

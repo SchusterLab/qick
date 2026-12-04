@@ -9,7 +9,8 @@ hardware; all are checked offline with `--dry-run` (`slab/tests/test_qick2_top.p
    `lab/qick2-top`): it has `qick.qick2.top` and the lab `QickBoxSoc`.
 2. Copy the delivered build directory to the board (`build/<name>/` of the lab checkout, written
    by `firmware/qick2/q2.py deliver`: `q2_<name>.bit`, `.hwh`, `<name>.q2.json`, `build.json` with
-   the checksums, and the conductor programs `s2_test.hex`, `s3_reset.hex`).
+   the checksums, and the conductor programs `s2_test.hex`, `s3_reset.hex`, and `s3_avg.hex` on an
+   image with an averager).
 3. Run as root from `slab/board-tests/qick2/`. Any script runs without a board with
    `--dry-run` (simulated numbers, said so in the result).
 
@@ -34,6 +35,7 @@ default on a board.
 | `q2t02_overlap.py --image DIR --freq1 F1 --freq2 F2` | step 1 | drive and readout tone at the same time on one DAC (the AC-Stark case): both peaks; one peak goes when its tone is off; no clip | BF1 wiring |
 | `q2t03_conductor.py --image DIR --freq1 F1 --freq2 F2 [--result 0/1]` | step 2 | the conductor's C program plays both tones, waits for a result, starts the tone the result chooses | BF1 wiring |
 | `q2t04_feedback.py --image DIR --freq-r FR --freq-q FQ [--thr T]` | step 3 | closed loop: readout pulse, window, its bit to the conductor, drive pulse only on bit 1 (active reset). Without `--thr`: observe mode (I, Q of every window, no pulse played) to choose the threshold. Checks results, timing flags, one drive start per bit 1, and the image's emulator fed the measured bits | BF1 wiring |
+| `q2t05_avg.py --image DIR --freq-r FR [--rows R --reps N]` | step 3 with an averager (`readouts[].averager`, image P) | on-chip averaging: the conductor (`s3_avg.c`) sweeps the readout amplitude over R rows, round robin N times, each shot's trace summed by (row, bin) in `q2_avg`, with a feedback round around each sweep. Checks per-row counts = N, averager counters and flags, the FIFO holds only the feedback results (RMODE), system flags, the emulator's per-row counts; stores the mean trace per row | BF1 wiring |
 
 Example (step 1 on the fridge, attenuations at the script defaults, 0.02 of full scale):
 
