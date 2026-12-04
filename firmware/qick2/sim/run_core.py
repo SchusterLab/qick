@@ -15,7 +15,16 @@ with tb_q2core.sv, everything through the AXI-Lite window as the PS would do it:
   4. case "clip": the same at full gain, so the sum leaves full scale: the DAC word must
      saturate and the channel's clip flag must be set (it was clear after case 3);
   5. a raw capture armed for a time inside case 4, read back, against the ADC words the
-     bench fed in; a second capture armed for a time already past (its "late" bit).
+     bench fed in (T0 must be the first R clock at or after START); a second capture armed for
+     a time already past (its "late" bit); with q2_rawcap a capture longer than one page, read
+     on pages 0 and 1; at the end a capture with an odd START (T0 = START + 1);
+  6. with an averager (readouts[].averager): the readout's trace and decision events against
+     the readout model, EVD (decision event to first trace sample) measured, then a conductor
+     program (sw/s3_avg.c) sweeping the readout pulse's gain over NROWS rows, round robin,
+     with a feedback round around each sweep, and PS windows that are late, overlapping,
+     beyond the rows and ignored; every row header, entry and counter against avg_model.py,
+     the result words against the readout model (averaged windows must not write their bit:
+     Q2_RESMASK_NEG=1 removes the collector's mask, and this check must then fail).
 
 Expected DAC words: for each tone, the player emulator (qick.qick2.player_emu) run on the
 command arrival times the bench logged gives pulse records, and the generator's bit model
@@ -41,6 +50,8 @@ sys.path.insert(0, os.path.join(REPO, "slab", "sim", "qick2_generator"))
 import numerics as gm  # noqa: E402
 sys.path.insert(0, os.path.join(REPO, "slab", "sim", "qick2_readout"))
 import ro_model as rm  # noqa: E402
+sys.path.insert(0, os.path.join(REPO, "slab", "sim", "qick2_avgcap"))
+import avg_model as am  # noqa: E402
 from q2cfg import schema, gen  # noqa: E402
 from qick.qick2 import player_drv as drv  # noqa: E402
 from qick.qick2.player_emu import Player, Slot  # noqa: E402
@@ -49,8 +60,14 @@ VSH = os.environ.get("VIVADO_SHELL", "/opt/xilinx/vivado-shell")
 L, NENV = 16, 9
 P_OUT = 15
 CAP_LEN = 64
+CAP_PAGE = 4096              # q2_rawcap words per page (PAGE register)
+CAP_ODD = 20001              # the odd-START capture after the time-jump phase (system time)
 UID = 0x1234ABCD
 SYS_ID = 0x51325450
+
+
+def is_raw(c, k):
+    return c["captures"][k].get("type") == "q2_rawcap"
 
 
 def tone_program(k, big):
@@ -150,6 +167,13 @@ def main():
     out = gen.generate(c, gdir, uid=UID)
     P, desc = out["plan"], out["desc"]
     n = c["name"].replace("-", "_")
+    if os.environ.get("Q2_RESMASK_NEG"):
+        # negative run: the result collector without its mask (every window writes its bit, as
+        # before 2026-12-04); the averaging case's result-word check must fail
+        cf = os.path.join(gdir, f"q2_core_{n}.sv")
+        txt = open(cf).read()
+        assert "_tag[15] || ro0_tag[14])" in txt
+        open(cf, "w").write(txt.replace("(ro0_rbv && (ro0_tag[15] || ro0_tag[14]))", "(ro0_rbv)"))
     reg = {r["name"]: (r["region"] << 16) for r in P["regions"]}
     tones = P["tones"]
     NT = len(tones)
@@ -243,7 +267,7 @@ def main():
             for k in range(len(c["captures"])):
                 v.w(reg[f"cap{k}"] + 0x04, T_CAP)
                 v.w(reg[f"cap{k}"] + 0x08, 0)
-                v.w(reg[f"cap{k}"] + 0x0C, CAP_LEN - 1)
+                v.w(reg[f"cap{k}"] + 0x0C, (CAP_PAGE + CAP_LEN if is_raw(c, k) else CAP_LEN) - 1)
                 v.w(reg[f"cap{k}"] + 0x00, 1)
                 v.r(reg[f"cap{k}"] + 0x10)
         v.p(reg["cmd"] + 0x20, 2, 1)             # every word has left for its player
@@ -269,6 +293,13 @@ def main():
             v.r(reg[f"cap{k}"] + off)
         for a in range(CAP_LEN * 4):
             v.r(reg[f"cap{k}_data"] + 4 * a)
+        if is_raw(c, k):
+            v.r(reg[f"cap{k}"] + 0x14)                 # INFO
+            v.w(reg[f"cap{k}"] + 0x20, 1)              # PAGE 1: words 4096 ..
+            v.r(reg[f"cap{k}"] + 0x20)
+            for a in range(CAP_LEN * 4):
+                v.r(reg[f"cap{k}_data"] + 4 * a)
+            v.w(reg[f"cap{k}"] + 0x20, 0)
         # armed for a time already past: starts at once, "late"
         v.w(reg[f"cap{k}"] + 0x04, 5)
         v.w(reg[f"cap{k}"] + 0x0C, 3)
@@ -284,9 +315,27 @@ def main():
     loop = None
     if c.get("conductor") and P["readouts"]:
         loop = loop_phase(c, P, v, reg, load_tables, progs, gdir)
+    avg = None
+    if c.get("conductor") and P["readouts"] and P["readouts"][0].get("avg"):
+        avg = avg_phase(c, P, v, reg, progs, push, gdir)
     tzj = None
     if P["readouts"]:
         tzj = tz_phase(P, v, reg, push)
+    for k in range(len(c["captures"]) if tzj is not None else 0):
+        # a capture with an odd START, after the time jumps (time is near 4000 here; without a
+        # readout there is no time-jump phase and the time is unknown here: no odd-START case)
+        v.mark(f"capodd{k}_arm")
+        v.w(reg[f"cap{k}"] + 0x04, CAP_ODD)
+        v.w(reg[f"cap{k}"] + 0x08, 0)
+        v.w(reg[f"cap{k}"] + 0x0C, 7)
+        v.w(reg[f"cap{k}"] + 0x00, 1)
+        v.g(CAP_ODD + 100)
+        v.mark(f"capodd{k}")
+        v.p(reg[f"cap{k}"] + 0x10, 2, 1)
+        for off in (0x10, 0x18, 0x1C):
+            v.r(reg[f"cap{k}"] + off)
+        for a in range(8 * 4):
+            v.r(reg[f"cap{k}_data"] + 4 * a)
     v.mark("end")
 
     # ---------------------------------------------------------------- bench files, simulation
@@ -372,6 +421,10 @@ def main():
             f"always @(posedge gclk) if ({u}.rb_valid_g) $fdisplay(fo, \"rorb {k} %0d %0d %0d\", "
             f"u_core.u_sys.t_now, {u}.rb_bit_g, {u}.rb_tag_g); "
             f"always @(posedge rclk) if ({u}.t_jump) $fdisplay(fo, \"rojump {k} %0d\", u_core.u_sys.t_now); "
+            + (f"always @(posedge rclk) begin if ({u}.tr_valid) $fdisplay(fo, \"rotr {k} %0d %0d %0d %0d %0d %0d\", {u}.t_r, "
+               f"{u}.tr_first, {u}.tr_last, {u}.tr_tag, $signed({u}.tr_i), $signed({u}.tr_q)); "
+               f"if ({u}.ev_dec != 0) $fdisplay(fo, \"roev {k} %0d %0d\", {u}.t_r, {u}.ev_dec); end "
+               if r.get("avg") else "") +
             f"always @(posedge rclk) if ({u}.t_we) $fdisplay(fo, \"rotw {k} %0d\", "
             f"{u}.g_pend_r || {u}.c_w_v || ({u}.r_ack != {u}.tog_r)); "
             f"initial begin : inj{k} logic [7:0] last; last = 8'hFF; forever begin @(posedge rclk); "
@@ -402,7 +455,7 @@ def main():
         f.write(script + "\n")
     if "--nosim" not in sys.argv:
         subprocess.run(["nice", "-n", "15", VSH, "bash", os.path.join(work, "sim.sh")], check=True)
-    return check(c, P, desc, work, v, progs, pushed, envs, starts, T_CAP, cond, ro, loop, tzj)
+    return check(c, P, desc, work, v, progs, pushed, envs, starts, T_CAP, cond, ro, loop, tzj, avg)
 
 
 def ro_phase(c, P, v, reg, load_tables, progs, push, envs):
@@ -456,6 +509,263 @@ def ro_phase(c, P, v, reg, load_tables, progs, push, envs):
     v.r(base + 0x04)
     v.r(reg["sys"] + 0x20)
     return dict(tpl=tpl, wts=wts, T=T, wins=wins, tgt=tgt)
+
+AVG_NB, AVG_NR, AVG_M, AVG_SH, AVG_REPS = 8, 4, 2, 7, 3
+AVG_THR = (1 << 47) - 1          # template 1: a threshold no window reaches (the averaged windows' bits are 0)
+AVG_PS_T = 20000                 # the PS's own windows after the conductor's run (system time, after a time zero)
+
+
+def avg_read6(v, a, space, idx):
+    v.w(a + 0x20, (space << 28) | idx)
+    for k in range(6):
+        v.r(a + 0x24 + 4 * k)
+
+
+def avg_phase(c, P, v, reg, progs, push, gdir):
+    """Averaging case (readouts[0].averager): q2_avg configured through its registers, RMODE set
+    so the averaged windows' results skip the FIFO, a time zero (known times), then the
+    conductor runs sw/s3_avg.c: REPS round-robin sweeps of the readout pulse's gain over NROWS
+    rows, each sweep inside a feedback round (a first window with bit 1, the averaged windows,
+    a last window with bit 0; the program writes the result word to MARK). Then the PS pushes
+    windows that are late, beyond the rows (p >= NROWS), ignored (tag[15], odd T and sub 3)
+    and overlapping. Every counter, row header and entry is read back, then a clear."""
+    kb = c["conductor"]["memory_kb"]
+    sw = os.path.join(Q2, "sw")
+    prefix = os.path.join(v.work, "s3_avg")
+    subprocess.run([os.path.join(sw, "build.sh"), prefix, os.path.join(sw, "s3_avg.c"), str(kb), f"-I{gdir}"], check=True)
+    words = [int(x, 16) for x in open(prefix + ".hex").read().split()]
+    r0 = P["readouts"][0]
+    base, tgt, a, cr = reg["ro0"], r0["target"], reg["avg0"], reg["cond"]
+    v.mark("avg_load")
+    tpl0 = ro_template(v, base, 0, 4 * RO_F, RO_PHASE, 127, thr=RO_THR)
+    tpl1 = ro_template(v, base, 1, 4 * RO_F, RO_PHASE, 127, thr=AVG_THR, trace=1)
+    v.w(base + 0x5C, 1)                                 # RMODE: averaged windows' results skip the FIFO
+    v.w(a + 0x00, 0)
+    for off, val in ((0x10, AVG_NB), (0x14, AVG_NR), (0x18, AVG_M), (0x1C, AVG_SH)):
+        v.w(a + off, val)
+    v.w(a + 0x04, 1)                                    # clear
+    v.p(a + 0x08, 1, 0)
+    v.w(a + 0x00, 1)
+    v.r(a + 0x08)                                       # STATUS: configuration valid
+    v.r(a + 0x0C)                                       # INFO
+    v.w(cr + 0x00, 0)
+    v.w(cr + 0x08, 0)
+    for w in words:
+        v.w(cr + 0x0C, w)
+        v.p(cr + 0x04, 2, 0)
+    tr = [t["k"] for t in P["tones"]].index(1)
+    br = progs["loop"][tr][1][1]
+    v.w(cr + 0x20, br | (AVG_NR << 8) | (AVG_REPS << 16))
+    v.w(reg["sys"] + 0x10, 1)                           # time zero: the PS windows below need known times
+    v.g(1000)
+    v.r(base + 0x0C)                                    # NRES before
+    v.mark("avg_run")
+    v.w(cr + 0x00, 1)
+    v.p(cr + 0x04, 1, 1)                                # DONE
+    v.n(300)
+    v.g(AVG_PS_T)
+    v.mark("avg_ps")
+    T = AVG_PS_T
+    ps = [(1, T + 60, 0, 2),                            # late: arrives after its start
+          (1, T + 3000, 0, AVG_NR + 3),                 # row beyond NROWS
+          (1, T + 4001, 3, 0x8000),                     # ignored (tag[15]); odd T, sub 3: 17 trace samples
+          (1, T + 5000, 0, 0),                          # accepted, row 0
+          (1, T + 5010, 0, 3)]                          # overlaps the previous one: counted late
+    for tp, tw, sb, tg in ps:
+        push(tgt, ro_word(tp, tw, sb, tg))
+    v.g(T + 7000)
+    v.mark("avg_done")
+    v.r(a + 0x08)
+    for idx in (0, 1):
+        avg_read6(v, a, 2, idx)
+    for p_ in range(AVG_NR):
+        avg_read6(v, a, 1, p_)
+    for e in range(AVG_NR * AVG_NB):
+        avg_read6(v, a, 0, e)
+    v.r(base + 0x0C)                                    # NRES after
+    v.r(cr + 0x04)
+    v.r(base + 0x04)
+    v.mark("avg_fifo")
+    nfifo = 2 * AVG_REPS + 1                            # the feedback windows and the PS's tag[15] window
+    ro_read_results(v, base, nfifo)
+    v.r(base + 0x04)                                    # empty now
+    v.mark("avg_clear")
+    v.w(a + 0x04, 1)
+    v.p(a + 0x08, 1, 0)
+    avg_read6(v, a, 1, 0)
+    avg_read6(v, a, 0, 0)
+    avg_read6(v, a, 2, 0)
+    v.w(base + 0x5C, 0)                                 # RMODE back to 0 for the next phases
+    return dict(words=words, tpl={0: tpl0, 1: tpl1}, ps=ps, tgt=tgt, nfifo=nfifo, br=br, progs=progs["loop"])
+
+
+def avg_check(c, P, g, reads, avg, fails):
+    """Readout trace and decision events against the readout model; EVD measured; the averager's
+    every counter, header and entry against avg_model.py fed with the model trace; the result
+    words and the FIFO against the readout model; RMODE."""
+    r0 = P["readouts"][0]
+    k = r0["index"]
+    marks = g["marks"]
+    lo, hi = marks.index("avg_run") + 1, marks.index("avg_done") + 1
+    ep = g["ep_of_mark"][lo]
+    d = g["adc_ep"][ep].get(P["adc_blocks"].index(r0["adc"]), {})
+    xd = {ts // 2: [((wv >> (16 * j)) & 0xFFFF) - (65536 if (wv >> (16 * j)) & 0x8000 else 0) for j in range(8)]
+          for ts, wv in d.items() if ts % 2 == 0}
+    arrs = [a for a, m in zip(g.get("roarr", {}).get(k, []), g.get("roarr_m", {}).get(k, [])) if lo <= m <= hi]
+    trl = [t for t, m in g.get("rotr", {}).get(k, []) if lo <= m <= hi]
+    evl = [(t, e) for t, e, m in g.get("roev", {}).get(k, []) if lo <= m <= hi]
+    cfg = rm.Cfg(L=8, CPLX=0, W=1, NW=10, QD=4)
+    t0 = min(a["t"] for a in arrs) - 4
+    t1 = max(max(a["t"], a["S"] + ((a["sub"] + a["nm1"]) >> 3)) for a in arrs) + 400
+    x = np.array([xd.get(t, [0] * 8) for t in range(t0, t1)], dtype=np.int64)
+    arr = {a["t"]: dict(a) for a in arrs}
+    starts, faults = rm.control(arr, t0, t1 - t0 - 40, cfg)
+    mtr, mres, nsamp = [], [], []
+    for (A, r, late, ovl, seq) in starts:
+        q = (r["sub"] + r["nm1"]) >> cfg.lg
+        I, Q, (yI, yQ) = rm.integrate(x[A - t0:A - t0 + q + 1], A, r, [0] * 1024, cfg)
+        mres.append(dict(tag=r["tag"], seq=seq, A=A, I=I, Q=Q, bit=int(I >= rm.wrap(r["thr"], 48)), late=late, ovl=ovl))
+        if r.get("trace"):
+            nsamp.append((r["tag"], r["S"] * 8 + r["sub"], q + 1))
+            for m_ in range(q + 1):
+                mtr.append(dict(t=A + m_ + cfg.lat("tr"), first=int(m_ == 0), last=int(m_ == q), tag=r["tag"],
+                                I=int(yI[m_]), Q=int(yQ[m_]), ev=(1 if late else 2 if ovl else 0)))
+    okt = [{kk: vv for kk, vv in t.items() if kk != "ev"} for t in mtr] == trl
+    print(f"averaging: {len(arrs)} windows reached the readout, {sum(1 for a in arrs if a['trace'])} with trace; "
+          f"{len(trl)} trace samples from the readout, model {len(mtr)}; equal (time, first, last, tag, I, Q): "
+          f"{'ok' if okt else 'FAIL'}")
+    if not okt:
+        fails.append("averaging trace vs readout model")
+        for a_, b_ in zip(trl, mtr):
+            if a_ != {kk: vv for kk, vv in b_.items() if kk != "ev"}:
+                print("   got ", a_, "\n   want", b_)
+                break
+    # trace samples per window: one per R clock the window covers (n0 = 8 S + sub)
+    cnt = []
+    for t in trl:
+        if t["first"]:
+            cnt.append(0)
+        cnt[-1] += 1
+    rule = [((n0 % 8) + 127) // 8 + 1 for _, n0, _ in nsamp]
+    okn = cnt == [n for _, _, n in nsamp] == rule
+    print(f"averaging: trace samples per window {sorted(set(cnt))} (128-sample windows; 16 when n0 is a multiple of 8, "
+          f"17 otherwise: {sorted(set(rule))}): {'ok' if okn else 'FAIL'}")
+    if not okn:
+        fails.append("trace samples per window")
+    # EVD: decision event (ev_dec != 0) to the window's first trace sample, R clocks. The events come
+    # in the order of the model's late / overlapping windows; only those with trace have a first sample.
+    firsts = [t["t"] for t in trl if t["first"]]
+    tr_starts = [s_ for s_ in starts if s_[1].get("trace")]
+    flagged = [s_ for s_ in starts if s_[2] or s_[3]]
+    ev_win = []
+    for (te, e), s_ in zip(evl, flagged):
+        if s_[1].get("trace"):
+            ix = next(i_ for i_, u in enumerate(tr_starts) if u is s_)
+            ev_win.append((e, firsts[ix] - te if ix < len(firsts) else None))
+    evd = sorted(set(dd for _, dd in ev_win))
+    okev = (len(evl) == len(flagged) and [e for _, e in evl] == [1 if s_[2] else 2 for s_ in flagged]
+            and len(ev_win) >= 2 and evd == [schema.AVG_EVD])
+    print(f"averaging: decision events {[e for _, e in evl]} (1 late, 2 overlap) match the model's late and "
+          f"overlapping windows; EVD measured on the real readout for those with trace {[e for e, _ in ev_win]}: "
+          f"{evd} R clocks from the event to the window's first trace sample (q2_avg EVD = {schema.AVG_EVD}): "
+          f"{'ok' if okev else 'FAIL'}")
+    if not okev:
+        fails.append("EVD")
+    # the averager: avg_model fed with the model trace and the decision event at each first sample
+    av = P["readouts"][0]["avg"]
+    mdl = am.AvgModel(av["aw"], av["rb"])
+    mdl.enable(AVG_NB, AVG_NR, AVG_M, AVG_SH)
+    for t in mtr:
+        mdl.step(1, t["first"], t["last"], t["tag"], t["I"], t["Q"], t["ev"] if t["first"] else 0)
+    rr = [val for _, val in reads("avg_done")]
+    st = rr[0]
+    k_ = 1
+    stat = [rr[k_ + 6 * j: k_ + 6 * j + 6] for j in range(2)]
+    k_ += 12
+    hdr = [rr[k_ + 6 * j: k_ + 6 * j + 6] for j in range(AVG_NR)]
+    k_ += 6 * AVG_NR
+    ent = [rr[k_ + 6 * j: k_ + 6 * j + 6] for j in range(AVG_NR * AVG_NB)]
+    k_ += 6 * AVG_NR * AVG_NB
+    nres1, cst, rost = rr[k_], rr[k_ + 1], rr[k_ + 2]
+    want_stat = [mdl.status_words(), mdl.fs_words()]
+    want_hdr = [mdl.header_words(p_) for p_ in range(AVG_NR)]
+    want_ent = [mdl.entry_words(e) for e in range(AVG_NR * AVG_NB)]
+    oks = stat == want_stat
+    okh = hdr == want_hdr
+    oke = ent == want_ent
+    flags_st = (st >> 4) & 0xF
+    okst = (st & 9) == 9 and flags_st == (mdl.f_satin | (mdl.f_satacc << 1) | (mdl.f_len << 2) | (mdl.f_abort << 3))
+    print(f"averager: counters accepted/late/row/off/ignored {stat[0][:5]} (model {want_stat[0][:5]}), flags 0x{stat[0][5]:X} "
+          f"(model 0x{want_stat[0][5]:X}): {'ok' if oks else 'FAIL'}")
+    print(f"averager: row headers (count, seq, flags) {[h[:3] for h in hdr]} equal the model: {'ok' if okh else 'FAIL'}")
+    print(f"averager: {len(ent)} entries (I, Q, I^2+Q^2 sums of {AVG_NR} rows x {AVG_NB} bins, M = {AVG_M}, SHIFT {AVG_SH}) "
+          f"equal the model bit for bit: {'ok' if oke else 'FAIL'}; STATUS 0x{st:X}: {'ok' if okst else 'FAIL'}")
+    s64 = lambda lo_, hi_: (((hi_ << 32) | lo_) ^ (1 << 63)) - (1 << 63)   # noqa: E731
+    for p_ in range(AVG_NR):
+        n_ = hdr[p_][0]
+        if n_:
+            mI = [s64(e[0], e[1]) / n_ for e in ent[p_ * AVG_NB:(p_ + 1) * AVG_NB]]
+            print(f"   row {p_}: {n_} windows, mean I per bin {[round(v_) for v_ in mI]}")
+    if not (oks and okh and oke and okst):
+        fails.append("averager table")
+        for j, (a_, b_) in enumerate(zip(ent, want_ent)):
+            if a_ != b_:
+                print(f"   entry {j}: got {a_} want {b_}")
+                break
+    # result words: the conductor's marks after T0 (bit 1 from the first window, bit 0 from the last)
+    cm = [mv for mv, mk in zip(g["cmark"], g["cmark_m"]) if lo <= mk <= hi]
+    fb = [d_ for d_ in mres if d_["tag"] & 0xC000]
+    want_w = []
+    for j in range(AVG_REPS):
+        first, last = fb[2 * j], fb[2 * j + 1]
+        want_w.append((first["bit"] << (first["tag"] & 15)) | (last["bit"] << (last["tag"] & 15)))
+    avb = [d_["bit"] for d_ in mres if not d_["tag"] & 0xC000 and d_["tag"] < AVG_NR]
+    okw = cm[1:] == want_w and len(cm) == AVG_REPS + 1 and all(w_ & 2 for w_ in want_w)
+    print(f"averaging: result words {cm[1:]} (want {want_w}: bit 1 from the round's first window, which "
+          f"{AVG_NR} averaged windows with tags 0..{AVG_NR - 1} and bits {sorted(set(avb))} followed): {'ok' if okw else 'FAIL'}")
+    if not okw:
+        fails.append("result word with averaged windows inside a feedback round")
+    # FIFO with RMODE: only the windows with tag[15:14] != 00
+    fres = ro_results(reads("avg_fifo"))
+    keep = [d_ for d_ in mres if d_["tag"] & 0xC000]
+    nres0 = [val for _, val in reads("avg_load")][-1]
+    okf = [dict(r_, seq=None) for r_ in fres] == [dict(tag=d_["tag"], ovl=d_["ovl"], late=d_["late"], bit=d_["bit"],
+                                                       seq=None, A=d_["A"], I=d_["I"], Q=d_["Q"]) for d_ in keep] \
+        and nres1 - nres0 == len(keep)
+    print(f"readout with RMODE = 1: {len(fres)} FIFO results (the {len(keep)} windows with tag[15:14] != 00 of "
+          f"{len(mres)}), NRES +{nres1 - nres0}; equal to the model (seq aside): {'ok' if okf else 'FAIL'}")
+    if not okf:
+        fails.append("RMODE FIFO")
+    rc = [val for _, val in reads("avg_clear")]
+    okc = rc[:6] == [0, 0, 0, 0, 0, 0] and rc[6:12] == [0] * 6 and rc[12:18] == [0] * 6
+    print(f"averager clear: row 0 header, entry 0 and counters all zero: {'ok' if okc else 'FAIL'}")
+    if not okc:
+        fails.append("averager clear")
+    # the emulator's averager bookkeeping on the same program
+    from qick.qick2 import top_emu
+    desc = json.load(open(os.path.join(g["gdir"], f"{c['name']}.q2.json")))
+    em = top_emu.Q2Emu(desc)
+    for t_ in P["tones"]:
+        em.tables(t_["index"], avg["progs"][t_["index"]])
+    for i_, tp in avg["tpl"].items():
+        em.template(r0["name"], i_, tp["pinc"], tp["phase"], tp["nm1"], tp["wen"], tp["waddr"], tp["thr"], tp["trace"])
+    em.averager(r0["name"], AVG_NB, AVG_NR, AVG_M, AVG_SH)
+    def model(w):                                       # the n-th window of the program: the n-th at the readout
+        d_ = mres[w.seq] if w.seq < len(mres) else None
+        return (d_["I"], d_["Q"], d_["bit"]) if d_ else (0, 0, 0)
+    em.measure_with(model)
+    er = em.run_aligned(avg["words"], avg["br"] | (AVG_NR << 8) | (AVG_REPS << 16), cm[0])
+    ea = er.avg.get(r0["name"], {})
+    cnt_rtl = [h[0] for h in hdr]
+    n_ps_acc = 1                                         # the PS's accepted window (row 0) is not in the program
+    cnt_emu = list(ea.get("count", []))
+    if cnt_emu:
+        cnt_emu[0] += n_ps_acc
+    oke2 = er.marks[1:] == cm[1:] and cnt_emu == cnt_rtl
+    print(f"emulator (top_emu, same program): result words {er.marks[1:]}, per-row counts {cnt_emu} (plus the PS's "
+          f"row-0 window) against the RTL's {cnt_rtl}: {'ok' if oke2 else 'FAIL'}")
+    if not oke2:
+        fails.append("emulator averaging")
 
 
 TZJ_OLD, TZJ_NEW = 3000, 2000
@@ -1002,7 +1312,9 @@ def emu_check(c, P, g, loop, progs, cp, bits, mres, res_all, xd, fails):
         return I, Q, int(I >= rm.wrap(rec["thr"], 48))
     em.measure_with(model)
     mode = loop["blocks"][0] | (loop["blocks"][1] << 8) | (loop["rounds"] << 16)
-    r = em.run_aligned(loop["words"], mode, g["cmark"][-1] if g["cmark"] else 0)
+    lo, hi = g["marks"].index("loop_run") + 1, g["marks"].index("loop_done") + 1
+    lm = [mv for mv, mk in zip(g["cmark"], g["cmark_m"]) if lo <= mk <= hi]
+    r = em.run_aligned(loop["words"], mode, lm[-1] if lm else 0)
     rtl = [(tg, w) for (tg, w), _ in cp]
     emu = [(tg, w) for _, tg, w in r.pushes]
     okp = rtl == emu
@@ -1030,7 +1342,8 @@ def emu_check(c, P, g, loop, progs, cp, bits, mres, res_all, xd, fails):
 
 
 def parse(path):
-    g = dict(rd=[], dac={}, adc={}, arr={}, push={}, issue={}, marks=[], cpush=[], cmark=[], delta=[])
+    g = dict(rd=[], dac={}, adc={}, arr={}, push={}, issue={}, marks=[], cpush=[], cmark=[], delta=[], adc_ep=[{}],
+             dac_ep=[{}], ep_of_mark=[0], cmark_m=[])
     for line in open(path):
         f = line.split()
         if not f:
@@ -1041,9 +1354,14 @@ def parse(path):
             # before the first defined DAC word: the output registers' start-up value (no reset)
             g.setdefault("unknown" if g["dac"] else "unknown_startup", []).append(line)
         elif f[0] == "dac":
-            g["dac"].setdefault(int(f[1]), {})[int(f[2])] = int(f[3], 16)
+            # g["dac"]: up to the averaging phase, whose time zero restarts the player times (its words
+            # must not land in the earlier phases' checks); dac_ep: per time epoch
+            if "avg_load" not in g["marks"]:
+                g["dac"].setdefault(int(f[1]), {})[int(f[2])] = int(f[3], 16)
+            g["dac_ep"][-1].setdefault(int(f[1]), {})[int(f[2])] = int(f[3], 16)
         elif f[0] == "adc":
             g["adc"].setdefault(int(f[1]), {})[int(f[2])] = int(f[3], 16)
+            g["adc_ep"][-1].setdefault(int(f[1]), {})[int(f[2])] = int(f[3], 16)   # per time epoch (time zeros)
         elif f[0] in ("arr", "push", "issue"):
             g[f[0]].setdefault(int(f[1]), []).append(int(f[2]))
         elif f[0] == "cpush":
@@ -1069,12 +1387,22 @@ def parse(path):
             g.setdefault("rojump", []).append((int(f[1]), int(f[2]), len(g["marks"])))
         elif f[0] == "tz":
             g.setdefault("tz", []).append((int(f[1]), len(g["marks"])))
+            g["adc_ep"].append({})
+            g["dac_ep"].append({})
         elif f[0] == "cmark":
             g["cmark"].append(int(f[1]))
+            g["cmark_m"].append(len(g["marks"]))
+        elif f[0] == "rotr":
+            k, vals = int(f[1]), [int(x) for x in f[2:]]
+            g.setdefault("rotr", {}).setdefault(k, []).append((dict(zip(("t", "first", "last", "tag", "I", "Q"), vals)),
+                                                               len(g["marks"])))
+        elif f[0] == "roev":
+            g.setdefault("roev", {}).setdefault(int(f[1]), []).append((int(f[2]), int(f[3]), len(g["marks"])))
         elif f[0] == "delta":
             g["delta"].append(int(f[1]))
         elif f[0] == "mark":
             g["marks"].append(f[1])
+            g["ep_of_mark"].append(len(g["adc_ep"]) - 1)
     return g
 
 
@@ -1089,7 +1417,7 @@ def expected_tone(res, t0, env, nclk):
     return exp
 
 
-def check(c, P, desc, work, v, progs, pushed, envs, starts, T_CAP, cond=None, ro=None, loop=None, tzj=None):
+def check(c, P, desc, work, v, progs, pushed, envs, starts, T_CAP, cond=None, ro=None, loop=None, tzj=None, avg=None):
     g = parse(os.path.join(work, "out.txt"))
     g["gdir"] = os.path.join(work, "gen")
     fails = []
@@ -1227,23 +1555,46 @@ def check(c, P, desc, work, v, progs, pushed, envs, starts, T_CAP, cond=None, ro
         rr = reads(f"cap{k}")
         st, t0lo, t0hi = rr[0][1], rr[1][1], rr[2][1]
         T0 = t0lo | (t0hi << 32)
-        data = [val for _, val in rr[3:3 + CAP_LEN * 4]]
-        adc = g["adc"].get(P["adc_blocks"].index(cp["adc"]), {})
-        bad, miss = 0, 0
-        for w in range(CAP_LEN):
-            x = adc.get(T0 + 2 * w)
-            if x is None:
-                miss += 1
-                continue
-            got = 0
-            for q in range(4):
-                got |= data[4 * w + q] << (32 * q)
-            bad += got != x
+        adc = g["adc_ep"][g["ep_of_mark"][marks.index(f"cap{k}") + 1]].get(P["adc_blocks"].index(cp["adc"]), {})
+
+        def cmp_words(data, T0, w0, nw):
+            bad, miss = 0, 0
+            for w in range(nw):
+                x = adc.get(T0 + 2 * (w0 + w))
+                if x is None:
+                    miss += 1
+                    continue
+                got = 0
+                for q in range(4):
+                    got |= data[4 * w + q] << (32 * q)
+                bad += got != x
+            return bad, miss
+        bad, miss = cmp_words([val for _, val in rr[3:3 + CAP_LEN * 4]], T0, 0, CAP_LEN)
         st2 = rr[-1][1]
-        okc = st & 4 and not st & 8 and bad == 0 and miss == 0 and T0 >= T_CAP and T0 - T_CAP <= 4
-        print(f"capture {k} ({cp['name']}, ADC {cp['adc']}): STATUS 0x{st:X}, T0 {T0} (asked {T_CAP}: "
-              f"+{T0 - T_CAP} G cycles), {CAP_LEN} words, differing {bad}, not in the bench log {miss}: "
-              f"{'ok' if okc else 'FAIL'}")
+        # T0: the first R clock (even system time) at or after START (fixed 2026-12-04: was START + 2 or + 3)
+        okc = st & 4 and not st & 8 and bad == 0 and miss == 0 and T0 == T_CAP + (T_CAP & 1)
+        print(f"capture {k} ({cp['name']}, ADC {cp['adc']}, {cp.get('type', 'q2_capture')}): STATUS 0x{st:X}, T0 {T0} "
+              f"(asked {T_CAP}: +{T0 - T_CAP} G cycles, want +{T_CAP & 1}), {CAP_LEN} words, differing {bad}, not in "
+              f"the bench log {miss}: {'ok' if okc else 'FAIL'}")
+        if is_raw(c, k):
+            info, page = rr[3 + CAP_LEN * 4][1], rr[4 + CAP_LEN * 4][1]
+            b2, m2 = cmp_words([val for _, val in rr[5 + CAP_LEN * 4:5 + 2 * CAP_LEN * 4]], T0, CAP_PAGE, CAP_LEN)
+            okr = (b2 == 0 and m2 == 0 and page == 1 and info >> 29 == 1 and (info >> 28) & 1 == 1
+                   and ((info >> 8) & 0xFF) == cp["words"].bit_length() - 1)
+            print(f"capture {k}: q2_rawcap INFO 0x{info:08X}, PAGE read back {page}; words {CAP_PAGE}..{CAP_PAGE + CAP_LEN - 1} "
+                  f"through page 1: differing {b2}, not in the bench log {m2}: {'ok' if okr else 'FAIL'}")
+            if not okr:
+                fails.append(f"capture {k} page 1")
+        if tzj is not None:
+            ro_ = reads(f"capodd{k}")
+            sto, T0o = ro_[0][1], ro_[1][1] | (ro_[2][1] << 32)
+            adc = g["adc_ep"][g["ep_of_mark"][marks.index(f"capodd{k}") + 1]].get(P["adc_blocks"].index(cp["adc"]), {})
+            bo, mo = cmp_words([val for _, val in ro_[3:3 + 32]], T0o, 0, 8)
+            oko = sto & 4 and not sto & 8 and T0o == CAP_ODD + 1 and bo == 0 and mo == 0
+            print(f"capture {k} with an odd START {CAP_ODD}: STATUS 0x{sto:X}, T0 {T0o} (want {CAP_ODD + 1}), 8 words, "
+                  f"differing {bo}, not in the bench log {mo}: {'ok' if oko else 'FAIL'}")
+            if not oko:
+                fails.append(f"capture {k} odd start")
         okl = bool(st2 & 8) and bool(st2 & 4)
         print(f"capture {k} armed for a past time: STATUS 0x{st2:X} (done and late expected): {'ok' if okl else 'FAIL'}")
         if not okc:
@@ -1256,6 +1607,8 @@ def check(c, P, desc, work, v, progs, pushed, envs, starts, T_CAP, cond=None, ro
         cond_check(c, P, g, reads, cond, progs, envs, arr_all, pushed, fails)
     if loop is not None:
         loop_check(c, P, g, reads, loop, progs, envs, arr_all, pushed, fails)
+    if avg is not None:
+        avg_check(c, P, g, reads, avg, fails)
     if tzj is not None:
         tz_check(P, g, reads, tzj, fails)
     if g["delta"]:
