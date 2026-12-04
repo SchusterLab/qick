@@ -209,6 +209,7 @@ class Result:
         self.marks = []
         self.done = None
         self.tones = {}           # name -> player_emu result
+        self.avg = {}             # readout name -> averager bookkeeping (Q2Emu.averager)
         self.flags = {}
         self.ninstr = 0
 
@@ -230,6 +231,7 @@ class Q2Emu:
         self._tpl = {r["name"]: {} for r in desc["readouts"]}
         self.model = None
         self.ps_cmds = []          # (system time, target, word)
+        self._avg = {}             # readout name -> averager configuration (see averager())
 
     def _with_pipe(self, tb):
         """The tables with the model's pipe set to the image's (description timing.player_pipe:
@@ -254,6 +256,40 @@ class Q2Emu:
     def template(self, ro, idx, pinc, phase=0, nm1=127, wen=0, waddr=0, thr=0, trace=0):
         self._tpl[ro][idx] = dict(pinc=pinc & 0xFFFFFFFF, phase=phase & 0xFFFFFFFF, nm1=nm1, wen=wen, waddr=waddr,
                                   thr=thr, trace=trace)
+
+    def averager(self, ro, nbins, nrows, presum=1, shift=0):
+        """Configure the averager on readout ro (as Qick2Core.avg_configure; enabled and cleared).
+        The emulator keeps its bookkeeping: which windows it accepts, per row the count of
+        complete windows, and its counters (Result.avg[ro]); the sums need the trace, which only
+        the board (or the RTL bench) has."""
+        if not any(a["readout_name"] == ro for a in self.desc.get("averagers", [])):
+            raise ValueError(f"readout {ro} has no averager in this build")
+        self._avg[ro] = dict(nbins=nbins, nrows=nrows, presum=presum, shift=shift)
+
+    def _avg_window(self, name, w, R):
+        """q2_avg's window rules (slab/notes/qick2-avgcap.md 12.3) on one window of readout name."""
+        cfg = self._avg.get(name)
+        if cfg is None or not w.template.get("trace"):
+            return                          # no trace: the averager sees nothing
+        st = R.avg.setdefault(name, dict(accepted=0, late=0, row=0, off=0, ignored=0, length=False,
+                                         count=[0] * cfg["nrows"], bad=[0] * cfg["nrows"]))
+        n = ((w.sub_r + w.template["nm1"]) >> 3) + 1          # trace samples: one per R clock covered
+        p = w.tag & 0x7FFF
+        if w.tag & 0x8000:
+            st["ignored"] += 1
+        elif w.late or w.ovl:
+            st["late"] += 1
+        elif p >= cfg["nrows"]:
+            st["row"] += 1
+        else:
+            st["accepted"] += 1
+            full = cfg["nbins"] * cfg["presum"]
+            if n != full:
+                st["length"] = True
+            if n >= full:
+                st["count"][p] += 1
+            elif n >= cfg["presum"]:
+                st["bad"][p] += 1
 
     def measure_with(self, model):
         self.model = model
@@ -333,7 +369,10 @@ class Q2Emu:
                 w.I, w.Q, w.bit = None, None, int(out)
             w.bit_at_g = 2 * (w.last_r + RO_RES_LAT) + RO_RB_TO_G
             R.windows.append(w)
-            acc[0] = (acc[0] & ~(1 << (tag & 15))) | (int(w.bit) << (tag & 15))
+            if tag & 0xC000:
+                # q2_core's collector: only windows with tag[15] or tag[14] write their bit
+                acc[0] = (acc[0] & ~(1 << (tag & 15))) | (int(w.bit) << (tag & 15))
+            self._avg_window(name, w, R)
             if tag & 0x8000:
                 pending.append((w.bit_at_g + CDC_RES[ck], acc[0]))
                 acc[0] = 0

@@ -44,12 +44,25 @@ static inline void q2_push(uint32_t tone, uint32_t op, uint32_t idx, uint32_t da
   Q2_REG(Q2_PUSH) = tone;
 }
 /* readout window (target = Q2_RO_<name> of q2_build.h): template tpl, first ADC sample
-   n0 = 4 T + sub (T: system time, G cycles; sub 0..3). tag bits [3:0]: the bit of the result
-   word the window's bit goes to; tag bit 15: this window completes the result word (the
-   conductor's RES_WAIT returns it). */
+   n0 = 4 T + sub (T: system time, G cycles; sub 0..3). The tag says where the window's bit goes:
+     tag[15] = 1 (Q2_TAG_LAST): into bit tag[3:0] of the result word, and the word is complete
+                                (the conductor's RES_WAIT returns it);
+     tag[15:14] = 01 (Q2_TAG_BIT): into bit tag[3:0]; more windows follow for this word;
+     tag[15:14] = 00: nowhere (an averaged window: tag[14:0] is its row p for the averager,
+                                q2_avg; it may sit between the feedback windows of one word).
+   (Before 2026-12-04 a window with tag[15:14] = 00 also wrote its bit: a non-final feedback
+   window now needs Q2_TAG_BIT.) */
 #define Q2_RO_WINDOW 1
+#define Q2_TAG_LAST 0x8000u
+#define Q2_TAG_BIT  0x4000u
 static inline void q2_window(uint32_t ro, uint32_t tpl, uint64_t T, uint32_t sub, uint32_t tag) {
   q2_push(ro, Q2_RO_WINDOW, tpl, (tag << 16) | (sub & 3u), T);
+}
+/* an averaged window: the averager (q2_avg) adds its trace to row p (0 .. NROWS - 1); its
+   template must have trace on. Start every averaged window at the same phase of its shot
+   (same T offset from the pulse, same sub, even T) so that the bins line up across shots. */
+static inline void q2_avg_window(uint32_t ro, uint32_t tpl, uint64_t T, uint32_t sub, uint32_t p) {
+  q2_window(ro, tpl, T, sub, p & 0x3fffu);
 }
 /* Parameter block: 64 words the PS writes through the loader before a run (RAM end - 2 KB,
    below the stack's 1 KB; link.ld keeps the program below it). Q2_RAM_BYTES: q2_build.h. */

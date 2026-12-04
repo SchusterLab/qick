@@ -47,6 +47,15 @@
 //   0x40..0x58 RES0..RES6  r  FIFO head: RES0 {bit, late, overlap, 13'b0, tag[15:0]},
 //                    RES1 seq, RES2 A[31:0], RES3 {I[15:0], A[47:32]}, RES4 I[47:16],
 //                    RES5 Q[31:0], RES6 {16'b0, Q[47:32]}
+//   0x5C RMODE    rw [0] the results of windows with tag[15:14] = 00 (averaged windows, whose
+//                    bit the result collector ignores) are not written to the FIFO (nor
+//                    counted in NRES, nor LOST): an averaging run does not fill it. Default 0.
+//                    Change it while no window is being issued (quasi-static into R).
+//
+// Trace (R clock, for an averager, q2_avg): the readout's trace of windows whose template has
+// trace = 1 (tr_*), and its decision event ev_dec, straight from qick2_readout: ev_dec leaves
+// 22 R clocks before the window's first trace sample (EVD of q2_avg; run_core.py measures it).
+// A consumer must delay all of them by the same number of clocks.
 `timescale 1ns/1ps
 module q2_ro #(
    parameter int NW = 10,          // weight memory: 2^NW R clocks
@@ -88,7 +97,15 @@ module q2_ro #(
    // R: the ADC
    input  wire            rclk,
    input  wire            rresetn,
-   input  wire [127:0]    x
+   input  wire [127:0]    x,
+   // R: the readout's trace and decision event (for q2_avg; left open when there is none)
+   output wire            tr_valid,
+   output wire            tr_first,
+   output wire            tr_last,
+   output wire [15:0]     tr_tag,
+   output wire [26:0]     tr_i,
+   output wire [26:0]     tr_q,
+   output wire [1:0]      ev_dec
 );
 assign s_bresp = 2'b00; assign s_rresp = 2'b00;
 localparam int L = 8;
@@ -102,6 +119,7 @@ reg [31:0] w_data_q = 0;
 reg [TL-1:0] t_addr_q = '0;
 reg [TW-1:0] t_data_q = '0;
 reg t_tog = 1'b0, w_tog = 1'b0, pop = 1'b0, clr_a_tog = 1'b0;
+reg rmode_q = 1'b0;            // RMODE[0]: averaged windows' results skip the FIFO
 wire busy_a;
 wire        f_empty, f_full;
 wire [223:0] f_dout;
@@ -141,6 +159,7 @@ always_ff @(posedge aclk) begin
                    end
             8'h30: waddr <= s_wdata[NW-1:0];
             8'h34: if (!busy_a) begin w_addr_q <= waddr; w_data_q <= s_wdata; waddr <= waddr + 1'b1; w_tog <= ~w_tog; end
+            8'h5C: rmode_q <= s_wdata[0];
             default: ;
          endcase
       end
@@ -169,6 +188,7 @@ always_ff @(posedge aclk) begin
             8'h50: s_rdata <= f_empty ? 32'd0 : f_dout[159:128];
             8'h54: s_rdata <= f_empty ? 32'd0 : f_dout[191:160];
             8'h58: s_rdata <= f_empty ? 32'd0 : f_dout[223:192];
+            8'h5C: s_rdata <= {31'd0, rmode_q};
             default: s_rdata <= 32'hDEADBEEF;
          endcase
       end
@@ -318,21 +338,24 @@ qick2_readout #(.K(1), .L(L), .CPLX(0), .W(1), .NW(NW), .QD(4)) u_ro (
    .res_valid(res_valid), .res_tag(res_tag), .res_seq(res_seq), .res_a(res_a), .res_i(res_i), .res_q(res_q),
    .res_bit(res_bit), .res_late(res_late), .res_ovl(res_ovl),
    .rb_valid(rb_valid), .rb_bit(rb_bit), .rb_tag(rb_tag),
-   .tr_valid(), .tr_first(), .tr_last(), .tr_tag(), .tr_i(), .tr_q(),
+   .tr_valid(tr_valid), .tr_first(tr_first), .tr_last(tr_last), .tr_tag(tr_tag), .tr_i(tr_i), .tr_q(tr_q),
    .fl_clr(fl_clr), .fl_late(fl_late), .fl_ovl(fl_ovl), .fl_drop(fl_drop),
    .ff_valid(ff_valid), .ff_kind(ff_kind), .ff_time(ff_time), .ff_tag(ff_tag),
-   .ev_dec(), .ev_drop(), .ev_time());
+   .ev_dec(ev_dec), .ev_drop(), .ev_time());
 
 // ================================================================ result FIFO (R -> AXI)
 wire f_full_r;
 reg lost_q = 1'b0;
 reg [31:0] nres = 32'd0;
 assign lost_r = lost_q;
+(* ASYNC_REG = "TRUE" *) reg [1:0] rmode_s = 2'b00;      // static configuration bit
+always_ff @(posedge rclk) rmode_s <= {rmode_s[0], rmode_q};
+wire res_keep = res_valid && !(rmode_s[1] && res_tag[15:14] == 2'b00);
 always_ff @(posedge rclk) begin
    if (!rresetn) begin lost_q <= 1'b0; nres <= 32'd0; end
    else begin
-      if (res_valid && f_full_r) lost_q <= 1'b1;
-      if (res_valid && !f_full_r) nres <= nres + 1;
+      if (res_keep && f_full_r) lost_q <= 1'b1;
+      if (res_keep && !f_full_r) nres <= nres + 1;
       if (ca_s[2] ^ ca_s[1]) lost_q <= 1'b0;
    end
 end
@@ -345,7 +368,7 @@ xpm_fifo_async #(
    .RELATED_CLOCKS(0), .SIM_ASSERT_CHK(0), .USE_ADV_FEATURES("0000"), .WAKEUP_TIME(0),
    .WRITE_DATA_WIDTH(224), .WR_DATA_COUNT_WIDTH(1)
 ) u_res (
-   .wr_clk(rclk), .rst(!rresetn), .wr_en(res_valid && !f_full_r), .din(f_din), .full(f_full_r),
+   .wr_clk(rclk), .rst(!rresetn), .wr_en(res_keep && !f_full_r), .din(f_din), .full(f_full_r),
    .rd_clk(aclk), .rd_en(pop), .dout(f_dout), .empty(f_empty),
    .sleep(1'b0), .injectdbiterr(1'b0), .injectsbiterr(1'b0),
    .almost_empty(), .almost_full(), .data_valid(), .dbiterr(), .overflow(), .prog_empty(), .prog_full(),
