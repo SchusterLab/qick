@@ -278,6 +278,7 @@ localparam int TD   = (D_LEAD - KE >= 8) ? 2 : 0;
 localparam int EX   = PIPE - 12;               // emitter stages added after the pulse RAM (0 or 1)
 localparam int CR   = CNOTICE - KE;            // cycles to read a command's block word
 localparam bit WLATE = CR >= 5;                // the queue's word store written a cycle later
+localparam bit WLM3  = CR >= 6;                // ... and its len - 4 (wlm_r) a cycle after that, from a register
 localparam int FXW  = $clog2(NF > 1 ? NF : 2);
 localparam int FQW  = $clog2(FIFO);
 localparam int SIDW = 3;                       // snapshot ring: 8 iterations
@@ -447,6 +448,7 @@ logic                  lost_r;
 logic [BWW-1:0]        bqC, bq0;
 logic                  bwy1, bwy2;  logic [BWW-1:0] bwd1, bwd2;   // a table write meeting the read
 logic                  cw_v;  logic [QIW-1:0] cw_slot;
+logic                  cw3_v; logic [QIW-1:0] cw3_slot;  logic signed [LENW+1:0] wlq_r;   // WLM3: len - 4, registered
 // The head, prepared ahead: a start is never in the cycle after another, so the head's
 // registers may lag a pop by one cycle; the candidate's end count and time are formed in
 // two stages, from the head and the one behind it (the head after a pop).
@@ -804,8 +806,14 @@ always_ff @(posedge clk) begin
    wq = block_t'(bwy2 ? bwd2 : bqC);
    if (!WLATE && cw_v) begin wst[cw_slot] <= wq;  wlm_r[cw_slot] <= $signed({2'b0, wq.len}) - 4; end
    wq_r <= wq;  cw2_v <= cw_v;  cw2_slot <= cw_slot;
+   // With CNOTICE - KE >= 6 (WLM3) wlm_r is written a cycle after wst, from the register wlq_r
+   // (the subtract no longer ends at the LUT RAM's data input). It is read for c_cmd_r two
+   // cycles before the head can start, CR cycles after its arrival: written by arrival + 3.
+   wlq_r <= $signed({2'b0, wq_r.len}) - 4;  cw3_v <= cw2_v;  cw3_slot <= cw2_slot;
+   if (WLM3 && cw3_v) wlm_r[cw3_slot] <= wlq_r;
    if (cw2_v) begin
-      if (WLATE) begin wst[cw2_slot] <= wq_r;  wlm_r[cw2_slot] <= $signed({2'b0, wq_r.len}) - 4; end
+      if (WLATE) wst[cw2_slot] <= wq_r;
+      if (WLATE && !WLM3) wlm_r[cw2_slot] <= $signed({2'b0, wq_r.len}) - 4;
       wl_r[cw2_slot] <= reps1(wq_r) <= 1;  wz_r[cw2_slot] <= wq_r.n != 0;  wr_r[cw2_slot] <= reps1(wq_r) - 1'b1;
    end
    // satx(x) from the parts: below RMIN iff hi < -XHB; above RMAX iff hi > XHB, or hi = XHB
@@ -834,7 +842,7 @@ always_ff @(posedge clk) begin
    c_cmd_r <= xs_r[pop_r] + hm4_r[pop_r];   // (= xs - 4 + len)
    D_cmd_r <= hT2_r[pop_r] + TW'(hl_r[pop_r]);
    if (rst_i) begin cq_v <= '0; ch_r <= '0; chB_r <= '0; chW_r <= '0; chX_r <= '0; chT_r <= '0; chT1_r <= QIW'(1); roomA_r <= '1;
-                    hdV_r <= 1'b0; ctl_oh_r <= CMDQ'(1); cq_room_r <= 1'b1; cq_roomH_r <= 1'b1; ctl_r <= '0; cqn_r <= '0; lost_r <= 1'b0; cw_v <= 1'b0; cw2_v <= 1'b0;
+                    hdV_r <= 1'b0; ctl_oh_r <= CMDQ'(1); cq_room_r <= 1'b1; cq_roomH_r <= 1'b1; ctl_r <= '0; cqn_r <= '0; lost_r <= 1'b0; cw_v <= 1'b0; cw2_v <= 1'b0; cw3_v <= 1'b0;
                     vH_r <= 1'b0; pop_r <= 1'b0; aF_r <= 1'b0; bF_r <= 1'b0; bFa_r <= '0; end
 end
 
@@ -1561,6 +1569,9 @@ always @(posedge clk)
 // the loop condition in one stage (as before the two-stage form), and the successor end
 // in one add, for the checks
 logic condP_r;  logic [TW-1:0] DsP_r;
+// the command candidate's end count from the stored length itself (not wlm_r), for the check
+logic signed [RW-1:0] c_cmdX_r;
+always @(posedge clk) c_cmdX_r <= xs_r[pop_r] + $signed({4'b0, hl_r[pop_r]}) - 4;
 // the decision's index as formed in its own cycle (the one-stage form), for the target checks
 logic [LWX-1:0] didxO_r;
 always @(posedge clk) if (dF) didxO_r <= didx;
@@ -1634,6 +1645,7 @@ always @(posedge clk)
       if (gAn != (!last_r || (isLook ? (dec_e && lrn) : (isFetch ? (((wc_r == 3'd7) ? 3'd7 : wc_r + 1'b1) >= L_MIN) : 1'b1)))
           || hdH != (vHn && dueHn && rdHn) || chB_r != ch_r)
          $fatal(1, "qick2_player: start decision's registered readiness differs (t=%0d)", tm_r);
+      if (bEnt && c_cmd_r !== c_cmdX_r) $fatal(1, "qick2_player: command entry's end count not from its word's length (t=%0d)", tm_r);
       if (cnt_f_r > FIFO) $fatal(1, "qick2_player: FIFO overflow (t=%0d)", tm_r);
       if (fmn_r > FIFO - 4) $fatal(1, "qick2_player: FIFO RAM overflow (t=%0d)", tm_r);
       if (fs_q[FSD].v && pr.v && pr.t != ft_q[FSD]) $fatal(1, "qick2_player: fault streams out of step (t=%0d)", tm_r);
