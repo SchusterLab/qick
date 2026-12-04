@@ -5,9 +5,10 @@
 //
 // Time: the start time is in G cycles (t_now of q2_sys). G and R come from one clock
 // (R = G / 2, same buffer root), so t_now is sampled in R directly (a timed, synchronous
-// path); the capture starts at the first R clock whose sampled t_now >= START. The word
-// written at that clock is word 0; its sampled t_now is kept (T0, read-only) so software
-// knows the start to one G cycle.
+// path); the capture starts at the first R clock whose G time (t_now as it is at that R
+// edge, the edge that samples the ADC word) is >= START: T0 = START or START + 1. The word
+// written at that clock is word 0; its G time is kept (T0, read-only) so software knows
+// the start to one G cycle.
 //
 // Registers (AXI clock; region "capture regs"):
 //   0x00 CTRL     w  [0] arm (write 1): take START and LEN, wait for the start time
@@ -141,7 +142,8 @@ always_ff @(posedge rclk) begin
       armed <= 1'b0; writing <= 1'b0;
    end else if (arm_s[2] ^ arm_s[1]) begin
       // START and LEN are quasi-static: written before the arm toggle left the AXI side
-      start_r <= start_q; len_r <= len_q; armed <= 1'b1; done <= 1'b0; late <= 1'b0; first <= 1'b1;
+      // compare with START - 2: see "Timing of the start" below
+      start_r <= (start_q >= 48'd2) ? start_q - 48'd2 : 48'd0; len_r <= len_q; armed <= 1'b1; done <= 1'b0; late <= 1'b0; first <= 1'b1;
    end else begin
       first <= 1'b0;
       if (armed && t_r >= start_r) begin
@@ -153,6 +155,12 @@ always_ff @(posedge rclk) begin
       end
    end
 end
+// Timing of the start: the decision at R edge E sees t_r = (G time of R clock E) - 2 (t_r is
+// one R clock behind tg2), and word 0 is the ADC word sampled at E (xd), whose G time is tg2
+// at E (= T0). So the compare is against START - 2: T0 = the first R clock's G time >= START
+// (START or START + 1). Until 2026-12-04 the compare was against START, so the capture began
+// one R clock late (T0 = START + 2 or START + 3; T0 itself was always reported right). Found
+// by the q2_rawcap bench (lab/qick2-avgcap); run_core.py checks T0 at an even and an odd START.
 // memory write: at the edge after `we` was decided, xd goes to address wa. xd and t0 are
 // sampled at the same edge (the one that decided the start), so word 0 is the ADC word of
 // the R clock whose G time is T0, and word w that of G time T0 + 2 w.
