@@ -3,6 +3,26 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-12-04: player, build 14's failing groups (pass N)
+
+Build 14 (player c657644e, PIPE 13) closed at -0.032 ns, 18 failing endpoints, all in the
+player: lookup target (bus bits -> tad_r, 6 levels), command start decision (dec_r /
+cq_due2 -> bF_r, bFa_r), fault word reset (aF_r -> fs_q R), len - 4 into wlm_r, and the
+wrapper's cv -> ncmd. Five RTL changes and a wrapper change, all cycle-identical at the
+default parameters (notes: "Build 14's player groups, pass N"). Two use slack the defaults
+have and keep the old structure otherwise: the target read two cycles after the decision
+when D_LEAD - KE >= 8, len - 4 written a cycle later when CNOTICE - KE >= 6. No behaviour
+change, no new user parameter.
+
+- Replay (377 cases, plus a new ex_miss_target) identical at PIPE 12 and 13, every bench
+  passes. Mutants 153: 145 caught at PIPE 12 and 148 at 13; not caught the known 11, 62,
+  85, 86, 125-127 (PIPE 13 only) and 146 (not observable: a late command start is never
+  the first fault). Mutant 144 had survived the 377 cases; ex_miss_target catches it.
+- OOC at 1.669 ns: WNS +0.062 -> +0.067 (PIPE 12), +0.039 -> +0.046 (PIPE 13), worst now a
+  DSP path in both; into tad_r +0.181 L5 -> +0.650 L2 (12), +0.090 L6 -> +0.721 (13);
+  into bFa_r +0.142 L5 -> +0.238 L3 (12). One run each.
+- Not done: no in-context build (not launched by this pass).
+
 ## 2026-12-03: player, full mutant regression at PIPE 12 and 13
 
 This is the full regression on c657644e (132 mutants) before an image with it is delivered.

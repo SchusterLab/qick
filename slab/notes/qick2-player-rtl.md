@@ -1509,6 +1509,162 @@ A ninth command, for another block, comes at the port at cycle T - kE - 4 + d, f
 | into hdB_r/hdT_r | | +0.169 | +0.167 |
 | CLB LUTs / registers | | 9,226 / 12,473 | 9,275 / 12,907 |
 
+## Build 14's player groups, pass N (2026-12-04)
+
+Build 14 (player c657644e at PIPE = 13, otherwise as build O) closed at -0.032 ns with 18
+failing endpoints. All 18 are in the player IP: 15 in the third player's core, 2 in the
+first's (cq_due2 -> bFa_r), 1 in the second's (i2.bwe -> tad_r), and 2 in the third's AXI
+wrapper (cv -> ncmd). The 100 worst paths of the report, by group (levels: logic levels
+of the path; wire: route share of the data path):
+
+| Group | Paths | Slack (ns) | Failing | Levels | Wire |
+|---|---|---|---|---|---|
+| G1 bus bits / decision -> tad_r, didx_r (incl. their CE from ent_r, cd_r.next) | 19 | -0.032 .. +0.023 | 4 | 6 (D), 2 (CE) | 54-82% |
+| G2 dec_r, cq_due2 -> bF_r replicas, bFa_r (the command start decision) | 11 | -0.031 .. +0.025 | 5 | 4 | 71-81% |
+| G3 aF_r replica -> fs_q[2].fb R (the fault word's synchronous reset) | 8 | -0.018 .. +0.013 | 5 | 2 | 80-81% |
+| G4 wq_r.len -> wlm_r (len - 4 into the LUT RAM's data input) | 2 | -0.014 .. +0.007 | 1 | 4 (3 CARRY8) | 71-72% |
+| wrapper: cv -> ncmd (command counter, cv on the carry-in) | 5 | -0.009 .. +0.022 | 2 | 5 (4 CARRY8) | 71-72% |
+| rA flags: rAl_r -> rAle1_r, last_r -> rAle1_r / rAhd_r | 3 | -0.008 .. +0.025 | 1 | 2, 6 | 56-79% |
+| aF_r / bFa_r -> acc_r, cnt_r R and CE (accumulator clears) | 37 | +0.004 .. +0.026 | 0 | 1-2 | 83-91% |
+| single paths: cq_lo -> cq_due2, bmem -> SlenD_r, e5.S -> c_kindF, bF_r -> cd_r, t_now -> i1.dlc, cd_r.bits -> dOk_r, bF_r -> hdT_r | 7 | +0.004 .. +0.024 | 0 | 0-9 | 39-86% |
+| busy_r -> busy_r CE (running maximum) | 4 | +0.026 | 0 | 6 | 64% |
+| outside the player (CDC, tconv, wave output) | 4 | +0.003 .. +0.021 | 0 | 0-1 | 84-95% |
+
+Every change below keeps every cycle at the default parameters (KE 16, D_LEAD 24,
+CNOTICE 24, L_MIN 6, PIPE 12 or 13): no model, emulator or export change, nothing for the
+lab head to pay. Two of them use slack the defaults already have and fall back to the old
+structure where a parameter leaves none; that fallback is the old RTL, so a build with
+those parameters is as before, not worse.
+
+**A. Lookup target (G1; a6f80c6f).** The path was the bus bit (i2.bwd), the "written since
+entry" select (bv_e), the 16:1 gather by cd_r.bits, didx, then tbase + didx into tad_r: 6
+levels in the decision cycle, and dF as the enable of didx_r and tad_r.
+- With D_LEAD - KE >= 8 (TD = 2; the default has 8) the decision cycle only registers the
+  bits as of the decision, wbv_r = ws_e & bv_e (one LUT per bit). The index is gathered
+  from wbv_r in the next cycle (didx_r, enable dF_r), the base added in the one after
+  (tad_r, enable dF2_r); the target word is read a cycle after that and lk2_r follows dF3_r.
+- Why the cycles are free: the boundary that takes the target waits for dc >= DK, i.e.
+  DK - 1 cycles after the decision. The chain now has the successor word, Sstop/Stm/Sm,
+  lk_r, c_succ_r and D_succ_r ready at the decision + 7, which is that boundary at DK = 8.
+  cd_r cannot change before it (no repeat after a decision, no entry before the boundary).
+- With DK = 6 or 7 (allowed: D_LEAD >= KE + 6) both stay in the decision cycle (TD = 0).
+  The replay covers both: r1, r4 and the examples have DK = 8, r2 and r3 DK = 6. Forcing
+  TD = 2 at DK = 6 fails 38 of the 160 r2/r3 cases, so the replay sees the chain's timing.
+- Self-check: the index and address at the table read equal the one-cycle form's.
+- Cost: NBUS + 2 flip-flops.
+
+**B. Start decision (G2; 1f413e29).** bFn (and aFn) had the lookup decision dF inside
+phase A's readiness (dec_r -> dec_e -> dF -> lrn -> gAn -> aFn -> bFn), and the queue
+head's readiness as two 8:1 selects (cq_due2, cq_age) plus the arrival bypass.
+- dec_e && lrn = dec_e && !dF_r && dcge_r, because dF needs !dec_e: the decision drops out.
+  The two count compares are registered (dcge_r = dc + 1 >= DK, fwn_r = wc + 1 >= L_MIN).
+- The head's readiness is one register per slot, cq_dr = cq_due2 && age + 1 >= CR, formed
+  a cycle ahead from cq_due3 (x <= 3 now = cq_due2 of the next cycle) and the age, and read
+  through its own copy of the head index (chB_r, keep + dont_touch). An arrival into the
+  head slot is never ready (its word is read CR >= 4 cycles later), and while the queue
+  holds a command the arrival does not go to the head slot, so the arrival bypass leaves
+  bFn. In the two cycles after an arrival the slot's age is below CR - 1, so cq_due3 need
+  not be exact there.
+- No rst term in aFn / bFn: aF_r, bF_r and bFa_r are reset with rst_i, which covers rst.
+- Self-check: gAn and the head readiness equal the old expressions every cycle.
+- Cost: 3 x CMDQ + 5 flip-flops.
+
+**C. Fault word (G3; 9c8ef1b8).** fs_q[2] was the fault word built from aF / bF in their
+own cycle; synthesis mapped the "no fault: fb = 0" default to the fb registers' R pins,
+driven from an aF_r replica.
+- The conditions (late boundary, late command, missing block / target, missing block at a
+  command) and the three candidate blocks are registered as they are (fr_*), and the word
+  is built a stage later together with the slot-late and short-notice overrides. fs_q[3]
+  and later are unchanged: no fault moves.
+- Cost: 6 + 3 x BAW flip-flops, minus the old fs_q[2].
+
+**D. len - 4 (G4; 8844ca05).** wlm_r (the queue word's len - 4, for c_cmd's two-operand
+add) was written straight from a 26-bit subtract into the LUT RAM.
+- With CNOTICE - KE >= 6 (WLM3; the default has 8) it is written a cycle after the word
+  store from a register (wlq_r). It is read for c_cmd_r two cycles before the head can
+  start, i.e. at arrival + CR - 3, so CR >= 6 is the bound. CR = 5 keeps the old write
+  (WLATE), CR = 4 the earliest (as before).
+- tb_tblrace gained a notice parameter (NT) and words of different lengths; run at
+  CN = NT = 22 and 21 the command starts as soon as its word is read. A new self-check
+  compares the entry's end count with the one from the stored length (hl_r, read from the
+  word store). Forcing WLM3 at CN = 21 stops it at once, so the bound is tight and seen.
+- Cost: LENW + 2 + QIW + 1 flip-flops.
+
+**E. rA flag and the entries flag (7f062bcc).** Cost: 2 flip-flops.
+- rAl_r -> rAle1_r (build 14, -0.008): rAle1_r's next value rA <= 2 needed an 8-bit
+  compare of rAl_r (fanout 9). rAl2_r (low part <= 2) is kept beside the counter (on a
+  step: low part in 1..3; on a load: c's low part <= 2), so rAle1_r's next value is one LUT
+  of three registers.
+- cd_r.n -> nseen_r (build 13, +0.004): hand tested cd_r.n != 0 (a 13-bit compare); nzC_r
+  is loaded with cd_r from nzS_r / nzH_r, the flags the successor and command entries
+  already use.
+- Self-check: both equal their definitions.
+
+**Wrapper (c41adae7).** npulse and ncmd count under their valid bit as an enable, not as
+the carry-in of a 32-bit add (cv -> ncmd ran through the carry chain).
+
+**Not changed:**
+- bmem -> SlenD_r (+0.006, 0 levels: the block RAM's clock-to-out and a wire). A register
+  there delays the successor word a cycle: a loop or fixed link then needs L_MIN = 7, and
+  the lookup chain (which shares the port) would have to go back to TD = 0 at DK = 8 or
+  take DK = 9. Cost to the user: L_MIN 6 -> 7 is a block of at least 7 cycles (11.7 ns)
+  before a fixed or loop link; DK 9 is D_LEAD 25, one more cycle of result-bus lead
+  (feedback 1.7 ns longer). Not built.
+- aF_r / bFa_r -> acc_r, cnt_r clears (1-2 levels, 83-91% wire, +0.004 or more): the clear
+  is the entry decision itself.
+- last_r -> rAle1_r / rAhd_r (6 levels, +0.019): the load compares of the chosen candidate.
+- e5.S -> c_kindF (6 levels: the order compare), cq_lo -> cq_due2 / cq_due3 (16-bit
+  compare), busy_r (running maximum), t_now -> i1.dle / dlc (input carry chains).
+
+**Verification** (the head, 9d0d6716; RTL as 7f062bcc):
+- Replay against the emulator, 377 cases (r1-r4 and 57 examples) plus ex_miss_target:
+  identical at PIPE 12 (22,924 records) and 13 (23,037), and with --early=9. Each
+  intermediate commit (A; A+B; A+B+C) replayed identically at PIPE 12.
+- integ_check 8 ok, chirp_check ok, tb_split (LENW 14, 24), tb_tblrace (CN 24, 20; CN = NT
+  22, 21), tb_dcarry: all pass at PIPE 12 and 13.
+- Mutants (153): at PIPE 12 the replay catches 132, ex_miss_target 1 more (144), the
+  benches 12 (tb_split 41, 57, 59, 60, 61, 97; tb_tblrace 114, 115, 119, 124; tb_dcarry
+  116, 117). Not caught: 11, 62, 85, 86 (as before), 125-127 (PIPE 13 only), and 146.
+  At PIPE 13: replay 135, ex_miss_target 144, benches the same 12; not caught 11, 62, 85,
+  86 and 146.
+- 146 (a late command start's fault block from the running block) is not observable: a
+  late cmd record always follows its queued or short record in an earlier cycle, so its
+  fault word is never the first fault. 144 (a missing target's block from the successor
+  index) survived the 377 cases: their missing targets are in block 0 or read an X row.
+  ex_miss_target puts one in block 2 with the next lookup's rows behind it; c657644e and
+  the head pass it, 144 fails it (block 1 for 2).
+- Sensitivity: TD = 2 forced at DK = 6 fails 38 of the 160 r2/r3 cases; WLM3 forced at
+  CR = 5 stops tb_tblrace CN = NT = 21 on the new end-count check.
+
+**Out of context** at 1.669 ns, one run each (before c657644e, after 7f062bcc; levels,
+fanout of the worst net, slack; OOC is a guide, in context is what counts):
+
+| | PIPE 12 before | PIPE 12 after | PIPE 13 before | PIPE 13 after |
+|---|---|---|---|---|
+| WNS (a DSP path of the pulse math in all four) | +0.062 | +0.067 | +0.039 | +0.046 |
+| endpoints below 0.05 / 0.1 ns | 0 / 103 | 0 / 53 | 2 / 16 | 1 / 23 |
+| G1 into tad_r | +0.181 L5 (i2.bwe) | +0.650 L2 (didx_r) | +0.090 L6 (i2.bwd) | +0.721 L0 (CE) |
+| G1 from the bus bits | +0.181 L5 (tad_r) | +0.285 L5 (dOk_r) | +0.090 L6 (tad_r) | +0.210 L5 (dOk_r) |
+| G2 into bF_r | +0.188 L5 fo29 | +0.161 L3 fo17 | +0.187 L4 fo13 | +0.273 L4 fo12 |
+| G2 into bFa_r | +0.142 L5 fo29 | +0.238 L3 | +0.174 L4 | +0.261 L4 |
+| G2 from dec_r | +0.473 L4 | +0.568 L4 | +0.390 L4 | +0.718 L3 |
+| G2 from cq_due2 / cq_dr | +0.271 L3 | +0.364 L3 | +0.174 L4 | +0.261 L4 |
+| G3 into fs_q | +0.224 L2 (R, fo689) | +0.241 L3 (D, fo17) | +0.355 L2 (R) | +0.263 L1 (D) |
+| G4 into wlm_r | (D from the subtract) | from wlq_r, no logic | | |
+| into wlq_r | | +0.380 L4 | | +0.295 L1 |
+| into rAle1_r | +0.087 L6 | +0.145 L6 | +0.113 L7 | +0.109 L6 |
+| into SlenD_r (not changed) | +0.220 L0 | +0.259 L0 | +0.226 L0 | +0.211 L0 |
+| CLB LUT cells / FF cells | 10,153 / 12,473 | 10,222 / 13,014 | 10,202 / 12,907 | 10,197 / 12,990 |
+
+The former failing groups now lead from registers: tad_r takes a 2-level add (or its CE
+straight from dF2_r), bF_r / bFa_r three levels from the registered count compares and
+the per-slot readiness, the fault word's late / missing conditions are registered before
+the word is built (its R pins are now the reset only), and wlm_r is written from a
+register. The remaining worst in both OOC runs are DSP paths of the pulse arithmetic.
+Build 13's cd_r.n -> nseen_r and rAhz_r -> bF_r (L5) and ws_r -> tad_r (L6) are among the
+paths changed. Not changed from build 13's list: the queue's cq_hlt / cq_dlt compares
+(i1 -> 16-bit compare, L4), ctl_oh_r -> cq_hd CE (fanout 167), the CDC / tconv wires.
+
 ## Open points
 
 - (fourth version, closed in the fifth) The command notice now has dedicated table
