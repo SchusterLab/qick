@@ -473,6 +473,7 @@ logic             run_r;
 (* keep = "true", dont_touch = "true" *) logic runH_r;    // copy of run_r for the horizon's select (fanout)
 logic [BAW-1:0]   cb_r;
 block_t           cd_r;
+logic             nzC_r;                // cd_r.n != 0, loaded with cd_r (from nzS_r, nzH_r)
 logic [TW-1:0]    base_r, D_r;
 logic [CNTW:0]    rem_r;                // iterations after this one
 logic             last_r;
@@ -483,6 +484,7 @@ logic             last_r;
 logic [RL-1:0]            rAl_r;
 logic signed [RW-RL-1:0]  rAh_r, rAhd_r;  // high part; high part - 1
 logic                     rAlz_r, rAhz_r; // low part = 0; high part = 0
+logic                     rAl2_r;         // low part <= 2 (rAle1_r's next value without an 8-bit compare)
 logic signed [RW-1:0]     rA_r;
 assign rA_r = {rAh_r, rAl_r};
 // rA <= k and rA = k for 0 <= k < 2^RL: high part negative, or zero and the low part
@@ -639,7 +641,7 @@ always_comb begin
    bEnt    = bF && !hm_r;
    bEntD   = bF && !hmD_r;  bEntC = bF && !hmC_r;  bEntA = bF && !hmA_r;
    entr    = aRep || aSucc || bEnt;
-   hand    = (aRep && cd_r.n != 0) || (aSucc && nzS_r) || (bEnt && nzH_r);
+   hand    = (aRep && nzC_r) || (aSucc && nzS_r) || (bEnt && nzH_r);
    // loop condition of the running block (counters are stable between boundaries; only
    // the check uses this one-stage form, condC_r is formed in two stages below)
    begin
@@ -855,10 +857,10 @@ always_ff @(posedge clk) begin
    // defaults: the iteration's end comes a cycle closer
    // (saturated, top bits 10: rA below -2^(RW-2), holds)
    if (!(rAh_r[RW-RL-1] && !rAh_r[RW-RL-2])) begin
-      rAl_r <= rAl_r - 1'b1;  rAlz_r <= rAl_r == RL'(1);
+      rAl_r <= rAl_r - 1'b1;  rAlz_r <= rAl_r == RL'(1);  rAl2_r <= rAl_r >= RL'(1) && rAl_r <= RL'(3);
       if (rAlz_r) begin rAh_r <= rAhd_r;  rAhd_r <= rAhd_r - 1'b1;  rAhz_r <= rAhd_r == 0; end
    end
-   rAle1_r <= rA_le(2);                  // (saturated: rA <= 1 already)
+   rAle1_r <= rAh_r[RW-RL-1] || (rAhz_r && rAl2_r);   // = rA_le(2) (saturated: rA <= 1 already)
    dueA_r <= rA_le(1);
    zA_r   <= rA_eq(1);
    wc_r   <= (wc_r == 3'd7) ? wc_r : wc_r + 1'b1;
@@ -903,12 +905,12 @@ always_ff @(posedge clk) begin
    if (aRep)   begin base_r <= D_r;  D_r <= D_rep_r;  end
    if (aSuccD) begin base_r <= D_r;  D_r <= D_succ_r; end
    if (bEntD)  begin base_r <= hT_r; D_r <= D_cmd_r;  end
-   if (aSucc)  begin cb_r <= Si_r;  cd_r <= S_r;  end
-   if (bEntC)  begin cb_r <= hb_r;  cd_r <= hW_r; end
+   if (aSucc)  begin cb_r <= Si_r;  cd_r <= S_r;  nzC_r <= nzS_r; end
+   if (bEntC)  begin cb_r <= hb_r;  cd_r <= hW_r; nzC_r <= nzH_r; end
    if (aRep || aSuccA || bEntA) begin : ld_a
       logic signed [RW-1:0] c;
       c = bEntA ? c_cmd_r : aSuccA ? c_succ_r : c_rep_r;
-      rAl_r <= c[RL-1:0];  rAlz_r <= c[RL-1:0] == 0;
+      rAl_r <= c[RL-1:0];  rAlz_r <= c[RL-1:0] == 0;  rAl2_r <= c[RL-1:0] <= RL'(2);
       rAh_r <= c[RW-1:RL];  rAhd_r <= c[RW-1:RL] - 1'b1;  rAhz_r <= c[RW-1:RL] == 0;
       rAle1_r <= c <= 1;  wc_r <= 3'd1;  fw_r <= 1 >= L_MIN;  fwn_r <= 2 >= L_MIN;
       rem_r  <= bEntA ? remH_r : aSuccA ? remS_r : rem_r - 1'b1;
@@ -947,7 +949,7 @@ always_ff @(posedge clk) begin
    end
    if (rst_i) begin
       run_r <= 1'b0;  runH_r <= 1'b0;  evp_r <= 1'b0;  ent_r <= 1'b0;  push_r <= 1'b0;  nseen_r <= '0;  room_r <= 1'b1;
-      bsrc_r <= '0;  last_r <= 1'b1;  rAl_r <= '0;  rAlz_r <= 1'b1;  rAh_r <= '0;  rAhd_r <= '1;  rAhz_r <= 1'b1;
+      bsrc_r <= '0;  last_r <= 1'b1;  rAl_r <= '0;  rAlz_r <= 1'b1;  rAl2_r <= 1'b1;  rAh_r <= '0;  rAhd_r <= '1;  rAhz_r <= 1'b1;
       rAle1_r <= 1'b1;  dueA_r <= 1'b0;  zA_r <= 1'b0;  wc_r <= '0;  fw_r <= 1'b0;  fwn_r <= 1'b0;
       lk_r <= LK_IDLE;  lkD_r <= LK_IDLE;  lkA_r <= LK_IDLE;  condC_r <= 1'b0;  rs_r <= '0;  lb_r <= '0;  lbs_r <= '0;  lc_r <= '0;
       for (int j = 0; j < NL; j++) cnt_r[j] <= '0;
@@ -1645,6 +1647,8 @@ always @(posedge clk)
       if (gAn != (!last_r || (isLook ? (dec_e && lrn) : (isFetch ? (((wc_r == 3'd7) ? 3'd7 : wc_r + 1'b1) >= L_MIN) : 1'b1)))
           || hdH != (vHn && dueHn && rdHn) || chB_r != ch_r)
          $fatal(1, "qick2_player: start decision's registered readiness differs (t=%0d)", tm_r);
+      if (rAl2_r != (rAl_r <= 2) || (run_r && nzC_r != (cd_r.n != 0)))
+         $fatal(1, "qick2_player: registered rA low part <= 2 or entry count flag differs (t=%0d)", tm_r);
       if (bEnt && c_cmd_r !== c_cmdX_r) $fatal(1, "qick2_player: command entry's end count not from its word's length (t=%0d)", tm_r);
       if (cnt_f_r > FIFO) $fatal(1, "qick2_player: FIFO overflow (t=%0d)", tm_r);
       if (fmn_r > FIFO - 4) $fatal(1, "qick2_player: FIFO RAM overflow (t=%0d)", tm_r);
