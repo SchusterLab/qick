@@ -51,7 +51,7 @@ MUTANTS = [
      "(isFetch ? fwn_r : 1'b1));", "(isFetch ? 1'b1 : 1'b1));"),   # (retargeted, pass N)
     ("time offset left out of the start time", "n.S = e4.S + TW'(e4.tof);", "n.S = e4.S;"),
     ("iteration entered one cycle early",
-     "rAle1_r <= rA_le(2);", "rAle1_r <= rA_le(3);"),   # (retargeted 2026-12-02: the pattern was stale)
+     "rAle1_r <= rAh_r[RW-RL-1] || (rAhz_r && rAl2_r);", "rAle1_r <= rA_le(3);"),   # (retargeted 2026-12-02, and in pass N)
     ("command started one cycle early",
      "(cq_hz[i] && cq_lo[i] <= 3);", "(cq_hz[i] && cq_lo[i] <= 4);"),   # (retargeted 2026-12-02, and in pass N to cq_due3)
     ("command block word not waited for",
@@ -289,6 +289,12 @@ MUTANTS = [
     # D: len - 4 written from a register a cycle after the word store
     ("WLM3: len - 4 written a cycle early (the previous word's)", "if (WLM3 && cw3_v) wlm_r[cw3_slot] <= wlq_r;",
      "if (WLM3 && cw2_v) wlm_r[cw2_slot] <= wlq_r;"),
+    # E: rA <= 1 from a registered low-part flag; the hand-over's "entries" flag of a repeat registered
+    ("rA low part <= 2 flag: window one too wide", "rAl2_r <= rAl_r >= RL'(1) && rAl_r <= RL'(3);", "rAl2_r <= rAl_r <= RL'(3);"),
+    ("rA low part <= 2 flag: load compare <= 1", "rAl2_r <= c[RL-1:0] <= RL'(2);", "rAl2_r <= c[RL-1:0] <= RL'(1);"),
+    ("rA <= 1 without the negative high part", "rAle1_r <= rAh_r[RW-RL-1] || (rAhz_r && rAl2_r);", "rAle1_r <= rAhz_r && rAl2_r;"),
+    ("repeat's entries flag not loaded at a successor", "cd_r <= S_r;  nzC_r <= nzS_r; end", "cd_r <= S_r; end"),
+    ("repeat's entries flag not loaded at a command", "cd_r <= hW_r; nzC_r <= nzH_r; end", "cd_r <= hW_r; end"),
 ]
 
 # the copy-equality self-check of the RTL (simulation only) would stop every run of a mutated
@@ -303,6 +309,8 @@ SPLIT_CHECK = """      if (rAlz_r != (rAl_r == 0) || rAhz_r != (rAh_r == 0) || r
 STEP3_CHECKS = ["""      if (gAn != (!last_r || (isLook ? (dec_e && lrn) : (isFetch ? (((wc_r == 3'd7) ? 3'd7 : wc_r + 1'b1) >= L_MIN) : 1'b1)))
           || hdH != (vHn && dueHn && rdHn) || chB_r != ch_r)
          $fatal(1, "qick2_player: start decision's registered readiness differs (t=%0d)", tm_r);
+      if (rAl2_r != (rAl_r <= 2) || (run_r && nzC_r != (cd_r.n != 0)))
+         $fatal(1, "qick2_player: registered rA low part <= 2 or entry count flag differs (t=%0d)", tm_r);
       if (bEnt && c_cmd_r !== c_cmdX_r) $fatal(1, "qick2_player: command entry's end count not from its word's length (t=%0d)", tm_r);
 """, """      if (c_kindF != c_kind || cq_roomH_r != cq_room_r) $fatal(1, "qick2_player: a pass-M copy differs (t=%0d)", tm_r);
       if (i1.v && i1.cm != ({1'b0, i1.cb} >= nb_r)) $fatal(1, "qick2_player: missing-block flag of the input differs (t=%0d)", tm_r);
