@@ -1334,25 +1334,28 @@ typedef struct packed {
    logic fv; logic [1:0] fk; logic [BAW-1:0] fb; logic fav; logic [SAW+1:0] fa;  // first
    logic fsl;                                       // ... is a timed slot write (fb: the slot)
 } flt_t;
-flt_t fs_q [2:FSD], fd_q [4:FSD], fc_q [9+EX:FSD], fg_q [2:FSD];
+flt_t fs_q [3:FSD], fd_q [4:FSD], fc_q [9+EX:FSD], fg_q [2:FSD];
 logic [TW-1:0] ft_q [2:FSD];
+logic fr_v, fr_la, fr_lb, fr_mb, fr_mt, fr_bm;  logic [BAW-1:0] fr_cb, fr_si, fr_hb;
 always_ff @(posedge clk) begin
    flt_t s, d, c, g; logic la, lb;
-   // sequencer (shorts, A, B), cycle t + 1
+   // sequencer (shorts, A, B), cycle t + 1: its fault conditions and the three candidate
+   // blocks are registered as they are (fr_*); the fault word is formed from them in cycle
+   // t + 2 (the decisions aF/bF reach one flip-flop each, not the fault word's fields)
    la = aF && !zA_r;  lb = bF && !zH_r;
-   s = '0;  s.v = i1.v;
-   s.late  = la || lb;
-   s.under = (aLast && (lk_r == LK_MISSB || lk_r == LK_MISST)) || (bF && hm_r);
+   fr_v <= i1.v;  fr_la <= la;  fr_lb <= lb;  fr_mb <= aLast && lk_r == LK_MISSB;  fr_mt <= aLast && lk_r == LK_MISST;
+   fr_bm <= bF && hm_r;  fr_cb <= cb_r;  fr_si <= Si_r;  fr_hb <= hb_r;  ft_q[2] <= tm_r;
+   // ... in cycle t + 2, with the short-notice arrival (first in the cycle)
+   s = '0;  s.v = fr_v;
+   s.late  = fr_la || fr_lb;
+   s.under = fr_mb || fr_mt || fr_bm;
    s.fv = 1'b1;
-   if (la)                                  begin s.fk = 2'd0; s.fb = cb_r; end
-   else if (aLast && lk_r == LK_MISSB)      begin s.fk = 2'd3; s.fb = Si_r; end
-   else if (aLast && lk_r == LK_MISST)      begin s.fk = 2'd3; s.fb = cb_r; end
-   else if (lb)                             begin s.fk = 2'd0; s.fb = hb_r; end
-   else if (bF && hm_r)                     begin s.fk = 2'd3; s.fb = hb_r; end
+   if (fr_la)        begin s.fk = 2'd0; s.fb = fr_cb; end
+   else if (fr_mb)   begin s.fk = 2'd3; s.fb = fr_si; end
+   else if (fr_mt)   begin s.fk = 2'd3; s.fb = fr_cb; end
+   else if (fr_lb)   begin s.fk = 2'd0; s.fb = fr_hb; end
+   else if (fr_bm)   begin s.fk = 2'd3; s.fb = fr_hb; end
    else s.fv = 1'b0;
-   fs_q[2] <= s;  ft_q[2] <= tm_r;
-   // ... the short-notice arrival (first in the cycle), cycle t + 2
-   s = fs_q[2];
    if (sl_r) begin s.late = 1'b1; s.fv = 1'b1; s.fk = 2'd0; s.fb = BAW'(sl_j); s.fsl = 1'b1; end
    if (sh_r) begin s.late = 1'b1; s.fv = 1'b1; s.fk = 2'd0; s.fb = sh_b; s.fsl = 1'b0; end
    fs_q[3] <= s;
@@ -1380,7 +1383,9 @@ always_ff @(posedge clk) begin
    for (int k = 5; k <= FSD; k++) fd_q[k] <= fd_q[k-1];
    for (int k = 10 + EX; k <= FSD; k++) fc_q[k] <= fc_q[k-1];
    if (rst_i) begin
-      for (int k = 2; k <= FSD; k++) begin fs_q[k] <= '0; fg_q[k] <= '0; end
+      for (int k = 3; k <= FSD; k++) fs_q[k] <= '0;
+      for (int k = 2; k <= FSD; k++) fg_q[k] <= '0;
+      fr_v <= 1'b0;  fr_la <= 1'b0;  fr_lb <= 1'b0;  fr_mb <= 1'b0;  fr_mt <= 1'b0;  fr_bm <= 1'b0;
       for (int k = 4; k <= FSD; k++) fd_q[k] <= '0;
       for (int k = 9 + EX; k <= FSD; k++) fc_q[k] <= '0;
    end
