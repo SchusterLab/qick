@@ -270,6 +270,11 @@ localparam int XHW  = XTW - XLW;
 localparam int XHB  = 1 << (RW - 2 - XLW);     // RMAX >> XLW
 localparam int QIW  = $clog2(CMDQ);
 localparam int DK   = D_LEAD - KE;             // decision lead beyond the entry lead
+// Target address stages after the decision: the result bits are gathered from registers in
+// the cycle after the decision and the table base is added in the next, when DK >= 8 leaves
+// the two cycles (the successor word is then ready at the decision + 7, the earliest entry
+// at DK = 8); with DK = 6 or 7 both happen in the decision cycle, as before.
+localparam int TD   = (D_LEAD - KE >= 8) ? 2 : 0;
 localparam int EX   = PIPE - 12;               // emitter stages added after the pulse RAM (0 or 1)
 localparam int CR   = CNOTICE - KE;            // cycles to read a command's block word
 localparam bit WLATE = CR >= 5;                // the queue's word store written a cycle later
@@ -560,6 +565,10 @@ logic [4:0]       dc_r;
 logic [NBUS-1:0]  ws_r, bv_r;
 logic [LWX-1:0]   didx_r;
 logic [TAWX-1:0]  tad_r;                // target-table address, formed with didx_r
+// TD = 2: the bus bits as of the decision (written since entry and 1: ws_e & bv_e), and the
+// decision delayed by one and two cycles (address, then the table read)
+logic [NBUS-1:0]  wbv_r;
+logic             dF2_r, dF3_r;
 logic [BAW-1:0]   dcb_r;
 logic [TW-1:0]    dD_r, dt_r;
 logic             lk2_r, tmiss2_r;
@@ -947,19 +956,35 @@ always_comb begin
          if (ws_e[b]) didx[j] = bv_e[b]; else dOk = 1'b0;
       end
 end
+// TD = 2: the index from wbv_r (the bits as of the decision) in the cycle after it
+logic [LWX-1:0] didxB;
+always_comb begin
+   didxB = '0;
+   for (int j = 0; j < LWX; j++)
+      if (j < cd_r.nbits) didxB[j] = wbv_r[cd_r.bits[j*BIW +: BIW]];
+end
 always_ff @(posedge clk) begin
-   ws_r <= ws_e;  bv_r <= bv_e;
+   ws_r <= ws_e;  bv_r <= bv_e;  wbv_r <= ws_e & bv_e;
    dec_r <= dec_e || dF;
    dF_r <= dF;  dOk_r <= dOk;  dlate_r <= !rA_eq(DK - 1);  dcb_r <= cb_r;  dD_r <= D_r;  dt_r <= tm_r - 1'b1;
-   if (dF) begin didx_r <= didx;  tad_r <= TAWX'(cd_r.tbase + didx); end   // (cd_r unchanged in the next cycle)
+   dF2_r <= dF_r;  dF3_r <= dF2_r;
+   // cd_r is unchanged from the decision until the entry it leads to, at least DK - 1 cycles
+   // later (the boundary waits for dc >= DK); no repeat follows a decision (it needs last_r)
+   if (TD == 0) begin
+      if (dF) begin didx_r <= didx;  tad_r <= TAWX'(cd_r.tbase + didx); end
+   end else begin
+      if (dF_r) didx_r <= didxB;                          // (= didx of the decision cycle)
+      if (dF2_r) tad_r <= TAWX'(cd_r.tbase + didx_r);
+   end
    // cycles since the decision (as A sees them): 3 in the cycle after dF_r
    dc_r <= dF_r ? 5'd3 : ((dc_r == 5'h1f) ? dc_r : dc_r + 1'b1);
    lr_r <= lrn;
    gA_r <= gAn;
    // target read (the cycle after the decision), then its block word (bsrc 2)
    t_q <= target_t'(tmem[tad_r]);
-   lk2_r <= dF_r;  tmiss2_r <= {1'b0, didx_r} >= cd_r.tlen;
-   if (rst_i) begin dec_r <= 1'b0; dc_r <= '0; lr_r <= 1'b0; gA_r <= 1'b0; dF_r <= 1'b0; lk2_r <= 1'b0; ws_r <= '0; bv_r <= '0; end
+   lk2_r <= (TD == 0) ? dF_r : dF3_r;  tmiss2_r <= {1'b0, didx_r} >= cd_r.tlen;
+   if (rst_i) begin dec_r <= 1'b0; dc_r <= '0; lr_r <= 1'b0; gA_r <= 1'b0; dF_r <= 1'b0; dF2_r <= 1'b0; dF3_r <= 1'b0;
+                    lk2_r <= 1'b0; ws_r <= '0; bv_r <= '0; wbv_r <= '0; end
 end
 
 // ---- slot snapshot of the iteration handed over in the previous cycle: base after the
@@ -1505,6 +1530,9 @@ always @(posedge clk)
 // the loop condition in one stage (as before the two-stage form), and the successor end
 // in one add, for the checks
 logic condP_r;  logic [TW-1:0] DsP_r;
+// the decision's index as formed in its own cycle (the one-stage form), for the target checks
+logic [LWX-1:0] didxO_r;
+always @(posedge clk) if (dF) didxO_r <= didx;
 always @(posedge clk) begin condP_r <= rst_i ? 1'b0 : condNow;  DsP_r <= D_r + TW'(Slen_r); end
 // the exact countdown, for the checks
 logic signed [XTW-1:0] cq_xref [CMDQ];
@@ -1526,7 +1554,8 @@ always @(posedge clk)
                          || cq_hgt[i] != (cq_hi[i] > XHB) || cq_hlt[i] != (cq_hi[i] < -XHB)))
             $fatal(1, "qick2_player: split command counter %0d differs (t=%0d)", i, tm_r);
       if (rAle1_r != (rA_r <= 1)) $fatal(1, "qick2_player: registered rA <= 1 differs (t=%0d)", tm_r);
-      if (dF_r && tad_r != TAWX'(cd_r.tbase + didx_r)) $fatal(1, "qick2_player: target address formed early differs (t=%0d)", tm_r);
+      if ((TD == 0 ? dF_r : dF3_r) && (didx_r != didxO_r || tad_r != TAWX'(cd_r.tbase + didxO_r)))
+         $fatal(1, "qick2_player: target index or address differs from the decision's (t=%0d)", tm_r);
       if (c_kindF != c_kind || cq_roomH_r != cq_room_r) $fatal(1, "qick2_player: a pass-M copy differs (t=%0d)", tm_r);
       if (i1.v && i1.cm != ({1'b0, i1.cb} >= nb_r)) $fatal(1, "qick2_player: missing-block flag of the input differs (t=%0d)", tm_r);
       if (run_r && wc_r >= 3 && condC_r != condP_r) $fatal(1, "qick2_player: two-stage loop condition differs (t=%0d)", tm_r);
