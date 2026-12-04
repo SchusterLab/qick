@@ -13,12 +13,17 @@
 //            the read was a cycle later.
 // A last trial writes word B to block 1 in the command's cycle (d = 0): the command for
 // block 0 must take A. Each trial resets the player.
-// Run at CN = 24 and CN = 20: the word store is written a cycle later when CNOTICE - KE >= 5.
+// Run at CN = 24 and CN = 20: the word store is written a cycle later when CNOTICE - KE >= 5,
+// its len - 4 (wlm_r) a cycle after that when CNOTICE - KE >= 6. NT is the command's notice
+// (cmd_time - t_now at the port): 41 by default; NT = CN starts the command as soon as its word
+// is read, where the player's check of the entry's end count (c_cmd_r against the stored
+// length) sees a len - 4 written too late (run at CN = 21 and 22, KE = 16).
 //   xvlog -sv qick2_player.sv tb_tblrace.sv; xelab tb_tblrace -generic_top CN=24; xsim -R
 `timescale 1ns/1ps
 module tb_tblrace;
 parameter int CN = 24;   // CNOTICE: 24 (the build's; CNOTICE - KE = 8), 20 (4, the least)
 parameter int PIPE = 12;   // the player's PIPE: 12 (default) or 13
+parameter int NT = 41;     // the command's notice
 localparam int SAW = 12, LENW = 24, CNTW = 16;
 logic clk = 0; always #1 clk = ~clk;
 logic rst = 1;
@@ -43,13 +48,14 @@ qick2_player #(.SAW(SAW), .LENW(LENW), .CNTW(CNTW), .CNOTICE(CN), .PIPE(PIPE)) d
    .tr_g_valid(), .tr_g_t(), .tr_g_blk(), .tr_g_sched());
 always @(posedge clk) t_now <= t_now + 1;
 
-// a stop block (next = 0) of one repeat, length 20, one entry at schedule address a
+// a stop block (next = 0) of one repeat, length 20 + a (A and B differ in length too), one
+// entry at schedule address a
 // (fields from the least significant: start, n, len, reps)
 function automatic logic [511:0] word(int a);
    word = '0;
    word[SAW-1:0] = a;
    word[2*SAW:SAW] = 1;
-   word[2*SAW+1 +: LENW] = 20;
+   word[2*SAW+1 +: LENW] = 20 + a;
    word[2*SAW+1+LENW +: CNTW] = 1;
 endfunction
 
@@ -69,7 +75,7 @@ initial begin
       // cycle w: write B; cycle w + d: the command (notice 40 cycles)
       fork
          begin repeat (3) @(negedge clk); bt_we = 1; bt_addr = other; bt_data = word(9); @(negedge clk); bt_we = 0; end
-         begin repeat (3 + d) @(negedge clk); cmd_valid = 1; cmd_time = t_now + 1 + 40; @(negedge clk); cmd_valid = 0; end
+         begin repeat (3 + d) @(negedge clk); cmd_valid = 1; cmd_time = t_now + NT; @(negedge clk); cmd_valid = 0; end
       join
       repeat (80) @(negedge clk);
       if (!seen) begin $display("tb_tblrace: d = %0d: no record", d); fails++; end
@@ -81,7 +87,7 @@ initial begin
       else $display("tb_tblrace: d = %0d%s: word %s", d, o, idx == 9 ? "B" : "A");
    end
    if (fails) $fatal(1, "tb_tblrace: %0d trials failed", fails);
-   $display("tb_tblrace CNOTICE %0d: passed (a write in cycle w is seen by a command at the port in cycle w or later)", CN);
+   $display("tb_tblrace CNOTICE %0d notice %0d: passed (a write in cycle w is seen by a command at the port in cycle w or later)", CN, NT);
    $finish;
 end
 endmodule

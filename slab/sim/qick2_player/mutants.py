@@ -46,19 +46,18 @@ MUTANTS = [
     ("lookup decided one cycle late",
      "rA_le(DK - 1);", "rA_le(DK - 2);"),
     ("boundary does not wait for the target word",
-     "gAn = !last_r || (isLook ? (dec_e && lrn) :", "gAn = !last_r || (isLook ? dec_e :"),
+     "gAn = !last_r || (isLook ? (dec_e && !dF_r && dcge_r) :", "gAn = !last_r || (isLook ? dec_e :"),   # (retargeted, pass N)
     ("minimum block length not waited for",
-     "(isFetch ? (((wc_r == 3'd7) ? 3'd7 : wc_r + 1'b1) >= L_MIN) : 1'b1));", "(isFetch ? 1'b1 : 1'b1));"),
+     "(isFetch ? fwn_r : 1'b1));", "(isFetch ? 1'b1 : 1'b1));"),   # (retargeted, pass N)
     ("time offset left out of the start time", "n.S = e4.S + TW'(e4.tof);", "n.S = e4.S;"),
     ("iteration entered one cycle early",
      "rAle1_r <= rA_le(2);", "rAle1_r <= rA_le(3);"),   # (retargeted 2026-12-02: the pattern was stale)
     ("command started one cycle early",
-     "(cq_hz[i] && cq_lo[i] <= 2);", "(cq_hz[i] && cq_lo[i] <= 3);"),   # (retargeted 2026-12-02: the pattern was stale)
+     "(cq_hz[i] && cq_lo[i] <= 3);", "(cq_hz[i] && cq_lo[i] <= 4);"),   # (retargeted 2026-12-02, and in pass N to cq_due3)
     ("command block word not waited for",
-     "rdHn  = arrH ? (1 >= CR) : (cq_age[ch_r] + 1 >= CR);", "rdHn  = 1'b1;"),
+     "cq_dr[i] <= cq_due3[i] && ((cq_age[i] == 4'hf) ? 5'd16 : 5'(cq_age[i]) + 5'd2) >= CR;", "cq_dr[i] <= cq_due3[i];"),   # (retargeted, pass N)
     ("command start in the cycle after a boundary",
-     "bFn = !rst && !aF_r && !bF_r && (!run_r",
-     "bFn = !rst && (!run_r"),
+     "bFn = !aF_r && !bF_r && roomn && hdH", "bFn = roomn && hdH"),   # (retargeted, pass N)
     ("iterations outstanding not limited",
      "roomn = (nseen_r - fin1_r) < DQ;", "roomn = 1'b1;"),
     ("a finish seen one cycle early",
@@ -249,7 +248,7 @@ MUTANTS = [
     # --- build M's paths (119-124; 119, 124: tb_tblrace; 122: examples.py's ex_full_drop_*,
     # a dropped ninth command in the cycle the eight queued commands are due)
     ("block word bypass not in wq_r (late word store)", "wq_r <= wq;  cw2_v <= cw_v;", "wq_r <= block_t'(bqC);  cw2_v <= cw_v;"),
-    ("c_cmd from len without the - 4", "wlm_r[cw2_slot] <= $signed({2'b0, wq_r.len}) - 4;", "wlm_r[cw2_slot] <= $signed({2'b0, wq_r.len});"),
+    ("c_cmd from len without the - 4", "wlq_r <= $signed({2'b0, wq_r.len}) - 4;", "wlq_r <= $signed({2'b0, wq_r.len});"),   # (retargeted, pass N: WLM3)
     ("c_kind's fault-pipe copy never set", "c_kindF <= !e5.v ? 2'd0 : e5.mE ? 2'd1 : e5.mP ? 2'd2 : bad ? 2'd3 : 2'd0;", "c_kindF <= 2'd0;"),
     ("room copy for the head select always set", "cq_room_r <= qn1 < CMDQ;  cq_roomH_r <= qn1 < CMDQ;", "cq_room_r <= qn1 < CMDQ;  cq_roomH_r <= 1'b1;"),
     ("missing-block flag of the input never set", "cm: {1'b0, cmd_blk} >= nb_r,", "cm: 1'b0,"),
@@ -263,6 +262,33 @@ MUTANTS = [
     ("ring index copy for the source row a cycle early", "sidR_r[i] <= (EX > 0) ? e4.sid : e3b.sid;", "sidR_r[i] <= (EX > 0) ? e4b.sid : e3.sid;"),
     ("frame write selected ahead from frame 0", "pr.fwd <= fwd_d[FSD-1][r.fi*PW +: PW];", "pr.fwd <= fwd_d[FSD-1][0 +: PW];"),
     ("frame write selected ahead never valid", "pr.fwv <= fwe_d[FSD-1][r.fi];", "pr.fwv <= 1'b0;"),
+    # --- pass N (build 14's player groups). A: target index and address after the decision (TD = 2
+    # at DK >= 8: r1, r4 and the examples; r2, r3 have DK = 6 and keep the one-cycle form)
+    ("TD 2: target address without the table base", "if (dF2_r) tad_r <= TAWX'(cd_r.tbase + didx_r);",
+     "if (dF2_r) tad_r <= TAWX'(didx_r);"),
+    ("TD 2: index bits not masked by their validity", "wbv_r <= ws_e & bv_e;", "wbv_r <= bv_e;"),
+    ("TD 2: index taken in the decision cycle (bits a cycle old)", "if (dF_r) didx_r <= didxB;", "if (dF) didx_r <= didxB;"),
+    ("TD 2: index bits beyond the count not zero", "if (j < cd_r.nbits) didxB[j] = wbv_r[cd_r.bits[j*BIW +: BIW]];",
+     "didxB[j] = wbv_r[cd_r.bits[j*BIW +: BIW]];"),
+    ("TD 2: target word taken a cycle early", "lk2_r <= (TD == 0) ? dF_r : dF3_r;", "lk2_r <= (TD == 0) ? dF_r : dF2_r;"),
+    # B: the start decisions from registered readiness
+    ("A waits for the target: without the cycle after the decision", "(dec_e && !dF_r && dcge_r)", "(dec_e && dcge_r)"),
+    ("decision count compare one early", "dcge_r <= ((dn == 5'h1f) ? dn : dn + 1'b1) >= DK;", "dcge_r <= ((dn == 5'h1f) ? dn : dn + 1'b1) >= DK - 1;"),
+    ("minimum length flag a cycle early", "fwn_r  <= ((wc_r >= 3'd6) ? 3'd7 : wc_r + 3'd2) >= L_MIN;",
+     "fwn_r  <= ((wc_r >= 3'd6) ? 3'd7 : wc_r + 3'd2) >= L_MIN - 1;"),
+    ("minimum length flag set at an entry", "fwn_r <= 2 >= L_MIN;", "fwn_r <= 1'b1;"),
+    ("head-ready select copy not advanced", "chB_r <= chB_r + bF;", "chB_r <= chB_r;"),
+    ("an arrival leaves its slot ready", "cq_due3[i] <= i1.dle[3];  cq_dr[i] <= 1'b0;", "cq_due3[i] <= i1.dle[3];  cq_dr[i] <= 1'b1;"),
+    ("head ready without its valid", "hdH = hdV_r && cq_dr[chB_r];", "hdH = cq_dr[chB_r];"),
+    # C: the sequencer's fault word formed a cycle later from registered conditions
+    ("missing target's fault block from the successor index", "else if (fr_mt)   begin s.fk = 2'd3; s.fb = fr_cb; end",
+     "else if (fr_mt)   begin s.fk = 2'd3; s.fb = fr_si; end"),
+    ("missing block at a command start not a fault", "fr_bm <= bF && hm_r;", "fr_bm <= 1'b0;"),
+    ("late command start's block from the running block", "else if (fr_lb)   begin s.fk = 2'd0; s.fb = fr_hb; end",
+     "else if (fr_lb)   begin s.fk = 2'd0; s.fb = fr_cb; end"),
+    # D: len - 4 written from a register a cycle after the word store
+    ("WLM3: len - 4 written a cycle early (the previous word's)", "if (WLM3 && cw3_v) wlm_r[cw3_slot] <= wlq_r;",
+     "if (WLM3 && cw2_v) wlm_r[cw2_slot] <= wlq_r;"),
 ]
 
 # the copy-equality self-check of the RTL (simulation only) would stop every run of a mutated
@@ -274,13 +300,18 @@ COPY_CHECK = """      if (chW_r != ch_r || chX_r != ch_r || lkD_r != lk_r || lkA
 SPLIT_CHECK = """      if (rAlz_r != (rAl_r == 0) || rAhz_r != (rAh_r == 0) || rAhd_r != rAh_r - 1)
          $fatal(1, "qick2_player: split rA counter flags differ (t=%0d)", tm_r);
 """
-STEP3_CHECKS = ["""      if (c_kindF != c_kind || cq_roomH_r != cq_room_r) $fatal(1, "qick2_player: a pass-M copy differs (t=%0d)", tm_r);
+STEP3_CHECKS = ["""      if (gAn != (!last_r || (isLook ? (dec_e && lrn) : (isFetch ? (((wc_r == 3'd7) ? 3'd7 : wc_r + 1'b1) >= L_MIN) : 1'b1)))
+          || hdH != (vHn && dueHn && rdHn) || chB_r != ch_r)
+         $fatal(1, "qick2_player: start decision's registered readiness differs (t=%0d)", tm_r);
+      if (bEnt && c_cmd_r !== c_cmdX_r) $fatal(1, "qick2_player: command entry's end count not from its word's length (t=%0d)", tm_r);
+""", """      if (c_kindF != c_kind || cq_roomH_r != cq_room_r) $fatal(1, "qick2_player: a pass-M copy differs (t=%0d)", tm_r);
       if (i1.v && i1.cm != ({1'b0, i1.cb} >= nb_r)) $fatal(1, "qick2_player: missing-block flag of the input differs (t=%0d)", tm_r);
 """, """      for (int i = 0; i < NS; i++)
          if (sidT_r[i] != e3.sid || sidR_r[i] != (EX > 0 ? e4b.sid : e4.sid)) $fatal(1, "qick2_player: ring index copy differs (t=%0d)", tm_r);
 """, """      if (SlenD_r != Slen_r || (run_r && wc_r >= 3 && D_succ_r != DsP_r))
          $fatal(1, "qick2_player: successor end in two parts differs (t=%0d)", tm_r);
-""", """      if (dF_r && tad_r != TAWX'(cd_r.tbase + didx_r)) $fatal(1, "qick2_player: target address formed early differs (t=%0d)", tm_r);
+""", """      if ((TD == 0 ? dF_r : dF3_r) && (didx_r != didxO_r || tad_r != TAWX'(cd_r.tbase + didxO_r)))
+         $fatal(1, "qick2_player: target index or address differs from the decision's (t=%0d)", tm_r);
       if (run_r && wc_r >= 3 && condC_r != condP_r) $fatal(1, "qick2_player: two-stage loop condition differs (t=%0d)", tm_r);
 """, """      if (rp[2*MP-1].v && rp[2*MP-1].endp != BUW'(rp[2*MP-1].tabs) + BUW'(rp[2*MP-1].dur))
          $fatal(1, "qick2_player: end of pulse formed early differs (t=%0d)", tm_r);
