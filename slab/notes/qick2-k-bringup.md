@@ -1,4 +1,4 @@
-# QICK II images K and L: board bring-up sheet
+# QICK II images K, L, N and P: board bring-up sheet
 
 Image: `build/qick2_s3_bf1_chip_n35_2026-12-03_K-0x680BB8D2/` (written by
 `firmware/qick2/q2.py deliver`), configuration `firmware/qick2/configs/s3-bf1-chip-n35.toml`,
@@ -108,3 +108,37 @@ generator c940921d, floorplan pairs). Same order, scripts and pass criteria as L
 configuration hash `0xA3158809`; clocks as L (G 599.04 MHz, DAC 9584.64 MS/s, ADC 2396.16 MS/s).
 Timing margin +0.020 ns (G). The known limitation of K and L does not apply: in this player a
 block-table write is seen by a start in the same cycle or later.
+
+## Image P (537.6 MHz, on-chip averager and UltraRAM raw burst)
+
+`build/qick2_s3_bf1_chip_n35_2026-12-04_P-0x25C3FD4D/`: commit `a0a81f79` on `lab/qick2-top`
+(player file at 6a5abdb8 = image N's player 9a09d900, generator c940921d, floorplan pairs),
+configuration `firmware/qick2/configs/s3-bf1-chip-n35-avg.toml`. Image K's channels and clocks
+(N = 35: G 537.6 MHz, R 268.8 MHz, DAC 8601.6 MS/s, ADC 2150.4 MS/s) plus an averager `avg0`
+(q2_avg, AW 15, UltraRAM, region 192) on ro0's trace, and the raw capture `cap0` as `q2_rawcap`
+(32768 words in UltraRAM, read in pages of 4096). Timing met in Vivado 2024.1 (G WNS +0.043 ns,
+WHS +0.010 ns). Not yet run on a board. UID `0x25C3FD4D`.
+
+Same order and pass criteria as K (q2t00 .. q2t04; q2t00 also checks the averager's and the
+raw capture's INFO), then:
+
+5. `q2t05_avg.py --image DIR --freq-r FR` (default 8 rows from 0.005 to 0.02 of full scale, 32
+   repetitions, round robin). Pass: conductor DONE; every row has exactly `--reps` windows;
+   averager counters accepted = rows x reps, late / beyond rows / off 0; no SAT / LEN / ABORT
+   flag; the result FIFO holds only the 2 x reps feedback results; system flags clear; the
+   emulator's per-row counts equal. Look at: `|mean| per row` should grow linearly with the
+   amplitude (it does in simulation, 1 : 2 : 3 : 4 for gains 6000 .. 24000), and `mean_I`,
+   `mean_Q` (stored per row and bin) show the readout pulse's envelope across the window.
+   On a late or "off" count: the shot period (`--period-us`) is too short for the program,
+   or the averager was not configured (STATUS bit 0).
+
+Things that differ from K for software already written: a feedback window that is not the
+last of its round must carry `TAG_BIT` (0x4000) in its tag (`q2_window(..., Q2_TAG_BIT | k)`);
+a tag with bits 15 and 14 both 0 is an averaged window and no longer writes the result word.
+`s3_reset.c` uses 0x8000 | ... and is unaffected.
+
+Known in this image: q2_avg's STATUS bits 0 and 1 cross into the AXI clock from a gate, not a
+register (Vivado CDC-10; fixed in the source after P). Effect: a STATUS read during a clear's
+hand-over could see "clearing" low for one read. `avg_configure` and `avg_clear` poll the bit
+and then read counters; a false early "done" would show as non-zero counts right after a clear.
+The library (`avg_clear`) takes "done" only from two reads in a row.

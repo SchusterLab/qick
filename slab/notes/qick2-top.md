@@ -819,6 +819,39 @@ two rows, widened toward the root). For s3-bf1-chip it gives the experiment's re
 channel's summing stage u_sum1 in pb_sum, unconstrained in the experiment). Up to 4 pairs, 3 with
 UltraRAM envelopes; a configuration that does not fit stops `generate`.
 
+Build 0xD8126444 (build Q: image N's sources at 6a5abdb8 and configuration, N = 39, pairs,
+ExtraTimingOpt, generator c940921d, with one change: the player files of lab/qick2-player-build
+19756a78, PIPE 12, all defaults; measured): **timing met, not delivered** (the bar was N's margin).
+G WNS +0.007 ns, WHS +0.007; R +0.291, G->R +0.050, R->G +0.739, AXI +1.985, AXI->G +1.332,
+AXI->R +2.994, G->AXI +1.169, R->AXI +2.815; every net routed. 77.5k LUT, 120.7k FF, 88 RAMB36, 24
+URAM. Worst per block (100 worst paths): u_player2 +0.007 (cd_r -> bmem address, 2 levels),
+u_ccdc +0.011, u_sys +0.012, u_player0 +0.015, u_ro0 +0.015, u_sum0 +0.025, u_player1 +0.026,
+u_gen1 +0.032. Of build 14's failing endpoints only the wrapper's ncmd is among the 100 worst
+(+0.015); tad_r, bF_r / bFa_r, fs_q and wlm_r are not (N had ncmd +0.033 and tad_r +0.038 there;
+O had bF_r +0.008 and tad_r +0.013). Against N +0.020 / O +0.004 / build 14 -0.032: +0.007. One
+run; the differences between N, O and Q (0.016 ns) are within what placement alone moves, so Q
+shows the player changes close build 14's groups but not that they raise the margin. N stays
+the 599.04 MHz image.
+
+Build 0x25C3FD4D (build P, configuration s3-bf1-chip-n35-avg: image K's channels at N = 35 with
+an averager on ro0 (AW 15, UltraRAM) and cap0 as q2_rawcap (32768 words); commit a0a81f79, player
+file at 6a5abdb8 (image N's 9a09d900) through `generate --src-at`, generator c940921d, every source
+other than q2_ro / q2_capture / q2_avg / q2_rawcap byte-identical to N's; floorplan pairs,
+ExtraTimingOpt; measured): **timing met in every group, delivered.** G WNS +0.043 ns (K +0.101),
+WHS +0.010; R +0.184 (K +0.474), G->R +0.111 (+0.170), R->G +1.126 (+1.013), AXI +1.713 (+2.351),
+AXI->G +3.057 (+2.881), AXI->R +1.677 (+2.927), G->AXI +0.956 (+0.581), R->AXI +3.247 (+3.071);
+every net routed. Worst per block, G (100 worst paths): u_gen0 +0.043, u_player2 +0.047, u_player1
++0.052, u_ccdc +0.078, u_player0 +0.090 (K: players +0.101..+0.116, u_gen2 +0.145). New blocks
+(get_timing_paths per block): u_avg0 +0.184 (R, sh_r -> vQ2 set pin: the R group's worst path),
+u_cap0 +0.403 from (R, into the UltraRAM cascade), +0.270 to (G time copy); u_ro0 +0.127, u_cond
++0.727. Resources 78.8k LUT (K 76.1k), 122.5k FF (117.6k), 81 RAMB36 (88: q2_capture's block RAM
+went to UltraRAM), 56 URAM (24), 184 DSP (180). CDC: all 683 crossings that touch u_avg0 or u_cap0
+are under the max-delay (or false-path) rules; two CDC-10 in u_avg0 (STATUS bits 0 and 1 formed
+by a gate before the AXI synchroniser), fixed in the source after P (registered in R; q2_avg bench
+3 configurations pass) and handled in the library (two clear reads). Delivered:
+`build/qick2_s3_bf1_chip_n35_2026-12-04_P-0x25C3FD4D/` (q2.py deliver, with s3_avg.hex); the six
+board tests pass in `--dry-run`. Not yet run on a board.
+
 ### Time zero at the generators (generator option TZ_FLAG, c940921d)
 
 Build M's two generator failures were the shared 48-bit "time is zero" compare of t_now inside each

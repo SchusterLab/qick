@@ -3,6 +3,33 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-12-04: QICK II image P (averager and UltraRAM raw burst) delivered; build Q (player 19756a78 at 599.04 MHz) met but not delivered
+
+Branch `lab/qick2-top` (merged `lab/qick2-avgcap`). Notes: `slab/notes/qick2-top.md` (averaging
+section, builds P and Q), bring-up `slab/notes/qick2-k-bringup.md` (image P).
+
+- Two bugs in lab code, fixed. `q2_capture` started one R clock late: it now compares START - 2,
+  T0 = START (even) or START + 1 (odd); a run with the old file fails both capture checks (+2 G).
+  The result collector wrote every window's bit into the conductor's word: averaged windows
+  (tag[15:14] = 00) now leave it alone; with the old collector (`Q2_RESMASK_NEG=1`) the
+  averaging case's result words are 0, 0, 0 instead of 2, 2, 2. Behaviour change: a non-final
+  feedback window needs `Q2_TAG_BIT` (0x4000).
+- Simulation, xsim of the generated core (measured): averaging configuration 65 checks ok; s3,
+  s3cg 53 each; s2, s2cg 21; s1 16. The averaging case: readout trace equal to ro_model (273
+  samples), EVD 22 measured on the real readout (ev_dec to first trace sample, late and overlap),
+  averager counters, 4 headers and 32 entries equal to avg_model bit for bit, rows' mean |I|
+  1 : 2.00 : 3.00 : 4.00 for gains 6000 .. 24000, RMODE FIFO, the emulator.
+- Found on the way: `q2_slot` is seen by every iteration the player enters afterwards, so a
+  conductor queuing several shots ahead gives them all the last gain (rows 1..3 of the first
+  run were empty). `s3_avg.c` writes a shot's gain only after the previous shot's start.
+- Build P (0x25C3FD4D, N = 35): G +0.043 ns (K +0.101), R +0.184 (q2_avg is its worst path),
+  every group met; 78.8k LUT, 56 URAM. Delivered; six board tests pass in --dry-run. Vivado
+  CDC flagged two gated STATUS bits in q2_avg (CDC-10); fixed in the source after P.
+- Build Q (0xD8126444, N's sources and configuration, player 19756a78): G +0.007 ns, every group
+  met, build 14's player endpoints gone from the 100 worst but the wrapper's ncmd (+0.015). Below
+  N's +0.020, so not delivered; N stays the 599.04 MHz image. One run each.
+- AW 15 rather than 16 for the averager: 16 would need 72 of the 80 UltraRAM, all in one column.
+
 ## 2026-12-04: QICK II stage 1 built: averager `q2_avg` and URAM raw burst `q2_rawcap` (branch `lab/qick2-avgcap`, IDEAS A31)
 
 Stage 1 of `slab/notes/qick2-avgcap.md` (section 8.3) as two standalone blocks, with
