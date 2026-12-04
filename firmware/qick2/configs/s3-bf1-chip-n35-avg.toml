@@ -1,0 +1,54 @@
+# Build P: build K's configuration (step 3, N = 35: G 537.6 MHz, R 268.8 MHz) with the averaging
+# capture of slab/notes/qick2-avgcap.md (stage 1): the on-chip averager q2_avg on the readout's
+# trace and the raw ADC burst in UltraRAM (q2_rawcap, 32768 words = 122 us at 2150.4 MS/s) in
+# place of the block-RAM capture; floorplan pairs and ExtraTimingOpt as build N.
+name = "s3-bf1-chip-n35-avg"
+description = "step 3 at N = 35 with the averager on ro0 and the UltraRAM raw burst (build P): DAC 00 drive + readout tone, DAC 10 bias, readout, averager and raw burst on ADC 20, conductor"
+floorplan = "pairs"
+place_directive = "ExtraTimingOpt"
+
+[generator]
+pipe_in = 1
+pipe_ph = 1
+pipe_out = 1
+pipe_dsp = 2
+
+[clocks]
+N = 35
+
+[rf_board]
+present = true
+dac_slots = ["rf_out", "dc_out", "rf_out", "none"]
+adc_slots = ["rf_in", "none", "rf_in", "rf_in"]
+
+[[channels]]
+name = "q0"
+dac = "00"
+  [[channels.tones]]
+  name = "drive"
+  [[channels.tones]]
+  name = "readout"
+
+[[channels]]
+name = "q0flux"
+dac = "10"
+  [[channels.tones]]
+  name = "bias"
+
+[[readouts]]
+name = "ro0"
+adc = "20"
+  # 2^15 entries (rows x bins), up to 4096 rows, table in UltraRAM (16)
+  [readouts.averager]
+  aw = 15
+  rb = 12
+  mem = "ultra"
+
+[[captures]]
+name = "cap0"
+adc = "20"
+type = "q2_rawcap"
+words = 32768
+
+[conductor]
+memory_kb = 16

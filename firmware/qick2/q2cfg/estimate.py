@@ -25,6 +25,12 @@ BLOCKS = {
     "readout_fullband": dict(res=(4750, 5445, 5, 0, 23),
                              src="measured, routed OOC at 307.2 MHz, candidate A, NW=10 (slab/notes/qick2-readout.md)",
                              clock="R", slack=0.954),
+    "averager": dict(res=(2229, 3312, 7.5, 32, 4),
+                     src="measured, routed OOC at 299.52 MHz, q2_avg AW=16 RB=12 (slab/notes/qick2-avgcap.md 12.8); URAM scales with AW",
+                     clock="R", slack=0.370),
+    "rawcap": dict(res=(231, 858, 0, 16, 0),
+                   src="measured, routed OOC at 299.52 MHz, q2_rawcap AW=15 (slab/notes/qick2-avgcap.md 12.8); URAM scales with words",
+                   clock="R", slack=0.886),
     "readout_port": dict(res=(900, 1400, 0, 0, 0), src="est (q2_ro: templates, loaders, crossings; FIFO counted apart)",
                          clock="R", slack=None),
 }
@@ -49,6 +55,11 @@ def estimate(c):
         if extra:
             rows.append(("summing stage, per extra tone", extra, BLOCKS["sum_per_extra_tone"]["res"]))
     for cp in c["captures"]:
+        if cp.get("type") == "q2_rawcap":
+            r = BLOCKS["rawcap"]["res"]
+            rows.append((f"raw burst {cp['name']} ({cp['words']} words, UltraRAM)", 1,
+                         (r[0], r[1], 0, board.rawcap_uram(cp["words"]), 0)))
+            continue
         r = BLOCKS["capture_4096"]["res"]
         f = cp["words"] / 4096
         rows.append((f"raw capture {cp['name']} ({cp['words']} words)", 1, (r[0], r[1], max(0.5, r[2] * f), 0, 0)))
@@ -58,6 +69,12 @@ def estimate(c):
         fifo = 224 * ro["results"] / 36864.0                          # 224-bit result records
         rows.append((f"readout {ro['name']} (full band, {ro['weight_clocks']} weight clocks, {ro['results']} results)", 1,
                      (r[0] + q[0], r[1] + q[1], r[2] + wram + round(fifo + 0.49), 0, r[4])))
+        av = ro.get("averager")
+        if av:
+            r = BLOCKS["averager"]["res"]
+            tb = 0 if av["mem"] == "ultra" else (1 << av["aw"]) * 144 / 36864
+            rows.append((f"averager on {ro['name']} (2^{av['aw']} entries, {av['mem']})", 1,
+                         (r[0], r[1], r[2] + tb, board.avg_uram(av["aw"], av["mem"]), r[4])))
     if c.get("conductor"):
         r = BLOCKS["conductor"]["res"]
         mem = c["conductor"]["memory_kb"] / 16 * 4.5
@@ -85,6 +102,9 @@ def estimate(c):
         risks.append(("readout", rl, "low", "+0.954 ns routed out of context at 307.2 MHz (measured)"))
     if c["captures"]:
         risks.append(("capture", rl, "low (est)", "block RAM write, compare of a 48-bit time"))
+    if any(ro.get("averager") for ro in c.get("readouts", [])):
+        risks.append(("averager", rl, "low", "+0.370 ns routed out of context at 299.52 MHz (measured); its table sits in "
+                      "the UltraRAM column X0, far from the readout (two R registers between them)"))
     names = ("LUT", "FF", "RAMB36", "URAM", "DSP")
     for n, p in zip(names, pct):
         if p > 70:

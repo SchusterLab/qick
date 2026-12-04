@@ -21,6 +21,10 @@ IMPLEMENTED_CHANNEL_KINDS = ("full-band",)
 READOUT_KINDS = ("full-band", "ddc")
 IMPLEMENTED_READOUT_KINDS = ("full-band",)
 CONDUCTOR_CORES = ("riscq",)
+CAPTURE_TYPES = ("q2_capture", "q2_rawcap")
+RAWCAP_WORDS = (4096, 8192, 16384, 32768, 65536)
+AVG_RL = 4              # q2_avg and q2_rawcap memory read latency (R clocks) in the builds
+AVG_EVD = 22            # q2_avg EVD: readout ev_dec to the first trace sample (R clocks), confirmed by run_core.py
 
 PLACE_DIRECTIVES = ("EarlyBlockPlacement", "Default", "Explore", "ExtraTimingOpt", "ExtraNetDelay_high",
                     "AltSpreadLogic_high", "AltSpreadLogic_medium", "SSI_SpreadLogic_high", "WLDrivenBlockPlacement")
@@ -49,13 +53,18 @@ SCHEMA = {
     "captures": dict(type="list", default=[], doc="raw ADC captures (array of tables [[captures]])"),
     "captures[].name": dict(type="str", doc="capture name (default cap<i>)"),
     "captures[].adc": dict(type="str", required=True, doc="converter: tile and block, e.g. \"20\""),
-    "captures[].words": dict(type="int", default=4096, doc="words of 8 samples: 512..4096 (4096 = 32768 samples = 13.7 us at 2.396 GS/s)"),
+    "captures[].words": dict(type="int", default=4096, doc="words of 8 samples. type q2_capture: 512..4096 (4096 = 32768 samples = 13.7 us at 2.396 GS/s); type q2_rawcap: 4096..65536, a power of 2 (32768 = 109 us at 2.396 GS/s, 16 UltraRAM)"),
+    "captures[].type": dict(type="str", default="q2_capture", choices=CAPTURE_TYPES, doc="q2_capture: block RAM read directly by the PS (up to 4096 words); q2_rawcap: UltraRAM (2 URAM per 4096 words), read page by page through the same 64 KB data region (PAGE register), slab/notes/qick2-avgcap.md section 12.7. Left out of the normalized configuration when q2_capture"),
     "readouts": dict(type="list", default=[], doc="QICK II readouts (array of tables [[readouts]]): window integration with weights, a result per window, its bit on the result bus to the conductor"),
     "readouts[].name": dict(type="str", doc="readout name (default ro<i>)"),
     "readouts[].adc": dict(type="str", required=True, doc="converter: tile and block, e.g. \"20\" (may also be captured)"),
     "readouts[].kind": dict(type="str", default="full-band", choices=READOUT_KINDS, doc="full-band: mix and integrate all 8 samples per R clock in the fabric (23 DSP). ddc: the converter's mixer (designed, not built)"),
     "readouts[].weight_clocks": dict(type="int", default=1024, doc="integration-weight memory, R clocks (8 samples each): 256, 512, 1024, 2048 or 4096 (1024 = 3.4 us)"),
     "readouts[].templates": dict(type="int", default=16, doc="window templates (frequency, phase, length, weights, threshold) a window command picks from: 4, 8, 16, 32 or 64"),
+    "readouts[].averager": dict(type="table", default=None, doc="optional on-chip averager q2_avg on this readout's trace (slab/notes/qick2-avgcap.md section 12): sums I, Q, I^2+Q^2 by (row p = window tag[14:0], time bin); table with aw, rb, mem"),
+    "readouts[].averager.aw": dict(type="int", default=15, doc="table entries 2^aw (rows x bins), 10..16, 144 bit each: 15 = 16 UltraRAM, 16 = 32"),
+    "readouts[].averager.rb": dict(type="int", default=12, doc="rows (parameter values) up to 2^rb, 4..12 (66-bit headers in block RAM)"),
+    "readouts[].averager.mem": dict(type="str", default="ultra", choices=("ultra", "block"), doc="table memory: ultra, or block (aw <= 12)"),
     "readouts[].results": dict(type="int", default=1024, doc="result FIFO depth for the PS: 512, 1024, 2048 or 4096 results"),
     "conductor": dict(type="table", default=None, doc="the conductor processor (step 2): table with core, memory_kb"),
     "conductor.core": dict(type="str", default="riscq", choices=CONDUCTOR_CORES, doc="RISC-Q without predictors, multiplier operands registered, Zicond (slab/notes/qick2-conductor-cores.md)"),
@@ -262,9 +271,15 @@ def normalize(raw):
         if not isinstance(cp, dict):
             p.append(f"{where}: each capture is a table ([[captures]]).")
             continue
-        _unknown(cp, {"name", "adc", "words"}, where, p)
+        _unknown(cp, {"name", "adc", "words", "type"}, where, p)
         cp.setdefault("name", f"cap{i}")
         cp.setdefault("words", 4096)
+        ctype = cp.get("type", "q2_capture")
+        if ctype not in CAPTURE_TYPES:
+            p.append(f"{where}.type = {ctype!r}: q2_capture (block RAM, up to 4096 words) or q2_rawcap (UltraRAM, "
+                     "4096..65536 words, read page by page).")
+        elif ctype == "q2_capture":
+            cp.pop("type", None)
         if not _cv(cp.get("adc")):
             p.append(f"{where}.adc = {cp.get('adc')!r}: give the converter as two digits, ADC tile then block, e.g. adc = \"20\".")
         else:
@@ -273,9 +288,13 @@ def normalize(raw):
                          "per ADC (a longer one: words = 4096).")
             used_adc[cp["adc"]] = i
             _adc_slot_check(cp["adc"], where, rb, p)
-        if cp["words"] not in (512, 1024, 2048, 4096):
+        if ctype == "q2_rawcap":
+            if cp["words"] not in RAWCAP_WORDS:
+                p.append(f"{where}.words = {cp['words']!r}: with type q2_rawcap one of "
+                         f"{', '.join(map(str, RAWCAP_WORDS))} (words of 8 samples; 2 UltraRAM per 4096 words).")
+        elif cp["words"] not in (512, 1024, 2048, 4096):
             p.append(f"{where}.words = {cp['words']!r}: 512, 1024, 2048 or 4096 (words of 8 samples; the readback "
-                     "window is 64 KB).")
+                     "window is 64 KB). Longer captures: type = \"q2_rawcap\" (UltraRAM, up to 65536 words).")
     names = [ch.get("name") for ch in chans if isinstance(ch, dict)] + \
             [cp.get("name") for cp in caps if isinstance(cp, dict)] + \
             [tn.get("name") for ch in chans if isinstance(ch, dict) for tn in ch.get("tones", []) if isinstance(tn, dict)]
@@ -290,7 +309,27 @@ def normalize(raw):
         if not isinstance(ro, dict):
             p.append(f"{where}: each readout is a table ([[readouts]]).")
             continue
-        _unknown(ro, {"name", "adc", "kind", "weight_clocks", "templates", "results", "band_MHz"}, where, p)
+        _unknown(ro, {"name", "adc", "kind", "weight_clocks", "templates", "results", "band_MHz", "averager"}, where, p)
+        if "averager" in ro:
+            av = ro["averager"]
+            if not isinstance(av, dict):
+                p.append(f"{where}.averager: a table, e.g. [readouts.averager] with aw = 15.")
+                del ro["averager"]
+            else:
+                _unknown(av, {"aw", "rb", "mem"}, f"{where}.averager", p)
+                av.setdefault("aw", 15)
+                av.setdefault("rb", 12)
+                av.setdefault("mem", "ultra")
+                if av["aw"] not in range(10, 17):
+                    p.append(f"{where}.averager.aw = {av['aw']!r}: 10..16 (2^aw table entries of 144 bit; 15 = 16 "
+                             "UltraRAM, 16 = 32).")
+                if av["rb"] not in range(4, 13):
+                    p.append(f"{where}.averager.rb = {av['rb']!r}: 4..12 (up to 2^rb rows).")
+                if av["mem"] not in ("ultra", "block"):
+                    p.append(f"{where}.averager.mem = {av['mem']!r}: ultra or block.")
+                elif av["mem"] == "block" and isinstance(av["aw"], int) and av["aw"] > 12:
+                    p.append(f"{where}.averager.mem = \"block\" with aw = {av['aw']}: block RAM only up to aw = 12 "
+                             f"({(1 << av['aw']) * 144 // 36864} RAMB36 otherwise); use mem = \"ultra\".")
         ro.setdefault("name", f"ro{i}")
         ro.setdefault("kind", "full-band")
         ro.setdefault("weight_clocks", 1024)
@@ -323,6 +362,14 @@ def normalize(raw):
     if len(ros) > 16:
         p.append(f"readouts: {len(ros)} readouts; the conductor's result word has 16 bits, so at most 16.")
 
+    nu_cap = sum(board.rawcap_uram(cp["words"]) for cp in caps if isinstance(cp, dict) and cp.get("type") == "q2_rawcap"
+                 and cp.get("words") in RAWCAP_WORDS)
+    nu_avg = sum(board.avg_uram(ro["averager"]["aw"], ro["averager"]["mem"]) for ro in ros if isinstance(ro, dict)
+                 and isinstance(ro.get("averager"), dict) and ro["averager"].get("aw") in range(10, 17))
+    if nuram <= board.DEVICE["uram"] < nuram + nu_cap + nu_avg:
+        p.append(f"UltraRAM: envelopes {nuram} + raw captures {nu_cap} + averagers {nu_avg} = {nuram + nu_cap + nu_avg}; "
+                 f"the device has {board.DEVICE['uram']}. Shorten a q2_rawcap (words), lower an averager's aw, or put a "
+                 "small averager table in block RAM (mem = \"block\", aw <= 12).")
     cd = c.get("conductor")
     if isinstance(cd, list):
         if len(cd) > 1:

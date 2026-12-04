@@ -65,6 +65,18 @@ def env_cost(words):
     return (0, 0, 8 * max(1, words // 4096))
 
 
+def rawcap_uram(words):
+    """UltraRAM of a q2_rawcap of `words` words of 128 bit: two URAM288 (4096 x 72) across, one
+    pair per 4096 words."""
+    return 2 * max(1, words // 4096)
+
+
+def avg_uram(aw, mem="ultra"):
+    """UltraRAM of a q2_avg table of 2^aw entries of 144 bit (two URAM288 across, one pair per
+    4096 entries); 0 in block RAM."""
+    return 2 * max(1, (1 << aw) // 4096) if mem == "ultra" else 0
+
+
 def dac_slot(tile, block):
     return tile, block
 

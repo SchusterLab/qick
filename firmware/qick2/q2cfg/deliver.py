@@ -5,7 +5,7 @@
 Copies the bitstream, .hwh, description, C header, constraints and reports from a build
 directory (one `generate` wrote and Vivado finished), builds the conductor programs against
 the build's q2_build.h (s2_test.hex when there is a conductor, s3_reset.hex when there is also
-a readout), and writes build.json with the `files` and `sha256` entries that
+a readout, s3_avg.hex when there is an averager), and writes build.json with the `files` and `sha256` entries that
 slab/board-tests/qick2/q2_harness.py checks before loading, plus the timing result. Refuses a
 build whose timing was not met (BUILD_TIMING ... met in build.log) unless forced; a forced
 delivery records it.
@@ -77,6 +77,8 @@ def deliver(build_dir, out_dir, force=False, build_programs=True):
         progs = [("s2_test", [])]
         if desc.get("readouts"):
             progs.append(("s3_reset", [f"-I{out_dir}"]))
+        if desc.get("averagers"):
+            progs.append(("s3_avg", [f"-I{out_dir}"]))
         for p, extra in progs:
             pre = os.path.join(out_dir, p)
             subprocess.run([os.path.join(SW, "build.sh"), pre, os.path.join(SW, p + ".c"), kb] + extra,

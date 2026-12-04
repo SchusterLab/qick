@@ -82,6 +82,7 @@ Q2_RANGE = 0x0100_0000
 
 # player build parameters (qick2_player_axi); T_OFF = P_OUT + 1 + generator issue delay, measured
 # by the step-1 simulation (sim/run_s1.py) for this generator: see slab/notes/qick2-top.md
+AVG_PIPE = 2          # R registers between a readout's trace outputs and its averager (all signals alike)
 PLAYER = dict(CHIRP=0, KE=16, D_LEAD=24, CNOTICE=24, FIFO=32, LW=4, T_OFF=20, TIME_ZERO=1, TP_NUM=1, TP_DEN=1)
 
 SOURCES_CORE = [
@@ -146,16 +147,20 @@ def plan(c):
                     dict(region=b + 1, name=f"gen{t['index']}", type="axis_sg_b_v1", tone=t["index"]),
                     dict(region=b + 2, name=f"env{t['index']}", type="q2_axil_stream", tone=t["index"])]
     for i, cp in enumerate(c["captures"]):
-        regions += [dict(region=128 + 2 * i, name=f"cap{i}", type="q2_capture", capture=i),
-                    dict(region=129 + 2 * i, name=f"cap{i}_data", type="q2_capture_data", capture=i)]
+        ct = cp.get("type", "q2_capture")
+        regions += [dict(region=128 + 2 * i, name=f"cap{i}", type=ct, capture=i),
+                    dict(region=129 + 2 * i, name=f"cap{i}_data", type=ct + "_data", capture=i)]
     for i, ro in enumerate(c.get("readouts", [])):
         regions.append(dict(region=160 + i, name=f"ro{i}", type="q2_ro", readout=i))
+        if ro.get("averager"):
+            regions.append(dict(region=192 + i, name=f"avg{i}", type="q2_avg", readout=i))
     assert len({r["region"] for r in regions}) == len(regions) and all(r["region"] < 256 for r in regions)
     for r in regions:
         r["addr"] = Q2_BASE + (r["region"] << 16)
     readouts = [dict(index=i, target=len(tones) + i, name=ro["name"], adc=ro["adc"],
                      nw=ro["weight_clocks"].bit_length() - 1, tl=ro["templates"].bit_length() - 1,
-                     fd=ro["results"].bit_length() - 1) for i, ro in enumerate(c.get("readouts", []))]
+                     fd=ro["results"].bit_length() - 1, avg=ro.get("averager"))
+                for i, ro in enumerate(c.get("readouts", []))]
     return dict(clocks=ck, tones=tones, readouts=readouts, dac_blocks=dac_blocks, adc_blocks=adc_blocks, dac_tiles=dac_tiles,
                 adc_tiles=adc_tiles, filler_dac=filler_dac, filler_adc=filler_adc, g_tile=g_tile, regions=regions)
 
@@ -362,13 +367,20 @@ def gen_core(c, P):
     for r in ROs:
         flags.append(f"ro{r['index']}_fault")
         a(f"wire ro{r['index']}_rbv, ro{r['index']}_bit, ro{r['index']}_fault; wire [15:0] ro{r['index']}_tag;")
+        if r.get("avg"):
+            k = r["index"]
+            a(f"wire ro{k}_trv, ro{k}_trf, ro{k}_trl; wire [15:0] ro{k}_trt; wire [26:0] ro{k}_tri, ro{k}_trq; wire [1:0] ro{k}_evd;")
     a("assign flag_g = {" + (", ".join(reversed(flags)) if flags else "1'b0") + "};"
       + ("   // bit k < channels: clip of channel k; then one bit per readout: a readout fault" if NR else ""))
     a("")
     for i, cp in enumerate(c["captures"]):
         aw = cp["words"].bit_length() - 1
         a(f"// ---------------------------------------------------------------- capture {i}: {cp['name']}, ADC {cp['adc']}")
-        a(f"q2_capture #(.L(8), .AW({aw})) u_cap{i} (.aclk(aclk), .aresetn(aresetn),")
+        if cp.get("type") == "q2_rawcap":
+            a("// raw burst in UltraRAM (q2_rawcap: q2_capture's ports and registers, plus PAGE at 0x20)")
+            a(f"q2_rawcap #(.L(8), .AW({aw}), .MEM(\"ultra\"), .RL({schema.AVG_RL})) u_cap{i} (.aclk(aclk), .aresetn(aresetn),")
+        else:
+            a(f"q2_capture #(.L(8), .AW({aw})) u_cap{i} (.aclk(aclk), .aresetn(aresetn),")
         a(f"   {axi(idx['cap%d' % i], prefix='s_')},")
         a(f"   {axi(idx['cap%d_data' % i], prefix='m_')},")
         a(f"   .rclk(rclk), .rresetn(rresetn), .gclk(gclk), .g_redge(g_redge), .t_now_g(t_now), .x(adc{cp['adc']}_tdata));")
@@ -381,19 +393,41 @@ def gen_core(c, P):
         a(f"   .gclk(gclk), .g_redge(g_redge), .gresetn(gr_ro{k}), .t_now(t_now), .clr_g(clr_g),")
         a(f"   .s_tdata(pc_tdata[168*{r['target']} +: 168]), .s_tvalid(pc_tvalid[{r['target']}]), .s_tready(pc_tready[{r['target']}]),")
         a(f"   .rb_valid_g(ro{k}_rbv), .rb_bit_g(ro{k}_bit), .rb_tag_g(ro{k}_tag), .fault_g(ro{k}_fault),")
-        a(f"   .rclk(rclk), .rresetn(rresetn), .x(adc{r['adc']}_tdata));")
+        av = r.get("avg")
+        if not av:
+            a(f"   .rclk(rclk), .rresetn(rresetn), .x(adc{r['adc']}_tdata));")
+            a("")
+            continue
+        a(f"   .rclk(rclk), .rresetn(rresetn), .x(adc{r['adc']}_tdata),")
+        a(f"   .tr_valid(ro{k}_trv), .tr_first(ro{k}_trf), .tr_last(ro{k}_trl), .tr_tag(ro{k}_trt), .tr_i(ro{k}_tri), "
+          f".tr_q(ro{k}_trq), .ev_dec(ro{k}_evd));")
+        a(f"// averager {k} on readout {k}'s trace (q2_avg, slab/notes/qick2-avgcap.md section 12). Every trace signal")
+        a(f"// and ev_dec pass the same {AVG_PIPE} R registers (the readout sits by the ADC, the table in the UltraRAM")
+        a(f"// column), so ev_dec still leads the first trace sample by EVD = {schema.AVG_EVD} R clocks.")
+        a(f"(* shreg_extract = \"no\" *) reg [74:0] avp{k} [0:{AVG_PIPE - 1}];")
+        a(f"initial for (int j = 0; j < {AVG_PIPE}; j++) avp{k}[j] = '0;")
+        a(f"always_ff @(posedge rclk) begin avp{k}[0] <= {{ro{k}_evd, ro{k}_trq, ro{k}_tri, ro{k}_trt, ro{k}_trl, ro{k}_trf, ro{k}_trv}};"
+          + (f" for (int j = 1; j < {AVG_PIPE}; j++) avp{k}[j] <= avp{k}[j-1];" if AVG_PIPE > 1 else "") + " end")
+        q = f"avp{k}[{AVG_PIPE - 1}]"
+        a(f"q2_avg #(.AW({av['aw']}), .RB({av['rb']}), .MEM(\"{av['mem']}\"), .MEMH(\"block\"), .RL({schema.AVG_RL}), "
+          f".EVD({schema.AVG_EVD})) u_avg{k} (.aclk(aclk), .aresetn(aresetn),")
+        a(f"   {axi(idx['avg%d' % k], prefix='s_')},")
+        a(f"   .rclk(rclk), .rresetn(rresetn), .tr_valid({q}[0]), .tr_first({q}[1]), .tr_last({q}[2]), "
+          f".tr_tag({q}[18:3]), .tr_i({q}[45:19]), .tr_q({q}[72:46]), .ev_dec({q}[74:73]));")
         a("")
     if NR and c.get("conductor"):
         a("// ---------------------------------------------------------------- results to the conductor")
-        a("// A window's bit goes to bit tag[3:0] of the result word; a window with tag[15] set delivers")
-        a("// the word (RES_WAIT returns it) and starts a new one.")
+        a("// A window's bit goes to bit tag[3:0] of the result word when tag[15] or tag[14] is set; a window")
+        a("// with tag[15] set delivers the word (RES_WAIT returns it) and starts a new one. A window with")
+        a("// tag[15:14] = 00 (an averaged window: tag[14:0] is its row p for q2_avg) leaves the word alone,")
+        a("// so averaged windows may sit between the feedback windows of one result word.")
         a("reg [15:0] res_acc = 16'd0, res_word = 16'd0; reg res_fire = 1'b0;")
         a("always @(posedge gclk) begin : res_collect")
         a("   logic [15:0] acc; logic fire;")
         a("   acc = res_acc; fire = 1'b0;")
         for r in ROs:
             k = r["index"]
-            a(f"   if (ro{k}_rbv) begin acc[ro{k}_tag[3:0]] = ro{k}_bit; fire = fire | ro{k}_tag[15]; end")
+            a(f"   if (ro{k}_rbv && (ro{k}_tag[15] || ro{k}_tag[14])) begin acc[ro{k}_tag[3:0]] = ro{k}_bit; fire = fire | ro{k}_tag[15]; end")
         a("   res_fire <= gr_core & fire; res_word <= acc;")
         a("   res_acc <= (!gr_core || fire) ? 16'd0 : acc;")
         a("end")
@@ -799,6 +833,8 @@ def gen_xdc(c, P):
             "# every G-R path, which made G->R fail at -0.776 ns): set both here, on the buffer outputs.",
             "set_property CLOCK_DELAY_GROUP q2_gr [get_nets -of_objects [get_pins {u_bufg_g/O u_bufg_r/O}]]",
             f"set_property USER_CLOCK_ROOT {CLOCK_ROOT} [get_nets -of_objects [get_pins {{u_bufg_g/O u_bufg_r/O}}]]",
+            "# (clock to clock: this covers every block's AXI crossing, q2_avg and q2_rawcap included: toggles",
+            "# through two-flop synchronisers, configuration and read data held quasi-static)",
             "set_max_delay -datapath_only -from $clk_axi -to $clk_g 5.0",
             "set_max_delay -datapath_only -from $clk_axi -to $clk_r 5.0",
             "set_max_delay -datapath_only -from $clk_g -to $clk_axi 10.0",
@@ -918,7 +954,9 @@ def floorplan_pairs(c, P):
         out += [f"create_pblock pb_pair{i}",
                 f"resize_pblock pb_pair{i} -add {{CLOCKREGION_X{x0}Y{r0}:CLOCKREGION_X{x1}Y{r1}}}",
                 f"add_cells_to_pblock pb_pair{i} [get_cells [list u_core/u_player{i} u_core/u_gen{i}]]"]
-    adc_cells = [f"u_core/u_ro{k}" for k in range(len(c.get("readouts", [])))] + [f"u_core/u_cap{k}" for k in range(len(c["captures"]))]
+    # (a q2_rawcap's UltraRAM is only in column X0: it and the averagers are left to the placer)
+    adc_cells = [f"u_core/u_ro{k}" for k in range(len(c.get("readouts", [])))] + \
+        [f"u_core/u_cap{k}" for k, cp in enumerate(c["captures"]) if cp.get("type", "q2_capture") == "q2_capture"]
     if fp["adc"] and adc_cells:
         out += ["create_pblock pb_ro",
                 f"resize_pblock pb_ro -add {{CLOCKREGION_X{s0}Y{fp['adc'][0]}:CLOCKREGION_X{s1}Y{fp['adc'][1]}}}",
@@ -1079,6 +1117,11 @@ def gen_description(c, P, seg, uid):
                          fs_MSps=ck["adc_fs_MSps"], regs=reg[f"cap{i}"]["addr"], data=reg[f"cap{i}_data"]["addr"],
                          rf_board=dict(slot=slot, card_channel=port, card=c["rf_board"]["adc_slots"][slot],
                                        port=2 * slot + port) if (c["rf_board"]["present"] and slot is not None) else None))
+        if cp.get("type") == "q2_rawcap":
+            # the data region shows page_words words (PAGE register, 0x20); T0 = the first R clock at or after START
+            caps[-1].update(type="q2_rawcap", mem="ultra", RL=schema.AVG_RL, page_words=4096, version=1)
+        else:
+            caps[-1].update(type="q2_capture", page_words=cp["words"])
     ros = []
     for r in P["readouts"]:
         ro = c["readouts"][r["index"]]
@@ -1090,6 +1133,15 @@ def gen_description(c, P, seg, uid):
                         flag_bit=len(c["channels"]) + r["index"],
                         rf_board=dict(slot=slot, card_channel=port, card=c["rf_board"]["adc_slots"][slot],
                                       port=2 * slot + port) if (c["rf_board"]["present"] and slot is not None) else None))
+    avgs = []
+    for r in P["readouts"]:
+        av = r.get("avg")
+        if av:
+            avgs.append(dict(name=f"avg{r['index']}", index=len(avgs), readout=r["index"], readout_name=r["name"],
+                             type="q2_avg", region=192 + r["index"], regs=reg[f"avg{r['index']}"]["addr"], AW=av["aw"],
+                             RB=av["rb"], mem=av["mem"], RL=schema.AVG_RL, evd=schema.AVG_EVD, version=1,
+                             entries=1 << av["aw"], rows_max=1 << av["rb"], presum_max=16, shift_max=15,
+                             sum_bits=dict(I=40, Q=40, P=64), r_MHz=ck["R_MHz"]))
     flags = {f"clip{i}": f"channel {ch['name']} clipped (sum of its tones beyond full scale)"
              for i, ch in enumerate(c["channels"])}
     for r in ros:
@@ -1107,7 +1159,7 @@ def gen_description(c, P, seg, uid):
         regions=[dict(r) for r in P["regions"]],
         shell={s.split("/")[-3] if s.count("/") >= 3 else s.split("/")[0]: dict(addr=o, range=r) for s, o, r in seg},
         sys=reg["sys"]["addr"], cmd=reg["cmd"]["addr"] if (P["tones"] or P["readouts"]) else None,
-        tones=tones, channels=chans, captures=caps, readouts=ros,
+        tones=tones, channels=chans, captures=caps, readouts=ros, averagers=avgs,
         flags=flags,
         timing=timing(c),
         rf_board=c["rf_board"],
@@ -1162,7 +1214,9 @@ def generator_memory_option():
     return "ENV_MEM" in open(os.path.join(FW, "ip", "axis_sg_b_v1", "src", "sg_b_top.sv")).read()
 
 
-def generate(c, outdir, uid=None):
+def generate(c, outdir, uid=None, src_at=None):
+    """src_at: {source path under firmware/: git commit} for sources taken at a named commit instead
+    of the working tree (recorded in build.json and in the UID)."""
     small = [tn["name"] for ch in c["channels"] for tn in ch["tones"] if board.env_memory(tn["envelope_words"]) != "ultra"]
     if small and not generator_memory_option():
         raise schema.ConfigErrors([f"tones {', '.join(small)}: envelopes below 1024 words need the generator's "
@@ -1173,7 +1227,10 @@ def generate(c, outdir, uid=None):
     P = plan(c)
     commit = git("rev-parse", "HEAD")
     status = git("status", "--porcelain", "--untracked-files=no", "--", "firmware", "qick_lib")
-    ident = json.dumps(dict(config=c, source_commit=commit), sort_keys=True, separators=(",", ":"))
+    idd = dict(config=c, source_commit=commit)
+    if src_at:
+        idd["source_at"] = dict(src_at)
+    ident = json.dumps(idd, sort_keys=True, separators=(",", ":"))
     if uid is None:
         uid = int.from_bytes(hashlib.sha256(ident.encode()).digest()[:4], "big")
     shell, seg = gen_shell(c, P)
@@ -1195,9 +1252,22 @@ def generate(c, outdir, uid=None):
             shutil.rmtree(dst)
         shutil.copytree(os.path.join(FW, "ip", ip), dst)
     srcs = []
-    for s in SOURCES_CORE + (SOURCES_RO if c.get("readouts") else []) + (SOURCES_COND if c.get("conductor") else []) + (SOURCES_TOP if c["rf_board"]["present"] else []):
-        shutil.copy(os.path.join(FW, s), os.path.join(outdir, "src", os.path.basename(s)))
+    extra = (["qick2/hdl/q2_avg.sv"] if any(ro.get("averager") for ro in c.get("readouts", [])) else []) + \
+            (["qick2/hdl/q2_rawcap.sv"] if any(cp.get("type") == "q2_rawcap" for cp in c["captures"]) else [])
+    pending = dict(src_at or {})
+    for s in SOURCES_CORE + extra + (SOURCES_RO if c.get("readouts") else []) + (SOURCES_COND if c.get("conductor") else []) + (SOURCES_TOP if c["rf_board"]["present"] else []):
+        dst = os.path.join(outdir, "src", os.path.basename(s))
+        if s in pending:
+            # a source pinned at a named commit (e.g. the player of an earlier image), not the tree's
+            txt = subprocess.run(["git", "-C", REPO, "show", f"{pending.pop(s)}:firmware/{s}"], capture_output=True,
+                                 check=True).stdout
+            with open(dst, "wb") as f:
+                f.write(txt)
+        else:
+            shutil.copy(os.path.join(FW, s), dst)
         srcs.append("src/" + os.path.basename(s))
+    if pending:
+        raise ValueError(f"--src-at names files that are not sources of this build: {sorted(pending)}")
     srcs += [f"q2_core_{n}.sv", f"q2_top_{n}.sv"]
     files[f"sources_{n}.f"] = "\n".join(srcs) + "\n"
     files["q2_build.h"] = gen_c_header(c, P)
@@ -1207,6 +1277,8 @@ def generate(c, outdir, uid=None):
                 cfg_hash="0x%08X" % cfg_hash(c), board="ZCU216", source_commit=commit,
                 source_dirty=None if status is None else bool(status), date=datetime.date.today().isoformat(),
                 vivado=VIVADO, config=c, description=f"{c['name']}.q2.json")
+    if src_at:
+        info["source_at"] = {k: git("rev-parse", v) or v for k, v in src_at.items()}
     files["build.json"] = json.dumps(info, indent=1, sort_keys=True) + "\n"
     for fn, text in files.items():
         with open(os.path.join(outdir, fn), "w") as f:

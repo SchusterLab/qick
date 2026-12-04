@@ -6,6 +6,7 @@
   q2.py schema                   the configuration format, field by field
   q2.py generate CONFIG OUTDIR   check, estimate, and write the design files into OUTDIR
                  [--uid 0x....]  (default UID: sha256 of configuration and source commit)
+                 [--src-at PATH=COMMIT ...]  a source taken at a named commit (recorded in build.json)
   q2.py json     CONFIG          the normalized configuration as JSON (what a web form sends)
   q2.py deliver  BUILD OUTDIR    copy a finished build's image, build its conductor programs,
                  [--force]       write build.json with checksums (refuses unmet timing)
@@ -43,6 +44,8 @@ def main(argv=None):
     g.add_argument("config")
     g.add_argument("outdir")
     g.add_argument("--uid", type=lambda s: int(s, 0))
+    g.add_argument("--src-at", action="append", default=[], metavar="PATH=COMMIT",
+                   help="take source PATH (under firmware/) at git COMMIT instead of the working tree")
     d = sub.add_parser("deliver")
     d.add_argument("build")
     d.add_argument("outdir")
@@ -71,7 +74,7 @@ def main(argv=None):
     elif a.cmd == "generate":
         from q2cfg import gen
         print(estimate.report(c)[0])
-        r = gen.generate(c, a.outdir, uid=a.uid)
+        r = gen.generate(c, a.outdir, uid=a.uid, src_at=dict(x.split("=", 1) for x in a.src_at))
         print(f"\nUID 0x{r['uid']:08X}; wrote into {a.outdir}:")
         for f in r["files"]:
             print("  " + f)
