@@ -3,6 +3,62 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-12-04: QICK II stage 1 built: averager `q2_avg` and URAM raw burst `q2_rawcap` (branch `lab/qick2-avgcap`, IDEAS A31)
+
+Stage 1 of `slab/notes/qick2-avgcap.md` (section 8.3) as two standalone blocks, with
+models, xsim benches, mutants and out-of-context implementation. Not yet in an image, not
+on a board. Interface for the top and the library: the note's section 12.
+
+- `firmware/qick2/hdl/q2_avg.sv`: sums the readout's trace by (row p = tag[14:0], bin) into
+  I, Q, I^2+Q^2 (saturating 40/40/64 bit), per-row count and sequence number. Matches
+  `avg_model.py` bit for bit in three bench configurations (measured).
+- `firmware/qick2/hdl/q2_rawcap.sv`: `q2_capture` with its memory in R-clock UltraRAM, a
+  PAGE register and R-side host reads; same ports and registers. Matches `raw_model.py`.
+- Mutants: 19 of 19 (q2_avg), 10 of 10 (q2_rawcap). The two q2_avg survivors of the first
+  run were bench gaps (P never reached saturation in the narrow widths; an X log crashed
+  the compare instead of failing it), fixed.
+- Out of context at 299.52 MHz on the xczu49dr (measured): q2_avg AW = 16: WNS +0.370 ns,
+  2229 LUT, 3312 FF, 4 DSP, 32 URAM, 7.5 block-RAM tiles. q2_rawcap AW = 15: WNS +0.886 ns,
+  231 LUT, 858 FF, 16 URAM.
+- Found: `q2_capture` (lab/qick2-top) starts one R clock late. Its compare sees the time two
+  G clocks late, so T0 = START + 2 or + 3 rather than the first R clock at or after START.
+  Its T0 register is right. `q2_rawcap` compares with START - 2. Lab code; not upstream.
+- Found: the raw burst in URAM is not a parameter change of `q2_capture`. UltraRAM has
+  one clock, and the 64 KB data region holds only 4096 words.
+- Found: Vivado synthesis rejects a `string`-typed parameter passed to xpm's
+  `MEMORY_PRIMITIVE` (Synth 8-281 inside xpm_memory.sv), though xsim accepts it; pass the
+  number (1, 2, 3).
+
+## 2026-12-03: QICK II capture for whole experiments at full duty (branch `lab/qick2-avgcap`, IDEAS A31)
+
+Dave: today's capture is short and cannot stream, so the duty cycle is poor; he wants a
+whole experiment, with per-parameter and round-robin averaging, at full duty without
+software reloads (example: single-photon emission in time versus a parameter). Later inputs:
+reduction before the network is fine; about 1 s of raw is enough; readout needs at most
+about 100 MS/s; keep a full-rate burst for scope-like use; add a streaming-analysis mode (an
+averaged power spectrum); check against SMuRF-style readout. Design note only:
+`slab/notes/qick2-avgcap.md`. Nothing built, simulated or run on a board.
+
+- Four paths on one front end per ADC: raw burst; decimated complex stream (CIC order 5 /8
+  then 96-tap FIR /3: 89.6 MS/s at N = 35, 99.84 at N = 39; 76 dB alias rejection in the
+  floating-point model `slab/sim/qick2_avgcap/decim_filter.py`); accumulation into a
+  (parameter, bin) table; an analysis stage feeding the same table.
+- Board fact corrected: the ZCU216 PL DDR4 as the stock preset builds it is 32-bit,
+  MT40A1G8WE-075E, 2666 MT/s, AXI 256 bit (read from the `.hwh` of the 2026-11-26 lab tProc
+  build; its timing summary shows the 333.27 MHz user clock), so 10.67 GB/s peak, not the
+  19-21 GB/s assumed in `readout-limits.md` section 6. 4 GiB addressed.
+- Sizes (`sizing.py`): example 1 (2 us, 11.16 ns bins, 1000 points) is a 3.6 MB table, so
+  DDR4, merge traffic at most 1.44 GB/s; at 100 points it fits 10 URAM. 1 s of raw is 4.30 /
+  4.79 GB, so 4 GiB holds 1.0 / 0.90 s; 1 s of the decimated stream is 358-399 MB.
+- The readout's per-clock boxcar gives only about -16 dB alias rejection whatever FIR
+  follows (model); fine as a cheap first source, not as the final front end.
+- Item 3 (sweeps): linear sweeps of frequency, amplitude and delay are expressible today in
+  player tables (slots stepped by three loop levels). Windows still need one conductor push
+  per shot. There is no parameter field and no averager.
+- Proposed first step for the one-chip image: an on-chip averager on the readout's trace
+  output, with p in the tag and late windows skipped, plus a URAM raw burst. 1-3 DSP,
+  16-32 URAM (est).
+
 ## 2026-12-03 QICK II top: build N met at 599.04 MHz, delivered
 
 Build N (UID 0x9406FF9C; player 9a09d900, generator c940921d with time-zero flag copies, floorplan pairs, ExtraTimingOpt): G +0.020 ns after route with no polish, every group at or above 0 (R +0.231, G->R +0.140, R->G +0.812, AXI +1.659, WHS +0.007). 57 min. +0.043 against M (same player), +0.015 against L. Delivered with q2.py deliver; board tests pass in dry-run. Build O (player c657644e) queued behind it.
