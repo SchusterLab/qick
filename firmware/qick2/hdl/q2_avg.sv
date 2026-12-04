@@ -521,7 +521,11 @@ always_ff @(posedge rclk) begin
 end
 assign rd_res = rres;
 assign rd_ack_r = rdone_t;
-assign st_r = {f_abort, f_len, f_satacc, f_satin, 1'b0, 1'b0, clr_pend || clearing, en_r && ok_r};
+// STATUS bits leave R from a register: no combinational logic before the AXI-side synchroniser
+// (a glitch of clr_pend || clearing at the hand-over could read as "clear done" for one AXI clock).
+reg [7:0] st_q = 8'd0;
+always_ff @(posedge rclk) st_q <= {f_abort, f_len, f_satacc, f_satin, 1'b0, 1'b0, clr_pend || clearing, en_r && ok_r};
+assign st_r = st_q;
 
 // ================================================================ memories
 wire [AW-1:0] rda  = host_issue ? AW'(rq_a) : pa[0];

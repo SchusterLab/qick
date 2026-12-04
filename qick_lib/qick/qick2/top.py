@@ -382,7 +382,10 @@ class Qick2Core:
         if clear:
             self.avg_clear(av, timeout=timeout)
         r.write(AVG_REGS['CTRL'], 1)
-        st = self.avg_status(av)
+        for _ in range(3):                    # STATUS reaches AXI through a synchroniser
+            st = self.avg_status(av)
+            if st['config_valid']:
+                break
         if not st['config_valid']:
             raise RuntimeError('averager %s refused the configuration: %s' % (a['name'], st))
         self._avg_cfg = getattr(self, '_avg_cfg', {})
@@ -397,7 +400,9 @@ class Qick2Core:
         r = self._av(av)
         r.write(AVG_REGS['CMD'], 2 if counters_only else 1)
         t0 = time.time()
-        while r.read(AVG_REGS['STATUS']) & 2:
+        # done = two reads in a row with "clearing" low (image P passes STATUS through a gate
+        # before the synchroniser; a hand-over glitch could read low once)
+        while (r.read(AVG_REGS['STATUS']) & 2) or (r.read(AVG_REGS['STATUS']) & 2):
             if time.time() - t0 > timeout:
                 raise TimeoutError('averager clear not done')
 
