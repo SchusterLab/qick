@@ -553,8 +553,7 @@ def avg_phase(c, P, v, reg, progs, push, gdir):
     for w in words:
         v.w(cr + 0x0C, w)
         v.p(cr + 0x04, 2, 0)
-    tr = [t["k"] for t in P["tones"]].index(1)
-    br = progs["loop"][tr][1][1]
+    br = progs["loop"][1][1][1]                         # the readout tone's block, as loop_phase gives s3_reset.c
     v.w(cr + 0x20, br | (AVG_NR << 8) | (AVG_REPS << 16))
     v.w(reg["sys"] + 0x10, 1)                           # time zero: the PS windows below need known times
     v.g(1000)
@@ -712,6 +711,16 @@ def avg_check(c, P, g, reads, avg, fails):
             if a_ != b_:
                 print(f"   entry {j}: got {a_} want {b_}")
                 break
+    # the sweep: the program's averaged windows (the first (NROWS + 2) REPS windows), mean |I| per row
+    # must grow with the row's gain (s3_avg.c GAIN[] 6000 .. 24000; the DAC is looped back to the ADC)
+    prog_w = mres[:(AVG_NR + 2) * AVG_REPS]
+    mrow = [float(np.mean([abs(d_["I"]) for d_ in prog_w if not d_["tag"] & 0xC000 and d_["tag"] == p_]))
+            for p_ in range(AVG_NR)]
+    oksw = mrow[0] > 0 and all(abs(m_ / mrow[0] - (p_ + 1)) < 0.02 * (p_ + 1) for p_, m_ in enumerate(mrow))
+    print(f"averaging: the program's rows, mean |I| per window {[round(m_) for m_ in mrow]} for gains "
+          f"6000, 12000, 18000, 24000: in proportion 1 : 2 : 3 : 4 within 2 % (each row's gain reached its shots): {'ok' if oksw else 'FAIL'}")
+    if not oksw:
+        fails.append("averaging sweep")
     # result words: the conductor's marks after T0 (bit 1 from the first window, bit 0 from the last)
     cm = [mv for mv, mk in zip(g["cmark"], g["cmark_m"]) if lo <= mk <= hi]
     fb = [d_ for d_ in mres if d_["tag"] & 0xC000]

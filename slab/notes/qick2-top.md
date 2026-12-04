@@ -220,9 +220,15 @@ of an R clock mixed and summed in the fabric, integration weights, 23 DSP; bit-e
   word per window, and frequencies and thresholds stay in tables, as for the players.
 - **Results** go two ways: a record {tag, sequence number, start clock, I, Q, bit, late,
   overlap} into a FIFO the PS reads (1024 deep by default), and the bit with its tag onto
-  the result bus. In the core a collector puts the bit into bit tag[3:0] of the conductor's
-  result word and delivers the word when a window with tag[15] arrives: one readout or
-  several can feed one decision.
+  the result bus. In the core a collector builds the conductor's result word from the tag:
+  tag[15] = 1 puts the bit into bit tag[3:0] and delivers the word; tag[15:14] = 01 puts it
+  there with more windows to follow; tag[15:14] = 00 is an **averaged window** (tag[13:0] =
+  row, for the averager) whose bit goes nowhere. One readout or several can feed one
+  decision, and averaged windows can sit between a round's windows without touching its word.
+  (Before 2026-12-04 every window's bit was written, tag[15] or not: a non-final feedback
+  window now needs Q2_TAG_BIT, 0x4000.) `q2_ro` RMODE (0x5C) bit 0 keeps the results of
+  tag[15:14] = 00 windows out of the FIFO (and NRES and LOST), so a long averaging run does
+  not fill it.
 - **Timing rules** are the readout's: a window reaching q2_ro less than 19 R clocks
   before its start (the readout's 17, plus 2 for q2_ro's registered take) starts late, one that overlaps the previous window starts after it,
   one that finds the queue (4 deep) full is dropped. Each sets the readout's sticky
@@ -232,6 +238,78 @@ of an R clock mixed and summed in the fabric, integration weights, 23 DSP; bit-e
 - **Time.** The readout runs in R with t_r = t_now / 2. For that q2_sys now starts time
   so that every R clock samples an even t_now (a time zero waits at most one G cycle
   more). Checked in the bench: every logged ADC word has an even system time.
+
+## On-chip averaging and the UltraRAM raw burst (`readouts[].averager`, `q2_rawcap`)
+
+The stage-1 blocks of `slab/notes/qick2-avgcap.md` (section 12 has their registers) are
+configurator options:
+
+```toml
+[[readouts]]
+name = "ro0"
+adc = "20"
+[readouts.averager]       # q2_avg on this readout's trace
+aw = 15                   # table 2^AW entries (rows x bins); 10..16, default 15
+rb = 12                   # row headers 2^RB; 4..12
+mem = "ultra"             # or "block" (only with aw <= 12)
+
+[[captures]]
+name = "cap0"
+adc = "20"
+type = "q2_rawcap"        # raw burst in UltraRAM (default q2_capture, block RAM)
+words = 32768             # 4096..65536; read through PAGE, 4096 words a page
+```
+
+- **Where.** `u_avg{k}` sits on readout k's trace (tr_valid / first / last / tag / I / Q from
+  qick2_readout, now ports of `q2_ro`) and its decision events (`ev_dec`, 1 late, 2 overlap),
+  through two R pipeline registers (`AVG_PIPE`) on every signal alike, so the event-to-first-
+  sample distance is unchanged: EVD = 22 R clocks, measured in the bench on the real
+  readout. Region 192 + k (`averagers[]` in the description: name avg{k}, regs, AW, RB, mem,
+  entries, rows_max, evd). A `q2_rawcap` capture is a drop-in for `q2_capture` (same ports,
+  registers plus PAGE at 0x20, INFO version 1 with the UltraRAM bit); the `pairs` floorplan
+  leaves it out of the side pblock (X4..X5 has no UltraRAM) and leaves the averager free.
+- **UltraRAM.** The xczu49dr has 80, all in column X0, rows 3..7. The schema adds envelopes,
+  raw captures (2 per 4096 words) and averagers (2^AW / 4096 x 2 with mem = ultra) and refuses
+  more than 80. Build P: 24 + 16 + 16 = 56. AW = 16 would be 72, with long cascades in one
+  column; the default is 15 (32768 entries: 16 rows of 2048 bins, or 64 rows of 512).
+- **Crossings.** The constraint file's AXI <-> G/R max-delay rules are clock to clock, so they
+  cover q2_avg's and q2_rawcap's registers without new lines; q2_rawcap keeps q2_capture's
+  `tg2_reg` names for the 2-G multicycle.
+- **Library.** `Qick2Core.avg_configure(av, nbins, nrows, presum, shift)`, `avg_rows(av)` (each
+  row read with the sequence-number protocol: header, entries, header again, retried when a
+  window landed in between; returns counts and complex means), `avg_counters`, `avg_status`,
+  `ro_avg_window(ro, tpl, t, p)`, `ro_skip_averaged_results(ro)`; `capture_read` reads page
+  by page. The emulator counts averaged windows per row (`Result.avg`).
+- **Conductor.** `q2_avg_window(ro, tpl, T, sub, p)` in `qick2.h`; `sw/s3_avg.c` is the
+  pattern: shots round robin over the rows, each with an averaged window, the sweep repeated;
+  the gain of a shot is written (`q2_slot`) only once the previous shot's start has passed,
+  since a slot write is seen by every iteration the player enters afterwards.
+- **Board test** `q2t05_avg.py` (dry-run capable) and `q2.py deliver` builds `s3_avg.hex`.
+
+Experiment "trace against a parameter, per-parameter and round-robin averaging", from the PS
+(the real-time version, for short shot periods, is the conductor's `s3_avg.c`; from the PS the
+period must cover a few register writes, and the pushes are paced because the readout queues
+only 4 windows):
+
+```python
+from qick.qick2 import top
+q2 = ...                                     # Qick2Core of the image, as in the board tests
+av, ro = "avg0", 0
+q2.ro_template(ro, 1, pinc, 0, nsamp=1024, thr=(1 << 47) - 1, trace=True)
+q2.avg_configure(av, nbins=32, nrows=len(blocks), presum=4, shift=10)   # 32 bins of 4 R clocks
+q2.ro_skip_averaged_results(ro, True)
+t = q2.time() + 200000
+for rep in range(reps):                      # round robin: the whole sweep repeated
+    for p, blk in enumerate(blocks):         # blocks[p]: the pulse for parameter value p
+        for _ in range(per_value):           # per-parameter averaging: shots in a row
+            while q2.time() < t - 2 * period:
+                pass                         # stay at most two shots ahead
+            q2.start_at(tone, blk, t)
+            q2.ro_avg_window(ro, 1, t + woff, p)   # its trace summed into row p
+            t += period
+counts, mean, rows = q2.avg_rows(av)         # mean[p, bin]: complex average trace of row p
+assert (counts == reps * per_value).all() and q2.avg_counters(av)["late"] == 0
+```
 
 ## Envelope memory per tone, and what fits
 
