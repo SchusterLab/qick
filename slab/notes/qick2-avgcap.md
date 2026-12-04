@@ -1,7 +1,8 @@
 # QICK II capture: raw burst, decimated stream, firmware averaging, analysis stage
 
-Status: design note with sizes, 2026-12-03. Nothing here is built, simulated or run on a
-board. Branch `lab/qick2-avgcap` (from `main`). Tracks IDEAS A31.
+Status: design note with sizes, 2026-12-03. Stage 1 (section 12) built as two blocks,
+simulated against bit-exact models and implemented out of context, 2026-12-04; not yet in
+an image, nothing run on a board. Branch `lab/qick2-avgcap` (from `main`). Tracks IDEAS A31.
 
 How each number is known: **measured** = from a Vivado report or a simulation run in this
 lab; **read** = from source code, a build's hardware description or a public document;
@@ -883,9 +884,327 @@ project of its own, not an extension of this capture.
 9. **Reference point:** the "off" point belongs in the parameter axis, interleaved, for
    noise subtraction in power moments.
 
+## 12. Interface for the top: stage 1 (`q2_avg` averager, `q2_rawcap` raw burst)
+
+Stage 1 of section 8.3 is built and verified as two standalone blocks on
+`lab/qick2-avgcap` (simulation and out-of-context implementation; not yet in an image, not
+on a board):
+
+- `firmware/qick2/hdl/q2_avg.sv`: the on-chip averager on the readout's trace output.
+- `firmware/qick2/hdl/q2_rawcap.sv`: the raw ADC burst in UltraRAM, a drop-in for
+  `q2_capture` (lab/qick2-top).
+
+Models, benches and mutants are in `slab/sim/qick2_avgcap/`. Neither block touches the
+readout, `q2_ro.sv` or the generator. This section is what the integration and the library
+need.
+
+### 12.1 `q2_avg`: ports, clocks, parameters
+
+Ports:
+
+| Port | Domain | Meaning |
+|---|---|---|
+| `aclk`, `aresetn`, `s_*` | AXI | the lab's AXI-Lite slave, 16-bit addresses, as `q2_capture` (`s_awaddr`, `s_awvalid`, `s_awready`, `s_wdata`, `s_wstrb`, `s_wvalid`, `s_wready`, `s_bresp`, `s_bvalid`, `s_bready`, `s_araddr`, `s_arvalid`, `s_arready`, `s_rdata`, `s_rresp`, `s_rvalid`, `s_rready`) |
+| `rclk`, `rresetn` | R | the readout's R clock (299.52 MHz at N = 39, 268.8 MHz at N = 35) and its reset |
+| `tr_valid`, `tr_first`, `tr_last`, `tr_tag[15:0]`, `tr_i[26:0]`, `tr_q[26:0]` | R | the trace of `qick2_readout` (one complex y(T) per R clock of a window with trace = 1) |
+| `ev_dec[1:0]` | R | the readout's decision event (0 on time, 1 late, 2 overlap), K = 1 |
+
+It has no other outputs. Everything except the AXI registers runs in R. The two domains are
+crossed inside: toggles through 2-flop synchronisers, data quasi-static (configuration is
+written while disabled, read addresses are held until the read is done). Constraints: the
+ones `gen.py` already emits for every AXI-to-R block (`set_max_delay -datapath_only`
+5 ns AXI to R, 10 ns R to AXI) cover it; no multicycle or false path is needed.
+
+Parameters (module default; the build value recommended for the one-chip image):
+
+| Parameter | Default | Build | Meaning |
+|---|---|---|---|
+| `AW` | 15 | 15 or 16 | table entries 2^AW, 144 bit each (16 or 32 URAM) |
+| `RB` | 12 | 12 | rows up to 2^RB (66-bit headers in block RAM) |
+| `MEM` | `"ultra"` | `"ultra"` | table memory (`"block"` for a small table) |
+| `MEMH` | `"block"` | `"block"` | header memory |
+| `RL` | 4 | 4 | read latency of both memories (R clocks) |
+| `EVD` | 22 | 22 | R clocks from `ev_dec` to `tr_first` (`qick2_ro_tone`: DLO - 1 + LY, L = 8 real) |
+| `AI`, `AP` | 40, 64 | 40, 64 | I/Q and power sum widths (narrower only in the bench) |
+
+### 12.2 Where it attaches
+
+In `firmware/qick2/hdl/q2_ro.sv` the readout instance `u_ro` (`qick2_readout`, K = 1,
+L = 8, CPLX = 0) leaves these outputs open:
+
+```
+.tr_valid(), .tr_first(), .tr_last(), .tr_tag(), .tr_i(), .tr_q(),
+.ev_dec(), ...
+```
+
+Bring `tr_valid`, `tr_first`, `tr_last`, `tr_tag`, `tr_i`, `tr_q` and `ev_dec` (K = 1: 2 bits)
+out of `q2_ro` as R-domain outputs (or instantiate `q2_avg` inside `q2_ro`), and connect them
+one to one, with `rclk`/`rresetn` the readout's. No register stage may be added on only some
+of them: `ev_dec` and the trace must keep their relative timing, or `EVD` changes. The
+bench drives `ev_dec` exactly `EVD` clocks before `tr_first`; the integrated simulation
+(`run_core.py`) must confirm EVD = 22 once, for example with one deliberately late window
+that must show up in the late counter and nowhere in the table.
+
+### 12.3 What the conductor supplies: the row and the window start
+
+The averager has no command input of its own. Everything comes with the readout window
+that the conductor (or, later, a readout player) already pushes:
+
+```c
+q2_window(ro, tpl, T, sub, p);      /* sw/qick2.h: tag = p, bits [31:16] of the data word */
+```
+
+- **Row (parameter index).** tag[14:0] = p, 0 .. NROWS - 1, in any order (per-parameter
+  or round robin). tag[15] must be 0: a window with tag[15] = 1 is ignored by the
+  averager and counted "ignored", so feedback windows are never averaged. p >= NROWS is
+  counted "row" and adds nothing.
+- **Window start.** The window's own start, T (G time) and sub: first ADC sample
+  n0 = 4 T + sub (`q2_ro.sv`). Bin 0 begins at the window's first trace sample; bin b
+  covers trace samples b M .. b M + M - 1, so bin b starts 2 b M G clocks after the
+  window's first R clock (M = 3: 11.14 ns bins at 299.52 MHz, 11.16 ns at 268.8 MHz).
+  To line bins up across shots, start every averaged window at the same phase of its
+  shot (same T offset, same sub, even T); that is a rule for the program, not checked by
+  the block.
+- **Template.** Averaged windows use a template with trace = 1 (TCTL[17]); only those
+  produce trace samples. The window gives one trace sample per R clock it covers: N/8 for
+  N samples starting on an R-clock boundary (n0 a multiple of 8), one more otherwise (est
+  from `q2_ro.sv`'s rule "sample n is in R clock n/8"; the integrated simulation should
+  confirm it). Choose NBINS x M equal to that count. Fewer samples close the row as `bad`
+  (seq + 1, no count); more set LEN and the extra bins are dropped.
+- **Feedback caveat.** The result-word collector in `q2_core` writes every window's bit
+  to bit tag[3:0] of the next result word, whatever tag[15] is. An averaged window
+  between the feedback windows of one result word overwrites bit p[3:0] of it. Do not
+  interleave averaged windows inside a feedback round (or give the collector a mask; not
+  done).
+- **Late windows.** A window that the readout starts late or overlapping (ev_dec != 0)
+  is skipped and counted "late": issue windows at least 19 R clocks ahead (readout rule).
+
+The free bits [151:80] and [15:2] of the window word stay free; stage 2 moves p there
+(section 3.1) and frees the tag.
+
+### 12.4 `q2_avg` register map (one 64 KB region; suggested region 192 + r for readout r)
+
+| Offset | Name | Access | Bits |
+|---|---|---|---|
+| 0x00 | CTRL | rw | [0] enable: the four configuration registers are taken when it rises |
+| 0x04 | CMD | w | [0] clear table, headers, counters, flags (waits for the current window); [1] clear counters and flags only |
+| 0x08 | STATUS | r | [0] running, [1] clear busy, [2] read busy, [3] configuration valid, [4] SAT_IN, [5] SAT_ACC, [6] LEN, [7] ABORT |
+| 0x0C | INFO | r | [7:0] AW, [15:8] RB, [19:16] RL, [20] UltraRAM, [31:24] version (1) |
+| 0x10 | NBINS | rw | bins per row, 1 .. 2^AW (reset 0: invalid until written) |
+| 0x14 | NROWS | rw | rows, 1 .. 2^RB, NBINS x NROWS <= 2^AW (reset 0) |
+| 0x18 | PRESUM | rw | M, trace samples per bin, 1 .. 16 (reset 1) |
+| 0x1C | SHIFT | rw | right shift before rounding to 18 bits, 0 .. 15 (reset 0) |
+| 0x20 | RADDR | rw | [AW-1:0] index, [29:28] space (0 entry, 1 row header, 2 status block); a write starts the read |
+| 0x24-0x38 | RDATA0-5 | r | the six words below; a read waits until the data is there |
+
+The table and headers come up as zero after configuration of the FPGA (xpm init); clear
+(CMD = 1) before each experiment anyway. Configure only while CTRL = 0: the registers
+cross to R as quasi-static data when enable rises.
+
+RDATA by space:
+
+- entry `p * NBINS + b`: I (64-bit sign-extended, two words), Q (same), P (64 bit);
+- header of row p: count, seq, {bad, ovf}, 0, 0, 0;
+- status index 0: accepted, late, row (p out of range), off, ignored, flags {fs_valid, ABORT,
+  LEN, SAT_ACC, SAT_IN}; index 1: first saturating row, bin.
+
+Per bin, v = sat18(round(sum of M samples >> SHIFT)) for I and Q; the entry adds vI, vQ and
+vI^2 + vQ^2. The host's mean is I / count / M x 2^SHIFT in trace units. A row's count goes up
+once per complete window; seq goes up at bin 0 and at the last bin, so it is odd while a
+window writes the row. A window that wrote only part of a row (short window, or broken by
+the next `tr_first`) closes the row with seq + 1 and sets `bad`. "off" counts windows that
+arrived while disabled, clearing, with an invalid configuration, or right after a broken
+window.
+
+Choosing SHIFT: y(T) is up to about 2^25 per sample for a full-scale tone; v must fit 18
+bits, so SHIFT >= log2(M) + 8 keeps a full-scale input from SAT_IN (est from the lane-sum
+bound RO12 of `qick2-readout.md`). Smaller SHIFT keeps more resolution for small signals;
+SAT_IN tells when it was too small. With 40-bit I and Q, 2^22 windows of full-scale v fit
+before SAT_ACC.
+
+### 12.5 How the host reads rows
+
+A row is consistent when read between two equal, even sequence numbers: read the header,
+the NBINS entries, the header again (the RTL commits each header one clock after its data).
+This works while windows keep arriving; at M = 1 with gap-free windows the host read waits
+for a gap in the bin stream. Each RDATA read crosses to R and back (est 100-200 ns per
+6-word read plus the AXI interconnect). A 1000-bin row is 7 AXI accesses per bin: several
+ms over AXI-Lite (stage 3 adds PS/DMA access).
+
+```python
+class Q2Avg:
+    CTRL, CMD, STATUS, INFO, NBINS, NROWS, PRESUM, SHIFT, RADDR, RDATA = (
+        0x00, 0x04, 0x08, 0x0C, 0x10, 0x14, 0x18, 0x1C, 0x20, 0x24)
+
+    def __init__(self, mmio):            # mmio: read(off), write(off, v) on the region
+        self.m = mmio
+
+    def configure(self, nbins, nrows, presum=3, shift=10, clear=True):
+        self.m.write(self.CTRL, 0)
+        for r, v in ((self.NBINS, nbins), (self.NROWS, nrows), (self.PRESUM, presum),
+                     (self.SHIFT, shift)):
+            self.m.write(r, v)
+        if clear:
+            self.m.write(self.CMD, 1)
+            while self.m.read(self.STATUS) & 2:
+                pass
+        self.m.write(self.CTRL, 1)
+        assert self.m.read(self.STATUS) & 8, "configuration rejected"
+        self.nb, self.presum, self.shift = nbins, presum, shift
+
+    def _read6(self, space, index):
+        self.m.write(self.RADDR, (space << 28) | index)
+        return [self.m.read(self.RDATA + 4 * k) for k in range(6)]
+
+    def row(self, p, tries=10):
+        """(count, I, Q, P, flags) of row p, consistent while windows keep arriving."""
+        for _ in range(tries):
+            h1 = self._read6(1, p)
+            if h1[1] & 1:
+                continue                    # a window is writing the row
+            ent = [self._read6(0, p * self.nb + b) for b in range(self.nb)]
+            if self._read6(1, p)[:3] == h1[:3]:
+                s64 = lambda lo, hi: ((hi << 32 | lo) ^ (1 << 63)) - (1 << 63)
+                I = [s64(e[0], e[1]) for e in ent]
+                Q = [s64(e[2], e[3]) for e in ent]
+                P = [e[5] << 32 | e[4] for e in ent]
+                return h1[0], I, Q, P, h1[2]
+        raise TimeoutError(f"row {p} kept changing")
+
+    def counters(self):
+        acc, late, row, off, ign, fl = self._read6(2, 0)
+        return dict(accepted=acc, late=late, row=row, off=off, ignored=ign, flags=fl)
+```
+
+The bit-exact model `avg_model.py` is what `qick.qick2.top_emu` should use for the
+emulator side (it takes the same configuration and the same window stream).
+
+### 12.6 Description-file fields (q2cfg)
+
+One entry per averager in a new `averagers` list, next to `captures` and `readouts`:
+
+```
+averagers: [{ name: "avg0", readout: 0, region: 192, type: "q2_avg",
+              AW: 16, RB: 12, mem: "ultra", RL: 4, evd: 22, version: 1,
+              entries: 65536, rows_max: 4096 }]
+```
+
+`gen.py` would emit `q2_avg #(.AW(16), .RB(12), .MEM("ultra"), .RL(4), .EVD(22)) u_avg{k}`
+on `u_ro{k}`'s trace outputs, add `qick2/hdl/q2_avg.sv` to the core sources, and add the
+region to `q2_axil_split`. The driver reads INFO and checks it against the description.
+
+### 12.7 `q2_rawcap`: the raw burst in UltraRAM
+
+Not a parameter change of `q2_capture` after all (as first written here), for two reasons
+found while building it: UltraRAM has one clock, and `q2_capture` reads its memory directly
+in the AXI clock (`independent_clock`); and its 64 KB data region holds only 4096 words.
+So `q2_rawcap` is `q2_capture` with:
+
+- the memory in R (`common_clock`, `MEMORY_PRIMITIVE` ultra, `WRITE_MODE_B` read_first,
+  read latency RL);
+- host reads of the memory crossed to R and back (a toggle each way; the word is held
+  quasi-static), est 70 ns per 32-bit read at 100 MHz AXI, before the interconnect;
+- a PAGE register (0x20): the data region shows words PAGE x 4096 .. + 4095;
+- INFO [27:24] RL, [28] UltraRAM, [31:29] version 1 (all 0 in `q2_capture`, so the
+  library can tell them apart);
+- the start compare fixed (below).
+
+Ports are those of `q2_capture`, one for one (`s_*` registers, `m_*` data region, `rclk`,
+`rresetn`, `gclk`, `g_redge`, `t_now_g`, `x[127:0]`), so `gen.py` swaps the module name and
+parameters:
+
+```
+q2_rawcap #(.L(8), .AW(15), .MEM("ultra"), .RL(4)) u_cap{i} (...same connections...);
+```
+
+and keeps the `*tg2_reg*` multicycle constraint (same cell names). Parameters: `L` = 8,
+`AW` = 15 (default; 32,768 words = 109 us at 299.52 MHz, 122 us at 268.8 MHz, 16 URAM;
+AW = 16 doubles it on 32 URAM), `MEM` = "ultra" (or "block" for AW <= 12), `RL` = 4.
+
+Registers: 0x00-0x1C exactly as `q2_capture` (CTRL arm/abort, START, LEN = words - 1,
+STATUS {late, done, writing, armed}, INFO, T0), plus 0x20 PAGE. Description: the
+`captures` entry gains `type: "q2_rawcap"`, `words: 32768`, `mem: "ultra"`, `RL: 4`. Library
+change in `top.py` (`capture_read`): read page by page,
+
+```python
+for pg in range((n + 4095) // 4096):
+    r.write(0x20, pg)                                   # PAGE
+    k = min(4096, n - 4096 * pg) * 4                    # 32-bit reads in this page
+    words += [d.read(4 * j) for j in range(k)]
+```
+
+**Start time.** `q2_capture`'s comment says the capture starts at the first R clock whose
+G time is >= START, but its compare sees the time two G clocks late, so it starts one R
+clock later: T0 = START + 2 or START + 3 (measured in this bench, with the same code before
+the fix). T0 is still reported right, so software that uses T0 is not misled; software that
+assumes T0 = START is off by 3.3-6.7 ns. `q2_rawcap` compares with START - 2 and gives
+T0 = START or START + 1 (the first R clock at or after START). The same one-line fix
+applies to `q2_capture` (lab code on lab/qick2-top, not upstream).
+
+Not done (section 4.1 wishes): pre-trigger ring, triggers other than a time, burst
+sequences.
+
+### 12.8 Resources and timing (measured, out of context)
+
+Vivado 2024.1, xczu49dr-ffvf1760-2-e, out of context: synthesis, place, route, physical
+optimisation; R = 3.339 ns (299.52 MHz), G = 1.6695 ns, AXI 10 ns; the AXI domain
+asynchronous to R and G (in the image `gen.py`'s max-delay constraints time those
+crossings). Scripts kept outside the repository (an `ooc.tcl` of 25 lines: read the file,
+`synth_design -mode out_of_context`, the clocks, `opt/place/phys_opt/route/phys_opt`).
+
+| Block, parameters | WNS (setup) | WHS | LUT | FF | DSP | URAM | Block RAM |
+|---|---|---|---|---|---|---|---|
+| `q2_avg`, AW = 16, RB = 12, RL = 4, ultra/block | +0.370 ns (R) | +0.042 ns | 2229 | 3312 | 4 | 32 | 7 RAMB36 + 1 RAMB18 (headers) |
+| `q2_rawcap`, L = 8, AW = 15, RL = 4, ultra | +0.886 ns (G input path; R: +0.975 ns) | +0.039 ns | 231 | 858 | 0 | 16 | 0 |
+
+The worst `q2_avg` path is the forwarding select into the saturating adder (`hit` to the
+write data, 9 logic levels); it is the first place to add a stage if the image's placement
+is worse than out of context. In the one-chip image, with the averager at AW = 16 and the
+raw burst at AW = 15, the two take 48 of the device's 80 URAM; with today's image's 24 URAM
+that is 72 (est: the image's envelopes may move to block RAM, `qick2-top.md`). AW = 15 for
+the averager saves 16.
+
+### 12.9 Verification
+
+- `check_rtl.py` (q2_avg against `avg_model.py`), three configurations (block RAM with
+  RL = 2, EVD = 5; URAM with RL = 4, EVD = 22; full widths 40/64 with RL = 3): per
+  configuration 1156 accepted windows, 10 late, 15 out of range, 30 off, 7 ignored, five
+  full table/header/status dumps and the consistent in-run row reads (4-7 consistent,
+  14-15 retried) all equal to the model; SAT_IN, SAT_ACC (narrow widths), LEN and ABORT
+  all exercised. Measured 2026-12-04.
+- `check_raw.py` (q2_rawcap against `raw_model.py`), three configurations (URAM AW = 13
+  RL = 4, two pages; block RAM AW = 12 RL = 2; URAM AW = 13 RL = 3): 15 captures each
+  (full, short over long, late, abort while waiting, abort while writing, one word,
+  random), 13,025-21,217 words read through the data region and compared; T0 and STATUS
+  checked against the model. All match.
+- Mutants (`mutants.py`): q2_avg **19 of 19** caught, q2_rawcap **10 of 10** caught (final
+  sources, 2026-12-04). Two q2_avg mutants survived the first run and were bench gaps, not
+  equivalent mutants:
+  - "P sum wraps instead of saturating": the saturation phase gave each entry 20 ops of
+    about 2^35, short of 2^40 in the narrow bench width. It now runs row 1 until P must
+    saturate when AP <= 41.
+  - "pre-sum not cleared at a first sample": the bench did see it, but the pre-sum
+    register had no initial value, so the mutant's log held X and the compare crashed
+    instead of reporting a mismatch. The registers now start at zero (as the FPGA does),
+    unreadable logs count as a mismatch, and the mutant shows as a carried-over partial
+    bin (137 differences).
+- Not covered by a mutant yet (from the list in 8.4): "first-shot write turned into an add
+  of stale data" (no such path: the table is cleared, the bench compares after clears) and
+  "count updated before the data" (the header is committed one clock after its data; a
+  mutant that commits it earlier is not in the list).
+- Not done: the integrated simulation in `run_core.py` (EVD = 22 against the real
+  readout), the emulator model in `qick.qick2.top_emu`, a build in the image, a board run.
+
 ## Files
 
 | File | What |
 |---|---|
 | `slab/sim/qick2_avgcap/sizing.py` | every rate, size and growth number in this note (stdlib only) |
 | `slab/sim/qick2_avgcap/decim_filter.py` | CIC + FIR decimation options: droop and alias rejection (numpy) |
+| `firmware/qick2/hdl/q2_avg.sv` | stage-1 averager (section 12) |
+| `slab/sim/qick2_avgcap/avg_model.py` | its bit-exact model |
+| `slab/sim/qick2_avgcap/tb_avg.sv`, `check_rtl.py` | xsim bench against the model (`python check_rtl.py WORKDIR`) |
+| `firmware/qick2/hdl/q2_rawcap.sv` | raw ADC burst in UltraRAM (section 12.7) |
+| `slab/sim/qick2_avgcap/raw_model.py` | its model |
+| `slab/sim/qick2_avgcap/tb_raw.sv`, `check_raw.py` | xsim bench against the model (`python check_raw.py WORKDIR`) |
+| `slab/sim/qick2_avgcap/mutants.py` | mutant runs (`python mutants.py WORKDIR avg`, `... raw`) |

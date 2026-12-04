@@ -3,6 +3,32 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-12-04: QICK II stage 1 built: averager `q2_avg` and URAM raw burst `q2_rawcap` (branch `lab/qick2-avgcap`, IDEAS A31)
+
+Stage 1 of `slab/notes/qick2-avgcap.md` (section 8.3) as two standalone blocks, with
+models, xsim benches, mutants and out-of-context implementation. Not yet in an image, not
+on a board. Interface for the top and the library: the note's section 12.
+
+- `firmware/qick2/hdl/q2_avg.sv`: sums the readout's trace by (row p = tag[14:0], bin) into
+  I, Q, I^2+Q^2 (saturating 40/40/64 bit), per-row count and sequence number. Matches
+  `avg_model.py` bit for bit in three bench configurations (measured).
+- `firmware/qick2/hdl/q2_rawcap.sv`: `q2_capture` with its memory in R-clock UltraRAM, a
+  PAGE register and R-side host reads; same ports and registers. Matches `raw_model.py`.
+- Mutants: 19 of 19 (q2_avg), 10 of 10 (q2_rawcap). The two q2_avg survivors of the first
+  run were bench gaps (P never reached saturation in the narrow widths; an X log crashed
+  the compare instead of failing it), fixed.
+- Out of context at 299.52 MHz on the xczu49dr (measured): q2_avg AW = 16: WNS +0.370 ns,
+  2229 LUT, 3312 FF, 4 DSP, 32 URAM, 7.5 block-RAM tiles. q2_rawcap AW = 15: WNS +0.886 ns,
+  231 LUT, 858 FF, 16 URAM.
+- Found: `q2_capture` (lab/qick2-top) starts one R clock late. Its compare sees the time two
+  G clocks late, so T0 = START + 2 or + 3 rather than the first R clock at or after START.
+  Its T0 register is right. `q2_rawcap` compares with START - 2. Lab code; not upstream.
+- Found: the raw burst in URAM is not a parameter change of `q2_capture`. UltraRAM has
+  one clock, and the 64 KB data region holds only 4096 words.
+- Found: Vivado synthesis rejects a `string`-typed parameter passed to xpm's
+  `MEMORY_PRIMITIVE` (Synth 8-281 inside xpm_memory.sv), though xsim accepts it; pass the
+  number (1, 2, 3).
+
 ## 2026-12-03: QICK II capture for whole experiments at full duty (branch `lab/qick2-avgcap`, IDEAS A31)
 
 Dave: today's capture is short and cannot stream, so the duty cycle is poor; he wants a
