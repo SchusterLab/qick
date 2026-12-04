@@ -396,6 +396,11 @@ endfunction
 // cycle (x <= 0: due; x = 0: on time; age >= CR: block word read), the block word.
 logic [CMDQ-1:0]       cq_v, cq_due, cq_z, cq_rd, cq_m;
 logic [CMDQ-1:0]       cq_due2, cq_z2;  // x <= 1, x = 1 (the next cycle's due, zero)
+// The start decision's view of a slot, one register: cq_dr = cq_due2 && age + 1 >= CR (due in
+// the next cycle and its word read), formed a cycle ahead from cq_due3 (x <= 2: cq_due2 of the
+// next cycle) and the age. In the two cycles after an arrival the age is below CR - 1, so
+// cq_dr is 0 there and cq_due3 is not needed exact (it is loaded with the arrival's x <= 1).
+logic [CMDQ-1:0]       cq_due3, cq_dr;
 logic [TW-1:0]         cq_T   [CMDQ];
 logic [BAW-1:0]        cq_b   [CMDQ];
 // x = T - KE - t of each slot, counting down by one per cycle, as a low part cq_lo (XLW bits)
@@ -435,6 +440,8 @@ block_t                wq_r;  logic cw2_v;  logic [QIW-1:0] cw2_slot;
 logic [QIW-1:0]        ch_r, ctl_r;
 // copies of the head index for the head-word and head-x selects (fanout; kept apart)
 (* keep = "true", dont_touch = "true" *) logic [QIW-1:0] chW_r, chX_r;
+// ... and for the start decision's cq_dr select
+(* keep = "true", dont_touch = "true" *) logic [QIW-1:0] chB_r;
 logic [QNW-1:0]        cqn_r;
 logic                  lost_r;
 logic [BWW-1:0]        bqC, bq0;
@@ -487,6 +494,7 @@ logic             rAle1_r;               // rA <= 1 (kept beside rA: off aFn's p
 logic             dueA_r, zA_r;         // rA <= 0, rA = 0 (this cycle)
 logic [2:0]       wc_r;                 // t - went (saturating)
 logic             fw_r;                 // wc >= L_MIN
+logic             fwn_r;                // wc + 1 >= L_MIN (phase A's readiness for the next cycle)
 logic             evp_r;                // a boundary or command start in the previous cycle
 logic [3:0]       nseen_r;              // iterations outstanding, as the sequencer sees them
 logic             room_r;
@@ -562,6 +570,7 @@ logic [NL-1:0]    rs_r, lb_r, lbs_r, lc_r;
 // lookup decision (handled a cycle later, in cycle t + 2)
 logic             dec_r, lr_r, dF_r, dOk_r, dlate_r;
 logic [4:0]       dc_r;
+logic             dcge_r;               // dc + 1 >= DK (saturating), registered with dc_r
 logic [NBUS-1:0]  ws_r, bv_r;
 logic [LWX-1:0]   didx_r;
 logic [TAWX-1:0]  tad_r;                // target-table address, formed with didx_r
@@ -599,7 +608,7 @@ logic bEntD, bEntC, bEntA;              // = bEnt, from the copies of hm_r
 // assuming no event now, and gated by "no event now". Registered, and replicated.
 (* max_fanout = 48 *) logic aF_r, bF_r;
 (* keep = "true", dont_touch = "true" *) logic [NS-1:0] bFa_r;   // copies of bF_r, one per slot: counter/accumulator clears
-logic aFn, bFn, roomn, lrn, gAn, vHn, dueHn, rdHn;
+logic aFn, bFn, roomn, lrn, gAn, vHn, dueHn, rdHn, hdH;
 logic [1:0] lk_n;
 logic condNow;
 logic [BAW-1:0] baddr;
@@ -659,8 +668,13 @@ always_comb begin
       NX_LOOKUP: lk_n = (LW == 0) ? LK_IDLE : Stm_r ? LK_MISST : Sstop_r ? LK_IDLE : Sm_r ? LK_MISSB : LK_ENTER;
       default:   lk_n = Sstop_r ? LK_IDLE : Sm_r ? LK_MISSB : LK_ENTER;
    endcase
-   aFn = !rst && !aF_r && !bF_r && run_r && rAle1_r && roomn && gAn;
-   bFn = !rst && !aF_r && !bF_r && (!run_r || (aFn && last_r && lk_n != LK_ENTER)) && vHn && dueHn && rdHn && roomn;
+   // (aF_r and bF_r are reset with rst_i, which covers rst: no rst term in aFn, bFn.)
+   // The head's readiness: vHn && dueHn && rdHn is hdH: an arrival into the head slot (arrH)
+   // is never ready (its word is read CR >= 4 cycles later), and when the queue holds a
+   // command (hdV_r) the arrival does not go to the head slot.
+   hdH = hdV_r && cq_dr[chB_r];
+   aFn = !aF_r && !bF_r && run_r && rAle1_r && roomn && gAn;
+   bFn = !aF_r && !bF_r && roomn && hdH && (!run_r || (rAle1_r && last_r && gAn && lk_n != LK_ENTER));
 end
 
 always_comb begin
@@ -722,6 +736,9 @@ always_ff @(posedge clk) begin
       due_n[i] = cq_due2[i];  z_n[i] = cq_z2[i];  rd_n[i] = cq_age[i] + 1 >= CR;
       // x <= 2: hi < 0, or hi = 0 and lo <= 2; x = 2: hi = 0 and lo = 2
       cq_due2[i] <= cq_hi[i][XHW-1] || (cq_hz[i] && cq_lo[i] <= 2);  cq_z2[i] <= cq_hz[i] && cq_lo[i] == 2;
+      // x <= 3 now: cq_due2 of the next cycle; cq_dr: cq_due2 && age + 1 >= CR of the next cycle
+      cq_due3[i] <= cq_hi[i][XHW-1] || (cq_hz[i] && cq_lo[i] <= 3);
+      cq_dr[i] <= cq_due3[i] && ((cq_age[i] == 4'hf) ? 5'd16 : 5'(cq_age[i]) + 5'd2) >= CR;
       cq_lo[i]  <= cq_lo[i] - 1'b1;  cq_lz[i] <= cq_lo[i] == 1;
       cq_hm[i] <= cq_hd[i] - 1'b1;
       cq_dz[i] <= cq_hd[i] == 0;  cq_deq[i] <= cq_hd[i] == XHB;
@@ -748,6 +765,7 @@ always_ff @(posedge clk) begin
          cq_dgt[i] <= $signed(i1.xh[XTW-1:XLW]) > XHB;  cq_dlt[i] <= $signed(i1.xh[XTW-1:XLW]) < -XHB;
          cq_due[i] <= i1.dle[2];  cq_z[i] <= i1.dle[2] && !i1.dle[1];     // dx <= KE + 1, = KE + 1
          cq_due2[i] <= i1.dle[3];  cq_z2[i] <= i1.dle[3] && !i1.dle[2];   // dx <= KE + 2, = KE + 2
+         cq_due3[i] <= i1.dle[3];  cq_dr[i] <= 1'b0;                       // (not ready for CR - 1 cycles)
          cq_age[i] <= 4'd1;  cq_rd[i] <= 1 >= CR;
          cq_m[i] <= i1.cm;
       end
@@ -768,7 +786,7 @@ always_ff @(posedge clk) begin
       cq_room_r <= qn1 < CMDQ;  cq_roomH_r <= qn1 < CMDQ;
       roomA_r <= {CMDQ{qn1 < CMDQ}};
    end
-   ch_r  <= ch_r + bF;  chW_r <= chW_r + bF;  chX_r <= chX_r + bF;  chT_r <= chT_r + bF;  chT1_r <= chT1_r + bF;
+   ch_r  <= ch_r + bF;  chB_r <= chB_r + bF;  chW_r <= chW_r + bF;  chX_r <= chX_r + bF;  chT_r <= chT_r + bF;  chT1_r <= chT1_r + bF;
    ctl_r <= ctl_r + arr_ok;
    cqn_r <= cqn_r + arr_ok - bF;
    if (i1.v && i1.cv && !arr_ok) lost_r <= 1'b1;
@@ -815,7 +833,7 @@ always_ff @(posedge clk) begin
    pop_r <= bF;
    c_cmd_r <= xs_r[pop_r] + hm4_r[pop_r];   // (= xs - 4 + len)
    D_cmd_r <= hT2_r[pop_r] + TW'(hl_r[pop_r]);
-   if (rst_i) begin cq_v <= '0; ch_r <= '0; chW_r <= '0; chX_r <= '0; chT_r <= '0; chT1_r <= QIW'(1); roomA_r <= '1;
+   if (rst_i) begin cq_v <= '0; ch_r <= '0; chB_r <= '0; chW_r <= '0; chX_r <= '0; chT_r <= '0; chT1_r <= QIW'(1); roomA_r <= '1;
                     hdV_r <= 1'b0; ctl_oh_r <= CMDQ'(1); cq_room_r <= 1'b1; cq_roomH_r <= 1'b1; ctl_r <= '0; cqn_r <= '0; lost_r <= 1'b0; cw_v <= 1'b0; cw2_v <= 1'b0;
                     vH_r <= 1'b0; pop_r <= 1'b0; aF_r <= 1'b0; bF_r <= 1'b0; bFa_r <= '0; end
 end
@@ -837,6 +855,7 @@ always_ff @(posedge clk) begin
    zA_r   <= rA_eq(1);
    wc_r   <= (wc_r == 3'd7) ? wc_r : wc_r + 1'b1;
    fw_r   <= ((wc_r == 3'd7) ? 3'd7 : wc_r + 1'b1) >= L_MIN;
+   fwn_r  <= ((wc_r >= 3'd6) ? 3'd7 : wc_r + 3'd2) >= L_MIN;
    evp_r  <= aF || bF;
    ent_r  <= entr;
    push_r <= hand;
@@ -883,7 +902,7 @@ always_ff @(posedge clk) begin
       c = bEntA ? c_cmd_r : aSuccA ? c_succ_r : c_rep_r;
       rAl_r <= c[RL-1:0];  rAlz_r <= c[RL-1:0] == 0;
       rAh_r <= c[RW-1:RL];  rAhd_r <= c[RW-1:RL] - 1'b1;  rAhz_r <= c[RW-1:RL] == 0;
-      rAle1_r <= c <= 1;  wc_r <= 3'd1;  fw_r <= 1 >= L_MIN;
+      rAle1_r <= c <= 1;  wc_r <= 3'd1;  fw_r <= 1 >= L_MIN;  fwn_r <= 2 >= L_MIN;
       rem_r  <= bEntA ? remH_r : aSuccA ? remS_r : rem_r - 1'b1;
       last_r <= bEntA ? lastH_r : aSuccA ? lastS_r : lastR_r;
    end
@@ -921,7 +940,7 @@ always_ff @(posedge clk) begin
    if (rst_i) begin
       run_r <= 1'b0;  runH_r <= 1'b0;  evp_r <= 1'b0;  ent_r <= 1'b0;  push_r <= 1'b0;  nseen_r <= '0;  room_r <= 1'b1;
       bsrc_r <= '0;  last_r <= 1'b1;  rAl_r <= '0;  rAlz_r <= 1'b1;  rAh_r <= '0;  rAhd_r <= '1;  rAhz_r <= 1'b1;
-      rAle1_r <= 1'b1;  dueA_r <= 1'b0;  zA_r <= 1'b0;  wc_r <= '0;  fw_r <= 1'b0;
+      rAle1_r <= 1'b1;  dueA_r <= 1'b0;  zA_r <= 1'b0;  wc_r <= '0;  fw_r <= 1'b0;  fwn_r <= 1'b0;
       lk_r <= LK_IDLE;  lkD_r <= LK_IDLE;  lkA_r <= LK_IDLE;  condC_r <= 1'b0;  rs_r <= '0;  lb_r <= '0;  lbs_r <= '0;  lc_r <= '0;
       for (int j = 0; j < NL; j++) cnt_r[j] <= '0;
       // the accumulators have no reset: they are read only while running (accS_r under aRep
@@ -946,8 +965,10 @@ always_comb begin
    dec_e = ent_r ? 1'b0 : dec_r;
    dF = i2.v && (LW > 0) && run_r && cd_r.next == NX_LOOKUP && last_r && !dec_e && rA_le(DK - 1);
    lrn = !dF && !dF_r && (((dc_r == 5'h1f) ? dc_r : dc_r + 1'b1) >= DK);
-   // phase A's readiness for the next cycle (cd, last unchanged without an entry)
-   gAn = !last_r || (isLook ? (dec_e && lrn) : (isFetch ? (((wc_r == 3'd7) ? 3'd7 : wc_r + 1'b1) >= L_MIN) : 1'b1));
+   // phase A's readiness for the next cycle (cd, last unchanged without an entry). With
+   // dec_e there is no decision now (dF needs !dec_e), so dec_e && lrn = dec_e && !dF_r &&
+   // dcge_r: no path from dF; the counts' compares are registered (dcge_r, fwn_r).
+   gAn = !last_r || (isLook ? (dec_e && !dF_r && dcge_r) : (isFetch ? fwn_r : 1'b1));
    dOk = 1'b1;  didx = '0;
    for (int j = 0; j < LWX; j++)
       if (j < cd_r.nbits) begin
@@ -977,13 +998,18 @@ always_ff @(posedge clk) begin
       if (dF2_r) tad_r <= TAWX'(cd_r.tbase + didx_r);
    end
    // cycles since the decision (as A sees them): 3 in the cycle after dF_r
-   dc_r <= dF_r ? 5'd3 : ((dc_r == 5'h1f) ? dc_r : dc_r + 1'b1);
+   begin
+      logic [4:0] dn;
+      dn = dF_r ? 5'd3 : ((dc_r == 5'h1f) ? dc_r : dc_r + 1'b1);
+      dc_r <= dn;
+      dcge_r <= ((dn == 5'h1f) ? dn : dn + 1'b1) >= DK;
+   end
    lr_r <= lrn;
    gA_r <= gAn;
    // target read (the cycle after the decision), then its block word (bsrc 2)
    t_q <= target_t'(tmem[tad_r]);
    lk2_r <= (TD == 0) ? dF_r : dF3_r;  tmiss2_r <= {1'b0, didx_r} >= cd_r.tlen;
-   if (rst_i) begin dec_r <= 1'b0; dc_r <= '0; lr_r <= 1'b0; gA_r <= 1'b0; dF_r <= 1'b0; dF2_r <= 1'b0; dF3_r <= 1'b0;
+   if (rst_i) begin dec_r <= 1'b0; dc_r <= '0; dcge_r <= 1'b0; lr_r <= 1'b0; gA_r <= 1'b0; dF_r <= 1'b0; dF2_r <= 1'b0; dF3_r <= 1'b0;
                     lk2_r <= 1'b0; ws_r <= '0; bv_r <= '0; wbv_r <= '0; end
 end
 
@@ -1600,6 +1626,9 @@ always @(posedge clk)
          $fatal(1, "qick2_player: registered boundary decision differs (t=%0d)", tm_r);
       if (bF_r != (i1.v && (!run_r || (aF_r && last_r && lk_r != LK_ENTER)) && vH_r && dueH_r && rdH_r && !evp_r && room_r))
          $fatal(1, "qick2_player: registered command decision differs (t=%0d)", tm_r);
+      if (gAn != (!last_r || (isLook ? (dec_e && lrn) : (isFetch ? (((wc_r == 3'd7) ? 3'd7 : wc_r + 1'b1) >= L_MIN) : 1'b1)))
+          || hdH != (vHn && dueHn && rdHn) || chB_r != ch_r)
+         $fatal(1, "qick2_player: start decision's registered readiness differs (t=%0d)", tm_r);
       if (cnt_f_r > FIFO) $fatal(1, "qick2_player: FIFO overflow (t=%0d)", tm_r);
       if (fmn_r > FIFO - 4) $fatal(1, "qick2_player: FIFO RAM overflow (t=%0d)", tm_r);
       if (fs_q[FSD].v && pr.v && pr.t != ft_q[FSD]) $fatal(1, "qick2_player: fault streams out of step (t=%0d)", tm_r);
