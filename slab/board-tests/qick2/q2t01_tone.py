@@ -43,7 +43,7 @@ def play_tone(board, tone, f_mhz, amp, npulse, t_start):
     q2 = board.q2
     env = np.full(1024, 32767, dtype=np.int64)
     q2.load_envelope(tone, env, np.zeros_like(env))
-    tb, b = drv.compile_pulses([dict(t=0, freq=q2.freq_word(f_mhz), gain=board.gain_word(amp), env=0, dur=1024)],
+    tb, b = drv.compile_pulses([dict(t=0, freq=Q.pulse_freq_word(board, tone, f_mhz), gain=board.gain_word(amp), env=0, dur=1024)],
                                reps=npulse, length=64)
     q2.load_tables(tone, tb)
     q2.start_at(tone, b, t_start)

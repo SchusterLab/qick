@@ -234,6 +234,41 @@ def main(test, doc, add_args, body, argv=None):
     return EXIT_CODES[res.status]
 
 
+# ---- tones
+def pulse_freq_word(board, tone, freqs_mhz):
+    """The frequency word of a pulse on `tone` that plays freqs_mhz (one value or a list). A plain
+    generator plays the first. A multi-tone block (description tones[].multi) gets its tone set 0
+    written: tone k at freqs_mhz[k] with gain 1 / len(freqs_mhz) (so the sum stays within the
+    pulse's amplitude), the block's other tones gain 0; the word selects set 0. A band-limited
+    block (multi.band = 'limited') needs every frequency within multi.passband_mhz of the centre
+    of the lowest and highest (its carrier); else Abort."""
+    q2 = board.q2
+    fl = [float(f) for f in (freqs_mhz if isinstance(freqs_mhz, (list, tuple)) else [freqs_mhz])]
+    t = q2.tone(tone)
+    m = t.get('multi')
+    if not m:
+        if len(fl) > 1:
+            raise Abort('tone %s is one generator: one frequency, not %d' % (t['name'], len(fl)))
+        return q2.freq_word(fl[0])
+    nt = m['count']
+    if len(fl) > nt:
+        raise Abort('tone %s is a block of %d tones: at most %d frequencies' % (t['name'], nt, nt))
+    if m.get('band') == 'limited':
+        fc = (min(fl) + max(fl)) / 2
+        if max(abs(f - fc) for f in fl) > m['passband_mhz']:
+            raise Abort('tone %s is band-limited: the frequencies must lie within +-%.1f MHz of their centre '
+                        '(%.1f MHz)' % (t['name'], m['passband_mhz'], fc))
+    q2.load_tone_set(t['index'], 0, fl + [fl[0]] * (nt - len(fl)),
+                     gains=[1.0 / len(fl)] * len(fl) + [0.0] * (nt - len(fl)))
+    return q2.set_freq_word(t['index'], 0)
+
+
+def env_samples(board, tone):
+    """Envelope memory of a tone's generator, in samples."""
+    g = board.q2.tone(tone)['generator']
+    return g['env_words'] * g.get('samples_per_word', 16)
+
+
 # ---- analysis
 def alias_mhz(f, fs):
     """Where a tone at f appears after sampling at fs (0 .. fs/2)."""

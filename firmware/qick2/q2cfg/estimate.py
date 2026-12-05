@@ -44,9 +44,6 @@ BLOCKS = {
                        clock="G", slack=BL_SLACK),
     "mtbl_per_tone": dict(res=BL_PER, src="measured, the difference of the NT=6 and NT=3 runs / 3", clock="G",
                           slack=BL_SLACK),
-    # EXTRA_LAT delay of a generator path (256 bits per output word; SRL32 per bit per 32 clocks)
-    "delay_per_word": dict(res=(512, 256, 0, 0, 0), src="est (256-bit delay of up to 64 clocks in SRLs)",
-                           clock="G", slack=None),
     "sum_per_extra_tone": dict(res=(400, 300, 0, 0, 0), src="est (16 lanes x 17-bit add + saturate)", clock="G", slack=None),
     "capture_4096": dict(res=(400, 600, 14.5, 0, 0), src="est (128 x 4096 block RAM)", clock="R", slack=None),
     "conductor": dict(res=(1777, 1736, 4.5, 0, 4),
@@ -68,11 +65,6 @@ BLOCKS = {
 
 def schema_has_multi(c):
     return any(tn.get("kind") == "multi" for ch in c.get("channels", []) for tn in ch.get("tones", []))
-
-
-def _block_lat(tn, c):
-    from . import schema
-    return schema.block_lat(tn, c)
 
 
 def estimate(c):
@@ -108,11 +100,6 @@ def estimate(c):
                              (g[0] + el, g[1], g[2] + eb, eu, g[4])))
         from . import schema
         extra = sum(sum(schema.subtones(tn) for tn in ch["tones"]) - 1 for ch in c["channels"])
-        mtl = schema.multi_tone_lat(c)
-        nd = sum((mtl - _block_lat(tn, c) > 4) * schema.subtones(tn) for ch in c["channels"] for tn in ch["tones"])
-        if nd:
-            rows.append((f"latency equalisation (EXTRA_LAT up to {mtl}), per output word", nd,
-                         BLOCKS["delay_per_word"]["res"]))
         if extra:
             rows.append(("summing stage, per extra tone", extra, BLOCKS["sum_per_extra_tone"]["res"]))
     for cp in c["captures"]:

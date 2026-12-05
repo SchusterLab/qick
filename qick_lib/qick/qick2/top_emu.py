@@ -445,11 +445,14 @@ class Q2Emu:
             if i not in self._tables:
                 continue
             cfg, tb = self._tables[i]
-            sched = sorted((t + self.toff, w) for (t, tg, w) in allcmd if tg == i)
+            # a multi-tone block's player runs `lead` cycles ahead (its T_OFF): a command reaches it
+            # that much later in its own time; its pulse times keep the others' meaning at the DAC
+            lead = self.desc["tones"][i].get("player", {}).get("lead", 0)
+            sched = sorted((t + self.toff + lead, w) for (t, tg, w) in allcmd if tg == i)
             if not sched:
                 continue
             t0 = sched[0][0] - 10
-            R.tones[name] = Player(self._with_pipe(tb)).run(until + self.toff - t0, drv.cmd_inputs(sched, cfg, t0))
+            R.tones[name] = Player(self._with_pipe(tb)).run(until + self.toff + lead - t0, drv.cmd_inputs(sched, cfg, t0))
             R.tones[name].t0 = t0
         R.flags = {n: dict(late=r.flags.late, overlap=r.flags.overlap, stale=r.flags.stale, underrun=r.flags.underrun)
                    for n, r in R.tones.items()}

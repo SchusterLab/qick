@@ -52,7 +52,7 @@ def body(board, args, res):
     blocks = []
     for tn, fr in zip(tones, (args.freq1, args.freq2)):
         q2.load_envelope(tn, env, np.zeros_like(env))
-        tb, b = drv.compile_pulses([dict(t=0, freq=q2.freq_word(fr), gain=board.gain_word(args.amp), env=0, dur=1024)],
+        tb, b = drv.compile_pulses([dict(t=0, freq=Q.pulse_freq_word(board, tn, fr), gain=board.gain_word(args.amp), env=0, dur=1024)],
                                    reps=12, length=64)
         q2.load_tables(tn, tb)
         blocks.append(b)

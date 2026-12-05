@@ -208,17 +208,22 @@ def test_board_test_dry_runs(script, tmp_path):
         assert r.returncode == 0 and "emulator pushes as many words" in r.stdout, r.stdout + r.stderr
 
 
-def test_emulator_runs_feedback_program(tmp_path):
+@pytest.mark.parametrize("cfg", ["s3-bf1-chip.toml", "s3-bf1-chip-n35-mtbl6.toml"])
+def test_emulator_runs_feedback_program(tmp_path, cfg):
     """The image emulator runs the feedback program of the configuration: a drive pulse exactly in
-    the rounds whose bit is 1, at T0 + i PERIOD + TFB (player time + offset)."""
+    the rounds whose bit is 1, at T0 + i PERIOD + TFB (player time + offset). With a band-limited
+    readout block the block's player leads by its latency (its commands reach it that much later in
+    its own time) and the drive's TFB is the image's without a block."""
     if not os.path.exists(GCC):
         pytest.skip("no RISC-V GCC")
     sys.path.insert(0, os.path.join(REPO, "qick_lib"))
     from qick.qick2 import top_emu, player_drv as drv
     from qick.qick2.player_emu import Slot
-    c, _ = schema.normalize(schema.load(os.path.join(Q2, "configs", "s3-bf1-chip.toml")))
+    c, _ = schema.normalize(schema.load(os.path.join(Q2, "configs", cfg)))
     img = tmp_path / "img"
     out = gen.generate(c, str(img), uid=1)
+    lead = out["desc"]["tones"][1]["player"]["lead"]
+    assert lead == (47 if "mtbl" in cfg else 0) and out["desc"]["tones"][0]["player"]["lead"] == 0
     subprocess.run([os.path.join(Q2, "sw", "build.sh"), str(img / "s3"), os.path.join(Q2, "sw", "s3_reset.c"), "16",
                     f"-I{img}"], check=True)
     words = [int(x, 16) for x in open(img / "s3.hex").read().split()]
@@ -238,6 +243,58 @@ def test_emulator_runs_feedback_program(tmp_path):
     tfb = out["desc"]["timing"]["s3_tfb"]
     assert starts == [100000 + 600 * i + tfb + off for i, b in enumerate(bits) if b]
     assert not any(r.flags["drive"].values()) and len(r.windows) == 8
+    assert not any(r.flags["readout"].values()) and len(r.tones["readout"].pulses) == 8
+    assert "#define Q2_S3_TFB %d " % tfb in open(img / "q2_build.h").read()
+
+
+def test_emulator_player_lead(tmp_path):
+    """A band-limited block's player runs 47 G ahead: a startAt pushed with notice enough for the
+    drive (30 G after its arrival) is late on the block; with 100 G both play, at the same T."""
+    sys.path.insert(0, os.path.join(REPO, "qick_lib"))
+    from qick.qick2 import top_emu, player_drv as drv
+    c, _ = schema.normalize(schema.load(os.path.join(Q2, "configs", "s3-bf1-chip-n35-mtbl6.toml")))
+    desc = gen.generate(c, str(tmp_path), uid=1)["desc"]
+    cfg = drv.default_cfg()
+    tb = drv.compile_pulses([dict(t=0, freq=0, gain=9000, env=0, dur=32)], cfg, length=8)
+    got = {}
+    for notice in (30, 100):
+        em = top_emu.Q2Emu(desc)
+        em.tables("drive", (cfg, tb))
+        em.tables("readout", (cfg, tb))
+        T = 1000 + top_emu.CMD_DELAY + desc["timing"]["player_time_offset"] + notice
+        em.ps_push(1000, 0, drv.cmd_start_at(tb[1], T))
+        em.ps_push(1000, 1, drv.cmd_start_at(tb[1], T))
+        r = em.run_conductor([0x0000006F], until=5000)              # "j .": the PS pushes only
+        got[notice] = (r.flags["drive"]["late"], r.flags["readout"]["late"],
+                       [e.t + r.tones[n].t0 for n in ("drive", "readout") for e in r.tones[n].pulses], T)
+    assert got[30][:2] == (False, True) and got[30][2][0] == got[30][3] and got[30][2][1] > got[30][3]
+    assert got[100][:2] == (False, False) and got[100][2] == [got[100][3]] * 2
+
+
+def test_board_test_dry_runs_band_limited(tmp_path):
+    """Image R's configuration (six readout tones in a band-limited block): the tone tests write the
+    block's tone set 0; q2t04 with six readout frequencies passes, and frequencies wider than the
+    block's passband stop before anything plays (ABORT, exit 3)."""
+    c, _ = schema.normalize(schema.load(os.path.join(Q2, "configs", "s3-bf1-chip-n35-mtbl6.toml")))
+    img = tmp_path / "img"
+    gen.generate(c, str(img), uid=0x12345678)
+    open(img / "s2_test.hex", "w").write("00000013\n" * 8)
+    env = dict(os.environ, PYTHONPATH=os.path.join(REPO, "qick_lib"))
+    runs = [("q2t01_tone", ["--freq", "2000"], 0), ("q2t02_overlap", ["--freq1", "1500", "--freq2", "2000"], 0),
+            ("q2t03_conductor", ["--freq1", "1500", "--freq2", "2000"], 0)]
+    if os.path.exists(GCC):
+        subprocess.run([os.path.join(Q2, "sw", "build.sh"), str(img / "s3_reset"), os.path.join(Q2, "sw", "s3_reset.c"),
+                        "16", f"-I{img}"], check=True)
+        six = ["--freq-r", "1800", "1900", "2000", "2100", "2200", "2300", "--freq-q", "1500", "--thr", "0"]
+        runs += [("q2t04_feedback", six, 0),
+                 ("q2t04_feedback", ["--freq-r", "1500", "2500", "--freq-q", "1500", "--thr", "0"], 3)]
+    for script, extra, rc in runs:
+        r = subprocess.run([sys.executable, os.path.join(REPO, "slab", "board-tests", "qick2", script + ".py"),
+                            "--image", str(img), "--dry-run", "--out", str(tmp_path / "out")] + extra,
+                           capture_output=True, text=True, env=env, timeout=300)
+        assert r.returncode == rc, (script, extra, r.stdout + r.stderr)
+        if rc == 3:
+            assert "band-limited" in r.stdout
 
 
 def test_board_test_limits(tmp_path):
@@ -612,35 +669,39 @@ def _mt_cfg():
 
 def test_multi_tone_generate(tmp_path):
     """A multi-tone tone: q2_mtone with NT = count, the channel's q2_sum takes all its tones,
-    every other generator gets EXTRA_LAT = 4 and the DAC latency follows; six readouts on one
-    ADC are allowed (a warning each); the description carries the table layout."""
+    its player leads by the block's 4 clocks (T_OFF 24, TZ_LOAD 64), no generator is delayed
+    and the DAC latency stays; six readouts on one ADC are allowed (a warning each); the
+    description carries the table layout."""
     c, w = schema.normalize(_mt_cfg())
     assert sum("also read out by readouts[0]" in x for x in w) == 5
     out = gen.generate(c, str(tmp_path), uid=1)
     core = open(tmp_path / "q2_core_t1.sv").read()
     assert "q2_mtone #(.N(9), .NT(6), .NS(16)," in core and core.count("q2_mtone #(") == 1
-    assert core.count(".EXTRA_LAT(4)") == 1 and "q2_sum #(.K(7)) u_sum0" in core
+    assert core.count(".EXTRA_LAT(0)") == 2 and "q2_sum #(.K(7)) u_sum0" in core
+    assert core.count(".T_OFF(24)") == 1 and core.count(".T_OFF(20)") == 1 and ".TZ_LOAD(64)" in core
     assert "wire [1535:0] tone1_tdata" in core and core.count("q2_ro #(") == 6
     srcs = open(tmp_path / "sources_t1.f").read()
     assert "src/q2_mtone_top.sv" in srcs and "src/q2_mtone.sv" in srcs
     d = out["desc"]
     base = gen.timing(schema.normalize(copy.deepcopy(GOOD))[0])["dac_latency"]
-    assert d["timing"]["dac_latency"] == base + 4 and d["timing"]["multi_tone_lat"] == 4
+    assert d["timing"]["dac_latency"] == base and d["timing"]["max_player_lead"] == 4
     t1 = d["tones"][1]
+    assert t1["player"]["lead"] == 4 and t1["player"]["params"]["T_OFF"] == 24 and d["tones"][0]["player"]["lead"] == 0
     assert t1["kind"] == "multi" and t1["generator"]["type"] == "q2_mtone"
     assert (t1["multi"]["count"], t1["multi"]["sets"], t1["multi"]["kw"], t1["multi"]["table_base"]) == (6, 16, 3, 8192)
     assert d["tones"][0]["kind"] == "single" and d["tones"][0]["multi"] is None
     hdr = open(tmp_path / "q2_build.h").read()
-    assert "#define Q2_DAC_LATENCY %d " % (base + 4) in hdr
+    assert "#define Q2_DAC_LATENCY %d " % base in hdr and "#define Q2_LEAD_Q0_RO 4 " in hdr
     text, e = estimate.report(c)
     assert "multi-tone block ro (6 tones" in text
 
 
 def test_band_limited_generate(tmp_path):
     """A band-limited block (band = "limited"): q2_mtbl with one output word, so the channel's
-    q2_sum takes 2 words even with 16 tones; every other generator gets EXTRA_LAT = the block's
-    latency (schema.mtbl_lat, the bench's DMAX: 2 LK + 43 - PIPE_IN - PIPE_PH) and the DAC
-    latency follows; with a full-rate block too, that one gets the difference."""
+    q2_sum takes 2 words even with 16 tones; its player leads by the block's latency
+    (schema.mtbl_lat, the bench's DMAX: 2 LK + 43 - PIPE_IN - PIPE_PH): T_OFF 20 + lat, TZ_LOAD
+    16 lat; no generator is delayed and the DAC latency stays; a full-rate block beside it leads
+    by its own 4."""
     assert [schema.mtbl_lat(n, {"generator": {"pipe_in": p, "pipe_ph": p}}) for n, p in ((3, 0), (6, 1), (1, 0))] == [47, 47, 43]
     c, w = schema.normalize(_mt_cfg())
     c["channels"][0]["tones"][1].update(band="limited", count=16)
@@ -648,28 +709,33 @@ def test_band_limited_generate(tmp_path):
     out = gen.generate(c, str(tmp_path), uid=1)
     core = open(tmp_path / "q2_core_t1.sv").read()
     lat = schema.mtbl_lat(16, c)
-    assert lat == 51 and "q2_mtbl #(.N(9), .NT(16), .NS(16)," in core and ".EXTRA_LAT(0)" in core
-    assert core.count(".EXTRA_LAT(%d)" % lat) == 1 and "q2_sum #(.K(2)) u_sum0" in core
+    assert lat == 51 and "q2_mtbl #(.N(9), .NT(16), .NS(16), .TIME_ZERO(1), .TZ_LOAD(%d), .EXTRA_LAT(0)" % (16 * lat) in core
+    assert core.count(".EXTRA_LAT(0)") == 2 and "q2_sum #(.K(2)) u_sum0" in core
+    assert core.count(".T_OFF(%d)" % (20 + lat)) == 1 and core.count(".T_OFF(20)") == 1
     assert "wire [255:0] tone1_tdata" in core
     srcs = open(tmp_path / "sources_t1.f").read()
     assert "src/q2_mtbl_top.sv" in srcs and "src/q2_hb2x.sv" in srcs and "src/q2_mtbl_coef.svh" in srcs
     assert "q2_mtone_top" not in srcs
     d = out["desc"]
     base = gen.timing(schema.normalize(copy.deepcopy(GOOD))[0])["dac_latency"]
-    assert d["timing"]["dac_latency"] == base + lat and d["timing"]["multi_tone_lat"] == lat
+    assert d["timing"]["dac_latency"] == base and d["timing"]["max_player_lead"] == lat
     t1 = d["tones"][1]
     assert t1["generator"]["type"] == "q2_mtbl" and t1["multi"]["band"] == "limited"
     assert t1["multi"]["block_lat"] == lat and t1["multi"]["table_base"] == 8192
+    assert t1["player"]["lead"] == lat and t1["multi"]["player_lead"] == lat
     text, e = estimate.report(c)
-    assert "band-limited block ro (16 tones" in text and "latency equalisation" in text
-    # a full-rate block beside it gets the difference
+    assert "band-limited block ro (16 tones" in text and "latency equalisation" not in text
+    hdr = open(tmp_path / "q2_build.h").read()
+    assert "#define Q2_LEAD_Q0_RO %d " % lat in hdr and "#define Q2_DAC_LATENCY %d " % base in hdr
+    # a full-rate block beside it leads by its own latency
     c2 = copy.deepcopy(c)
     c2["channels"].append(dict(name="q1", dac="02", tones=[dict(name="m2", kind="multi", count=2, sets=2,
                                                                    envelope_words=512)]))
     c2, _ = schema.normalize(c2)
     gen.generate(c2, str(tmp_path / "b"), uid=1)
     core2 = open(tmp_path / "b" / "q2_core_t1.sv").read()
-    assert "q2_mtone #(.N(9), .NT(2), .NS(2), .TIME_ZERO(1), .TZ_LOAD(0), .EXTRA_LAT(%d)" % (lat - 4) in core2
+    assert "q2_mtone #(.N(9), .NT(2), .NS(2), .TIME_ZERO(1), .TZ_LOAD(64), .EXTRA_LAT(0)" in core2
+    assert core2.count(".T_OFF(24)") == 1 and core2.count(".T_OFF(%d)" % (20 + lat)) == 1
 
 
 def test_multi_tone_library_table(tmp_path):

@@ -172,7 +172,7 @@ def main():
     # generator pipeline options delay the loopback by gen_pipe_clocks G (16 RO_F of phase per G):
     # turn the readout template with it so that the bits still follow the gains
     global RO_PHASE
-    RO_PHASE = (RO_PHASE - 16 * RO_F * (schema.gen_pipe_clocks(c) + gen.timing(c)["multi_tone_lat"])) & 0xFFFFFFFF
+    RO_PHASE = (RO_PHASE - 16 * RO_F * schema.gen_pipe_clocks(c)) & 0xFFFFFFFF
     gdir = os.path.join(work, "gen")
     out = gen.generate(c, gdir, uid=UID)
     P, desc = out["plan"], out["desc"]
@@ -467,11 +467,14 @@ def main():
             f"initial begin : inj{k} logic [7:0] last; last = 8'hFF; forever begin @(posedge rclk); "
             f"if ({u}.g_pend_r && {u}.g_w[31:24] == 8'h04 && {u}.g_w[23:16] != last) begin last = {u}.g_w[23:16]; "
             f"#100 force {u}.t_we = 1'b1; @(posedge rclk); #100 release {u}.t_we; end end end")
-    probes.append("always @(posedge gclk) if (u_core.u_sys.t_now == 1000) "
-                  "$fdisplay(fo, \"delta %0d\", u_core.u_player0.t_now - u_core.u_sys.t_now);")
+    # player time - system time, every player (a multi-tone block's player leads by its latency)
+    for t in tones:
+        probes.append(f"always @(posedge gclk) if (u_core.u_sys.t_now == 1000) "
+                      f"$fdisplay(fo, \"delta %0d {t['index']}\", u_core.u_player{t['index']}.t_now - u_core.u_sys.t_now);")
+    t_ref = next(t["index"] for t in tones if not t["lead"])   # the bench's player time: a player without lead
     with open(os.path.join(work, "tb_cfg.svh"), "w") as f:
         f.write(f"`define Q2_CORE q2_core_{n}\n`define ND {max(1, nd)}\n`define NA {max(1, na)}\n"
-                f"`define CONV_PORTS {conv}\n`define T_PLAYER u_core.u_player0.t_now\n"
+                f"`define CONV_PORTS {conv}\n`define T_PLAYER u_core.u_player{t_ref}.t_now\n"
                 f"`define PROBES {' '.join(probes)}\n")
     srcs = [os.path.join(gdir, s) for s in open(os.path.join(gdir, f"sources_{n}.f")).read().split()
             if not s.endswith(f"q2_top_{n}.sv") and not s.endswith("rfb_gate.v")]
@@ -1450,6 +1453,7 @@ def parse(path):
             g.setdefault("roev", {}).setdefault(int(f[1]), []).append((int(f[2]), int(f[3]), len(g["marks"])))
         elif f[0] == "delta":
             g["delta"].append(int(f[1]))
+            g.setdefault("delta_by", {})[int(f[2])] = int(f[1])
         elif f[0] == "mark":
             g["marks"].append(f[1])
             g["ep_of_mark"].append(len(g["adc_ep"]) - 1)
@@ -1697,7 +1701,13 @@ def check(c, P, desc, work, v, progs, pushed, envs, starts, T_CAP, cond=None, ro
     if tzj is not None:
         tz_check(P, g, reads, tzj, fails)
     if g["delta"]:
-        print(f"player time - system time: {g['delta'][-1]} G cycles (a startAt for system time t: T = t + this)")
+        print(f"player time - system time: {min(g['delta_by'].values())} G cycles (a startAt for system time t: T = t + this)")
+        want = {t["index"]: gen.TIMING["player_time_offset"] + t["lead"] for t in P["tones"]}
+        okd = g["delta_by"] == want
+        print(f"player time - system time per player {g['delta_by']} (player_time_offset + lead: {want}): "
+              f"{'ok' if okd else 'FAIL'}")
+        if not okd:
+            fails.append("player time offsets")
     # latency: system time of the startAt to the first DAC word (offset found above)
     for case in ("overlap", "clip"):
         for ci in range(len(c["channels"])):

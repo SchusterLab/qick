@@ -73,7 +73,7 @@ def body(board, args, res):
     fbg = board.gain_word(args.amp_max)
     nr = int(round(args.dur_r_ns * g)) * 16
     q2.load_envelope(t_read['index'], np.full(nr, 32767, dtype=np.int64), np.zeros(nr, dtype=np.int64))
-    tr = drv.compile_pulses([dict(t=0, freq=q2.freq_word(args.freq_r), gain=Slot(0), env=0, dur=nr)], reps=1,
+    tr = drv.compile_pulses([dict(t=0, freq=Q.pulse_freq_word(board, t_read['index'], args.freq_r), gain=Slot(0), env=0, dur=nr)], reps=1,
                             length=nr // 16 + 8)
     q2.load_tables(t_read['index'], tr[0])
     fs_adc = d['clocks']['adc_fs_MSps']

@@ -13,6 +13,10 @@ Checks: every window returned a result; no late, overlapping or dropped window; 
 the conductor pushed exactly one drive start per bit 1 (NPUSH); the emulator of the image
 (qick.qick2.top_emu, same description and program), fed the measured bits, pushes the same number of
 words and predicts the drive pulses at the times the measured bits imply.
+On an image whose readout tone is a multi-tone block (image R: six readout tones, band-limited),
+--freq-r takes up to that many frequencies: the readout pulse plays them all (set 0 of the block, gain
+1 / count each, so the sum keeps --amp-r) and the window integrates the first; --dur-r-ns defaults to
+the longest pulse the block's envelope memory holds (at most 2000 ns).
 Limits, card settings and cabling as q2t01_tone.
 """
 import os
@@ -27,11 +31,13 @@ from q2t01_tone import filt
 
 def add_args(p):
     p.add_argument('--program', default=None)
-    p.add_argument('--freq-r', type=float, default=None, help='readout tone, MHz')
+    p.add_argument('--freq-r', type=float, nargs='+', default=None,
+                   help='readout tone, MHz (a multi-tone readout block: up to its count of tones; the window takes the first)')
     p.add_argument('--freq-q', type=float, default=None, help='drive tone, MHz')
     p.add_argument('--amp-r', type=float, default=0.02)
     p.add_argument('--amp-q', type=float, default=0.02)
-    p.add_argument('--dur-r-ns', type=float, default=2000.0, help='readout pulse length')
+    p.add_argument('--dur-r-ns', type=float, default=None,
+                   help='readout pulse length (default 2000 ns, or what the readout tone\'s envelope memory holds)')
     p.add_argument('--dur-q-ns', type=float, default=40.0, help='drive pulse length')
     p.add_argument('--woff-ns', type=float, default=600.0, help='window start after the readout pulse start '
                    '(DAC and ADC latency plus the round trip through the fridge)')
@@ -56,7 +62,7 @@ def body(board, args, res):
     if args.freq_r is None or args.freq_q is None:
         if not board.fake:
             raise Q.Abort('--freq-r and --freq-q are required on a board (MHz)')
-        args.freq_r, args.freq_q = 900.0, 700.0
+        args.freq_r, args.freq_q = [900.0], 700.0
     if not 1 <= args.rounds <= 255:
         raise Q.Abort('--rounds: 1 .. 255')
     g = d['clocks']['G_MHz'] / 1000.0                 # G cycles per ns
@@ -69,12 +75,19 @@ def body(board, args, res):
     board.set_ro_card(ro['index'], args.adc_att, filt(args.adc_filter))
     board.set_nyquist(0, 1)
     gr, gq = board.gain_word(args.amp_r), board.gain_word(args.amp_q)
+    cap_r = Q.env_samples(board, t_read['index'])
+    if args.dur_r_ns is None:
+        args.dur_r_ns = min(2000.0, (cap_r // 16) / g)
     nr = int(round(args.dur_r_ns * g)) * 16
+    if nr > cap_r:
+        raise Q.Abort('--dur-r-ns %.0f: the readout tone\'s envelope holds %.0f ns' % (args.dur_r_ns, cap_r / 16 / g))
+    fw_r = Q.pulse_freq_word(board, t_read['index'], args.freq_r)
+    res.measure('readout tones (MHz)', args.freq_r)
     nq = max(16, int(round(args.dur_q_ns * g)) * 16)
     env = np.full(max(nr, nq), 32767, dtype=np.int64)
     q2.load_envelope(t_read['index'], env[:nr], np.zeros(nr, dtype=np.int64))
     q2.load_envelope(t_drive['index'], env[:nq], np.zeros(nq, dtype=np.int64))
-    tr = drv.compile_pulses([dict(t=0, freq=q2.freq_word(args.freq_r), gain=Slot(0),
+    tr = drv.compile_pulses([dict(t=0, freq=fw_r, gain=Slot(0),
                                   env=0, dur=nr)], reps=1, length=nr // 16 + 8)
     tq = drv.compile_pulses([dict(t=0, freq=q2.freq_word(args.freq_q), gain=gq, env=0, dur=nq)], reps=1,
                             length=nq // 16 + 8)
@@ -83,7 +96,7 @@ def body(board, args, res):
     fs_adc = d['clocks']['adc_fs_MSps']
     nsamp = int(round(args.window_ns * fs_adc / 1000.0))
     thr = args.thr if args.thr is not None else (1 << 47) - 1
-    pinc = q2.ro_freq_word(Q.alias_mhz(args.freq_r, fs_adc))
+    pinc = q2.ro_freq_word(Q.alias_mhz(args.freq_r[0], fs_adc))
     q2.ro_template(ro['index'], 0, pinc, 0, nsamp, thr=thr)
     woff = int(round(args.woff_ns * g))
     # window end to drive start, in G cycles (the loop is a number of G cycles whatever the clock:

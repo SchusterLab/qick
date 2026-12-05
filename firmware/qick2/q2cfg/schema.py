@@ -151,10 +151,16 @@ def block_lat(tn, c):
     return MT_LAT
 
 
-def multi_tone_lat(c):
-    """The image's equalised extra latency: the largest block_lat; every generator path gets
-    EXTRA_LAT = this - its own, so all tones keep one DAC latency."""
-    return max([block_lat(tn, c) for ch in c.get("channels", []) for tn in ch.get("tones", [])] or [0])
+def player_lead(tn, c):
+    """G cycles a tone entry's player runs ahead of the others (its T_OFF grows by this, its
+    generator's TZ_LOAD by 16 x this): the block's added clocks (block_lat), so that its output
+    for player time T still leaves q2_core at T + Q2_DAC_LATENCY, like every other tone, and no
+    other generator is delayed. Its commands need this many more cycles of notice."""
+    return block_lat(tn, c)
+
+
+def max_player_lead(c):
+    return max([player_lead(tn, c) for ch in c.get("channels", []) for tn in ch.get("tones", [])] or [0])
 
 
 def _cv(s):

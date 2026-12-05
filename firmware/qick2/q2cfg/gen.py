@@ -74,10 +74,10 @@ def timing(c):
     t["gen_pipe_clocks"] = n
     t["dac_latency"] += n
     # a multi-tone block adds clocks before its generator core(s) (MT_LAT full-rate, mtbl_lat
-    # band-limited); every generator path gets EXTRA_LAT = the largest - its own, so all tones keep
-    # one DAC latency
-    t["multi_tone_lat"] = schema.multi_tone_lat(c)
-    t["dac_latency"] += t["multi_tone_lat"]
+    # band-limited); its player runs that far ahead instead (schema.player_lead: T_OFF and the
+    # generator's TZ_LOAD), so every tone keeps the DAC latency of a plain generator and no other
+    # path is delayed; the block's commands need that much more notice
+    t["max_player_lead"] = schema.max_player_lead(c)
     t["player_pipe"] = schema.player_pipe(c)   # the model's Cfg.pipe (flags only; no time changes)
     return t
 
@@ -147,7 +147,8 @@ def plan(c):
                               env_words=tn["envelope_words"], env_log2=tn["envelope_words"].bit_length() - 1,
                               multi=(dict(count=tn["count"], sets=tn["sets"], band=tn.get("band", "full"),
                                           lat=schema.block_lat(tn, c))
-                                     if tn.get("kind") == "multi" else None)))
+                                     if tn.get("kind") == "multi" else None),
+                              lead=schema.player_lead(tn, c)))
     dac_blocks = sorted({ch["dac"] for ch in c["channels"]})
     adc_blocks = sorted({cp["adc"] for cp in c["captures"]} | {ro["adc"] for ro in c.get("readouts", [])})
     # The sample clock goes from the distribution tile to the others through each tile in
@@ -361,7 +362,11 @@ def gen_core(c, P):
         nsub = nwords(t)
         a(f"wire [{256 * nsub - 1}:0] tone{i}_tdata; wire tone{i}_tvalid;")
         a(f"wire [31:0] env{i}_tdata; wire env{i}_tvalid, env{i}_tready;")
-        prm = ", ".join(f".{k}({v})" for k, v in PLAYER.items())
+        # a block's player leads by its block latency (schema.player_lead): T_OFF + lead
+        prm = ", ".join(f".{k}({v + (t['lead'] if k == 'T_OFF' else 0)})" for k, v in PLAYER.items())
+        if t["lead"]:
+            a(f"// player {i} runs {t['lead']} G cycles ahead (T_OFF {PLAYER['T_OFF']} + {t['lead']}): its block adds "
+              f"{t['lead']} clocks, so its output for player time T leaves at T + the DAC latency like every tone's")
         a(f"qick2_player_axi #({prm}) u_player{i} (")
         a(f"   .s_axi_aclk(aclk), .s_axi_aresetn(aresetn), {axi(idx['player%d' % i], aw=8, prot=True)},")
         a(f"   .aclk(gclk), .aresetn(gr_p{i}),")
@@ -373,21 +378,21 @@ def gen_core(c, P):
             a(f"defparam u_player{i}.player.PIPE = {schema.player_pipe(c)};")
         a(f"q2_axil_stream u_env{i} (.aclk(aclk), .aresetn(aresetn), {axi(idx['env%d' % i], prefix='s_')},")
         a(f"   .m_tdata(env{i}_tdata), .m_tvalid(env{i}_tvalid), .m_tready(env{i}_tready));")
-        mtl = timing(c)["multi_tone_lat"]
+        tzl = (16 * t["lead"]) & 0xFFFFFFFF   # the generator's sample count at time zero: 16 x the player's lead
         if t["multi"] and t["multi"]["band"] == "limited":
             a(f"// band-limited multi-tone block: {t['multi']['count']} tones from one player summed at baseband, "
               f"{t['multi']['sets']} tone sets (q2_mtbl; adds {t['multi']['lat']} clocks)")
             a(f"q2_mtbl #(.N({t['env_log2']}), .NT({t['multi']['count']}), .NS({t['multi']['sets']}), .TIME_ZERO(1), "
-              f".TZ_LOAD(0), .EXTRA_LAT({mtl - t['multi']['lat']}), .PIPE_IN({gpp['pipe_in']}), .PIPE_PH({gpp['pipe_ph']}), "
+              f".TZ_LOAD({tzl}), .EXTRA_LAT(0), .PIPE_IN({gpp['pipe_in']}), .PIPE_PH({gpp['pipe_ph']}), "
               f".PIPE_DSP({gpp['pipe_dsp']}), .PIPE_OUT({gpp['pipe_out']})" + (", .TZ_FLAG(1)" if tzf else "") + f") u_gen{i} (")
         elif t["multi"]:
             a(f"// multi-tone block: {t['multi']['count']} tones from one player, {t['multi']['sets']} tone sets "
               f"(q2_mtone; tone k of the block at tone{i}_tdata[256 k +: 256])")
             a(f"q2_mtone #(.N({t['env_log2']}), .NT({t['multi']['count']}), .NS({t['multi']['sets']}), .TIME_ZERO(1), "
-              f".TZ_LOAD(0), .EXTRA_LAT({mtl - t['multi']['lat']}), .PIPE_IN({gpp['pipe_in']}), .PIPE_PH({gpp['pipe_ph']}), "
+              f".TZ_LOAD({tzl}), .EXTRA_LAT(0), .PIPE_IN({gpp['pipe_in']}), .PIPE_PH({gpp['pipe_ph']}), "
               f".PIPE_DSP({gpp['pipe_dsp']}), .PIPE_OUT({gpp['pipe_out']})" + (", .TZ_FLAG(1)" if tzf else "") + f") u_gen{i} (")
         else:
-            a(f"axis_sg_b_v1 #(.N({t['env_log2']}), .COMPAT_HALF(0), .TIME_ZERO(1), .TZ_LOAD(0), .EXTRA_LAT({mtl}), "
+            a(f"axis_sg_b_v1 #(.N({t['env_log2']}), .COMPAT_HALF(0), .TIME_ZERO(1), .TZ_LOAD(0), .EXTRA_LAT(0), "
               f".PIPE_IN({gpp['pipe_in']}), .PIPE_PH({gpp['pipe_ph']}), .PIPE_DSP({gpp['pipe_dsp']}), .PIPE_OUT({gpp['pipe_out']})"
               + (", .TZ_FLAG(1)" if tzf else "") + f") u_gen{i} (")
         a(f"   .s_axi_aclk(aclk), .s_axi_aresetn(aresetn), {axi(idx['gen%d' % i], aw=6, prot=True)},")
@@ -1137,7 +1142,12 @@ def gen_description(c, P, seg, uid):
     for t in P["tones"]:
         ch = c["channels"][t["channel"]]
         tones.append(dict(index=t["index"], name=t["name"], channel=t["channel"], dac=ch["dac"],
-                          player=dict(addr=reg[f"player{t['index']}"]["addr"], params=dict(PLAYER)),
+                          player=dict(addr=reg[f"player{t['index']}"]["addr"],
+                                      params=dict(PLAYER, T_OFF=PLAYER["T_OFF"] + t["lead"]),
+                                      # G cycles this player's time runs ahead of the others' (a block's
+                                      # latency): the same T gives the same DAC time, its commands need
+                                      # this much more notice
+                                      lead=t["lead"]),
                           generator=dict(addr=reg[f"gen{t['index']}"]["addr"],
                                          type=gen_type(t),
                                          env_words=t["env_words"], samples_per_word=16, compat_half=0,
@@ -1152,6 +1162,7 @@ def gen_description(c, P, seg, uid):
                                       gain_rule="sat16((table gain * pulse gain + 2^14) >> 15)",
                                       phase_rule="table phase + pulse phase", version=1,
                                       band=t["multi"]["band"], block_lat=t["multi"]["lat"],
+                                      player_lead=t["lead"],
                                       **(dict(carrier_rule="(min + max) / 2 of the set's frequencies with gain != 0",
                                               passband_mhz=round(0.4 * 2 * ck_g_mhz(c), 2))
                                          if t["multi"]["band"] == "limited" else {}))
@@ -1241,13 +1252,16 @@ def gen_c_header(c, P):
     if c.get("conductor"):
         L.append(f"#define Q2_RAM_BYTES {c['conductor']['memory_kb'] * 1024}u")
         L.append(f"#define Q2_COND_CLK_DIV {2 if c['conductor']['clock'] == 'G/2' else 1}      /* conductor clock = G / this; its TIME reads stay in G cycles */")
-        # the window follows the DAC latency (WOFF = Q2_DAC_LATENCY + 16), so the feedback time
-        # grows with a multi-tone block's added latency (46 for a band-limited one)
-        L.append(f"#define Q2_S3_TFB {TIMING_COND[c['conductor']['clock']]['s3_tfb'] + timing(c)['multi_tone_lat']}       /* s3_reset.c's default feedback time for this conductor clock (G cycles), multi-tone latency included */")
+        # the window follows the DAC latency (WOFF = Q2_DAC_LATENCY + 16); a multi-tone block's
+        # player leads instead of delaying the others, so the feedback time does not change
+        L.append(f"#define Q2_S3_TFB {TIMING_COND[c['conductor']['clock']]['s3_tfb']}       /* s3_reset.c's default feedback time for this conductor clock (G cycles) */")
     for t in P["tones"]:
         ch = c["channels"][t["channel"]]
         nm = t["name"] if t["name"].startswith(ch["name"]) else f"{ch['name']}_{t['name']}"
         L.append(f"#define Q2_TONE_{ident(nm)} {t['index']}   /* channel {ch['name']}, DAC {ch['dac']} */")
+        if t["lead"]:
+            L.append(f"#define Q2_LEAD_{ident(nm)} {t['lead']}   /* its player runs this many G cycles ahead: "
+                     f"its commands need this much more notice (same T, same DAC time) */")
     for r in P["readouts"]:
         L.append(f"#define Q2_RO_{ident(r['name'])} {r['target']}   /* command target of readout {r['index']}, ADC {r['adc']} */")
     L.append("#endif")
