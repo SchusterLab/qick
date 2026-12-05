@@ -1,0 +1,4 @@
+board-test-results/
+__pycache__/
+# site-specific values (names, paths, calibrations): local only, never committed
+site.json

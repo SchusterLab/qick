@@ -3,6 +3,134 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-12-01: board tests: the box's setup from the measurement side (branch `lab/board-tests`)
+
+The measurement side sent the box's setup. The scripts now take everything site-specific from a local,
+git-ignored `slab/board-tests/site.json`; the repository has `site.template.json` with placeholders
+only. Names, hosts, paths and the measured values stay out of the repository; this entry gives the
+shape of each fact, not its value.
+
+What changed and why:
+
+- **Channel map.** All the feedlines are driven from DAC slot 0 (DACs 00, 01, 02), so the lab images
+  reach them as cabled; the "move the feedline to DAC slot 0" item is gone. One feedline is read on
+  ADC 21 (PFB readouts on the measurement image), which no lab image has: `--feedline` with it stops
+  (ABORT). The fridge tests use the site file's default feedline (generator 0 -> readout 0); T06 and
+  T10 take their generator and readout from it.
+- **Power model.** The assumed +12 dBm card output is gone. The estimate is now the measured power at
+  the chip at gain 1 and a reference RF Out attenuation (two calibrations, about 1.3 dB apart; the
+  higher is used), scaled by gain and attenuation. The cap is at the chip, and also shown at the fridge
+  input when the site file gives that line's attenuation (not known yet).
+- **Defaults at the operating point.** The previous defaults (RF Out 25+30 dB, an estimated -65 dBm)
+  were about 49 dB below the measurement's own drive, so a weak path would have looked broken. Now
+  RF Out, RF In and RF-ADC attenuators default to the measurement's stored values, filters are kept as
+  found, the drive starts at gain 0.1 (the measurement uses up to `gain_max`), and the cap is the
+  operating point's level. Anything above it needs `--above-operating-point`. The RF-ADC attenuator
+  is exempt, since it changes only the level at the ADC.
+- **Compression.** The received tone stops rising above a gain of about a third of full scale,
+  before the card (two room-temperature amplifiers in each receive path). The check now halves the
+  drive until ±6 dB steps give ±6 dB, uses the highest drive that passes and reports it; it stops only
+  if nothing down to gain 0.01 passes.
+- **Excluded bands.** Each tone has a DAC image at fs - f (the measurement's DAC rate equals the lab
+  images', 9584.64 MHz), which for readout tones lands near the qubits. No tone and no image may fall in
+  the site file's bands without `--allow-band`; the default sweep moved above the resonators to where
+  the images fall below the qubit band. The kept RF In band-pass may attenuate that range: the README
+  says to use `--rfin-filter bypass` (put back at the end) if the sweep finds no strong stretch.
+- **T04 cabling.** No combiner is known to be at the rack, so `--cabling swap` is the default
+  everywhere. On the fridge it starts with B on the feedline's own connector, moves the cable to v6's
+  connector (unplugging another feedline's drive for the duration), and back, ending as found.
+- **Server and name server.** `start` refuses while the server's systemd unit is active (read only,
+  `systemctl is-active`); the README stops and starts it by hand. A Pyro name server shared with other
+  cryostats runs nearby: it is excluded from the "other processes" check and nothing touches it. `end`
+  always ends with "The measurement side must restart its engine and re-apply attenuators and filters
+  itself."
+- **Python 3.8.** The box runs the PYNQ environment's Python 3.8. A test parses every script as 3.8;
+  the library parses too (its `dict[...]` annotations are in docstrings or under
+  `from __future__ import annotations`).
+- **Single-shot phase check in T10** now needs 20 dB per-sample SNR (10 dB let noise move the edge by
+  several samples in the fake); at the operating point it will probably be information only.
+
+Removed the box's name from the committed files on this branch. Offline: 82 board-test tests pass (166 in slab/tests),
+(1 skipped without pynq); the full dry-run session (run_all, box, fridge) passes in about 40 s.
+
+## 2026-12-01: board tests through the fridge on a QICK box (branch `lab/board-tests`)
+
+New information from Dave: testing on the real fridge is almost as easy as a loopback, since the
+sample is a feedline. He will probably test on a QICK box: a ZCU216 with RF board v2, RF In cards in ADC
+slots 0, 2 and 3, RF Out cards in DAC slots 0 and 2, DC Out in DAC slot 1, upstream qick 0.2.450, and
+three chips cold.
+
+Added:
+
+- `box_session.py start` and `end`. On the stock image, `start` loads nothing. It reads the box,
+  refuses nonzero bias setpoints, then makes the box safe for loads: RF In amplifiers off, RF Out
+  attenuators at 31.75 dB. `end` loads the stock image with a plain QickSoc and restores the readable
+  state.
+- A box guard in the harness.
+- `bt_box.py`: card set-up and restore through the library's own driver classes, without their
+  constructors. It never writes a bias DAC or the bias switch.
+- The drive cap, enforced on every program.
+- Characterisation of the fridge path before each test: off-resonance frequency, delay, SNR, and a
+  ±6 dB compression check.
+- `--board box --path fridge` modes in T04, T10 and T06, with relative criteria. T04 interleaves B and
+  v6 and adds a tracking check; the coherence check is on the B - v6 difference.
+- A byte-level fake of the cards. 19 new offline tests (153 in slab/tests pass) cover the full session and every way it should
+  refuse or fail. The README now opens with a first-session page for the box.
+
+Findings while doing it (from reading code and notes; nothing run):
+
+- **The gate code is not in `lab/box-firmware`'s library.** The brief said the lab images' output
+  gate needs the library from `lab/box-firmware`. That library has the manifest and the UIDs only.
+  The gate-aware detection is on `lab/box-detect` (not merged). The test scripts open the gate
+  themselves through `rfb_gate_gpio`.
+- **A lab image disconnects the bias outputs.** The gate leaves SWEN undriven. Its 4.7 kΩ pull-down
+  opens the DG469s, and each output falls to 0 V through about 100 Ω. The DAC11001 setpoints survive
+  the load. With `RFQickSoc216V1` (upstream or ours) on a lab image, every card write goes nowhere and
+  `rfb_set_bias` appears to work while the outputs stay disconnected.
+- **The SPI driver asserts every slave select once.** Its constructor (`qick.drivers.hardware.spi`)
+  soft-resets the block and writes `SPI_SSR = 0` (commented "de-assert"; in the AXI Quad SPI, 0
+  asserts every select). This happens on every library start; the device constructors set 0xFF
+  afterwards. No clock edges follow, so no frame is written. Worth telling the maintainers if it is
+  confirmed on a scope.
+- **DAC_AVTT is not touched when switching between the stock image and a lab image:** both are 20 mA
+  designs (`DAC_Output_Current` left at its default in both tcl files).
+- **Generator numbering with upstream:** upstream `QickSoc` has no driver for `axis_sg_b_v1`, so on
+  sgb generator 0 would be missing from `soc.gens` and the indices would shift. This is from reading
+  `qick.py` and has not been run.
+
+## 2026-11-30: board-test runbook and scripts (branch `lab/board-tests`)
+
+Dave will run the board tests himself ("I'll run the board tests", IDEAS A25). Everything under
+"Needs a board" in `IDEAS.md` now has a script in `slab/board-tests/`, ordered in `README.md` so the
+no-cable tests and the ones that unblock the most come first: identify (each image), late flag, stale
+push, lost push, then candidate-B generator against v6 on DAC tile 0. Each script checks the image's
+sha256 against the manifest, loads it, reads the UID from `fw_uid_gpio` and stops before running
+anything if it differs; it may only touch the generators and readouts it names, and writes a JSON result
+(inputs, checks with expected values and rules, measured values, versions, firmware) plus a plot and the
+raw arrays.
+
+Nothing ran on hardware. Checked offline only: every script under `--dry-run` against mock
+configurations (`mock/soccfg_<image>.json`, a real ZCU216 tProc v2 configuration with each image's
+`.hwh` parameters) and a simulated board (`bt_fake.py`); 50 offline tests in
+`slab/tests/test_board_tests.py`, including one failure scenario per test that must turn its result to
+FAIL/ABORT/SKIP, the fake's methods against the real QickSoc/RFDC/tProc/RFQickSoc216V1 signatures, and
+(with `QICK_BUILD_DIR`) the manifest sha256s and the mock configurations against the three images' files.
+
+Found while writing them (all offline):
+- Triggering a readout needs `declare_readout()` even when nothing reads it (the v2 compiler refuses
+  "RO channel 0 is triggered but never declared").
+- A literal data-memory address in `write_dmem` must fit 11 bits (assembler: "16376 is bigger than
+  1023"); the feedback test uses address 1000.
+- The phase-slope delay fit needs the edge estimate to resolve whole turns when the frequency step is
+  coarse (150 MHz steps put a 3.34 ns delay at exactly 180 degrees per step); fixed in t04.
+- On this image a pulse every generator clock cannot be exercised: one tProc wave port dispatches at most
+  once per 3 tProc cycles (6.98 ns = 4.2 generator clocks). t04 tests gapless bursts of 5 and 8 clocks.
+
+Not runnable here: the F7 DC-offset variant (no DAC DC-offset control in the RF data converter or either
+generator); the F1 card inventory with `rfbox={'probe': True}` (lab/box-detect library not merged); the
+A21 update-mode, hold-at-start and cut-frame checks (lab/qick2-bias library); pin states during a load
+(scope procedure only).
+
 ## 2026-11-30: image 2026-11-30_standard-sgb: the candidate-B generator meets timing (branch `lab/box-firmware`)
 
 One full build of `make_bd.py --variant standard --sg-b` at commit `a1efa428` (the merge
