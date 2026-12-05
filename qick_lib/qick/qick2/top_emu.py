@@ -331,6 +331,7 @@ class Q2Emu:
                 st["res_v"], st["res_b"] = True, word
 
         acc = [0]
+        rw = self.desc.get("result_bits", 16)     # q2_cond RW: 16, or 32 with more than 16 readouts
 
         def window(target, word, t_push, extra=0):
             k = target - nt
@@ -371,7 +372,8 @@ class Q2Emu:
             R.windows.append(w)
             if tag & 0xC000:
                 # q2_core's collector: only windows with tag[15] or tag[14] write their bit
-                acc[0] = (acc[0] & ~(1 << (tag & 15))) | (int(w.bit) << (tag & 15))
+                bi = tag & (rw - 1)             # bit index: tag[3:0], tag[4:0] with a 32-bit word
+                acc[0] = (acc[0] & ~(1 << bi)) | (int(w.bit) << bi)
             self._avg_window(name, w, R)
             if tag & 0x8000:
                 pending.append((w.bit_at_g + CDC_RES[ck], acc[0]))
@@ -383,7 +385,7 @@ class Q2Emu:
             deliver(t)
             if value is None:
                 if o == 0x00:
-                    return (int(st["res_v"]) << 31) | st["res_b"]
+                    return (int(st["res_v"]) << 31) | (st["res_b"] & 0xFFFF)
                 if o == 0x04:
                     if not st["res_v"]:
                         if not pending:
@@ -391,7 +393,9 @@ class Q2Emu:
                         tb = min(p[0] for p in pending)
                         cpu.cycles += max(0, -(-(tb - t) // div))
                         deliver(now())
-                    return st["res_b"]
+                    return st["res_b"] & 0xFFFF
+                if o == 0x10:                    # RES_HI
+                    return st["res_b"] >> 16
                 if o == 0x08:
                     st["tlat"] = t
                     return t & 0xFFFFFFFF

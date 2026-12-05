@@ -15,6 +15,8 @@
 //     0x04 RES_WAIT  R  bits; stalls until the result is valid
 //     0x08 TIME      R  system time (G cycles since time zero, q2_sys) [31:0]
 //     0x0C TIME_HI   R  [47:32] (read TIME first; TIME_HI is the value latched by it)
+//     0x10 RES_HI    R  result bits [31:16] of the latest result (RW = 32; 0 with RW = 16), held
+//                       until the next result: read after RES_WAIT / RES_POLL, before RES_ACK
 //     0x14 RES_ACK   W  the result is consumed (clears valid)
 //     0x18 MARK      W  marker word for the PS (latest value, and a count)
 //                    R  the MODE word the PS wrote
@@ -44,7 +46,8 @@
 module q2_cond #(
    parameter int AW = 14,          // RAM bytes = 2**AW
    parameter int NT = 1,           // tone players
-   parameter bit HELPER = 1'b1
+   parameter bit HELPER = 1'b1,
+   parameter int RW = 16           // result word bits: 16, or 32 for more than 16 readouts (RES_HI)
 )(
    input  wire            aclk,
    input  wire            aresetn,
@@ -70,7 +73,7 @@ module q2_cond #(
    input  wire [47:0]     t_now,
    // results (step 3: the readout); here also the PS stand-in
    input  wire            res_set_g,
-   input  wire [15:0]     res_bits_g,
+   input  wire [RW-1:0]   res_bits_g,
    // command output (one word at a time) to target m_target (also given one-hot: m_sel,
    // or m_bad for a target >= NT); from an output register stage after the push register
    output reg  [167:0]    m_tdata,
@@ -197,12 +200,12 @@ assign is_io  = r_addr[31:28] == 4'h1;
 assign is_hlp = is_io & r_addr[8];
 
 logic        res_v, wait_pend, push_pend, io_rv, ram_rv;
-logic [15:0] res_b;
+logic [RW-1:0] res_b;
 logic [31:0] io_rd, ram_rd, mark_g, nmark_g, npush_g;
 logic [15:0] t_hi;
 logic        done_g;
 wire         res_set = res_set_g | (res_s[KS] ^ res_s[KS-1]);
-wire  [15:0] res_bits = res_set_g ? res_bits_g : res_q;     // res_q: quasi-static (PS stand-in)
+wire  [RW-1:0] res_bits = res_set_g ? res_bits_g : RW'(res_q);     // res_q: quasi-static (PS stand-in)
 
 // helper
 logic h_gnt, h_rvalid, h_pend;
@@ -281,7 +284,7 @@ always_ff @(posedge gclk) begin
       ram_rv <= acc & is_ram;
       if (p_tvalid && !m_tvalid) p_tvalid <= 1'b0;          // taken by the output register
       if (res_set) begin res_v <= 1'b1; res_b <= res_bits; end
-      if (wait_pend && res_v) begin wait_pend <= 1'b0; io_rv <= 1'b1; io_rd <= {16'b0, res_b}; end
+      if (wait_pend && res_v) begin wait_pend <= 1'b0; io_rv <= 1'b1; io_rd <= {16'b0, res_b[15:0]}; end
       // a pending push completes when the output register is free
       if (push_pend && !p_tvalid) begin
          push_pend <= 1'b0; io_rv <= 1'b1;
@@ -290,11 +293,12 @@ always_ff @(posedge gclk) begin
       if (acc && is_io) begin
          if (!r_we) begin
             case (r_addr[5:2])
-               4'd0: begin io_rv <= 1'b1; io_rd <= {res_v, 15'b0, res_b}; end
-               4'd1: if (res_v) begin io_rv <= 1'b1; io_rd <= {16'b0, res_b}; end
+               4'd0: begin io_rv <= 1'b1; io_rd <= {res_v, 15'b0, res_b[15:0]}; end
+               4'd1: if (res_v) begin io_rv <= 1'b1; io_rd <= {16'b0, res_b[15:0]}; end
                      else wait_pend <= 1'b1;
                4'd2: begin io_rv <= 1'b1; io_rd <= t_now[31:0]; t_hi <= t_now[47:32]; end
                4'd3: begin io_rv <= 1'b1; io_rd <= {16'd0, t_hi}; end
+               4'd4: begin io_rv <= 1'b1; io_rd <= (RW > 16) ? 32'(res_b >> 16) : 32'd0; end   // RES_HI
                4'd6: begin io_rv <= 1'b1; io_rd <= mode_q; end                // quasi-static
                4'd15: begin io_rv <= 1'b1; io_rd <= npush_g; end
                default: begin io_rv <= 1'b1; io_rd <= '0; end

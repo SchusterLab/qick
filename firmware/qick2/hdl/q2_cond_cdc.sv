@@ -15,7 +15,8 @@
 //     its acceptance toggles back to R (one G register, one R register).
 `timescale 1ns/1ps
 module q2_cond_cdc #(
-   parameter int NT = 1
+   parameter int NT = 1,
+   parameter int RW = 16
 )(
    input  wire            gclk,
    input  wire            g_redge,       // G: the coming G edge is an R edge
@@ -25,9 +26,9 @@ module q2_cond_cdc #(
    output reg  [47:0]     t_c = 48'd0,   // R
    // results
    input  wire            res_set_g,
-   input  wire [15:0]     res_bits_g,
+   input  wire [RW-1:0]   res_bits_g,
    output reg             res_set_c = 1'b0,
-   output reg  [15:0]     res_bits_c = 16'd0,
+   output reg  [RW-1:0]   res_bits_c = '0,
    // commands from the conductor (R)
    input  wire [167:0]    s_tdata,
    input  wire [NT-1:0]   s_sel,
@@ -49,9 +50,9 @@ always_ff @(posedge gclk) begin tg1 <= t_now + 48'd5; if (g_redge) tg2 <= tg1; e
 always_ff @(posedge rclk) t_c <= tg2;
 
 // ---------------------------------------------------------------- results
-reg rs_tog = 1'b0; reg [15:0] rs_bits = 16'd0;
+reg rs_tog = 1'b0; reg [RW-1:0] rs_bits = '0;
 always_ff @(posedge gclk) if (res_set_g) begin rs_tog <= ~rs_tog; rs_bits <= res_bits_g; end
-reg rs_tog_r = 1'b0, rs_seen = 1'b0; reg [15:0] rs_bits_r = 16'd0;
+reg rs_tog_r = 1'b0, rs_seen = 1'b0; reg [RW-1:0] rs_bits_r = '0;
 always_ff @(posedge rclk) begin
    rs_tog_r <= rs_tog; rs_bits_r <= rs_bits;
    res_set_c <= rs_tog_r != rs_seen; rs_seen <= rs_tog_r;

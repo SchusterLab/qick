@@ -3,6 +3,60 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-12-05: QICK II band-limited multi-tone block `q2_mtbl`, result word to 32 readouts (IDEAS A29)
+
+Branch `lab/qick2-top`. Notes: `slab/notes/qick2-top.md`, sections "Band-limited multi-tone
+block", "Channelised readout" and "Result word beyond 16 readouts".
+
+- Band-limited block: the tones of a set made at complex baseband, 2 samples per G clock
+  (1075.2 MS/s at N = 35), summed, times the envelope (lanes 5 and 13), interpolated by 8 in
+  three half-band stages (55/19/15 taps, 18-bit coefficients: ripple +0.0026/−0.0009 dB within
+  ±430 MHz, image rejection 78.7 dB), and mixed by one generator core at the set's centre
+  frequency (min + max of the tones with gain != 0, halved). It has the same player interface,
+  tone-set table and library calls as `q2_mtone`. Tone k's phase at the grid samples is
+  f_k (t + m) + table phase + word phase, as for a standalone generator.
+- Bit-exact model and xsim bench: 3 configurations, 24 210 clocks, 0 differences. Mutants: 36,
+  35 caught, 1 expected survivor. Core bench `s1-bf1ch-mtbl`: every DAC word equal to the
+  emulator's records through the model, DAC latency 101 = description.
+- Against the full-rate block (both models, the same words and time): six tones over 600 MHz
+  differ by −76 to −85 dBc per tone, ≤ 0.0013 dB, ≤ 0.0024°. The passband holds −70.7 dBc at
+  430 MHz. The largest spur is −79 to −84 dBc (full-rate: −90). Edges ring for about 8 ns.
+- On the way:
+  - the core's envelope read-ahead is PD + 2 + EA = 16 + PIPE_IN + PIPE_PH clocks after its
+    event, not EA. Found with the bench: event delays 1-8 clocks shorter than first written
+    all passed, 9 shorter read stale words. The mutant "one clock early" now fails;
+  - synthesis showed −0.265 ns on the half-band rounding after the adder tree, so it now has
+    its own stage (+3 clocks);
+  - the routed run showed −0.197 ns on the outsel-1 envelope choice feeding the DSP directly,
+    so the envelope product now has registered operands and M and P stages (+2 clocks);
+  - with the half-band adder trees in DSP slices, DSP-to-DSP paths missed by up to 0.087 ns
+    (6 tones; 0.009 ns with 3), at 15.5k LUT and 433 DSP. The trees in the fabric meet
+    timing for about 4.5k more LUT.
+- Latency 2·LK + 43 − PIPE_IN − PIPE_PH G clocks before the core: 47 for 6 tones with the
+  step-3 options (87 ns). The configurator equalises: every generator path gets EXTRA_LAT =
+  largest − own. The DAC latency grows by 47, and so does s3_reset.c's feedback time
+  (`Q2_S3_TFB` now includes the multi-tone latency; without it the conditional drive started
+  10 cycles before its push in the one-chip bench).
+- OOC, routed, 6 tones, 16 sets, N = 9, step-3 options, 1.860 ns: WNS +0.175 ns, WHS +0.020 ns;
+  20.0k LUT, 30.8k FF, 33 block-RAM tiles, 261 DSP. The full-rate block is 58.5k LUT, 56
+  tiles, 312 DSP. Per tone 0.57k LUT and 7 DSP (9.6k and 52 full-rate).
+- Channelised readout (6 tones on one ADC, shared front end): design and cost only. At a 600
+  MHz span the decimation can only be 2, so each tone still makes 16 real products per R clock
+  (4 complex in place of 8 real). The shared mix and decimator add about 130 DSP. Estimate:
+  about 30k LUT (the same as 6 × q2_ro) and about 100 more DSP. Not built.
+- Result word: `q2_cond` RW = 32 when there are more than 16 readouts (RES_HI at 0x10,
+  `q2_result_hi()`), limit 32. Unit bench RW = 32 and 16 RESULT ok. run_core s3 and s3cg
+  RESULT ok (files unchanged for 16 or fewer readouts). Shared-ADC warning test added. The
+  configurator mutation check now kills both the shared-ADC and the floorplan warnings (18
+  older survivors remain, the same as before).
+- Estimates (measured block numbers, latency equalisation counted): 1 chip 107k LUT
+  (25.2 %, was 146.5k); 3 chips 304k (71.6 %, was 423k), about 323k (76 %) with build P's
+  generator numbers.
+- One-chip configuration with the new block prepared, not built:
+  `configs/s3-bf1-chip-n35-mtbl6.toml`: hash 0x05ACFF6B, DAC latency 105. Core bench 56
+  checks, RESULT ok, loop 280 G (234 without the block). The full-rate one-chip bench was
+  rerun after the TFB change: 56 checks, RESULT ok.
+
 ## 2026-12-04: QICK II multi-tone block `q2_mtone` (IDEAS A29); player 19756a78 in lab/qick2-top
 
 Branch `lab/qick2-top`. Notes: `slab/notes/qick2-top.md`, section "Multi-tone block".

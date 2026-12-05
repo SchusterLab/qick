@@ -80,6 +80,8 @@ CASES = [
     (bad(channels__0__tones__1__kind="multi", channels__0__tones__1__count=8), "at most 8"),
     (bad(channels__0__tones__1__count=3), "only for kind = \"multi\""),
     (bad(channels__0__tones__1__kind="many"), "single (a player and a generator) or multi"),
+    (bad(channels__0__tones__1__kind="multi", channels__0__tones__1__band="half"), "full (q2_mtone"),
+    (bad(channels__0__tones__1__band="limited"), "band: only for kind"),
     (bad(readouts=[{"adc": "20", "kind": "ddc"}]), "candidate B"),
     (bad(readouts=[{"adc": "20", "kind": "pfb"}]), "one of full-band, ddc"),
     (bad(readouts=[{"adc": "20", "weight_clocks": 100}]), "256, 512, 1024, 2048 or 4096"),
@@ -87,7 +89,7 @@ CASES = [
     (bad(readouts=[{"adc": "20", "results": 100}]), "512, 1024, 2048 or 4096."),
     (bad(readouts=[{"adc": "20", "colour": 1}]), "readouts[0].colour: not a field"),
     (bad(readouts=[{"adc": "20", "name": "q0"}]), "readout names used twice"),
-    (bad(readouts=[{"adc": "2%d" % (k % 4)} for k in range(17)]), "at most 16"),
+    (bad(readouts=[{"adc": "2%d" % (k % 4)} for k in range(33)]), "at most 32"),
     (bad(conductor=[{}, {}]), "one conductor per build"),
     (bad(conductor="riscq"), "a table"),
     (bad(conductor={"core": "ibex"}), "only \"riscq\""),
@@ -121,6 +123,20 @@ def test_good_and_defaults():
 def test_warnings():
     c, w = schema.normalize(bad(channels__0__dac="10"))         # slot 1: DC Out card
     assert any("dc_out card" in x for x in w)
+
+
+def test_warning_shared_adc_readouts():
+    """Several full-band readouts on one ADC: allowed, one warning per extra readout."""
+    c, w = schema.normalize(bad(readouts=[{"adc": "20"}, {"adc": "20"}, {"adc": "21"}]))
+    assert [x for x in w if "also read out by readouts[0]" in x] == [
+        x for x in w if x.startswith("readouts[1].adc")] and len([x for x in w if "also read out" in x]) == 1
+
+
+def test_warning_floorplan_with_multi_tone():
+    c, w = schema.normalize(bad(channels__0__tones__1__kind="multi"))
+    assert any("multi-tone block like one generator" in x for x in w)
+    c, w = schema.normalize(bad(channels__0__tones__1__kind="multi", floorplan="none"))
+    assert not any("multi-tone block like one generator" in x for x in w)
 
 
 @pytest.mark.parametrize("cfgfile", sorted(f for f in os.listdir(os.path.join(Q2, "configs")) if f.endswith(".toml")))
@@ -618,6 +634,42 @@ def test_multi_tone_generate(tmp_path):
     assert "#define Q2_DAC_LATENCY %d " % (base + 4) in hdr
     text, e = estimate.report(c)
     assert "multi-tone block ro (6 tones" in text
+
+
+def test_band_limited_generate(tmp_path):
+    """A band-limited block (band = "limited"): q2_mtbl with one output word, so the channel's
+    q2_sum takes 2 words even with 16 tones; every other generator gets EXTRA_LAT = the block's
+    latency (schema.mtbl_lat, the bench's DMAX: 2 LK + 43 - PIPE_IN - PIPE_PH) and the DAC
+    latency follows; with a full-rate block too, that one gets the difference."""
+    assert [schema.mtbl_lat(n, {"generator": {"pipe_in": p, "pipe_ph": p}}) for n, p in ((3, 0), (6, 1), (1, 0))] == [47, 47, 43]
+    c, w = schema.normalize(_mt_cfg())
+    c["channels"][0]["tones"][1].update(band="limited", count=16)
+    c, w = schema.normalize(c)
+    out = gen.generate(c, str(tmp_path), uid=1)
+    core = open(tmp_path / "q2_core_t1.sv").read()
+    lat = schema.mtbl_lat(16, c)
+    assert lat == 51 and "q2_mtbl #(.N(9), .NT(16), .NS(16)," in core and ".EXTRA_LAT(0)" in core
+    assert core.count(".EXTRA_LAT(%d)" % lat) == 1 and "q2_sum #(.K(2)) u_sum0" in core
+    assert "wire [255:0] tone1_tdata" in core
+    srcs = open(tmp_path / "sources_t1.f").read()
+    assert "src/q2_mtbl_top.sv" in srcs and "src/q2_hb2x.sv" in srcs and "src/q2_mtbl_coef.svh" in srcs
+    assert "q2_mtone_top" not in srcs
+    d = out["desc"]
+    base = gen.timing(schema.normalize(copy.deepcopy(GOOD))[0])["dac_latency"]
+    assert d["timing"]["dac_latency"] == base + lat and d["timing"]["multi_tone_lat"] == lat
+    t1 = d["tones"][1]
+    assert t1["generator"]["type"] == "q2_mtbl" and t1["multi"]["band"] == "limited"
+    assert t1["multi"]["block_lat"] == lat and t1["multi"]["table_base"] == 8192
+    text, e = estimate.report(c)
+    assert "band-limited block ro (16 tones" in text and "latency equalisation" in text
+    # a full-rate block beside it gets the difference
+    c2 = copy.deepcopy(c)
+    c2["channels"].append(dict(name="q1", dac="02", tones=[dict(name="m2", kind="multi", count=2, sets=2,
+                                                                   envelope_words=512)]))
+    c2, _ = schema.normalize(c2)
+    gen.generate(c2, str(tmp_path / "b"), uid=1)
+    core2 = open(tmp_path / "b" / "q2_core_t1.sv").read()
+    assert "q2_mtone #(.N(9), .NT(2), .NS(2), .TIME_ZERO(1), .TZ_LOAD(0), .EXTRA_LAT(%d)" % (lat - 4) in core2
 
 
 def test_multi_tone_library_table(tmp_path):

@@ -9,6 +9,7 @@
 #define Q2_RES_WAIT 0x04 /* bits; the read stalls until the result is valid */
 #define Q2_TIME     0x08 /* system time [31:0], G cycles since time zero */
 #define Q2_TIME_HI  0x0C /* [47:32], latched by the read of Q2_TIME */
+#define Q2_RES_HI   0x10 /* bits[31:16] of the latest result (0 when the result word has 16 bits) */
 #define Q2_RES_ACK  0x14
 #define Q2_MARK     0x18 /* write: marker for the PS; read: the PS's MODE word */
 #define Q2_DONE     0x1C
@@ -29,6 +30,9 @@ static inline uint64_t q2_time(void) {
   return ((uint64_t)Q2_REG(Q2_TIME_HI) << 32) | lo;
 }
 static inline uint32_t q2_wait_result(void) { return Q2_REG(Q2_RES_WAIT); }
+/* bits 31:16 of the latest result (builds with more than 16 readouts, Q2_RES_BITS 32); read after
+   q2_wait_result and before q2_ack */
+static inline uint32_t q2_result_hi(void) { return Q2_REG(Q2_RES_HI); }
 static inline void q2_ack(void) { Q2_REG(Q2_RES_ACK) = 0; }
 static inline void q2_mark(uint32_t m) { Q2_REG(Q2_MARK) = m; }
 static inline uint32_t q2_mode(void) { return Q2_REG(Q2_MARK); }
@@ -45,7 +49,7 @@ static inline void q2_push(uint32_t tone, uint32_t op, uint32_t idx, uint32_t da
 }
 /* readout window (target = Q2_RO_<name> of q2_build.h): template tpl, first ADC sample
    n0 = 4 T + sub (T: system time, G cycles; sub 0..3). The tag says where the window's bit goes:
-     tag[15] = 1 (Q2_TAG_LAST): into bit tag[3:0] of the result word, and the word is complete
+     tag[15] = 1 (Q2_TAG_LAST): into bit tag[3:0] (tag[4:0] with Q2_RES_BITS 32) of the result word, and the word is complete
                                 (the conductor's RES_WAIT returns it);
      tag[15:14] = 01 (Q2_TAG_BIT): into bit tag[3:0]; more windows follow for this word;
      tag[15:14] = 00: nowhere (an averaged window: tag[14:0] is its row p for the averager,

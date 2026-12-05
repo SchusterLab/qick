@@ -52,6 +52,7 @@ SCHEMA = {
     "channels[].tones[].kind": dict(type="str", default="single", choices=("single", "multi"), doc="single: one tone (player and generator). multi: one player plays `count` tones summed on this DAC (q2_mtone, slab/notes/qick2-top.md), each its own frequency, phase and gain from a table of `sets`; they share start, length, envelope and output mode. Left out of the normalized configuration when single"),
     "channels[].tones[].count": dict(type="int", default=6, doc="multi: tones of the block, 2..16"),
     "channels[].tones[].sets": dict(type="int", default=16, doc="multi: tone sets (frequency, phase, gain of every tone), a power of two 1..256; a pulse picks one with the low bits of its frequency word"),
+    "channels[].tones[].band": dict(type="str", default="full", choices=("full", "limited"), doc="multi: full (q2_mtone: every tone its own generator core at the DAC rate) or limited (q2_mtbl: the tones made and summed at complex baseband, 1075.2 MS/s at N = 35, interpolated by 8 and mixed by one core at the set's centre frequency; tones within +-0.4 x 1075.2 MHz = +-430 MHz of the centre, image rejection 78.7 dB; slab/notes/qick2-top.md). Left out when full"),
     "channels[].tones[].envelope_words": dict(type="int", default=4096, doc="envelope memory, words of 16 samples: 32-64 LUT RAM, 128-512 block RAM (8 RAMB36), 1024-4096 UltraRAM (8 URAM; 4096 = 6.8 us at 9.58 GS/s); below 1024 needs the generator's memory-type option (not yet: estimate only); 8192 and 16384 designed, not built"),
     "captures": dict(type="list", default=[], doc="raw ADC captures (array of tables [[captures]])"),
     "captures[].name": dict(type="str", doc="capture name (default cap<i>)"),
@@ -110,14 +111,50 @@ MT_CHANNEL_MAX = 8     # tones summed on one DAC (q2_sum in one G clock; 7 measu
 MT_LAT = 4             # clocks a multi-tone block adds before its generator cores (table read, gain product)
 
 
+def result_bits(c):
+    """Bits of the conductor's result word: 16, or 32 when the build has more than 16 readouts
+    (q2_cond RW; the upper half is read at RES_HI)."""
+    return 32 if len(c.get("readouts") or []) > 16 else 16
+
+
 def subtones(tn):
-    """Tones a tone entry puts on its DAC: 1, or count for a multi-tone block."""
+    """Output words a tone entry puts on its DAC's sum: 1, or count for a full-rate multi-tone block
+    (a band-limited block sums its tones itself)."""
     n = tn.get("count", 6)
-    return (n if isinstance(n, int) else 1) if tn.get("kind") == "multi" else 1
+    if tn.get("kind") != "multi" or tn.get("band", "full") == "limited":
+        return 1
+    return n if isinstance(n, int) else 1
 
 
-def has_multi(c):
-    return any(tn.get("kind") == "multi" for ch in c.get("channels", []) for tn in ch.get("tones", []))
+def has_multi(c, band=None):
+    return any(tn.get("kind") == "multi" and (band is None or tn.get("band", "full") == band)
+               for ch in c.get("channels", []) for tn in ch.get("tones", []))
+
+
+def mtbl_lat(count, c):
+    """Clocks the band-limited block (q2_mtbl_top DMAX) adds before its generator core: carrier and
+    offsets (6 + LK), the baseband (13 + LK), the three half-band stages (17 + 11 + 9), the ring
+    write (2) and one clock, less the core's envelope read-ahead (EC = 16 + PIPE_IN + PIPE_PH);
+    LK = ceil(log2 count). The bench (slab/sim/qick2_mtbl) prints DMAX for each configuration."""
+    g = c.get("generator") or {}
+    lk = (count - 1).bit_length() if count > 1 else 0
+    return 2 * lk + 43 - g.get("pipe_in", 0) - g.get("pipe_ph", 0)
+
+
+def block_lat(tn, c):
+    """Clocks a tone entry's block adds before its generator core(s): 0 single, MT_LAT full-rate
+    multi-tone, mtbl_lat band-limited."""
+    if tn.get("kind") != "multi":
+        return 0
+    if tn.get("band", "full") == "limited":
+        return mtbl_lat(tn.get("count", 6), c)
+    return MT_LAT
+
+
+def multi_tone_lat(c):
+    """The image's equalised extra latency: the largest block_lat; every generator path gets
+    EXTRA_LAT = this - its own, so all tones keep one DAC latency."""
+    return max([block_lat(tn, c) for ch in c.get("channels", []) for tn in ch.get("tones", [])] or [0])
 
 
 def _cv(s):
@@ -256,7 +293,7 @@ def normalize(raw):
             if not isinstance(tn, dict):
                 p.append(f"{tw}: each tone is a table ([[channels.tones]]).")
                 continue
-            _unknown(tn, {"name", "envelope_words", "kind", "count", "sets"}, tw, p)
+            _unknown(tn, {"name", "envelope_words", "kind", "count", "sets", "band"}, tw, p)
             tn.setdefault("name", f"{ch['name']}.t{k}")
             tn.setdefault("envelope_words", 4096)
             kind = tn.get("kind", "single")
@@ -267,9 +304,15 @@ def normalize(raw):
                     p.append(f"{tw}.count = {tn['count']!r}: 2..{MT_MAX} tones in a multi-tone block.")
                 if not (isinstance(tn["sets"], int) and 1 <= tn["sets"] <= 256 and tn["sets"] & (tn["sets"] - 1) == 0):
                     p.append(f"{tw}.sets = {tn['sets']!r}: a power of two, 1..256 (tone sets a pulse picks from).")
+                band = tn.setdefault("band", "full")
+                if band not in ("full", "limited"):
+                    p.append(f"{tw}.band = {band!r}: full (q2_mtone, every tone at the DAC rate) or limited "
+                             "(q2_mtbl, tones summed at baseband: within +-430 MHz of the set's centre).")
+                elif band == "full":
+                    tn.pop("band")
             elif kind == "single":
                 tn.pop("kind", None)
-                for f in ("count", "sets"):
+                for f in ("count", "sets", "band"):
                     if f in tn:
                         p.append(f"{tw}.{f}: only for kind = \"multi\".")
             else:
@@ -404,8 +447,9 @@ def normalize(raw):
     clash = sorted({n for n in names_ro if n in names or names_ro.count(n) > 1})
     if clash:
         p.append(f"readout names used twice or by another block: {', '.join(map(str, clash))}.")
-    if len(ros) > 16:
-        p.append(f"readouts: {len(ros)} readouts; the conductor's result word has 16 bits, so at most 16.")
+    if len(ros) > 32:
+        p.append(f"readouts: {len(ros)} readouts; the conductor's result word has 32 bits (16 up to 16 "
+                 "readouts), so at most 32.")
 
     nu_cap = sum(board.rawcap_uram(cp["words"]) for cp in caps if isinstance(cp, dict) and cp.get("type") == "q2_rawcap"
                  and cp.get("words") in RAWCAP_WORDS)

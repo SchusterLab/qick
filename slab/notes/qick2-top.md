@@ -64,7 +64,7 @@ Fields (`q2.py schema` prints this list with defaults):
 | `clocks.N` | tile PLL divider of the integer plan (35..40); B = 7.68 N MHz, DAC 32 B, ADC 8 B, G = 2 B, R = B. 39 is the measured point |
 | `rf_board.present`, `dac_slots`, `adc_slots` | the QICK box and the card in each slot |
 | `channels[]`: `name`, `dac`, `kind`, `tones[]` | a DAC; `kind` full-band (built) or band-limited / multi-tone (designed, refused with a hint) |
-| `tones[]`: `name`, `envelope_words`, `kind`, `count`, `sets` | one tone player + one full-band generator; 4096-word envelope (8 UltraRAM). `kind = "multi"`: one player and `count` tones (2..16) from a table of `sets` (see "Multi-tone block") |
+| `tones[]`: `name`, `envelope_words`, `kind`, `count`, `sets`, `band` | one tone player + one full-band generator; 4096-word envelope (8 UltraRAM). `kind = "multi"`: one player and `count` tones (2..16) from a table of `sets` (see "Multi-tone block"); `band = "limited"`: the tones summed at baseband, within ±430 MHz of the set's centre (see "Band-limited multi-tone block") |
 | `captures[]`: `name`, `adc`, `words` | a raw ADC snapshot of up to 4096 words of 8 samples |
 | `readouts[]`: `name`, `adc`, `kind`, `weight_clocks`, `templates`, `results` | a QICK II readout (full band built; `ddc` refused with a hint). Several on one ADC are allowed (a warning each: every one is its own q2_ro) |
 | `conductor`: `core`, `memory_kb`, `helper` | the RISC-Q conductor (one per build: A26) |
@@ -331,9 +331,9 @@ For 3 chips (18 readouts) that is 92k LUT, 22 % of the device.
   - the ADC tile runs in a different mode.
 
   It is the step to take if the 3-chip image runs short of LUTs.
-- The conductor's result word has 16 bits, so a build has **at most 16 readouts**. Three
-  chips with 6 readouts each (18) are refused until that word is widened. The estimate below
-  counts 18.
+- The conductor's result word had 16 bits, so a build had at most 16 readouts. It is now 32
+  bits when a build has more than 16 readouts (section "Result word beyond 16 readouts"), so
+  three chips with 6 readouts each (18) are accepted; the limit is 32.
 
 **Estimates** (`q2.py estimate`, sums of per-block numbers; the block's numbers are the run
 above):
@@ -342,19 +342,23 @@ above):
 |---|---|---|---|---|---|
 | 1 chip, the prepared configuration (3 players, drive and bias generators, a 6-tone block, 6 readouts, capture, conductor) | 146.5k (34.5 %) | 213k (25 %) | 204.5 (19 %) | 16 (20 %) | 619 (14.5 %) |
 | 3 chips (the same three times: 9 players, 6 generators, 3 blocks, 18 readouts, 3 captures, one conductor) | 423k (99.4 %) | 618k (73 %) | 604.5 (56 %) | 48 (60 %) | 1849 (43 %) |
+| 1 chip with the band-limited block (`s3-bf1-chip-n35-mtbl6.toml`; measured block numbers, latency equalisation counted) | 107k (25.2 %) | 133k (15.7 %) | 181.5 (17 %) | 16 (20 %) | 568 (13.3 %) |
+| 3 chips with band-limited blocks | 304k (71.6 %) | 379k (44.5 %) | 535.5 (50 %) | 48 (60 %) | 1696 (40 %) |
 
 With build P's in-design numbers in place of the single-generator estimate (10.4k LUT rather
 than 7.2k), the 3-chip sum is about 427k LUT, 100 %. **The 3-chip BF1 image does not fit as
 configured.** Steps that bring it down (estimates):
 - a held-level bias kind in place of the three bias tones (designed above): -59k LUT;
 - DDC readouts (candidate B) in place of 18 × `q2_ro`: -51k;
-- band-limited readout tones: the block's tones summed at a low rate, times the shared
-  envelope, then one interpolator and one full-rate mixer per block (the readout band must
-  lie within the low rate). That is about 17k LUT for 6 tones instead of 59k: -125k over 3
-  chips. It is the design the A29 sizing (30 % for full BF1) assumed.
+- band-limited readout tones (now built, section "Band-limited multi-tone block"): 20.0k LUT
+  for 6 tones instead of 58.5k (measured out of context), -119k over 3 chips (rows above).
 
-Any two of the three bring 3 chips to 60-75 % of the LUTs. The block built here is the
-full-rate variant: any tone anywhere in the band, and every generator feature except ramps.
+With the band-limited blocks the 3-chip estimate is 304k LUT (71.6 %). With build P's
+in-design generator numbers (10.4k LUT rather than 7.2k for the 6 drive and bias generators)
+it is about 323k (76 %). It fits on paper, but above the 70 % where placement got hard in
+earlier builds. Adding the held-level bias kind would take it to about 245-265k (58-62 %).
+Channelised readouts do not help at a 600 MHz span (section "Channelised readout"). The
+full-rate block remains for tones that are not within ±430 MHz of each other.
 
 The configuration for the one-chip build is prepared, not built:
 `configs/s3-bf1-chip-n35-mt6.toml`. It has a drive tone (4096-word envelope) and a 6-tone
@@ -364,6 +368,276 @@ options and ExtraTimingOpt; `floorplan = "none"`, because neither plan has a reg
 a six-tone block yet (the configurator warns when a plan meets a block). It generates cleanly, with these warnings: a block-RAM envelope, the DC
 Out slot, and 5 shared-ADC readouts. Its DAC latency is 62 and its configuration hash
 0xD06B72E1.
+
+The same chip with the band-limited block is prepared too (not built):
+`configs/s3-bf1-chip-n35-mtbl6.toml`. It is the same configuration with `band = "limited"`
+on the 6-tone block, and it generates with the same warnings. Its DAC latency is 105,
+`Q2_S3_TFB` is 327, and its configuration hash is 0x05ACFF6B. Core bench: 56 checks, RESULT
+ok. Estimate: 107k LUT (25.2 %). The full-rate configuration's core bench was rerun after the
+TFB change (it now gets 284): 56 checks, RESULT ok.
+
+## Band-limited multi-tone block (`band = "limited"`, `q2_mtbl`)
+
+The full-rate block costs one generator core per tone (9.6k LUT, 52 DSP). Readout tones of one
+chip sit within a few hundred MHz of each other, so they can be made at a low rate, summed
+there, and moved to the band once. That is this block: the same player interface, tone-set
+table and library calls as `q2_mtone` (`tones[].band = "limited"` in the configuration), one
+interpolator and one generator core per block.
+
+Files: `firmware/qick2/hdl/q2_mtbl_top.sv` (the block), `q2_hb2x.sv` (half-band interpolator
+by 2), `q2_mtbl_coef.svh` (coefficients and sine table, written by
+`slab/sim/qick2_mtbl/coef.py`), `q2_mtbl.sv` (AXI wrapper, the ports of `axis_sg_b_v1`); the
+model, bench, comparison and mutants in `slab/sim/qick2_mtbl/`; the core-level case
+`configs/s1-bf1ch-mtbl.toml`; the prepared one-chip configuration
+`configs/s3-bf1-chip-n35-mtbl6.toml`.
+
+**Rate and band.** The baseband runs at 2 complex samples per G clock: fb = 1075.2 MS/s at
+N = 35. Interpolation by 8 in three half-band stages brings it to the DAC rate (16 per G).
+- 2× per G is the smallest ratio that holds a 600 MHz span: 1× (537.6 MS/s) would give
+  ±215 MHz. 4× would double the baseband cost and buy a band the readout does not need.
+- Passband |f − f_c| ≤ 0.4 fb = ±430 MHz (an 860 MHz span), ripple +0.0026 / −0.0009 dB.
+- Image rejection 78.7 dB (the worst image of any passband tone, from the quantized
+  coefficients).
+- Stages (taps, Kaiser β, 18-bit coefficients): (55, 8.0), (19, 8.0), (15, 8.0). That is 14,
+  5 and 4 coefficient pairs: 2·14·2 + 4·5·2 + 8·4·2 = 160 multipliers for I and Q.
+
+**What a pulse plays.** Set s = freq mod sets, as in `q2_mtone`. Of the set's tones with a
+non-zero table gain, the block takes the carrier f_c = (min f + max f) / 2 (unsigned 32-bit
+words, 33-bit sum). If every gain is 0, f_c = f_0, and the baseband is 0 anyway. Tone k's
+offset is d_k = f_k − f_c mod 2^32. For pulse sample m (absolute sample t + m, with t the
+pulse's time base as a generator would see it):
+- baseband, at m = 16 r + 5 and 16 r + 13 (two per clock):
+  `S(m) = round(Σ_k g_k · exp(j (d_k (t + m) + ph_k)) / 2^15)`,
+  with g_k and ph_k the table gain and phase, and the sine and cosine from a quarter-wave
+  table (4096 × 16 bits, 14-bit phase);
+- `x(m) = sat16(round(env(m) · S(m) / 2^15))`, a complex product with the envelope's lanes 5
+  and 13;
+- x is interpolated to every sample (zero-phase half-band stages: the grid samples pass
+  through unchanged);
+- the generator core plays it as its envelope with pinc = f_c, the word's phase and the
+  word's gain.
+
+So tone k's phase at a grid sample is `f_k (t + m) + ph_k + word phase`, mod 2^32. That is
+exactly the rule of a standalone generator at f_k (and of `q2_mtone`). Between the grid
+samples the phase is the interpolator's. The block keeps phase with absolute time like a
+generator.
+
+The NCO computes d_k (t + 5) once per pulse (a 32 × 32 product mod 2^32, 3 DSP per tone),
+then adds 16 d_k per clock, and lane 1 adds 8 d_k. The output modes:
+- outsel 0 as the generator;
+- outsel 1 (oscillator only): the baseband takes env = full scale, and the core gets outsel
+  0;
+- outsel 2 gives the real part of the baseband without a carrier (different from
+  `q2_mtone`, where each tone gives its envelope);
+- outsel 3 gives 0.
+
+**Model and bench.** `mtbl_model.py` is bit-exact. `check_mtbl.py` runs the block in xsim
+against it, with the push delay and the time origin fitted once per segment, in 3
+configurations: NT 3 / NS 4, NT 6 / NS 16 with PIPE_IN = PIPE_PH = 1, and NT 1 / NS 1. Each
+covers isolated words (every outsel, hold and no hold, extreme gains, sets with every gain 0,
+sets that span the passband, sets of random frequencies), back-to-back bursts of 1-4 clocks
+(one pulse's filter tail runs into the next), a table rewrite, and long words.
+- Result: **every output word equal to the model, in all 3 configurations** (7787, 9181 and 7242 clocks, 0 differences; DMAX 47, 47, 43).
+- Mutants (`mutants.py`, one RTL edit each): 36, of which 35 are caught. The survivor is
+  expected: the core's event one clock late only delays the whole block by a clock, which
+  the check fits. The configurator takes the latency from the same formula, and the core
+  bench compares it with the description. "Core event one clock early" is caught (the core
+  then reads a word before it is written): that fixes the read-ahead boundary.
+- `sim/run_core.py` on `configs/s1-bf1ch-mtbl.toml` (drive tone + 3-tone band-limited block
+  on DAC 00): the expected DAC words come from the player emulator's records through
+  `mtbl_model.from_records`, with the table written as the library writes it. Every word is
+  equal (both cases, clip flag as expected), DAC latency 101 = description (54 + 47), RESULT
+  ok. The prepared one-chip configuration `s3-bf1-chip-n35-mtbl6.toml` runs too: 56 checks,
+  RESULT ok, DAC latency 105, the feedback loop 280 G from the last ADC word to the DAC (234
+  without the block).
+
+**Against the full-rate block** (`compare_full.py`: both models, the same table, envelope,
+words and absolute time; the full-rate model is itself bench-checked against `q2_mtone`).
+Six tones of gain 4000 at 1700 ... 2300 MHz (600 MHz span), flat envelope, Blackman-Harris
+DFT over a 312-clock interior:
+
+| f (MHz) | error (dBc) | amplitude (dB) | phase (deg) |
+|---|---|---|---|
+| 1700 | −83.7 | −0.0006 | −0.0002 |
+| 1820 | −81.6 | −0.0007 | −0.0002 |
+| 1940 | −76.4 | −0.0013 | −0.0024 |
+| 2060 | −77.1 | −0.0012 | −0.0007 |
+| 2180 | −83.8 | −0.0006 | +0.0005 |
+| 2300 | −84.9 | −0.0005 | −0.0010 |
+
+(The tones nearest the carrier are worst: there the baseband barely moves, so its rounding is
+coherent with the tone.)
+
+- Passband, two tones at f_c ∓ δ: the error is −76 to −96 dBc and ≤ 0.003 dB / 0.005° up to
+  δ = 400 MHz, and −70.7 dBc at 430 MHz. Beyond the band it falls off as designed: −40 dBc at
+  460 MHz, −17 dBc at 500 MHz (−1.4 dB).
+- Largest spur away from the tones: −78.8 to −84 dBc for the band-limited block (images and
+  table spurs), −90 dBc for the full-rate block.
+- Per sample, B − A is at most 6 LSB (of tone amplitude 4000) in the interior. Above twice
+  that, it lasts 75 samples at the start of a rectangular pulse and 63 at the end (8.7 ns,
+  7.3 ns): the interpolator's step response.
+- Shaped envelopes (Gaussian, the same six tones): rms(B − A) / rms(A) = −69 dB for σ ≥ 4 ns,
+  and −53 dB at σ = 2 ns. At σ = 1 ns the envelope itself leaves the band (−17 dB).
+
+So the band-limited block is not bit-exact with the full-rate one. The difference is −70 dBc
+or less per tone within ±430 MHz, with phase errors below 0.01°.
+
+**Effects to know**
+- Edges are shaped by the interpolator: at a rectangular pulse edge B − A stays above twice
+  its interior level for about 8 ns.
+  The envelope is sampled at 2 points per clock (lanes 5 and 13); the other 14 lanes of an
+  envelope word are not used.
+- Back-to-back pulses with different sets: the tail of the previous pulse's baseband (a few
+  baseband samples) is played at the new pulse's carrier during the first clock of the new
+  pulse. Leave one idle clock between pulses of different sets where that matters.
+- The baseband saturates silently at 16 bits (the channel's clip flag sees only the core's
+  output). Keep Σ|g_k| × envelope ≤ full scale. The core's output and the channel sum
+  saturate and flag as before.
+- Hold (stdysel = 0): the core holds its last output sample, as a generator.
+
+**Latency and equalisation.** The block adds DMAX = 2·LK + 43 − PIPE_IN − PIPE_PH G clocks
+before its core (LK = ceil(log2 N_T)): 47 for 6 tones with the step-3 options (87 ns at
+N = 35). The parts:
+- carrier and offsets: 6 + LK;
+- NCO, sine table, gains, sum and envelope product: 13 + LK;
+- the half-band stages: 17 + 11 + 9;
+- the 32-word ring the core reads by address: 3;
+- less the core's envelope read-ahead, which is 16 + PIPE_IN + PIPE_PH clocks after its event.
+
+The bench found that boundary: one clock less reads a stale word, and that mutant is caught.
+It prints DMAX per configuration (47, 47, 43), and `schema.mtbl_lat` has the same formula.
+With a band-limited block in the image, every generator path gets EXTRA_LAT = (largest block
+latency) − (its own):
+- a single generator: 47;
+- a full-rate block: 43;
+- the band-limited block: 0.
+
+The DAC latency grows by the same 47: 105 with the step-3 options. So does the feedback loop
+(280 G in place of 234 in the one-chip core bench, 87 ns more). `Q2_S3_TFB` (s3_reset.c's
+conditional-pulse time) now includes the multi-tone latency. Without it the drive started 10
+cycles before its push, and the bench flagged the player late. The extra latency of the other
+generators costs about 2 × 256 SRL LUTs plus 256 FF each (a 47-deep, 256-bit delay; the
+estimate counts it).
+
+Ways to cut the latency, not built:
+- let the block's player issue its words 47 clocks early (a per-player issue lead), so that
+  nothing else is delayed;
+- compute the carrier and the offsets per set when the table is written, not per pulse
+  (−8 clocks);
+- shorter half-band stages, if 60 dB of image rejection is enough (−5 to −8 clocks).
+
+**Out of context** (NT = 6, NS = 16, N = 9, step-3 pipeline options, 1.860 ns,
+`run_ooc.sh`):
+- **WNS +0.175 ns, WHS +0.020 ns.** The worst path is the carrier offset into the
+  theta product (block), then the generator core's phase stage.
+- **20005 LUT** (16573 logic, 2736 SRL, 696 LUT RAM), **30845 FF**, 24 RAMB36 + 18 RAMB18 (33
+  tiles), no UltraRAM, **261 DSP**.
+- Parts: the core 9.7k LUT and 51 DSP; the half-band stages 1.9k + 1.2k + 1.6k LUT (adder trees in
+  the fabric) and 160 DSP; the rest 4.3k LUT and 50 DSP (issue, table, carrier, 6 NCOs and sine
+  tables, sum, envelope product, ring).
+- Per tone (from a 3-tone run of the same RTL with the trees in DSP slices: 13834 LUT, 21
+  tiles, 412 DSP, against 15538, 33 and 433 for 6 tones): **0.57k LUT, 0.29k FF, 4 tiles (sine
+  tables), 7 DSP**. Fixed part: about 16.6k LUT, 29.1k FF, 9 tiles, 219 DSP.
+- Two earlier runs were steps on the way. With the adder trees in DSP slices (`use_dsp` on
+  `q2_hb2x`) the block took 15.5k LUT and 433 DSP, but DSP-to-DSP tree paths missed by up to
+  0.087 ns (3 tones: 0.009 ns). Before that, the envelope product missed by 0.197 ns.
+
+**Comparison with the full-rate block** (6 tones, the same settings):
+
+| 6 tones, 16 sets, N = 9 | full-rate `q2_mtone` | band-limited `q2_mtbl` |
+|---|---|---|
+| LUT | 58525 | 20005 |
+| FF | 109729 | 30845 |
+| block-RAM tiles | 56 | 33 |
+| DSP | 312 | 261 |
+| per tone (LUT / DSP) | 9.6k / 52 | 0.57k / 7 |
+| WNS at 1.860 ns | +0.141 ns | +0.175 ns |
+| clocks added before the core (other generators: EXTRA_LAT) | 4 | 47 (2·LK + 43 − PIPE_IN − PIPE_PH) |
+| DAC latency, step-3 options | 62 | 105 |
+| band | any tone anywhere | within ±430 MHz of the set's centre |
+| per-tone error against a standalone generator | 0 (bit-exact) | ≤ −76 dBc, ≤ 0.0013 dB, ≤ 0.0024° (6 tones over 600 MHz) |
+| largest spur away from the tones | −90 dBc | −79 to −84 dBc (images ≥ 78.7 dB down) |
+| pulse edges | as the envelope, per sample | the envelope at 2 points per clock, interpolated (about ±8 ns of ringing at a step) |
+| outsel 2 | each tone's envelope | real part of the baseband |
+
+A first version did the half-band rounding and the saturation in the clock after the adder
+tree. Synthesis estimated −0.265 ns (the DSP output into a CARRY8 and the saturation). The
+rounding add now has its own stage, which adds 1 clock per half-band stage.
+
+### Channelised readout for six tones on one ADC (design and cost; not built)
+
+The matching readout would share the front end: one full-rate mix of the ADC's 8 real
+samples per R clock down to the block's band, a decimator, then per tone a low-rate mixer and
+the existing integrator with its templates, weights and threshold.
+
+**Rate.** The tones span up to 600 MHz, so the decimated band must be at least ±300 MHz
+around the mix frequency. At the ADC's 2150.4 MS/s, complex after the mix, that means a
+decimation of 2: 1075.2 MS/s, 4 complex samples per R clock, passband ±430 MHz with the same
+half-band (55 taps) as the generator side.
+
+**Cost, per tone.** q2_ro mixes 8 real samples per R clock with its LO: 16 real products (16
+of its 23 DSP). The channelised tone mixes 4 complex samples with a complex LO: 4 complex
+products, which is again 16 real products (12 with the 3-multiplier form). The rate halves,
+but each sample doubles in width, so there is no saving per tone. Everything else is per
+tone in both designs: window records, weights, threshold, result FIFO, port. The LO table
+and the adders get smaller (4 lanes in place of 8): an estimated 0.5-0.8k LUT per tone.
+
+**Cost, shared.** The mix: 16 DSP, and an 8-lane LO. The complex half-band decimator: 4
+outputs per R clock × I and Q × 14 pairs = 112 DSP for 78 dB alias rejection (64 DSP for
+about 60 dB with 31 taps). Plus about 3-5k LUT for delay lines and adders.
+
+**Sum for 6 tones (estimate):**
+- DSP: 128-144 + 6 × 19-23 ≈ 240-280, against 138 for 6 × q2_ro;
+- LUT: about 4k + 6 × 4.4k ≈ 30k, against 30.6k for 6 × q2_ro (build P).
+
+So **at a 600 MHz span the channelised readout saves nothing and costs about 100 more DSP.**
+The saving starts only when each tone can work at fewer samples per clock: decimation 4
+(±215 MHz) halves the per-tone mixer, and decimation 8 (±107 MHz) quarters it. Even then, a
+fabric front end of 2-3 half-band stages costs 170-200 DSP. The front end pays only when the
+converter does it: the RF-DC's DDC (candidate B in slab/notes/qick2-readout.md, 11 DSP and
+about 1.3k + 0.9k LUT per tone at decimation 8, ±123 MHz), at the price of the band and of
+NCO synchronisation. I did not build it. The RTL would cost more than the six q2_ro it
+replaces at the asked span.
+
+**How its results would differ from 6 × q2_ro** (bounded, not bit-exact):
+- each tone's I and Q are scaled by the decimator's response at the tone's offset, H(δ_k):
+  ±0.003 dB within ±430 MHz, and zero phase once its delay is accounted for. The delay is
+  27 input samples, 13.5 output samples: windows land on a 2-sample grid, so a window's
+  first sample can be off by one ADC sample unless the template's sub-sample start absorbs
+  it;
+- a signal that changes within ±27 ADC samples (±12.6 ns) of a window edge is smeared across
+  the edge. A tone that is steady over the window and that margin gives H(δ_k) times the
+  q2_ro result, plus rounding (the decimator's 16-bit output adds about −98 dBFS of noise);
+- interferers more than ±645 MHz from the mix frequency are rejected by 78 dB before the
+  integrator. q2_ro's boxcar window rejects them by only 53-67 dB (weights: more), so the
+  channelised readout would be better there;
+- window starts and lengths have 2-sample resolution (q2_ro: 1 sample).
+
+**What the raw capture and the averager see.** The raw capture taps the ADC words before
+the front end, so it keeps the full band, unchanged. The averager takes a readout's trace: one
+complex sample per R clock (the sum of that clock's mixed samples). The channelised trace has
+the same format, with H(δ_k) and the decimator's smearing in it, so q2_avg would not change.
+If the front end were the converter's DDC instead, the raw capture would see the DDC's
+output, not the full band.
+
+### Result word beyond 16 readouts (`q2_cond` RW)
+
+The conductor's result word held one bit per readout in 16 bits, so a build had at most 16
+readouts, and 3 chips with 6 readouts each were refused. The word is now 32 bits when a build
+has more than 16 readouts, and the readout limit is 32.
+- `q2_cond` and `q2_cond_cdc` have a parameter RW (16 or 32). RES_POLL (0x08) and RES_WAIT
+  (0x0C) return bits 15:0 as before, and the new RES_HI (0x10) returns bits 31:16 of the
+  word last taken (0 when RW = 16). C: `q2_result_hi()` after `q2_wait_result()`.
+- The collector indexes its accumulator with tag[IW−1:0] (IW = log2 RW): tags 0..31.
+- The generator passes `.RW(32)` only when RW = 32, so builds with up to 16 readouts produce
+  the same files as before. `Q2_RES_BITS` is in the C header, and `result_bits` is in the
+  description (the emulator follows it).
+- Cost: 16 more flip-flops in the CDC and the result register, a 32-bit accumulator in the
+  collector, and one read mux input: under 100 LUT (estimate).
+- Checked by `firmware/qick2/sim/run_cond_rw.sh` (the conductor runs `cond_rw_test.c` on 8
+  results with random 32-bit words and marks both halves; RW = 32 and RW = 16). Both RESULT ok (16 marks each).
+  Also by the configurator tests (33 readouts refused, at most 32) and run_core s3 and s3cg
+  (unchanged files, RESULT ok).
 
 ## RF board and safety
 

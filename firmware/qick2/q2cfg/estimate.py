@@ -6,6 +6,16 @@ percent more logic (routing, replication) and has less timing margin than out of
 """
 from . import board
 
+# band-limited block (q2_mtbl), routed out of context at 1.860 ns, NS = 16, N = 9, PIPE 1/1/2/1:
+# 6 tones 20005 LUT, 30845 FF, 33 tiles, 261 DSP, WNS +0.175 ns; per tone from the 6- and 3-tone
+# runs with the adder trees in DSP slices (15538 and 13834 LUT; the per-tone part does not
+# contain the trees); fixed = the 6-tone run - 6 x per tone
+BL_PER = (568, 290, 4, 0, 7)
+BL_FIXED = (20005 - 6 * 568, 30845 - 6 * 290, 33 - 6 * 4, 0, 261 - 6 * 7)
+BL_SLACK = 0.175
+BL_RISK = ("+0.175 ns routed out of context at 537.6 MHz, 6 tones (measured); worst path in the carrier offset's "
+           "product, then the generator core's phase")
+
 # (LUT, FF, RAMB36 tiles, URAM, DSP), source, clock, out-of-context setup slack in ns at that clock
 BLOCKS = {
     "shell": dict(res=(6000, 8000, 0, 0, 0), src="est: PS interconnect, RF-data-converter AXI, RF-board SPI/GPIO",
@@ -26,6 +36,17 @@ BLOCKS = {
     "multitone_per_tone": dict(res=(9560, 17880, 8, 0, 52),
                                src="measured, same run: cand_gen_core with the pipeline options (16 RAMB18) + 1 DSP gain",
                                clock="G", slack=0.141),
+    # band-limited multi-tone block (q2_mtbl): fixed part (issue stage, FIFOs, tone table, carrier,
+    # half-band interpolators, ring, the one generator core) and per tone (NCO, sine tables, gain
+    # products, sum); the envelope (lanes 5 and 13 only) is counted with it
+    "mtbl_fixed": dict(res=BL_FIXED,
+                       src="measured, routed OOC at 537.6 MHz, NT=6 and NT=3, NS=16 N=9, PIPE 1/1/2/1 (slab/notes/qick2-top.md, band-limited)",
+                       clock="G", slack=BL_SLACK),
+    "mtbl_per_tone": dict(res=BL_PER, src="measured, the difference of the NT=6 and NT=3 runs / 3", clock="G",
+                          slack=BL_SLACK),
+    # EXTRA_LAT delay of a generator path (256 bits per output word; SRL32 per bit per 32 clocks)
+    "delay_per_word": dict(res=(512, 256, 0, 0, 0), src="est (256-bit delay of up to 64 clocks in SRLs)",
+                           clock="G", slack=None),
     "sum_per_extra_tone": dict(res=(400, 300, 0, 0, 0), src="est (16 lanes x 17-bit add + saturate)", clock="G", slack=None),
     "capture_4096": dict(res=(400, 600, 14.5, 0, 0), src="est (128 x 4096 block RAM)", clock="R", slack=None),
     "conductor": dict(res=(1777, 1736, 4.5, 0, 4),
@@ -49,6 +70,11 @@ def schema_has_multi(c):
     return any(tn.get("kind") == "multi" for ch in c.get("channels", []) for tn in ch.get("tones", []))
 
 
+def _block_lat(tn, c):
+    from . import schema
+    return schema.block_lat(tn, c)
+
+
 def estimate(c):
     """Return dict(rows=[(name, count, res)], total, percent, risks=[...])."""
     rows = []
@@ -63,6 +89,14 @@ def estimate(c):
             for tn in ch["tones"]:
                 el, eb, eu = board.env_cost(tn["envelope_words"])
                 mem = board.env_memory(tn["envelope_words"]).replace("lutram", "LUT RAM").replace("block", "block RAM").replace("ultra", "UltraRAM")
+                if tn.get("kind") == "multi" and tn.get("band", "full") == "limited":
+                    n, ns = tn["count"], tn["sets"]
+                    bf, bp = BLOCKS["mtbl_fixed"]["res"], BLOCKS["mtbl_per_tone"]["res"]
+                    tab = (n * ns * 80 + 63) // 64
+                    envb = max(0.0, tn["envelope_words"] * 64 / 36864 - 1.0)   # lanes 5 and 13; 512 words in the fixed part
+                    rows.append((f"band-limited block {tn['name']} ({n} tones, {ns} sets, {tn['envelope_words']} env words)", 1,
+                                 tuple(bf[i] + n * bp[i] + (tab if i == 0 else envb if i == 2 else 0) for i in range(5))))
+                    continue
                 if tn.get("kind") == "multi":
                     n, ns = tn["count"], tn["sets"]
                     tab = (n * ns * 80 + 63) // 64            # tone table in LUT RAM (64 bits per LUT)
@@ -72,8 +106,13 @@ def estimate(c):
                     continue
                 rows.append((f"generator {tn['name']} ({tn['envelope_words']} env words, {mem})", 1,
                              (g[0] + el, g[1], g[2] + eb, eu, g[4])))
-        extra = sum(sum(tn.get("count", 1) if tn.get("kind") == "multi" else 1 for tn in ch["tones"]) - 1
-                    for ch in c["channels"])
+        from . import schema
+        extra = sum(sum(schema.subtones(tn) for tn in ch["tones"]) - 1 for ch in c["channels"])
+        mtl = schema.multi_tone_lat(c)
+        nd = sum((mtl - _block_lat(tn, c) > 4) * schema.subtones(tn) for ch in c["channels"] for tn in ch["tones"])
+        if nd:
+            rows.append((f"latency equalisation (EXTRA_LAT up to {mtl}), per output word", nd,
+                         BLOCKS["delay_per_word"]["res"]))
         if extra:
             rows.append(("summing stage, per extra tone", extra, BLOCKS["sum_per_extra_tone"]["res"]))
     for cp in c["captures"]:
@@ -116,7 +155,10 @@ def estimate(c):
         risks.append(("generator", gl, hi,
                       "+0.169 ns out of context; +0.003 ns in the tProc v2 lab design (measured)"))
         risks.append(("player", gl, hi, "+0.053 ns out of context with its AXI wrapper; at 599.04 MHz the full step-3 builds missed by -0.04 to -0.17 ns (measured)"))
-    if schema_has_multi(c):
+    if any(tn.get("band") == "limited" for ch in c["channels"] for tn in ch["tones"]):
+        risks.append(("band-limited block", gl, "medium" if slow else "high",
+                      BL_RISK))
+    if any(tn.get("kind") == "multi" and tn.get("band", "full") == "full" for ch in c["channels"] for tn in ch["tones"]):
         risks.append(("multi-tone", gl, "medium" if slow else "high",
                       "+0.141 ns routed out of context at 537.6 MHz, 6 tones (measured); worst path in a core's phase, "
                       "as the generator"))

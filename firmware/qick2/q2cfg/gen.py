@@ -73,9 +73,10 @@ def timing(c):
     n = schema.gen_pipe_clocks(c)
     t["gen_pipe_clocks"] = n
     t["dac_latency"] += n
-    # a multi-tone block adds MT_LAT clocks before its generator cores; every other generator of the
-    # image then gets EXTRA_LAT = MT_LAT, so all tones keep one DAC latency
-    t["multi_tone_lat"] = schema.MT_LAT if schema.has_multi(c) else 0
+    # a multi-tone block adds clocks before its generator core(s) (MT_LAT full-rate, mtbl_lat
+    # band-limited); every generator path gets EXTRA_LAT = the largest - its own, so all tones keep
+    # one DAC latency
+    t["multi_tone_lat"] = schema.multi_tone_lat(c)
     t["dac_latency"] += t["multi_tone_lat"]
     t["player_pipe"] = schema.player_pipe(c)   # the model's Cfg.pipe (flags only; no time changes)
     return t
@@ -120,6 +121,23 @@ RFB_IN = ["DB_1V8_SDO", "DAC_1V8_BIAS_SDO", "FANFAILn_1V8", "OVERTEMPn_1V8"]
 # ------------------------------------------------------------------------------------------------
 # Plan: everything derived from the configuration (used by every output)
 # ------------------------------------------------------------------------------------------------
+def gen_type(t):
+    """The generator region's type for plan tone t."""
+    if not t["multi"]:
+        return "axis_sg_b_v1"
+    return "q2_mtbl" if t["multi"]["band"] == "limited" else "q2_mtone"
+
+
+def nwords(t):
+    """Output words plan tone t gives its DAC's sum stage."""
+    return t["multi"]["count"] if t["multi"] and t["multi"]["band"] != "limited" else 1
+
+
+def ck_g_mhz(c):
+    """The G clock in MHz (the band-limited block's baseband runs at 2 complex samples per G)."""
+    return board.clock_plan("integer", c["clocks"]["N"])["G_MHz"]
+
+
 def plan(c):
     ck = board.clock_plan("integer", c["clocks"]["N"])
     tones = []
@@ -127,7 +145,9 @@ def plan(c):
         for k, tn in enumerate(ch["tones"]):
             tones.append(dict(index=len(tones), channel=i, k=k, name=tn["name"],
                               env_words=tn["envelope_words"], env_log2=tn["envelope_words"].bit_length() - 1,
-                              multi=(dict(count=tn["count"], sets=tn["sets"]) if tn.get("kind") == "multi" else None)))
+                              multi=(dict(count=tn["count"], sets=tn["sets"], band=tn.get("band", "full"),
+                                          lat=schema.block_lat(tn, c))
+                                     if tn.get("kind") == "multi" else None)))
     dac_blocks = sorted({ch["dac"] for ch in c["channels"]})
     adc_blocks = sorted({cp["adc"] for cp in c["captures"]} | {ro["adc"] for ro in c.get("readouts", [])})
     # The sample clock goes from the distribution tile to the others through each tile in
@@ -149,8 +169,7 @@ def plan(c):
     for t in tones:
         b = 16 + 3 * t["index"]
         regions += [dict(region=b, name=f"player{t['index']}", type="qick2_player_axi", tone=t["index"]),
-                    dict(region=b + 1, name=f"gen{t['index']}", type="q2_mtone" if t["multi"] else "axis_sg_b_v1",
-                         tone=t["index"]),
+                    dict(region=b + 1, name=f"gen{t['index']}", type=gen_type(t), tone=t["index"]),
                     dict(region=b + 2, name=f"env{t['index']}", type="q2_axil_stream", tone=t["index"])]
     for i, cp in enumerate(c["captures"]):
         ct = cp.get("type", "q2_capture")
@@ -185,6 +204,8 @@ def gen_core(c, P):
     ROs = P["readouts"]
     NR = len(ROs)
     NTT = NT + NR                       # command targets: tones, then readouts
+    RW = schema.result_bits(c)          # conductor result word: 16, or 32 with more than 16 readouts
+    IW = RW.bit_length() - 1
     nch = len(c["channels"])
     NF = max(1, nch + NR)
     L = []
@@ -300,22 +321,22 @@ def gen_core(c, P):
             a("// Its command output goes to target c_target (tone or readout); it has priority over the software port")
             a("// (a word from software waits in q2_cmd_sw's output register while the conductor's passes).")
             a(f"wire [167:0] c_tdata; wire [7:0] c_target; wire [{NTT}-1:0] c_onehot; wire c_bad, c_tvalid, c_tready;")
-            a("wire res_set_g; wire [15:0] res_bits_g;")
+            a(f"wire res_set_g; wire [{RW - 1}:0] res_bits_g;")
             if cd["clock"] == "G/2":
                 a("// on the R clock (conductor.clock = \"G/2\"): time, results and commands cross in q2_cond_cdc")
-                a("wire [47:0] t_c; wire res_set_c; wire [15:0] res_bits_c;")
+                a(f"wire [47:0] t_c; wire res_set_c; wire [{RW - 1}:0] res_bits_c;")
                 a(f"wire [167:0] cc_tdata; wire [7:0] cc_target; wire [{NTT}-1:0] cc_onehot; wire cc_bad, cc_tvalid, cc_tready;")
-                a(f"q2_cond #(.AW({aw}), .NT({NTT}), .HELPER({int(bool(cd['helper']))})) u_cond (.aclk(aclk), .aresetn(aresetn),")
+                a(f"q2_cond #(.AW({aw}), .NT({NTT}), .HELPER({int(bool(cd['helper']))})" + (f", .RW({RW})" if RW != 16 else "") + ") u_cond (.aclk(aclk), .aresetn(aresetn),")
                 a(f"   {axi(idx['cond'], prefix='s_')},")
                 a("   .gclk(rclk), .gresetn(rresetn), .t_now(t_c), .res_set_g(res_set_c), .res_bits_g(res_bits_c),")
                 a("   .m_tdata(cc_tdata), .m_target(cc_target), .m_sel(cc_onehot), .m_bad(cc_bad), .m_tvalid(cc_tvalid), .m_tready(cc_tready));")
-                a(f"q2_cond_cdc #(.NT({NTT})) u_ccdc (.gclk(gclk), .g_redge(g_redge), .rclk(rclk), .t_now(t_now), .t_c(t_c),")
+                a(f"q2_cond_cdc #(.NT({NTT})" + (f", .RW({RW})" if RW != 16 else "") + ") u_ccdc (.gclk(gclk), .g_redge(g_redge), .rclk(rclk), .t_now(t_now), .t_c(t_c),")
                 a("   .res_set_g(res_set_g), .res_bits_g(res_bits_g), .res_set_c(res_set_c), .res_bits_c(res_bits_c),")
                 a("   .s_tdata(cc_tdata), .s_sel(cc_onehot), .s_bad(cc_bad), .s_tvalid(cc_tvalid), .s_tready(cc_tready),")
                 a("   .m_tdata(c_tdata), .m_sel(c_onehot), .m_bad(c_bad), .m_tvalid(c_tvalid), .m_tready(c_tready));")
                 a("assign c_target = cc_target;   // (for the bench; the merge uses the one-hot select)")
             else:
-                a(f"q2_cond #(.AW({aw}), .NT({NTT}), .HELPER({int(bool(cd['helper']))})) u_cond (.aclk(aclk), .aresetn(aresetn),")
+                a(f"q2_cond #(.AW({aw}), .NT({NTT}), .HELPER({int(bool(cd['helper']))})" + (f", .RW({RW})" if RW != 16 else "") + ") u_cond (.aclk(aclk), .aresetn(aresetn),")
                 a(f"   {axi(idx['cond'], prefix='s_')},")
                 a("   .gclk(gclk), .gresetn(gr_cond), .t_now(t_now), .res_set_g(res_set_g), .res_bits_g(res_bits_g),")
                 a("   .m_tdata(c_tdata), .m_target(c_target), .m_sel(c_onehot), .m_bad(c_bad), .m_tvalid(c_tvalid), .m_tready(c_tready));")
@@ -337,7 +358,7 @@ def gen_core(c, P):
         a(f"// ---------------------------------------------------------------- tone {i}: {t['name']} "
           f"(channel {c['channels'][t['channel']]['name']}, DAC {c['channels'][t['channel']]['dac']})")
         a(f"wire [159:0] wave{i}_tdata; wire wave{i}_tvalid, wave{i}_tready;")
-        nsub = t["multi"]["count"] if t["multi"] else 1
+        nsub = nwords(t)
         a(f"wire [{256 * nsub - 1}:0] tone{i}_tdata; wire tone{i}_tvalid;")
         a(f"wire [31:0] env{i}_tdata; wire env{i}_tvalid, env{i}_tready;")
         prm = ", ".join(f".{k}({v})" for k, v in PLAYER.items())
@@ -353,11 +374,17 @@ def gen_core(c, P):
         a(f"q2_axil_stream u_env{i} (.aclk(aclk), .aresetn(aresetn), {axi(idx['env%d' % i], prefix='s_')},")
         a(f"   .m_tdata(env{i}_tdata), .m_tvalid(env{i}_tvalid), .m_tready(env{i}_tready));")
         mtl = timing(c)["multi_tone_lat"]
-        if t["multi"]:
+        if t["multi"] and t["multi"]["band"] == "limited":
+            a(f"// band-limited multi-tone block: {t['multi']['count']} tones from one player summed at baseband, "
+              f"{t['multi']['sets']} tone sets (q2_mtbl; adds {t['multi']['lat']} clocks)")
+            a(f"q2_mtbl #(.N({t['env_log2']}), .NT({t['multi']['count']}), .NS({t['multi']['sets']}), .TIME_ZERO(1), "
+              f".TZ_LOAD(0), .EXTRA_LAT({mtl - t['multi']['lat']}), .PIPE_IN({gpp['pipe_in']}), .PIPE_PH({gpp['pipe_ph']}), "
+              f".PIPE_DSP({gpp['pipe_dsp']}), .PIPE_OUT({gpp['pipe_out']})" + (", .TZ_FLAG(1)" if tzf else "") + f") u_gen{i} (")
+        elif t["multi"]:
             a(f"// multi-tone block: {t['multi']['count']} tones from one player, {t['multi']['sets']} tone sets "
               f"(q2_mtone; tone k of the block at tone{i}_tdata[256 k +: 256])")
             a(f"q2_mtone #(.N({t['env_log2']}), .NT({t['multi']['count']}), .NS({t['multi']['sets']}), .TIME_ZERO(1), "
-              f".TZ_LOAD(0), .EXTRA_LAT(0), .PIPE_IN({gpp['pipe_in']}), .PIPE_PH({gpp['pipe_ph']}), "
+              f".TZ_LOAD(0), .EXTRA_LAT({mtl - t['multi']['lat']}), .PIPE_IN({gpp['pipe_in']}), .PIPE_PH({gpp['pipe_ph']}), "
               f".PIPE_DSP({gpp['pipe_dsp']}), .PIPE_OUT({gpp['pipe_out']})" + (", .TZ_FLAG(1)" if tzf else "") + f") u_gen{i} (")
         else:
             a(f"axis_sg_b_v1 #(.N({t['env_log2']}), .COMPAT_HALF(0), .TIME_ZERO(1), .TZ_LOAD(0), .EXTRA_LAT({mtl}), "
@@ -372,7 +399,7 @@ def gen_core(c, P):
     flags = []
     for ci, ch in enumerate(c["channels"]):
         ts = [t for t in tones if t["channel"] == ci]
-        K = sum(t["multi"]["count"] if t["multi"] else 1 for t in ts)
+        K = sum(nwords(t) for t in ts)
         cat = ", ".join(f"tone{t['index']}_tdata" for t in reversed(ts))
         a(f"// ---------------------------------------------------------------- channel {ci}: {ch['name']}, DAC {ch['dac']}, {K} tone(s)")
         a(f"wire clip{ci};")
@@ -432,24 +459,24 @@ def gen_core(c, P):
         a("")
     if NR and c.get("conductor"):
         a("// ---------------------------------------------------------------- results to the conductor")
-        a("// A window's bit goes to bit tag[3:0] of the result word when tag[15] or tag[14] is set; a window")
+        a(f"// A window's bit goes to bit tag[{IW - 1}:0] of the result word ({RW} bits) when tag[15] or tag[14] is set; a window")
         a("// with tag[15] set delivers the word (RES_WAIT returns it) and starts a new one. A window with")
         a("// tag[15:14] = 00 (an averaged window: tag[14:0] is its row p for q2_avg) leaves the word alone,")
         a("// so averaged windows may sit between the feedback windows of one result word.")
-        a("reg [15:0] res_acc = 16'd0, res_word = 16'd0; reg res_fire = 1'b0;")
+        a(f"reg [{RW - 1}:0] res_acc = '0, res_word = '0; reg res_fire = 1'b0;")
         a("always @(posedge gclk) begin : res_collect")
-        a("   logic [15:0] acc; logic fire;")
+        a(f"   logic [{RW - 1}:0] acc; logic fire;")
         a("   acc = res_acc; fire = 1'b0;")
         for r in ROs:
             k = r["index"]
-            a(f"   if (ro{k}_rbv && (ro{k}_tag[15] || ro{k}_tag[14])) begin acc[ro{k}_tag[3:0]] = ro{k}_bit; fire = fire | ro{k}_tag[15]; end")
+            a(f"   if (ro{k}_rbv && (ro{k}_tag[15] || ro{k}_tag[14])) begin acc[ro{k}_tag[{IW - 1}:0]] = ro{k}_bit; fire = fire | ro{k}_tag[15]; end")
         a("   res_fire <= gr_core & fire; res_word <= acc;")
-        a("   res_acc <= (!gr_core || fire) ? 16'd0 : acc;")
+        a("   res_acc <= (!gr_core || fire) ? '0 : acc;")
         a("end")
         a("assign res_set_g = res_fire; assign res_bits_g = res_word;")
         a("")
     elif c.get("conductor"):
-        a("assign res_set_g = 1'b0; assign res_bits_g = 16'd0;   // no readout: the PS stand-in RES only")
+        a("assign res_set_g = 1'b0; assign res_bits_g = '0;   // no readout: the PS stand-in RES only")
         a("")
     a("endmodule")
     return "\n".join(L) + "\n"
@@ -1112,7 +1139,7 @@ def gen_description(c, P, seg, uid):
         tones.append(dict(index=t["index"], name=t["name"], channel=t["channel"], dac=ch["dac"],
                           player=dict(addr=reg[f"player{t['index']}"]["addr"], params=dict(PLAYER)),
                           generator=dict(addr=reg[f"gen{t['index']}"]["addr"],
-                                         type="q2_mtone" if t["multi"] else "axis_sg_b_v1",
+                                         type=gen_type(t),
                                          env_words=t["env_words"], samples_per_word=16, compat_half=0,
                                          time_zero=1),
                           kind="multi" if t["multi"] else "single",
@@ -1123,7 +1150,11 @@ def gen_description(c, P, seg, uid):
                                       kw=max(1, (t["multi"]["count"] - 1).bit_length()),
                                       set_select="pulse frequency word mod sets",
                                       gain_rule="sat16((table gain * pulse gain + 2^14) >> 15)",
-                                      phase_rule="table phase + pulse phase", version=1)
+                                      phase_rule="table phase + pulse phase", version=1,
+                                      band=t["multi"]["band"], block_lat=t["multi"]["lat"],
+                                      **(dict(carrier_rule="(min + max) / 2 of the set's frequencies with gain != 0",
+                                              passband_mhz=round(0.4 * 2 * ck_g_mhz(c), 2))
+                                         if t["multi"]["band"] == "limited" else {}))
                                  if t["multi"] else None),
                           env_port=reg[f"env{t['index']}"]["addr"]))
     chans = []
@@ -1187,7 +1218,7 @@ def gen_description(c, P, seg, uid):
         sys=reg["sys"]["addr"], cmd=reg["cmd"]["addr"] if (P["tones"] or P["readouts"]) else None,
         tones=tones, channels=chans, captures=caps, readouts=ros, averagers=avgs,
         flags=flags,
-        timing=timing(c),
+        timing=timing(c), result_bits=schema.result_bits(c),
         rf_board=c["rf_board"],
         conductor=dict(c["conductor"], regs=reg["cond"]["addr"]) if c.get("conductor") else None,
         config=c)
@@ -1203,13 +1234,16 @@ def gen_c_header(c, P):
          f"#define Q2_CFG_HASH 0x{cfg_hash(c):08X}u",
          f"#define Q2_PLAYER_OFFSET {TIMING['player_time_offset']}  /* player time = system time + this */",
          f"#define Q2_DAC_LATENCY {timing(c)['dac_latency']}     /* player time T leaves q2_core at T + this */",
+         f"#define Q2_RES_BITS {schema.result_bits(c)}        /* result word bits: a window's bit index is tag[log2 - 1:0]; bits 31:16 from Q2_RES_HI */",
          f"#define Q2_GEN_PIPE {timing(c)['gen_pipe_clocks']}        /* generator pipeline options: extra G cycles in Q2_DAC_LATENCY */",
          f"#define Q2_RO_LEAD_G {2 * TIMING['readout_lead_r']}       /* a window must reach its readout this many G cycles ahead */",
          f"#define Q2_NTONE {len(P['tones'])}", f"#define Q2_NREADOUT {len(P['readouts'])}"]
     if c.get("conductor"):
         L.append(f"#define Q2_RAM_BYTES {c['conductor']['memory_kb'] * 1024}u")
         L.append(f"#define Q2_COND_CLK_DIV {2 if c['conductor']['clock'] == 'G/2' else 1}      /* conductor clock = G / this; its TIME reads stay in G cycles */")
-        L.append(f"#define Q2_S3_TFB {TIMING_COND[c['conductor']['clock']]['s3_tfb']}       /* s3_reset.c's default feedback time for this conductor clock (G cycles) */")
+        # the window follows the DAC latency (WOFF = Q2_DAC_LATENCY + 16), so the feedback time
+        # grows with a multi-tone block's added latency (46 for a band-limited one)
+        L.append(f"#define Q2_S3_TFB {TIMING_COND[c['conductor']['clock']]['s3_tfb'] + timing(c)['multi_tone_lat']}       /* s3_reset.c's default feedback time for this conductor clock (G cycles), multi-tone latency included */")
     for t in P["tones"]:
         ch = c["channels"][t["channel"]]
         nm = t["name"] if t["name"].startswith(ch["name"]) else f"{ch['name']}_{t['name']}"
@@ -1278,7 +1312,9 @@ def generate(c, outdir, uid=None, src_at=None):
             shutil.rmtree(dst)
         shutil.copytree(os.path.join(FW, "ip", ip), dst)
     srcs = []
-    extra = (["qick2/hdl/q2_mtone_top.sv", "qick2/hdl/q2_mtone.sv"] if schema.has_multi(c) else []) + \
+    extra = (["qick2/hdl/q2_mtone_top.sv", "qick2/hdl/q2_mtone.sv"] if schema.has_multi(c, "full") else []) + \
+            (["qick2/hdl/q2_mtbl_coef.svh", "qick2/hdl/q2_hb2x.sv", "qick2/hdl/q2_mtbl_top.sv", "qick2/hdl/q2_mtbl.sv"]
+             if schema.has_multi(c, "limited") else []) + \
             (["qick2/hdl/q2_avg.sv"] if any(ro.get("averager") for ro in c.get("readouts", [])) else []) + \
             (["qick2/hdl/q2_rawcap.sv"] if any(cp.get("type") == "q2_rawcap" for cp in c["captures"]) else [])
     pending = dict(src_at or {})

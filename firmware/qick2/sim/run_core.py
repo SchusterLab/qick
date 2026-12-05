@@ -56,6 +56,8 @@ sys.path.insert(0, os.path.join(REPO, "slab", "sim", "qick2_avgcap"))
 import avg_model as am  # noqa: E402
 sys.path.insert(0, os.path.join(REPO, "slab", "sim", "qick2_mtone"))
 import mtone_model as mtm  # noqa: E402
+sys.path.insert(0, os.path.join(REPO, "slab", "sim", "qick2_mtbl"))
+import mtbl_model as mbl  # noqa: E402
 from q2cfg import schema, gen  # noqa: E402
 from qick.qick2 import player_drv as drv  # noqa: E402
 from qick.qick2.player_emu import Player, Slot  # noqa: E402
@@ -71,6 +73,7 @@ SYS_ID = 0x51325450
 
 
 MT_TABS = {}                 # tone index -> mtone_model.Table of a multi-tone block (written by main)
+MT_BL = {}                   # tone index -> envelope address bits, for band-limited blocks (q2_mtbl)
 
 
 def is_raw(c, k):
@@ -241,6 +244,8 @@ def main():
                 for k_ in range(nt):
                     tab.pinc[s_][k_], tab.phase[s_][k_], tab.gain[s_][k_] = RO_F, 0, (32767 if k_ == 0 else 0)
             MT_TABS[i] = tab
+            if t["multi"]["band"] == "limited":
+                MT_BL[i] = t["env_log2"]
             v.mark(f"mtab{i}")
             base = desc["tones"][i]["multi"]["table_base"]
             for w0, vals in tab.words():
@@ -472,12 +477,12 @@ def main():
             if not s.endswith(f"q2_top_{n}.sv") and not s.endswith("rfb_gate.v")]
     shutil.copy(os.path.join(HERE, "tb_q2core.sv"), work)
     vhd = [s for s in srcs if s.endswith(".vhd")]
-    sv = [s for s in srcs if not s.endswith(".vhd")]
+    sv = [s for s in srcs if not s.endswith((".vhd", ".svh"))]   # headers: found through -i
     adclo, adchi = (T_CAP - 100, T_CAP + 2 * CAP_LEN + 100) if not P["readouts"] else (0, 1 << 40)
     loopflag = 1 if P["readouts"] else 0
     script = (f"set -e; cd {work}; "
               f"xvhdl {' '.join(vhd)} > xvhdl.log 2>&1 || {{ grep ERROR xvhdl.log; exit 1; }}; "
-              f"xvlog -sv -i {work} {' '.join(sv)} tb_q2core.sv $XILINX_VIVADO/data/verilog/src/glbl.v "
+              f"xvlog -sv -i {work} -i {os.path.join(gdir, 'src')} {' '.join(sv)} tb_q2core.sv $XILINX_VIVADO/data/verilog/src/glbl.v "
               "> xvlog.log 2>&1 || { grep ERROR xvlog.log; exit 1; }; "
               "xelab -debug off tb_q2core glbl -L xpm -L unisims_ver -s core > xelab.log 2>&1 "
               "|| { grep ERROR xelab.log; exit 1; }; "
@@ -1469,6 +1474,20 @@ def tone_exps(res, t0, env, nclk, i):
     tab = MT_TABS.get(i)
     if tab is None:
         return [expected_tone(res, t0, env, nclk)]
+    if i in MT_BL:
+        # band-limited block: one output word; the record's time base is tAbs + L t0, the word
+        # phase frame + phase, the set the frequency word mod sets (mtbl_model.from_records)
+        pl = []
+        ps = list(res.pulses)
+        for j, e in enumerate(ps):
+            assert e.sub == 0 and e.dur % L == 0, "multi-tone pulses start on a clock and last whole clocks"
+            o = e.t + t0
+            end = o + e.dur // L
+            if j + 1 < len(ps):
+                end = min(end, ps[j + 1].t + t0)
+            pl.append(dict(o=o, end=end, t=(e.tAbs + L * t0) % (1 << 32), s=e.freq % tab.ns, addr=e.env,
+                           outsel=0, wphase=(e.frame + e.ph0) % (1 << 32), gain=e.gain))
+        return [mbl.from_records(pl, tab, env, MT_BL[i], nclk, gm.cand_rtl_output)]
     out = []
     for k in range(tab.nt):
         pk = []
