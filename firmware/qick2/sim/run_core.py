@@ -827,11 +827,11 @@ def avg_check(c, P, g, reads, avg, fails):
 
 
 # case "sweep" (sw/s3_sweep.c): two runs, (kind, row values); shots x reps; G cycles
-SW_RUNS = [("length", [16, 40, 120]), ("delay", [0, 6, 30])]
-SW_SHOTS, SW_REPS, SW_PERIOD, SW_GAP, SW_DLEN, SW_DGAIN, SW_RGAIN = 1, 2, 800, 4, 32, 9000, 20000
+SW_RUNS = [("length", [16, 48, 128]), ("delay", [0, 6, 30])]   # lengths: whole clocks (generator SR = 0)
+SW_SHOTS, SW_REPS, SW_PERIOD, SW_GAP, SW_DLEN, SW_DGAIN, SW_RGAIN = 1, 2, 2000, 4, 32, 9000, 20000
 SW_MAXLEN = 16 * NENV        # the drive envelope's length (DAC samples)
 SW_T0 = 3000                 # the conductor's runs start after this system time (a time zero first)
-SW_LEAD = 1000               # G cycles from the program's time read to its first shot
+SW_LEAD = 3000               # G cycles from the program's time read to its first shot
 
 
 def sweep_tables(tones):
@@ -944,7 +944,7 @@ def sweep_check(c, P, g, reads, swp, envs, arr_all, pushed, fails):
     words = {i: [w for (tg, w), _ in cp_all if tg == i] for i in range(2)}
     sched = {i: list(zip(arr_all[i][n_before[i]:], words[i])) for i in range(2)}
     t0p = min(a_ for i in sched for a_, _ in sched[i]) - 10
-    tend = max(a_ for i in sched for a_, _ in sched[i]) + 600
+    tend = max(a_ for i in sched for a_, _ in sched[i]) + SW_PERIOD + 600   # the last start is up to a period ahead
     res_all, exps = {}, []
     for i in range(2):
         cfg, (tb, b) = swp["tables"][i]
@@ -979,6 +979,8 @@ def sweep_check(c, P, g, reads, swp, envs, arr_all, pushed, fails):
         print(f"   readout - drive start per row: {sorted({s_['t_readout'] - s_['t_drive'] for s_ in plan})} G")
         if not okp:
             fails.append(f"sweep {run['kind']}: shots")
+            print(f"   drive pulses {len(got_d)} of {len(want_d)}, readout pulses {len(got_r)} of {len(want_r)}; "
+                  f"drive {got_d}; readout {got_r}")
             for a_, b_ in zip(got_d + got_r, want_d + want_r):
                 if a_ != b_:
                     print("   got ", a_, "\n   want", b_)
@@ -1626,7 +1628,10 @@ def parse(path):
                 g["dac"].setdefault(int(f[1]), {})[int(f[2])] = int(f[3], 16)
             g["dac_ep"][-1].setdefault(int(f[1]), {})[int(f[2])] = int(f[3], 16)
         elif f[0] == "adc":
-            g["adc"].setdefault(int(f[1]), {})[int(f[2])] = int(f[3], 16)
+            # g["adc"]: up to the sweep case, whose time zero restarts the system time over the
+            # times of the readout and loop cases (adc_ep: per time epoch)
+            if "sweep_load" not in g["marks"]:
+                g["adc"].setdefault(int(f[1]), {})[int(f[2])] = int(f[3], 16)
             g["adc_ep"][-1].setdefault(int(f[1]), {})[int(f[2])] = int(f[3], 16)   # per time epoch (time zeros)
         elif f[0] in ("arr", "push", "issue"):
             g[f[0]].setdefault(int(f[1]), []).append(int(f[2]))

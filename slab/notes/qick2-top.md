@@ -941,9 +941,24 @@ not a command limit; it misled. Descriptions now carry `tones[].player.start_que
 `readouts[].window_queue`, `qick.qick2.top.queue_limits` reads them (8 and 4 for older ones)
 and `pace` gives each shot of a list the time after which it can be pushed.
 
-Configurator fields (prepared; no build uses them yet): `player.start_queue` (8, 16, 32, 64) and
+Configurator fields (prepared; no build uses them yet): `player.start_queue` (8, 16, 32) and
 `readouts[].window_queue` (2..16, 32, 64, 128), both left out of the normalized configuration
-at their defaults (hashes unchanged).
+at their defaults (hashes unchanged). Cost:
+- windows: the record queue is a LUT RAM of 215-bit records, 16 deep whatever QD (QD <= 16),
+  so 16 windows cost nothing; 64 need a 64-deep RAM, about 150 LUT more per readout (estimate
+  from the RAM primitives, not synthesised). The readout bench (`slab/sim/qick2_readout/
+  check_rtl.py`, `RO_QD`) is bit-exact against the model with QD 4, 16 and 64.
+- starts: every slot of the player's start queue has its own time countdown, comparators and
+  block word, and the head select spans them. Out-of-context synthesis of `qick2_player_axi` at
+  599.04 MHz (Vivado 2024.1, synthesis only, measured): CMDQ 8: 9.10k LUT, 11.8k FF, WNS -0.003 ns
+  (the build's routed players meet at 537.6 MHz); 16: 11.1k LUT, 13.4k FF, WNS +0.082 ns;
+  64: 23.3k LUT, 23.4k FF, WNS -0.718 ns. So 16 costs about 2k LUT per player and keeps timing;
+  64 would cost 14k LUT per player (42k for three) and misses timing by 0.7 ns: it needs a
+  different queue (a sorted RAM or two levels), not a parameter. 32 is untried (about 6k LUT
+  per player by the same slope). The player bench has not been run with CMDQ > 8 (the
+  configurator warns).
+- For most programs the conductor keeps the queues short (s3_sweep.c holds at most two of
+  each); the limits matter for shots pushed from Python, which `pace` handles.
 
 ## Emulator of the image (`qick.qick2.top_emu`)
 
@@ -1442,6 +1457,18 @@ it would be 113.5k. CDC: one CDC-10 in u_cmd (o_valid -> ov_s), as in P. Deliver
 They needed changes for a multi-tone readout tone: the tone tests write the block's tone set 0
 (`q2_harness.pulse_freq_word`), and q2t04 fits the readout pulse to the block's 512-word
 envelope (952 ns at N = 35; it was 2000 ns). Not yet run on a board.
+
+Build 0x056793B0 (build S, the same configuration with the player lead, commit d22275f4: the
+block's player T_OFF 67, its generator TZ_LOAD 752, every EXTRA_LAT 0, DAC latency 58,
+Q2_S3_TFB 280; floorplan none; measured): **timing met in every group, delivered.** 72 min. G
+WNS +0.036 ns, WHS +0.008; R +0.272, G->R +0.057, R->G +1.122, AXI +1.588, AXI->G +2.957,
+AXI->R +2.209, G->AXI +1.028, R->AXI +3.140. 114.2k LUT (26.8 %), 164.2k FF, 16 URAM, 505 DSP:
+the drive and bias generators 10.45k LUT each (R: 11.0k; the 47-deep delay is gone, as the
+estimate expected), the block 20.5k, players 9.21-9.28k, readouts 5.07-5.09k. Core bench before
+the build: DAC latency 58 in every case, loop 234 G; mutants of T_OFF (66, 68, 20), TZ_LOAD
+(736, 753, 0) and the drive generator's EXTRA_LAT (1) all fail it. Delivered:
+`build/qick2_s3_bf1_chip_n35_mtbl6_2026-12-05_S-0x056793B0/`; board tests pass in `--dry-run`
+(q2t00-q2t04, q2t04 with three readout frequencies; q2t05, q2t06 skip: no averager).
 
 ### Time zero at the generators (generator option TZ_FLAG, c940921d)
 

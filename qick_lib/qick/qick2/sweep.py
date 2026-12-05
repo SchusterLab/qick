@@ -40,6 +40,10 @@ ALIASES = {"rabi": "gain", "t1": "delay", "qspec": "drive_freq", "rspec": "reado
 NHDR = 16
 MAX_ROWS = 48
 PROGRAM = "s3_sweep"
+# shortest shot period (G cycles) the program keeps up with on a G/2 conductor: a shot is up to
+# seven pushes after the wait for the previous readout. The emulator's cycle model keeps up at
+# 800 (1000 for Ramsey); the core bench showed every shot late at 800 with the length kind.
+MIN_PERIOD_G = 2000
 
 
 def kind_of(kind):
@@ -80,10 +84,15 @@ def params(kind, values, shots=1, reps=1, period=2000, woff=0, gap=8, dgain=0, d
         raise ValueError("1..%d rows" % MAX_ROWS)
     if shots < 1 or reps < 1:
         raise ValueError("shots and reps must be >= 1")
+    if period < MIN_PERIOD_G:
+        raise ValueError("period %d G: at least %d (the conductor's time per shot)" % (period, MIN_PERIOD_G))
     if period % 2 or woff % 2:
         raise ValueError("period and woff must be even (windows on R edges)")
-    if kind == "length" and min(vals) < 1:
-        raise ValueError("lengths >= 1 DAC sample (a zero point: use kind 'gain' with gain 0)")
+    if kind == "length" and (min(vals) < 16 or any(v % 16 for v in vals)):
+        raise ValueError("lengths: whole G clocks (multiples of 16 DAC samples: the generators play whole "
+                         "clocks), >= 16 (a zero point: use kind 'gain' with gain 0)")
+    if dlen % 16:
+        raise ValueError("drive length %d: a multiple of 16 DAC samples (whole G clocks)" % dlen)
     if kind in ("delay", "ramsey") and min(vals) < 0:
         raise ValueError("waits >= 0")
     if dlen < 1:

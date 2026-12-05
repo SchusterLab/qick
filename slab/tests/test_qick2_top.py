@@ -730,7 +730,7 @@ class _DescOnly:
         return lambda *a, **kw: None
 
 
-SWEEP_CASES = [("gain", [0, 8000, 16000]), ("length", [16, 40, 100]), ("delay", [0, 200, 1000]),
+SWEEP_CASES = [("gain", [0, 8000, 16000]), ("length", [16, 48, 112]), ("delay", [0, 200, 1000]),
                ("readout_gain", [5000, 10000, 20000]), ("ramsey", [0, 7, 300]), ("drive_freq", [3900.0, 4000.5, 4101.25]),
                ("readout_freq", [5400.0, 5500.25, 5600.5])]
 
@@ -847,14 +847,18 @@ def test_queue_limits_and_pace():
     t_ok = top.pace(shots, lim)
     assert t_ok[:4] == [0, 0, 0, 0] and t_ok[4] == 100 and t_ok[9] == 5100
     c2 = schema.load(os.path.join(Q2, "configs", "s3-bf1-chip-n35-avg.toml"))
-    c2["player"] = {"start_queue": 64}
+    c2["player"] = {"start_queue": 16}
     c2["readouts"][0]["window_queue"] = 16
     c2, _ = schema.normalize(c2)
     assert gen.cfg_hash(c2) != gen.cfg_hash(c)
     d2 = gen.generate(c2, tempfile_dir(), uid=1)["desc"]
-    assert top.queue_limits(d2)["starts"][0] == 64 and top.queue_limits(d2)["windows"][0] == 16
+    assert top.queue_limits(d2)["starts"][0] == 16 and top.queue_limits(d2)["windows"][0] == 16
     bad = schema.load(os.path.join(Q2, "configs", "s3-bf1-chip-n35-avg.toml"))
     bad["readouts"][0]["window_queue"] = 20
+    with pytest.raises(schema.ConfigErrors):
+        schema.normalize(bad)
+    bad = schema.load(os.path.join(Q2, "configs", "s3-bf1-chip-n35-avg.toml"))
+    bad["player"] = {"start_queue": 64}          # misses timing by 0.7 ns in synthesis: refused
     with pytest.raises(schema.ConfigErrors):
         schema.normalize(bad)
 

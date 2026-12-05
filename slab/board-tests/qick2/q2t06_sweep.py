@@ -124,7 +124,7 @@ def body(board, args, res):
     if kind in ('gain', 'readout_gain'):
         vals = [board.gain_word(v) for v in args.values]
     elif kind == 'length':
-        vals = [max(1, int(round(v * fs_dac))) for v in args.values]
+        vals = [16 * max(1, int(round(v * g))) for v in args.values]   # whole G clocks (the generator's unit)
         env = np.full(16 * ((max(vals) + 15) // 16), 32767, dtype=np.int64)
     elif kind in ('delay', 'ramsey'):
         vals = [int(round(v * 1000 * g)) for v in args.values]

@@ -189,3 +189,13 @@ block's player 47 G earlier and keeps the DAC latency at 58 (`slab/notes/qick2-t
 readout tone written to set 0 of the block's tone table (`pulse_freq_word`: tone 0 at the
 frequency, gain 1/6 each).
 
+## Image S (image R with the player lead)
+
+`build/qick2_s3_bf1_chip_n35_mtbl6_2026-12-05_S-0x056793B0/`: commit `d22275f4`, the same
+configuration as R. The readout block's player runs 47 G ahead (`Q2_LEAD_Q0_READOUT` 47 in
+q2_build.h) and nothing else is delayed: DAC latency 58 G as in K and P, feedback time
+Q2_S3_TFB 280. Timing met (G WNS +0.036 ns, WHS +0.008 ns). Same order and pass criteria as R.
+For a program written by hand: a startAt for the readout block must reach it 47 G earlier than
+one for another tone (its late flag says when it did not); the same T still gives the same DAC
+time on every tone.
+

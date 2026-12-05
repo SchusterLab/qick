@@ -58,6 +58,22 @@ Branch `lab/qick2-top`. Notes: `slab/notes/qick2-k-bringup.md` (image P, image R
 - Image R (`s3-bf1-chip-n35-mtbl6`, the equalised scheme, no floorplan) met timing: G WNS
   +0.008 ns, 115.3k LUT against the estimate's 107.0k (generators 11.0k each against the
   estimate's 7.2k; shell and glue 11.9k against 6.6k).
+- Image S (R's configuration with the player lead, commit d22275f4) met timing: G WNS +0.036 ns,
+  DAC latency 58, 114.2k LUT (the drive and bias generators lost R's 47-deep delay: 10.45k
+  each). Delivered `build/qick2_s3_bf1_chip_n35_mtbl6_2026-12-05_S-0x056793B0/`; board tests
+  pass in `--dry-run`. Before the build, mutants of the lead (T_OFF 66, 68, 20; TZ_LOAD 736,
+  753, 0; drive EXTRA_LAT 1) all fail the core bench.
+- Start-queue cost (out-of-context synthesis of the player at 599 MHz): CMDQ 8 9.1k LUT,
+  16 11.1k (+2k, WNS +0.08 ns), 64 23.3k (+14k, WNS -0.72 ns). 16 is cheap; 64 needs a different
+  queue design, so the configurator accepts 8, 16 and 32. 16 windows per readout cost nothing
+  (the record RAM is 16 deep already).
+- Core bench, case "sweep" (s3_sweep.c in the RTL): shots, averaged rows, MARK and the DAC words
+  equal the emulation. It found two things the Python emulators did not:
+  - the generators play whole G clocks (axis_sg_b built with SR = 0): a 40-sample pulse plays 48.
+    The sweep wrapper and q2t06 now take lengths in whole clocks; compile_pulses says so;
+  - at a period of 800 G every shot was late in the RTL although the emulator's conductor model
+    kept up: the minimum shot period is now 2000 G (3.7 us) in `qick.qick2.sweep`
+    (MIN_PERIOD_G). Qubit experiments use periods of hundreds of us, so this costs nothing there.
 
 ## 2026-12-05: QICK II band-limited multi-tone block `q2_mtbl`, result word to 32 readouts (IDEAS A29)
 

@@ -19,7 +19,7 @@ BOARDS = ("zcu216-rfbv2",)
 CHANNEL_KINDS = ("full-band", "band-limited", "multi-tone")
 IMPLEMENTED_CHANNEL_KINDS = ("full-band",)
 READOUT_KINDS = ("full-band", "ddc")
-START_QUEUES = (8, 16, 32, 64)
+START_QUEUES = (8, 16, 32)   # 64: 23k LUT per player and -0.72 ns in synthesis at 599 MHz (a redesign)
 WINDOW_QUEUES = tuple(range(2, 17)) + (32, 64, 128)
 IMPLEMENTED_READOUT_KINDS = ("full-band",)
 CONDUCTOR_CORES = ("riscq",)
@@ -38,7 +38,7 @@ SCHEMA = {
     "description": dict(type="str", default="", doc="one line for people"),
     "floorplan": dict(type="str", default="tone-rows", choices=("tone-rows", "none", "pairs"), doc="placement: tone-rows puts each tone's player and generator in one clock-region row by its UltraRAM (up to 5 tones); pairs gives each tone's player and generator two clock-region rows X0..X3 near its DAC tile, readouts and captures and the summing stages the columns beside the converters (up to 4 tones, 3 with UltraRAM envelopes; nothing else constrained); none leaves placement to Vivado"),
     "player.pipe": dict(type="int", default=12, doc="12 or 13: the tone player's PIPE (lab/qick2-player-build c657644e). 13 adds an emitter stage after the pulse RAM (a record emitted at t reaches the dispatcher's FIFO at t + 13): the same pulses at the same times; which programs raise late / underrun flags follows the model's Cfg.pipe, carried in the description (timing.player_pipe) for the emulator. Left out of the normalized configuration at 12"),
-    "player.start_queue": dict(type="int", default=8, doc="startAt commands each tone player holds before their times (8, 16, 32, 64; power of two). One more is dropped and sets the player's cmd_lost flag. Each slot has its own time comparators: see the cost in slab/notes/qick2-top.md, \"Queue depths\". Left out of the normalized configuration at 8"),
+    "player.start_queue": dict(type="int", default=8, doc="startAt commands each tone player holds before their times (8, 16, 32; power of two; 64 needs a redesign of the queue). One more is dropped and sets the player's cmd_lost flag. Each slot has its own time comparators: see the cost in slab/notes/qick2-top.md, \"Queue depths\". Left out of the normalized configuration at 8"),
     "place_directive": dict(type="str", default="EarlyBlockPlacement", doc="Vivado place_design directive of the build: " + ", ".join(PLACE_DIRECTIVES) + " (left out of the normalized configuration when it is the default, so existing configurations keep their hash)"),
     "board": dict(type="str", default="zcu216-rfbv2", choices=BOARDS, doc="the hardware: ZCU216 with the QICK-box RF board v2"),
     "clocks.plan": dict(type="str", default="integer", choices=("integer",), doc="clock plan (slab/notes/clock-plan.md); only the integer plan"),
@@ -65,7 +65,7 @@ SCHEMA = {
     "readouts": dict(type="list", default=[], doc="QICK II readouts (array of tables [[readouts]]): window integration with weights, a result per window, its bit on the result bus to the conductor"),
     "readouts[].name": dict(type="str", doc="readout name (default ro<i>)"),
     "readouts[].adc": dict(type="str", required=True, doc="converter: tile and block, e.g. \"20\" (may also be captured)"),
-    "readouts[].window_queue": dict(type="int", default=4, doc="windows the readout holds before they start (2..16, 32, 64, 128). One more is dropped (flag dropped, first fault kind 3). Up to 16 costs nothing (the queue is a 16-deep LUT RAM); above, the RAM grows. Left out of the normalized configuration at 4"),
+    "readouts[].window_queue": dict(type="int", default=4, doc="windows the readout holds before they start (2..16, 32, 64, 128). One more is dropped (flag dropped, first fault kind 3). Up to 16 costs nothing (the queue is a 16-deep LUT RAM); 64 about 150 LUT more per readout (a 64-deep LUT RAM of 215-bit records). Left out of the normalized configuration at 4"),
     "readouts[].kind": dict(type="str", default="full-band", choices=READOUT_KINDS, doc="full-band: mix and integrate all 8 samples per R clock in the fabric (23 DSP). ddc: the converter's mixer (designed, not built)"),
     "readouts[].weight_clocks": dict(type="int", default=1024, doc="integration-weight memory, R clocks (8 samples each): 256, 512, 1024, 2048 or 4096 (1024 = 3.4 us)"),
     "readouts[].templates": dict(type="int", default=16, doc="window templates (frequency, phase, length, weights, threshold) a window command picks from: 4, 8, 16, 32 or 64"),
@@ -426,7 +426,7 @@ def normalize(raw):
             if ro["window_queue"] not in WINDOW_QUEUES:
                 p.append(f"{where}.window_queue = {ro['window_queue']!r}: windows the readout holds before they start, "
                          f"one of {', '.join(map(str, WINDOW_QUEUES))} (default 4; up to 16 costs nothing, the queue's "
-                         "LUT RAM is 16 deep; 32..128 about 70 LUT per 16 more).")
+                         "LUT RAM is 16 deep; 64 about 150 LUT more per readout).")
             elif ro["window_queue"] == 4:
                 del ro["window_queue"]               # the default stays out of the hash
         if "averager" in ro:

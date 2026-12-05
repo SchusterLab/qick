@@ -76,7 +76,10 @@ def compile_pulses(pulses: Sequence[dict], cfg: Optional[Cfg] = None, reps: int 
     - ``gain``: signed 16-bit, 32767 = the envelope at full scale (gain * envelope / 32768);
     - ``env``: envelope address in 16-sample words (Qick2Core.load_envelope's addr / 16); the
       envelope samples are signed 16-bit I, Q;
-    - ``dur``: DAC samples;
+    - ``dur``: DAC samples. The generators of the QICK II images (axis_sg_b_v1 built with SR = 0)
+      play whole G clocks: a pulse starts on a clock (``sub`` is not used) and a dur that is not
+      a multiple of 16 plays rounded up to one (seen in the core bench: dur 40 plays 48 samples);
+      the player's records (and this module's emulators) keep the dur given;
     - ``frame``: frame register (0..NF-1) whose value is added to theta; ``inc``: added to that
       frame (32-bit turn fraction, like phase) before or after the pulse (``when``);
     - ``frate`` / ``grate``: per-sample frequency and gain ramps with 16 fractional bits;
