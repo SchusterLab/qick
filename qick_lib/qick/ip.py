@@ -273,6 +273,9 @@ class QickMetadata:
                 next_port = 's_axis'
             elif next_type == "axis_reorder_iq_v1":
                 next_port = 's_axis'
+            elif next_type == "dac_zc":
+                # lab zero-crossing stage: output 'm2_axis' comes from input 's2_axis'
+                next_port = 's'+port[1:]
             else:
                 raise RuntimeError("failed to trace back from %s - unrecognized IP block %s" % (start_block, next_block))
 
@@ -329,6 +332,9 @@ class QickMetadata:
                 to_check.append((block, "m_axis"))
             elif blocktype == "axis_reorder_iq_v1":
                 to_check.append((block, "m_axis"))
+            elif blocktype == "dac_zc":
+                # lab zero-crossing stage: input 's2_axis' goes to output 'm2_axis'
+                to_check.append((block, 'm'+port[1:]))
             elif blocktype == "qick_xtalk" and port == 'wave_i':
                 # we only want to trace the "primary" xtalk port
                 to_check.append((block, "wave_o"))

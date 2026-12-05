@@ -24,6 +24,7 @@ from .drivers.readout import *
 from .drivers.tproc import *
 from .drivers.peripherals import *
 from .drivers.xcom import *
+from .drivers.dac_zc import DacZc
 from .board_utils import read_dac_avtt, set_dac_avtt
 from .helpers import ADCInterruptError
 
@@ -1300,6 +1301,9 @@ class QickSoc(Overlay, QickConfig):
         for readout in self.readouts:
             readout.configure(self.rf)
 
+        # lab zero-crossing stages (absent in most images)
+        self._map_dac_zc()
+
         # Filter the list of MR buffers to select the ones wired to readout blocks (discarding those wired directly to ADCs or other blocks).
         # There should only be one.
         mr_buf = [x for x in mr_buf if x['readouts']]
@@ -1805,6 +1809,56 @@ class QickSoc(Overlay, QickConfig):
         Whether it reaches the output on a bypassed datapath is not verified; see
         RFDC.set_dac_qmc_offset(). Returns the offset read back."""
         return self.rf.set_dac_qmc_offset(self._dac_blockname(ch), offset)
+
+    def _map_dac_zc(self):
+        """Find the lab zero-crossing stages (dac_zc, images built with make_bd.py --zc) and note in
+        each generator's config which stage channel sits in front of its DAC: soccfg['gens'][g]['zc']
+        = {'block': name, 'ch': c}. Images without the stage: nothing changes."""
+        self.dac_zc = {}                # DAC blockname -> (driver, stage channel)
+        for key, val in self.ip_dict.items():
+            if issubclass(val['driver'], DacZc):
+                blk = self._get_block(key)
+                for c, dac in blk['dacs'].items():
+                    self.dac_zc[dac] = (blk, c)
+        for gen in self.gens:
+            if gen['dac'] in self.dac_zc:
+                blk, c = self.dac_zc[gen['dac']]
+                gen.cfg['zc'] = {'block': blk['fullpath'], 'ch': c}
+
+    def _zc(self, ch):
+        b = self._dac_blockname(ch)
+        zc = getattr(self, 'dac_zc', {})
+        if b not in zc:
+            raise RuntimeError("DAC %s has no zero-crossing stage in this firmware (it needs an image built "
+                               "with make_bd.py --zc; stage DACs: %s)" % (b, sorted(zc)))
+        return zc[b]
+
+    def set_dac_zc(self, ch, **kw):
+        """Program the zero-crossing stage in front of a generator's DAC (lab images built with --zc).
+
+        ch is a generator index or a DAC blockname. Keywords (all default to off; see
+        qick.drivers.dac_zc.zc_encode): offset (16-bit DAC-word units), dither_bits (0..12),
+        dither_shape ('rpdf', 'tpdf', 'tpdf_hp', 'tpdf_lp'), dither_gate (only during pulses),
+        raw ('off', 'const', 'square', 'triangle'), c0, c1, period (fabric clocks), step (units
+        per fabric clock), seed. Every call sets all of them: what is not given goes to its default.
+        The settings take effect together. Returns the settings read back.
+        """
+        blk, c = self._zc(ch)
+        return blk.set(c, **kw)
+
+    def get_dac_zc(self, ch):
+        """Read back the zero-crossing stage settings in front of a generator's DAC."""
+        blk, c = self._zc(ch)
+        return blk.get(c)
+
+    def dac_zc_off(self, ch=None):
+        """Turn a stage channel (or, with ch=None, every one) back to the plain register slice."""
+        if ch is None:
+            for blk, c in getattr(self, 'dac_zc', {}).values():
+                blk.off(c)
+        else:
+            blk, c = self._zc(ch)
+            blk.off(c)
 
     def set_mixer_freq(self, ch, f, ro_ch=None, phase_reset=True, fullscale=False):
         """

@@ -1,0 +1,188 @@
+"""Library support for the lab zero-crossing stage dac_zc (make_bd.py --zc): register encoding,
+the driver against a register model, tracing generator -> stage -> RF-DAC, and QickSoc's methods,
+including images without the stage. Stand-ins for pynq, xrfdc and xrfclk as in test_dac_decoder.
+"""
+import sys
+import types
+
+import pytest
+
+import qick  # noqa: F401
+
+
+class FakeMmio:
+    """The register bank of hdl/dac_zc.v: shadow registers read back, UPDATE counted."""
+
+    def __init__(self, nch=4, ident=0x5A430001):
+        self.regs = {}
+        self.nch = nch
+        self.ident = ident
+        self.updates = []
+
+    def read(self, off):
+        if off == 0x100:
+            return self.ident
+        if off == 0x104:
+            return self.nch | (16 << 8)
+        return self.regs.get(off, 0)
+
+    def write(self, off, v):
+        if off % 0x20 == 0x18:
+            self.updates.append(off // 0x20)
+        else:
+            self.regs[off] = v
+
+
+@pytest.fixture
+def qq():
+    saved = {n: m for n, m in sys.modules.items() if n.startswith(('qick', 'pynq', 'xrfdc', 'xrfclk'))}
+
+    class DefaultIP:
+        def __init__(self, description):
+            self.mmio = description['_mmio']
+    overlay = types.ModuleType('pynq.overlay')
+    overlay.Overlay = type('Overlay', (), {})
+    overlay.DefaultIP = DefaultIP
+    buffer = types.ModuleType('pynq.buffer')
+    buffer.allocate = None
+    pynq = types.ModuleType('pynq')
+    pynq.overlay, pynq.buffer = overlay, buffer
+    xrfdc = types.ModuleType('xrfdc')
+    xrfdc.RFdc = type('RFdc', (), {})
+    xrfdc.EVNT_SRC_IMMEDIATE = 0
+    xrfdc.MIXER_TYPE_FINE = 2
+    xrfclk = types.ModuleType('xrfclk')
+    bu = types.ModuleType('qick.board_utils')
+    bu.read_dac_avtt = bu.set_dac_avtt = None
+    for name in [n for n in sys.modules if n.startswith(('qick.', 'pynq', 'xrfdc', 'xrfclk'))]:
+        del sys.modules[name]
+    for name, mod in (('pynq', pynq), ('pynq.overlay', overlay), ('pynq.buffer', buffer), ('xrfdc', xrfdc),
+                      ('xrfclk', xrfclk), ('qick.board_utils', bu)):
+        sys.modules[name] = mod
+    import qick.qick as qq
+    yield qq
+    for name in [n for n in sys.modules if n.startswith(('qick', 'pynq', 'xrfdc', 'xrfclk'))]:
+        del sys.modules[name]
+    sys.modules.update(saved)
+    import qick as _q
+    for n, m in saved.items():
+        if n.startswith('qick.') and n.count('.') == 1:
+            setattr(_q, n.split('.')[1], m)
+
+
+def make_zc(qq, mmio=None):
+    desc = {'type': 'xilinx.com:module_ref:dac_zc:1.0', 'fullpath': 'dac_zc_0',
+            'parameters': {'TILE': '0', 'LANES': '16'}, '_mmio': mmio or FakeMmio()}
+    return qq.DacZc(desc)
+
+
+def test_encode_decode_round_trip(qq):
+    from qick.drivers.dac_zc import zc_encode, zc_decode
+    off = zc_decode(zc_encode())
+    assert off['offset'] == 0 and off['dither_bits'] == 0 and off['raw'] == 'off'
+    assert zc_encode()['ctrl'] & 0x3003 == 0       # everything off: no offset, no dither, no raw
+    kw = dict(offset=-6, dither_bits=5, dither_shape='tpdf_hp', dither_gate=True, raw='triangle',
+              c0=-100, c1=100, period=7, step=0.25, seed=0xdeadbeef)
+    r = zc_encode(**kw)
+    assert r['ctrl'] == 1 | 2 | 4 | (2 << 4) | (5 << 8) | (3 << 12)
+    assert r['offset'] == 0xfffa and r['raw'] == (0xff9c | (100 << 16)) and r['step'] == 32768
+    assert zc_decode(r) == kw
+
+
+@pytest.mark.parametrize('bad', [dict(offset=40000), dict(offset=0.5), dict(dither_bits=13),
+                                 dict(dither_shape='pink'), dict(raw='sine'), dict(period=0),
+                                 dict(raw='triangle', c0=5, c1=5), dict(step=-1)])
+def test_encode_rejects(qq, bad):
+    from qick.drivers.dac_zc import zc_encode
+    with pytest.raises(RuntimeError):
+        zc_encode(**bad)
+
+
+def test_driver_set_get_off(qq):
+    m = FakeMmio()
+    zc = make_zc(qq, m)
+    assert zc['nch'] == 4 and zc['tile'] == 0
+    got = zc.set(2, offset=12, dither_bits=3)
+    assert got['offset'] == 12 and got['dither_bits'] == 3 and m.updates == [2]
+    assert m.regs[0x40 + 0x04] == 12 and m.regs[0x40] & 3 == 3
+    assert zc.get(2) == got
+    zc.off(2)
+    assert m.regs[0x40] & 0x3003 == 0 and m.updates == [2, 2]
+
+
+def test_driver_checks_id(qq):
+    with pytest.raises(RuntimeError):
+        make_zc(qq, FakeMmio(ident=0))
+
+
+class FakeMeta:
+    """Generator k -> dac_zc_0 s<k>_axis -> m<k>_axis -> RF-DAC s0<k>_axis."""
+
+    def trace_forward(self, block, port, goal):
+        assert block == 'dac_zc_0' and goal == ['usp_rf_data_converter']
+        return ('usp_rf_data_converter_0', 's0%s_axis' % port[1], 'usp_rf_data_converter')
+
+
+def test_trace_through_stage(qq):
+    from qick.ip import QickMetadata
+    md = object.__new__(QickMetadata)
+    links = {('gen_0', 'm_axis'): [('dac_zc_0', 's1_axis')],
+             ('dac_zc_0', 'm1_axis'): [('usp_rf_data_converter_0', 's01_axis')],
+             ('usp_rf_data_converter_0', 's01_axis'): [('dac_zc_0', 'm1_axis')],
+             ('dac_zc_0', 's1_axis'): [('gen_0', 'm_axis')]}
+    md.trace_bus = lambda b, p: links.get((b, p), [])
+    types_ = {'dac_zc_0': 'dac_zc', 'usp_rf_data_converter_0': 'usp_rf_data_converter', 'gen_0': 'axis_signal_gen_v6'}
+    md.mod2type = lambda b: types_[b]
+    assert md.trace_forward('gen_0', 'm_axis', ['usp_rf_data_converter']) == \
+        ('usp_rf_data_converter_0', 's01_axis', 'usp_rf_data_converter')
+    assert md.trace_back('usp_rf_data_converter_0', 's01_axis', ['axis_signal_gen_v6']) == \
+        ('gen_0', 'm_axis', 'axis_signal_gen_v6')
+
+
+class Gen:
+    def __init__(self, dac):
+        self.cfg = {'dac': dac}
+
+    def __getitem__(self, k):
+        return self.cfg[k]
+
+
+class FakeSoc(dict):
+    pass
+
+
+def make_soc(qq, with_zc=True):
+    soc = FakeSoc()
+    soc['rf'] = {'dacs': {b: {} for b in ('00', '01', '02', '03', '10')}}
+    soc.gens = [Gen(b) for b in ('00', '01', '02', '03', '10')]
+    soc['gens'] = [g.cfg for g in soc.gens]
+    soc.metadata = FakeMeta()
+    zc = make_zc(qq)
+    zc.configure_connections(soc)
+    soc.ip_dict = {'dac_zc_0': {'driver': qq.DacZc}} if with_zc else {}
+    soc.ip_dict['other'] = {'driver': type('X', (), {})}
+    soc._get_block = lambda k: zc
+    for n in ('_map_dac_zc', '_zc', '_dac_blockname', 'set_dac_zc', 'get_dac_zc', 'dac_zc_off'):
+        setattr(soc, n, types.MethodType(getattr(qq.QickSoc, n), soc))
+    soc._map_dac_zc()
+    return soc, zc
+
+
+def test_soc_maps_generators_and_sets(qq):
+    soc, zc = make_soc(qq)
+    assert soc['gens'][2]['zc'] == {'block': 'dac_zc_0', 'ch': 2}
+    assert 'zc' not in soc['gens'][4]                      # tile 1 has no stage
+    assert soc.set_dac_zc(1, offset=-4)['offset'] == -4
+    assert soc.get_dac_zc('01')['offset'] == -4
+    with pytest.raises(RuntimeError):
+        soc.set_dac_zc(4, offset=1)
+    soc.dac_zc_off()
+    assert soc.get_dac_zc(1)['offset'] == 0
+
+
+def test_soc_without_stage(qq):
+    soc, _ = make_soc(qq, with_zc=False)
+    assert all('zc' not in g for g in soc['gens'])
+    with pytest.raises(RuntimeError):
+        soc.get_dac_zc(0)
+    soc.dac_zc_off()                                       # nothing to do, no error
