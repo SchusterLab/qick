@@ -33,7 +33,7 @@
 //   0x04 OFFSET  [15:0] signed offset, LSB16
 //   0x08 RAW     [15:0] C0, [31:16] C1 (signed)
 //   0x0C PERIOD  [23:0] square half period, clocks (0 is taken as 1)
-//   0x10 STEP    [31:0] triangle step, 1/65536 LSB16 per 2 clocks
+//   0x10 STEP    [30:0] triangle step, 1/65536 LSB16 per 2 clocks (bit 31 ignored)
 //   0x14 SEED    [31:0] dither seed (lane and channel are mixed in; 0 is allowed)
 //   0x18 UPDATE  write: apply this channel's shadow registers
 // 0x100 ID 0x5A430001 ("ZC", version 1); 0x104 [7:0] channels, [15:8] lanes, [23:16] tile.
@@ -184,8 +184,10 @@ module dac_zc_ch #(
       tgl_s0 <= upd_tgl_a; tgl_s1 <= tgl_s0; tgl_s2 <= tgl_s1;
       load <= rstn & (tgl_s1 ^ tgl_s2);
    end
-   reg        cfg_off_en, cfg_dith_en, cfg_gate;
-   reg [1:0]  cfg_shape, cfg_raw;
+   // the configuration bits that steer all 16 lanes are replicated by synthesis (fanout, 599 MHz)
+   (* max_fanout = 32 *) reg cfg_off_en;
+   reg        cfg_dith_en, cfg_gate;
+   (* max_fanout = 32 *) reg [1:0] cfg_shape, cfg_raw;
    reg [3:0]  cfg_k;
    reg [15:0] cfg_off;
    reg signed [15:0] cfg_c0, cfg_c1;
@@ -207,32 +209,38 @@ module dac_zc_ch #(
    always @(posedge clk) load_d <= load;
 
    // ---------------------------------------------------------------- raw generator
-   reg  [15:0] raw_val;
-   reg         sq_lvl; reg [23:0] sq_cnt;
-   reg  signed [31:0] tri_acc, tri_cand; reg tri_dir, tri_ph;
-   wire signed [31:0] lo = {cfg_c0, 16'd0}, hi = {cfg_c1, 16'd0};
+   // Timing at 599 MHz: the square counts down to 0 (a zero detect, not a compare with P-1), the
+   // triangle works in 33 bits (no wrap to guard against) with the candidate and the commit on
+   // alternate clocks, and the constants derived from the configuration are registered.
+   (* max_fanout = 64 *) reg [15:0] raw_val;
+   reg         sq_lvl; reg [23:0] sq_cnt, per_m1_r;
+   reg  signed [32:0] tri_acc, tri_cand; reg tri_dir, tri_ph;
+   reg  signed [32:0] lo_r, hi_r; reg tri_ok_r;
+   wire signed [32:0] lo = {cfg_c0[15], cfg_c0, 16'd0}, hi = {cfg_c1[15], cfg_c1, 16'd0};
+   wire signed [32:0] stp = {2'b00, cfg_step[30:0]};
    wire [23:0] per_m1 = (cfg_per == 24'd0) ? 24'd0 : cfg_per - 24'd1;
    always @(posedge clk) begin
+      per_m1_r <= per_m1; lo_r <= lo; hi_r <= hi; tri_ok_r <= (cfg_c0 < cfg_c1);
       if (!rstn || load_d) begin
-         sq_lvl <= 1'b0; sq_cnt <= 24'd0; tri_acc <= lo; tri_cand <= lo; tri_dir <= 1'b0; tri_ph <= 1'b0;
+         sq_lvl <= 1'b0; sq_cnt <= per_m1; tri_acc <= lo; tri_cand <= lo; tri_dir <= 1'b0; tri_ph <= 1'b0;
          raw_val <= cfg_c0;
       end else begin
-         // square
-         if (sq_cnt == per_m1) begin sq_cnt <= 24'd0; sq_lvl <= ~sq_lvl; end
-         else sq_cnt <= sq_cnt + 24'd1;
+         // square: P clocks per level
+         if (sq_cnt == 24'd0) begin sq_cnt <= per_m1_r; sq_lvl <= ~sq_lvl; end
+         else sq_cnt <= sq_cnt - 24'd1;
          // triangle, one step every 2 clocks
          tri_ph <= ~tri_ph;
-         if (!tri_ph) tri_cand <= tri_dir ? tri_acc - $signed(cfg_step) : tri_acc + $signed(cfg_step);
+         if (!tri_ph) tri_cand <= tri_dir ? tri_acc - stp : tri_acc + stp;
          else if (!tri_dir) begin
-            if (tri_cand >= hi || tri_cand < tri_acc) begin tri_acc <= hi; tri_dir <= 1'b1; end
+            if (tri_cand >= hi_r) begin tri_acc <= hi_r; tri_dir <= 1'b1; end
             else tri_acc <= tri_cand;
          end else begin
-            if (tri_cand <= lo || tri_cand > tri_acc) begin tri_acc <= lo; tri_dir <= 1'b0; end
+            if (tri_cand <= lo_r) begin tri_acc <= lo_r; tri_dir <= 1'b0; end
             else tri_acc <= tri_cand;
          end
          case (cfg_raw)
             2'd2:    raw_val <= sq_lvl ? cfg_c1 : cfg_c0;
-            2'd3:    raw_val <= (cfg_c0 < cfg_c1) ? tri_acc[31:16] : cfg_c0;
+            2'd3:    raw_val <= tri_ok_r ? tri_acc[31:16] : cfg_c0;
             default: raw_val <= cfg_c0;
          endcase
       end
@@ -241,7 +249,10 @@ module dac_zc_ch #(
    // ---------------------------------------------------------------- dither sources
    // per-lane xorshift32 (13, 17, 5); u from bits [k-1:0], v from bits [16+k-1:16]
    reg  [31:0] st [0:LANES-1];
-   reg  [12:0] u_prev_last;      // lane LANES-1's u of the previous clock
+   // masked uniforms, registered (timing): um = u, vm = v of each lane; um_pl = lane LANES-1's um of the
+   // previous clock; dmax_r = D - 1
+   reg  [12:0] um [0:LANES-1], vm [0:LANES-1], um_pl;
+   (* max_fanout = 32 *) reg [12:0] dmax_r;
    wire [31:0] mask = (32'd1 << cfg_k) - 32'd1;
    function [31:0] xs32(input [31:0] x);
       reg [31:0] a, b;
@@ -260,11 +271,17 @@ module dac_zc_ch #(
    always @(posedge clk) begin
       if (!rstn || load) begin   // reseeded with the configuration, so the first dithered sample uses the new seed
          for (jj = 0; jj < LANES; jj = jj + 1) st[jj] <= seed_of(rstn ? sh_seed : 32'd0, jj);
-         u_prev_last <= 13'd0;
       end else begin
          for (jj = 0; jj < LANES; jj = jj + 1) st[jj] <= xs32(st[jj]);
-         u_prev_last <= st[LANES-1][12:0] & mask[12:0];
       end
+   end
+   always @(posedge clk) begin
+      for (jj = 0; jj < LANES; jj = jj + 1) begin
+         um[jj] <= st[jj][12:0] & mask[12:0];
+         vm[jj] <= st[jj][28:16] & mask[12:0];
+      end
+      um_pl <= um[LANES-1];
+      dmax_r <= mask[12:0];
    end
 
    // ---------------------------------------------------------------- datapath, 6 registers
@@ -276,7 +293,7 @@ module dac_zc_ch #(
    reg signed [13:0]  d3 [0:LANES-1];
    reg signed [17:0]  s4 [0:LANES-1];                // r4
    reg [16*LANES-1:0] y5, y6;                        // r5, r6
-   wire signed [13:0] dmax = $signed({1'b0, mask[12:0]});   // D - 1
+   wire signed [13:0] dmax = $signed({1'b0, dmax_r});       // D - 1
    always @(posedge clk) begin
       if (!rstn) begin
          x1 <= 0; v1 <= 1'b0; dith_on2 <= 1'b0; y5 <= 0; y6 <= 0;
@@ -288,12 +305,10 @@ module dac_zc_ch #(
             // r2: source select and dither value
             x2[j] <= (cfg_raw != 2'd0) ? raw_val : x1[16*j +: 16];
             case (cfg_shape)
-               2'd0: d2[j] <= $signed({1'b0, st[j][12:0] & mask[12:0]}) * 2 - dmax;
-               2'd1: d2[j] <= $signed({1'b0, st[j][12:0] & mask[12:0]}) - $signed({1'b0, st[j][28:16] & mask[12:0]});
-               2'd2: d2[j] <= $signed({1'b0, st[j][12:0] & mask[12:0]})
-                              - $signed({1'b0, (j == 0) ? u_prev_last : (st[(j+LANES-1)%LANES][12:0] & mask[12:0])});
-               2'd3: d2[j] <= $signed({1'b0, st[j][12:0] & mask[12:0]})
-                              + $signed({1'b0, (j == 0) ? u_prev_last : (st[(j+LANES-1)%LANES][12:0] & mask[12:0])}) - dmax;
+               2'd0: d2[j] <= $signed({1'b0, um[j]}) * 2 - dmax;
+               2'd1: d2[j] <= $signed({1'b0, um[j]}) - $signed({1'b0, vm[j]});
+               2'd2: d2[j] <= $signed({1'b0, um[j]}) - $signed({1'b0, (j == 0) ? um_pl : um[(j+LANES-1)%LANES]});
+               2'd3: d2[j] <= $signed({1'b0, um[j]}) + $signed({1'b0, (j == 0) ? um_pl : um[(j+LANES-1)%LANES]}) - dmax;
             endcase
             // r3: offset
             s3[j] <= x2[j] + (cfg_off_en ? $signed(cfg_off) : 16'sd0);

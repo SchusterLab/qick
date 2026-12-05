@@ -101,7 +101,7 @@ class Ch:
         self.load_d = 0
         self.sq_lvl = 0; self.sq_cnt = 0; self.tri_acc = 0; self.tri_cand = 0; self.tri_dir = 0; self.tri_ph = 0
         self.raw_val = 0
-        self.st = [0] * L; self.u_prev_last = 0
+        self.st = [0] * L; self.um = [0] * L; self.vm = [0] * L; self.um_pl = 0; self.dmax_r = 0
         self.x1 = [0] * L; self.v1 = 0; self.x2 = [0] * L; self.d2 = [0] * L; self.dith_on2 = 0
         self.s3 = [0] * L; self.d3 = [0] * L; self.s4 = [0] * L; self.y5 = [0] * L; self.y6 = [0] * L
 
@@ -130,16 +130,17 @@ class Ch:
             else:
                 r["sq_cnt"] = (self.sq_cnt + 1) & 0xffffff
             r["tri_ph"] = 1 - self.tri_ph
+            stp = c["step"] & 0x7fffffff          # 33-bit accumulator, unsigned 31-bit step: no wrap
             if not self.tri_ph:
-                r["tri_cand"] = s32(self.tri_acc - c["step"] if self.tri_dir else self.tri_acc + c["step"])
+                r["tri_cand"] = self.tri_acc - stp if self.tri_dir else self.tri_acc + stp
             elif not self.tri_dir:
-                if self.tri_cand >= s32(hi) or self.tri_cand < self.tri_acc:
-                    r["tri_acc"] = s32(hi); r["tri_dir"] = 1
+                if self.tri_cand >= hi:
+                    r["tri_acc"] = hi; r["tri_dir"] = 1
                 else:
                     r["tri_acc"] = self.tri_cand
             else:
-                if self.tri_cand <= s32(lo) or self.tri_cand > self.tri_acc:
-                    r["tri_acc"] = s32(lo); r["tri_dir"] = 0
+                if self.tri_cand <= lo:
+                    r["tri_acc"] = lo; r["tri_dir"] = 0
                 else:
                     r["tri_acc"] = self.tri_cand
             if c["raw"] == 2:
@@ -151,18 +152,18 @@ class Ch:
         # dither sources
         if load:
             st = [seed_of(shadow["seed"], j, self.ch) for j in range(L)]
-            upl = 0
         else:
             st = [xs32(s) for s in self.st]
-            upl = self.st[L - 1] & 0x1fff & mask
+        um = [s & 0x1fff & mask for s in self.st]           # registered masked uniforms (timing)
+        vm = [(s >> 16) & 0x1fff & mask for s in self.st]
+        um_pl, dmax_r = self.um[L - 1], mask
         # datapath
-        dmax = mask
+        dmax = self.dmax_r
         x2, d2, s3, d3, s4, y5 = [], [], [], [], [], []
         for j in range(L):
             x2.append(self.raw_val if c["raw"] != 0 else self.x1[j])
-            u = self.st[j] & 0x1fff & mask
-            v = (self.st[j] >> 16) & 0x1fff & mask
-            up = self.u_prev_last if j == 0 else self.st[j - 1] & 0x1fff & mask
+            u, v = self.um[j], self.vm[j]
+            up = self.um_pl if j == 0 else self.um[j - 1]
             d = [2 * u - dmax, u - v, u - up, u + up - dmax][c["shape"]]
             d2.append(d)
             s3.append(self.x2[j] + (c["off"] if c["off_en"] else 0))
@@ -176,7 +177,7 @@ class Ch:
         self.load_d = load
         for kk, vv in r.items():
             setattr(self, kk, vv)
-        self.st, self.u_prev_last = st, upl
+        self.st, self.um, self.vm, self.um_pl, self.dmax_r = st, um, vm, um_pl, dmax_r
         self.y6 = self.y5
         self.y5, self.s4, self.d3, self.s3 = y5, s4, d3, s3
         self.d2, self.x2, self.dith_on2 = d2, x2, dith_on2

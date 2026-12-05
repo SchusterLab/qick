@@ -17,7 +17,7 @@ import sys
 ref = json.load(open(sys.argv[1]))
 OUT = os.path.dirname(os.path.abspath(__file__)) + os.sep
 
-def build(alias, name, intclk=False, sgb=False):
+def build(alias, name, intclk=False, sgb=False, zc=False):
     c = copy.deepcopy(ref)
     c['sw_version'] = '0.2.450.1'
     c['fw_timestamp'] = 'mock'
@@ -42,6 +42,8 @@ def build(alias, name, intclk=False, sgb=False):
             g['compat_half'] = True
             g['time_zero'] = True
             g['latency_vs_v6'] = 2
+        if zc:
+            g['zc'] = {'block': 'dac_zc_0', 'ch': i}     # make_bd.py --zc: stage channel i in front of DAC 0i
         gens.append(g)
     c['gens'] = gens
     r0 = c['readouts'][0]
@@ -86,3 +88,4 @@ def build(alias, name, intclk=False, sgb=False):
 build('r31', 'slab_tprocv2_216rfb_2026-11-29_standard-r31')
 build('intclk', 'slab_tprocv2_216rfb_2026-11-29_standard-intclk-r31', intclk=True)
 build('sgb', 'slab_tprocv2_216rfb_2026-11-30_standard-sgb', sgb=True)
+build('zc', 'slab_tprocv2_216rfb_2026-12-05_standard-sgb-zc', sgb=True, zc=True)
