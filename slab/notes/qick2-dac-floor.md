@@ -249,6 +249,6 @@ What a fix there would be:
   Behaviour is unchanged: the bench is bit-exact, with new segments (both clip edges of
   round14; ramp clamps at both ends, going up and down; 36 segments). Mutants: 18 of 18 killed.
   Two channels add about 7.7k LUT to image T's 133.5k (31 % of the device).
-- **Build U** (`configs/s3-bf1-chip-n35-mtbl6-avg-opt.toml`) is build T's configuration plus
-  `output_options = true` on both channels. It is generated, and its core bench is the next run.
+- **Build U** (`configs/s3-bf1-chip-n35-mtbl6-avg-opt.toml`, UID 0x2D766A84, queued) is build T's configuration plus
+  `output_options = true` on both channels. Its core bench passes (options off, bit-exact).
 - `cfg_hash` of T is unchanged by the new field (left out at false).

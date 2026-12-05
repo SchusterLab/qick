@@ -29,7 +29,9 @@ The stock-firmware side of the floor campaign is on `lab/dac-zero-crossing` (ano
   is 50 times too small for the reported floor.
 - `qick.qick2.rfdc_dac` (decoder mode, settings read-out) and board script `q2t07_floor.py`
   (dry runs on P-sweep and on generated U pass).
-- Build U (T plus output options on both channels) is generated; its core bench is running.
+- Build U (T plus output options on both channels): core bench passes (options off: words
+  bit-exact); queued under the lock as UID 0x2D766A84 (commit b539a5f1). Estimate: 126.9k LUT,
+  UltraRAM 80 of 80, options +7.7k LUT.
 
 ## 2026-12-05: QICK II image P on the board; script fixes, sweep program, player lead, image R
 
