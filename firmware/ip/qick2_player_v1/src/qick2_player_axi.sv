@@ -349,8 +349,10 @@ always @(posedge aclk) begin
       if (m_wave_axis_tvalid && !m_wave_axis_tready) wave_lost <= 1'b1;
       if (ps_valid && pass) wave_lost <= 1'b1;        // a passed word in a pulse's cycle: dropped
       if (ps_valid && (ps_sub != 0 || ps_frate != 0 || ps_grate != 0)) unsup <= 1'b1;
-      npulse <= npulse + m_wave_axis_tvalid;
-      ncmd   <= ncmd + cv;
+      // counts: the valid bit as the enable, not as the adder's carry-in (cv -> ncmd ran
+      // through the whole carry chain)
+      if (m_wave_axis_tvalid) npulse <= npulse + 1'b1;
+      if (cv) ncmd <= ncmd + 1'b1;
    end
 end
 
