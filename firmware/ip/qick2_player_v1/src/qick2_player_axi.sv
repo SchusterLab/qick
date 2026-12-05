@@ -87,7 +87,8 @@ module qick2_player_axi #(
    parameter int T_OFF   = 0,     // see "Player time"
    parameter int TIME_ZERO = 1,   // 1: follow the tProc time base; 0: time from reset
    parameter int TP_NUM  = 1,     // aclk / t_clk = TP_NUM / TP_DEN (tProc-time commands)
-   parameter int TP_DEN  = 1
+   parameter int TP_DEN  = 1,
+   parameter int CMDQ    = 8      // pending startAt commands (power of two, 8..128); more are dropped (cmd_lost)
 )(
    input  wire          s_axi_aclk,
    input  wire          s_axi_aresetn,
@@ -291,10 +292,10 @@ wire          fl_valid, fl_late, fl_overlap, fl_stale, fl_underrun, fl_cmd_lost,
 wire [TW-1:0] fl_t, ff_t;
 wire          ff_valid, ff_addr_valid, ff_slot;  wire [1:0] ff_kind;  wire [BAW-1:0] ff_blk;
 wire [SAW+1:0] ff_addr;
-wire          st_run;  wire [BAW-1:0] st_blk;  wire [3:0] st_pending;
+wire          st_run;  wire [BAW-1:0] st_blk;  wire [$clog2(CMDQ + 1)-1:0] st_pending;
 qick2_player #(.SPC(SPC), .PW(PW), .RF(RF), .GW(GW), .SW(SW), .NF(NF), .NS(NS), .NL(NL),
                .CHIRP(CHIRP), .LW(LW), .KE(KE), .D_LEAD(D_LEAD), .CNOTICE(CNOTICE), .FIFO(FIFO),
-               .TW(TW), .PAW(PAW), .SAW(SAW), .BAW(BAW), .TAW(TAW), .BIW(BIW), .SIW(SIW)) player (
+               .TW(TW), .PAW(PAW), .SAW(SAW), .BAW(BAW), .TAW(TAW), .BIW(BIW), .SIW(SIW), .CMDQ(CMDQ)) player (
    .clk(aclk), .rst(prst), .t_now(t_now),
    .pt_we(pt_we), .pt_addr(waP[PAW-1:0]), .pt_data(wd),
    .st_we(st_we), .st_addr(waS[SAW-1:0]), .st_data(wd),
@@ -361,7 +362,7 @@ always @(posedge aclk) begin
    if (snap) begin
       snap_r[16] <= {17'd0, st_run, ff_addr_valid, ff_kind, ff_slot, ff_valid, fl_valid, unsup, wave_lost,
                      fl_slot_late, fl_cmd_lost, fl_underrun, fl_stale, fl_overlap, fl_late};
-      snap_r[17] <= {8'd0, 4'd0, st_pending, st_blk, ff_blk};
+      snap_r[17] <= {8'd0, 8'(st_pending), st_blk, ff_blk};
       snap_r[18] <= 32'(ff_addr);
       snap_r[19] <= ff_t[31:0];   snap_r[20] <= 32'(ff_t[TW-1:32]);
       snap_r[21] <= fl_t[31:0];   snap_r[22] <= 32'(fl_t[TW-1:32]);

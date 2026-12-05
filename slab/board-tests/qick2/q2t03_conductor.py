@@ -4,8 +4,10 @@
 Step-2 image. Loads the conductor program (--program, a .hex from firmware/qick2/sw/build.sh; default
 s2_test.hex in the image directory), checks the RAM read-back, runs it with MODE = the two tones'
 blocks, gives it a result (bit 0 = --result) and checks: DONE, two marks, four commands pushed, and in a
-raw capture armed at the second mark's time the tone the result chose (result 1: the first tone; 0: the
-last). Limits, card settings and cabling as q2t01_tone.
+raw capture armed --pre-ns before the second mark's time the tone the result chose (result 1: the first
+tone; 0: the last): detected coherently over its --pulses train against the noise before the start
+(>= 6 standard errors, as q2t01_tone), and the other tone, at the same offset, not detected or >= 20 dB
+weaker. Limits, card settings, zones and cabling as q2t01_tone.
 """
 import os
 import sys
@@ -27,6 +29,9 @@ def add_args(p):
     p.add_argument('--adc-att', type=float, default=20.0)
     p.add_argument('--dac-filter', default='bypass')
     p.add_argument('--adc-filter', default='bypass')
+    p.add_argument('--pulses', type=int, default=12, help='1024-sample pulses per start, integrated')
+    p.add_argument('--zone', type=int, default=None, choices=[1, 2], help='DAC Nyquist zone (default from the frequencies)')
+    p.add_argument('--pre-ns', type=float, default=1000.0, help='capture starts this long before the second start')
 
 
 def body(board, args, res):
@@ -47,13 +52,13 @@ def body(board, args, res):
     fs_adc = d['clocks']['adc_fs_MSps']
     board.set_dac_card(0, args.dac_att[0], args.dac_att[1], filt(args.dac_filter))
     board.set_adc_card(0, args.adc_att, filt(args.adc_filter))
-    board.set_nyquist(0, 1)
+    board.dac_zone(0, [args.freq1, args.freq2], args.zone)
     env = np.full(1024, 32767, dtype=np.int64)
     blocks = []
     for tn, fr in zip(tones, (args.freq1, args.freq2)):
         q2.load_envelope(tn, env, np.zeros_like(env))
         tb, b = drv.compile_pulses([dict(t=0, freq=Q.pulse_freq_word(board, tn, fr), gain=board.gain_word(args.amp), env=0, dur=1024)],
-                                   reps=12, length=64)
+                                   reps=args.pulses, length=64)
         q2.load_tables(tn, tb)
         blocks.append(b)
     q2.cond_load(words, verify=True)
@@ -81,17 +86,23 @@ def body(board, args, res):
     t2 = (now & ~0xFFFFFFFF) | st['mark']
     if t2 < now - (1 << 31):
         t2 += 1 << 32
-    if t2 > now + 2000 or board.fake:
-        q2.capture_arm(cap['index'], t2, cap['words'])
-        x, _ = q2.capture_read(cap['index'], cap['words'], timeout=1.0)
+    from q2t01_tone import capture_window, detect
+    n_on = 1024 * args.pulses
+    n, pre_g = capture_window(board, cap, n_on, args.pre_ns)
+    if t2 - pre_g > now + 2000 or board.fake:
+        q2.capture_arm(cap['index'], t2 - pre_g, n)
+        board.check_ahead(t2 - pre_g, 'the capture start (%d G before the second start)' % pre_g)
+        x, t0c = q2.capture_read(cap['index'], n, timeout=1.0)
         res.store('capture', x)
-        f, s = Q.spectrum(x, fs_adc)
-        _, a1, _, snr1 = Q.peak_near(f, s, Q.alias_mhz(f_chosen, fs_adc), 2.0)
-        _, a2, _, _ = Q.peak_near(f, s, Q.alias_mhz(f_other, fs_adc), 2.0)
-        res.check('the chosen tone plays after the result', snr1 >= 10, round(snr1, 1), '>= 10', 'dB')
-        res.check('the other tone does not', a2 <= a1 / 10, [a1, a2], 'ratio >= 20 dB', 'LSB')
+        r1 = detect(board, res, 'chosen tone', x, t0c, t2, f_chosen, n_on)
+        r2 = detect(board, res, 'other tone', x, t0c, t2, f_other, n_on, at=r1['at'])
+        res.check('the chosen tone plays after the result (>= %g standard errors)' % Q.DETECT_SIGMA, r1['detected'],
+                  round(r1['n_sigma'], 1), '>= %g' % Q.DETECT_SIGMA)
+        res.check('the other tone does not (not detected, or >= 20 dB weaker)',
+                  not r2['detected'] or r2['amp'] <= r1['amp'] / 10, [round(r1['amp'], 2), round(r2['amp'], 2)],
+                  '< %g standard errors or ratio >= 20 dB' % Q.DETECT_SIGMA, 'LSB')
     else:
-        res.check('second start still ahead when read', False, t2 - now, '> 2000', 'G cycles')
+        res.check('second start still ahead when read', False, t2 - now, '> 2000 + pre', 'G cycles')
     t1 = time.time()
     while not q2.cond_status()['done'] and time.time() - t1 < 1:
         pass

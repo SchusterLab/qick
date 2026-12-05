@@ -3,6 +3,62 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-12-05: QICK II image P on the board; script fixes, sweep program, player lead, image R
+
+Branch `lab/qick2-top`. Notes: `slab/notes/qick2-k-bringup.md` (image P, image R),
+`slab/board-tests/qick2/README.md`, `slab/notes/qick2-top.md` ("Player lead").
+
+- Image P ran q2t00 .. q2t05 on the BF1 box (the measurement side). The board reported UID
+  0x25C3FD4D and configuration hash 0xC4C9F9F9, as delivered. Every failure was in the scripts
+  or the library:
+  - the DAC_AVTT GPIO path `/dev/gpiochip2` is upstream code; on that board's kernel the
+    expander (label `0-0020`) is `gpiochip1`. Now found by label and checked before the
+    bitstream loads (candidate for `UPSTREAM-LOG.md`);
+  - one register write costs about 90 us there and a table load about 19 ms, so starts armed
+    37-220 us ahead had passed: the harness now measures the access cost at start-up and sizes
+    leads from it, and a passed start or capture time is an ERROR (`LateError`);
+  - zone-2 operation (a readout band above fs/2 = 4300.8 MHz) needed an override: `--zone`
+    now, default from the frequency; the frequency words already worked in any zone;
+  - the 12-pulse spectral test integrated 1.43 us of tone in a 15.2 us capture and failed on
+    SNR (128 pulses passed): tones are now detected coherently over the train against the noise
+    before the start (q2t03 too, which had reported FAIL with its logic passing).
+  Re-analysed with the new detector, the board's q2t01 captures pass for 12 pulses as well as
+  128, and q2t02's "tone 2 only" capture shows tone 1 below the threshold (absent).
+- Nothing in the logs shows the fabric differing from simulation: capture T0 is one G after
+  the start (the RTL rule); q2t04's push counts equal the emulator's; q2t05's per-row |mean|
+  is linear in the amplitude at a constant phase. The converter and cable part of the
+  start-to-onset delay cannot be separated from the fabric's 58 G without a DAC-to-ADC loopback
+  on the box (a cable, or the RFDC's internal one); no emulator constant was changed.
+- `s3_sweep.c` + `qick.qick2.sweep` + `q2t06_sweep`: per shot a drive pulse (gain, length or
+  delay from the row), the readout, an averaged window with the row; rows x shots x reps round
+  robin, every number from the parameter block. Emulator tests per kind; a mutant without the
+  slot-write wait gives every shot the last gain and fails them. Delivered for P as
+  `build/qick2_s3_bf1_chip_n35_2026-12-04_P-0x25C3FD4D-sweep/` (`q2.py deliver --add-programs`;
+  the bitstream, .hwh and the other programs byte for byte).
+- Second board run (the measurement side, image P, shots timed from Python): resonator and qubit
+  spectroscopy, Rabi, T1 and Ramsey on a qubit agree with the stock firmware on the same qubit;
+  no fabric fault. What it found:
+  - a fifth pending window is dropped and a ninth pending start lost: the RTL's QD = 4 (readout
+    record queue) and CMDQ = 8 (player start queue), not the description's player FIFO 32 (the
+    pulse-record FIFO). Descriptions now state both (`start_queue`, `window_queue`);
+    `queue_limits` and `pace` in `qick.qick2.top`; configurator fields `player.start_queue` and
+    `readouts[].window_queue` prepared (not built). The readout bench passes bit-exact with
+    QD = 4, 16 and 64 (the queue's LUT RAM now sized from QD above 16);
+  - the readout phase drifted between sweep points until the readout word was derived from the
+    generator word: `matched_words` / `ro_word_for` (readout word = 4 x generator word on the
+    integer plan, exact in any zone), used by the scripts and the sweep wrapper; a test checks
+    the pair is phase-stationary and that separate rounding drifts;
+  - `compile_pulses` documents every field's unit: phase is a 32-bit turn fraction (from the
+    generator's bit model; their Ramsey confirmed it);
+  - `s3_sweep.c` and `q2t06_sweep` now cover their experiments (spectroscopy of both tones, Rabi,
+    T1, Ramsey with the phase-advanced second pulse through a start-offset slot), with their
+    argument names, at one shot per period instead of about 100 shots/s.
+- Player lead: a block with latency starts its player earlier instead of delaying every other
+  generator; DAC latency 58 G with the band-limited block (was 105). Core bench (mtbl6): ok.
+- Image R (`s3-bf1-chip-n35-mtbl6`, the equalised scheme, no floorplan) met timing: G WNS
+  +0.008 ns, 115.3k LUT against the estimate's 107.0k (generators 11.0k each against the
+  estimate's 7.2k; shell and glue 11.9k against 6.6k).
+
 ## 2026-12-05: QICK II band-limited multi-tone block `q2_mtbl`, result word to 32 readouts (IDEAS A29)
 
 Branch `lab/qick2-top`. Notes: `slab/notes/qick2-top.md`, sections "Band-limited multi-tone

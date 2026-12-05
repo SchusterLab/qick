@@ -25,6 +25,8 @@ class FakeWindow:
         self.rng = np.random.default_rng(seed)
         self.noise = noise_lsb
         self.cap_start = {}
+        self.cap_late = {}
+        self.cap_req = {}         # START written per capture (lo, hi)
         self.cond = dict(run=0, done=0, nmark=0, mark=0, mode=0, laddr=0, ram={})
         self.writes = []
         self.ro = {}              # per readout: queued fake results (seven words each)
@@ -60,9 +62,11 @@ class FakeWindow:
             k = r['capture']
             cap = self.desc['captures'][k]
             if o == top.CAP_REGS['STATUS']:
-                return 0x4 if k in self.cap_start else 0
+                return (0x4 | (8 if self.cap_late.get(k) else 0)) if k in self.cap_start else 0
             if o == top.CAP_REGS['T0_LO']:
                 return self.cap_start.get(k, 0) & 0xFFFFFFFF
+            if o == top.CAP_REGS['T0_HI']:
+                return self.cap_start.get(k, 0) >> 32
             if o == top.CAP_REGS['INFO']:
                 v = 8 | ((cap['words'].bit_length() - 1) << 8) | (16 << 16)
                 return v | ((1 << 29) | (1 << 28) | (cap.get('RL', 4) << 24) if t == 'q2_rawcap' else 0)
@@ -117,8 +121,15 @@ class FakeWindow:
             self.page[r['capture']] = value
         if r['type'] == 'q2_avg':
             self._avg_write(r, o, value)
+        if r['type'] in ('q2_capture', 'q2_rawcap') and o in (top.CAP_REGS['START_LO'], top.CAP_REGS['START_HI']):
+            lo, hi = self.cap_req.get(r['capture'], (0, 0))
+            self.cap_req[r['capture']] = (value, hi) if o == top.CAP_REGS['START_LO'] else (lo, value)
         if r['type'] in ('q2_capture', 'q2_rawcap') and o == top.CAP_REGS['CTRL'] and value & 1:
-            self.cap_start[r['capture']] = self._now()
+            # as q2_capture: starts at its time, or at once (late bit) if that time has passed
+            lo, hi = self.cap_req.get(r['capture'], (0, 0))
+            want, now = lo | (hi << 32), self._now()
+            self.cap_start[r['capture']] = max(want, now)
+            self.cap_late[r['capture']] = now > want
             self.mem.pop(('cap', r['capture']), None)
         if r['type'] == 'q2_ro' and o == top.RO_REGS['RMODE']:
             self.ro.setdefault(r['readout'], dict(res=[]))['rmode'] = value & 1
@@ -145,6 +156,9 @@ class FakeWindow:
                 c['laddr'] += 4
             elif o == R['MODE']:
                 c['mode'] = value
+            elif o == R['RES']:
+                # s2_test.c: the second start (and mark) 0.1 s after the result
+                c['mark'] = (self._now() + int(0.1 * self.f_g)) & 0xFFFFFFFF
 
     def _cmd_push(self):
         """A window pushed to a readout gets a fake result (noise-like I, Q; bit from ro_bits)."""

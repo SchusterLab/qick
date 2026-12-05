@@ -2,16 +2,24 @@
 """Q2T01 one tone out through the RF Out card and back through the fridge feedline into a raw capture.
 
 Step-1 image. Plays one tone of a channel (default the channel's last tone, the readout tone) as a
-continuous train of pulses (--pulses x 1024 samples), starting at a system time; a raw capture on
---capture starts at the same system time. Checks: the tone appears in the capture's spectrum at the
-frequency the ADC sees it (the alias of --freq at the ADC rate, +/- 2 MHz) at least 10 dB above the
-median floor; the channel's clip flag stays clear. Measures: amplitude (ADC LSB), the delay from the
-start time to the tone's onset in the capture (DAC pipeline + cables + fridge + ADC pipeline, in ns).
+continuous train of pulses (--pulses x 1024 DAC samples), starting at a system time chosen from the
+measured register-access cost (--lead-ms overrides); a raw capture on --capture starts --pre-ns before
+it. --freq may lie anywhere below the DAC rate: the DAC's Nyquist zone follows the frequency (zone 2,
+mixed mode, above fs/2) unless --zone says otherwise.
+
+Pass criteria (coherent detection, q2_harness.tone_in_capture): the capture demodulated at --freq;
+the noise is measured before the start time; the tone's amplitude is the coherent mean over the pulse
+train at the offset that maximises it, and must be at least 6 standard errors of that noise (stated
+with its numbers in the result); the player raised no late flag; the channel's clip flag is clear.
+If the start or the capture's start had passed when they reached the fabric the test stops with an
+ERROR (LateError: increase --lead-ms) instead of analysing the wrong samples. Measures: amplitude (ADC
+LSB), noise, the delay from the start time to the tone's onset (DAC pipeline + converters + cables +
+fridge + ADC pipeline, in ns), and the spectrum (plot).
 
 Cold-sample limits (q2_harness.SAFE): amplitude <= 0.05 of full scale, RF Out card attenuation
-att1 + att2 >= 30 dB, RF In card attenuation >= 10 dB. Card attenuators and filters are always set
-from the arguments. Cabling: the box's DAC port of the channel to the fridge input line, the fridge
-output line to the ADC port of the capture (as the BF1 box is wired).
+att1 + att2 >= 30 dB, RF In card attenuation >= 10 dB. Card attenuators, filters and the ADC step
+attenuator (--dsa-db) are always set from the arguments. Cabling: the box's DAC port of the channel to
+the fridge input line, the fridge output line to the ADC port of the capture (as the BF1 box is wired).
 """
 import sys
 
@@ -30,23 +38,57 @@ def add_args(p):
     p.add_argument('--adc-att', type=float, default=20.0)
     p.add_argument('--dac-filter', default='bypass', help="'bypass' or 'FC,BW' in MHz (band-pass)")
     p.add_argument('--adc-filter', default='bypass', help="'bypass' or 'FC,BW' in MHz (band-pass)")
-    p.add_argument('--pulses', type=int, default=12, help='1024-sample pulses back to back (12: 1.28 us)')
+    p.add_argument('--pulses', type=int, default=12, help='1024-sample pulses back to back, integrated (12: 1.43 us at 8601.6 MS/s)')
+    p.add_argument('--zone', type=int, default=None, choices=[1, 2],
+                   help='DAC Nyquist zone (default: 2 if --freq > fs/2, else 1)')
+    p.add_argument('--pre-ns', type=float, default=1000.0, help='capture starts this long before the tone (the noise reference)')
 
 
 def filt(s):
     return 'bypass' if s == 'bypass' else tuple(float(x) for x in s.split(','))
 
 
-def play_tone(board, tone, f_mhz, amp, npulse, t_start):
-    """Envelope (flat, full scale) and tables for a pulse train; start at t_start (system time)."""
+def load_tone(board, tone, f_mhz, amp, npulse):
+    """Envelope (flat, full scale) and tables for a train of npulse 1024-sample pulses; returns the
+    block to start. Loading takes tens of ms: do it before choosing the start time."""
     from qick.qick2 import player_drv as drv
     q2 = board.q2
     env = np.full(1024, 32767, dtype=np.int64)
     q2.load_envelope(tone, env, np.zeros_like(env))
-    tb, b = drv.compile_pulses([dict(t=0, freq=Q.pulse_freq_word(board, tone, f_mhz), gain=board.gain_word(amp), env=0, dur=1024)],
-                               reps=npulse, length=64)
+    tb, b = drv.compile_pulses([dict(t=0, freq=Q.pulse_freq_word(board, tone, f_mhz), gain=board.gain_word(amp),
+                                      env=0, dur=1024)], reps=npulse, length=64)
     q2.load_tables(tone, tb)
-    q2.start_at(tone, b, t_start)
+    return b
+
+
+def play_tone(board, tone, f_mhz, amp, npulse, t_start):
+    """load_tone, then start at t_start (system time)."""
+    board.q2.start_at(tone, load_tone(board, tone, f_mhz, amp, npulse), t_start)
+
+
+def capture_window(board, cap, n_on_dac, pre_ns):
+    """Words to capture and the pre-trigger in G cycles for a pulse train of n_on_dac DAC samples."""
+    d = board.desc
+    g = d['clocks']['G_MHz']
+    pre_g = int(round(pre_ns * g / 1000.0))
+    spw = cap['samples_per_word']
+    want = int(np.ceil((pre_ns / 1000.0 + n_on_dac / d['clocks']['dac_fs_MSps'] + 2.0) * d['clocks']['adc_fs_MSps'] / spw))
+    return min(cap['words'], Q.SAFE['max_cap_words'], max(want, 64)), pre_g
+
+
+def detect(board, res, name, x, t_cap, t_start, f_mhz, n_on_dac, at=None):
+    """tone_in_capture for a tone that starts at t_start in a capture starting at t_cap (system times);
+    records the numbers; returns the dict."""
+    d = board.desc
+    fs_adc = d['clocks']['adc_fs_MSps']
+    pre = int(round((t_start - t_cap) * fs_adc / d['clocks']['G_MHz']))
+    n_on = int(round(n_on_dac * fs_adc / d['clocks']['dac_fs_MSps']))
+    r = Q.tone_in_capture(x, fs_adc, f_mhz, n_on, pre, at=at)
+    res.measure('%s: coherent amplitude' % name, round(r['amp'], 3), 'ADC LSB')
+    res.measure('%s: noise standard error (sigma %.2f LSB over %d samples)' % (name, r['sigma'], min(n_on, len(x) - pre)),
+                round(r['stderr'], 4), 'ADC LSB')
+    res.measure('%s: amplitude / standard error' % name, round(r['n_sigma'], 1))
+    return r
 
 
 def body(board, args, res):
@@ -59,37 +101,34 @@ def body(board, args, res):
     tone = args.tone if args.tone is not None else ch['tones'][-1]
     tone = q2.tone(int(tone) if str(tone).isdigit() else tone)['index']
     cap = d['captures'][args.capture]
-    fs_dac, fs_adc = d['clocks']['dac_fs_MSps'], d['clocks']['adc_fs_MSps']
-    if not 0 < args.freq < fs_dac / 2:
-        raise Q.Abort('--freq must be in the first Nyquist zone of the DAC: 0 .. %.1f MHz' % (fs_dac / 2))
+    fs_adc = d['clocks']['adc_fs_MSps']
     board.set_dac_card(args.channel, args.dac_att[0], args.dac_att[1], filt(args.dac_filter))
     board.set_adc_card(args.capture, args.adc_att, filt(args.adc_filter))
-    board.set_nyquist(args.channel, 1)
+    board.dac_zone(args.channel, [args.freq], args.zone)
     q2.clear_flags()
     f_seen = Q.alias_mhz(args.freq, fs_adc)
     if board.fake:
         board.window.inject([(f_seen, 300.0)])
-    t = q2.time() + 60000                       # 100 us ahead: loading is done by then
-    play_tone(board, tone, args.freq, args.amp, args.pulses, t)
-    n = min(cap['words'], Q.SAFE['max_cap_words'])
-    q2.capture_arm(cap['index'], t, n)
+    b = load_tone(board, tone, args.freq, args.amp, args.pulses)
+    n_on = 1024 * args.pulses
+    n, pre_g = capture_window(board, cap, n_on, args.pre_ns)
+    t = board.ahead(16, 'tone start')
+    q2.start_at(tone, b, t)
+    q2.capture_arm(cap['index'], t - pre_g, n)
+    board.check_ahead(t - pre_g, 'the capture start (%d G before the tone)' % pre_g)
     x, t0 = q2.capture_read(cap['index'], n)
     res.store('capture', x)
-    f, s = Q.spectrum(x, fs_adc)
-    fp, amp, floor, snr = Q.peak_near(f, s, f_seen, 2.0)
+    r = detect(board, res, 'tone', x, t0, t, args.freq, n_on)
     res.measure('tone frequency at the DAC', args.freq, 'MHz')
     res.measure('expected at the ADC (alias)', f_seen, 'MHz')
-    res.measure('peak amplitude', amp, 'ADC LSB')
-    res.within('peak frequency', fp, f_seen, 2.0, 'MHz')
-    res.check('peak above the median floor by >= 10 dB', snr >= 10, round(snr, 1), '>= 10', 'dB')
-    # onset: first sample where the narrow-band envelope passes half its plateau
-    ts = np.arange(len(x)) / fs_adc
-    z = np.convolve(x * np.exp(-2j * np.pi * f_seen * ts), np.ones(64) / 64, mode='same')
-    m = np.abs(z)
-    if m.max() > 0:
-        k = int(np.argmax(m >= 0.5 * np.median(m[m >= 0.8 * m.max()])))
-        delay_ns = (t0 - t) / d['clocks']['G_MHz'] * 1e3 + k / fs_adc * 1e3
-        res.measure('start time to onset in the capture', delay_ns, 'ns')
+    res.check('tone detected: coherent amplitude >= %g standard errors of the noise before the start' % Q.DETECT_SIGMA,
+              r['detected'], round(r['n_sigma'], 1), '>= %g' % Q.DETECT_SIGMA)
+    if r['detected']:
+        res.measure('start time to onset in the capture', round(r['onset_ns'], 1), 'ns')
+    if not board.fake:
+        snap = q2.player(tone).snapshot()
+        res.check('player: no late flag (the start reached it in time)', not snap['late'], snap['late'], False)
+    f, s = Q.spectrum(x, fs_adc)
     fl = q2.flags()
     res.check('channel clip flag clear', not fl.get('clip%d' % args.channel, False), fl, 'clear')
     res.plot(lambda ax: (ax.semilogy(f, s + 1e-3), ax.axvline(f_seen, color='r', ls=':'),

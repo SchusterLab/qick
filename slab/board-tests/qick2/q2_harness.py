@@ -33,6 +33,10 @@ SAFE = dict(max_gain=0.05,          # generator amplitude, fraction of full scal
             min_dac_att_db=30.0,    # att1 + att2 of the RF Out card
             min_adc_att_db=10.0,    # RF In card attenuator
             max_cap_words=4096)
+DSA_DEFAULT_DB = 20.0               # RFSoC ADC step attenuator (0 .. 27 dB) unless --dsa-db
+DSA_SAFE_DB = 27.0                  # ... and on exit
+DETECT_SIGMA = 6.0                  # a tone is "there" when its coherent amplitude is >= this many
+                                    # standard errors of the noise (see tone_in_capture)
 
 
 def find_build(image_dir, need_files=True):
@@ -86,6 +90,46 @@ class Q2Board:
             self.soc = top.Qick2Soc(self.files['bit'], description=self.files['desc'])
             self.q2 = self.soc.q2
         self.verify()
+        # what one register access costs from this host (on the board about 90 us): leads follow it
+        self.io = self.q2.io_cost()
+        res.measure('register access cost (write, read)', [round(self.io['write'] * 1e6, 1),
+                                                           round(self.io['read'] * 1e6, 1)], 'us')
+
+    def ahead(self, n_access, what='start'):
+        """A system time far enough ahead for n_access more register accesses (Qick2Core.lead_cycles,
+        from the measured cost), or --lead-ms if given. Load tables and envelopes before calling
+        this: the lead covers only what is written after it."""
+        if self.args.lead_ms is not None:
+            lead = int(round(self.args.lead_ms * 1e-3 * self.desc['clocks']['G_MHz'] * 1e6))
+        else:
+            lead = self.q2.lead_cycles(n_access)
+        self.res.measure('lead for the %s' % what, round(lead / self.desc['clocks']['G_MHz'], 1), 'us')
+        return self.q2.time() + lead
+
+    def check_ahead(self, t, what='the start'):
+        """LateError (status ERROR, with numbers) if t had passed when everything for it was written."""
+        return self.q2.check_ahead(t, what)
+
+    def dac_zone(self, channel, freqs_mhz, zone=None):
+        """Nyquist zone of a channel's DAC for these tone frequencies: zone if given (1 or 2), else
+        2 when any frequency is above fs/2. Every frequency must be below fs; a frequency outside
+        the zone set is allowed (the other zone's image is weaker) and noted. Sets the RFDC (zone 2:
+        mixed mode) and returns the zone."""
+        fs = self.desc['clocks']['dac_fs_MSps']
+        fl = [float(f) for f in freqs_mhz]
+        for f in fl:
+            if not 0 < f < fs:
+                raise Abort('frequency %.3f MHz: a DAC tone must lie in 0 .. %.1f MHz (zones 1 and 2 of %.1f MS/s)'
+                            % (f, fs, fs))
+        zones = [self.top.nyquist_zone(f, fs) for f in fl]
+        z = int(zone) if zone is not None else max(zones)
+        if z not in (1, 2):
+            raise Abort('DAC Nyquist zone %r: 1 or 2' % zone)
+        if any(zf != z for zf in zones):
+            self.res.note('DAC zone %d with tones in zones %s: the others play as weaker images' % (z, zones))
+        self.res.measure('DAC %s Nyquist zone' % self.desc['channels'][channel]['dac'], z)
+        self.set_nyquist(channel, z)
+        return z
 
     def verify(self):
         probs = self.q2.check_identity()
@@ -132,6 +176,7 @@ class Q2Board:
         chain = self.soc.adc_chains[rb['port']]
         chain.enable_rf(att)
         self._filter(chain, filt)
+        self._dsa(cp['adc'])
 
     def set_ro_card(self, readout, att, filt):
         """The RF In card of readout `readout` (as set_adc_card for a capture)."""
@@ -149,6 +194,16 @@ class Q2Board:
         chain = self.soc.adc_chains[rb['port']]
         chain.enable_rf(att)
         self._filter(chain, filt)
+        self._dsa(rd['adc'])
+
+    def _dsa(self, adc):
+        """The RFSoC ADC's step attenuator (--dsa-db, 0 .. 27 dB), set every time and recorded."""
+        att = self.args.dsa_db
+        if not 0 <= att <= 27:
+            raise Abort('--dsa-db %.1f: the ADC step attenuator takes 0 .. 27 dB' % att)
+        self._dsa_used = getattr(self, '_dsa_used', set()) | {str(adc)}
+        got = att if self.fake else self.soc.set_adc_attenuator(str(adc), att)
+        self.res.measure('ADC %s step attenuator' % adc, got if got is not None else att, 'dB')
 
     @staticmethod
     def _filter(chain, filt):
@@ -167,6 +222,19 @@ class Q2Board:
                 pass
         if self.fake:
             return
+        # RF In: amplifier off, the ADC step attenuators to maximum
+        for it in list(self.desc.get('captures', [])) + list(self.desc.get('readouts', [])):
+            rb = it.get('rf_board')
+            if rb and rb['card'] == 'rf_in':
+                try:
+                    self.soc.adc_chains[rb['port']].disable()
+                except Exception:
+                    pass
+        for adc in getattr(self, '_dsa_used', ()):
+            try:
+                self.soc.set_adc_attenuator(adc, DSA_SAFE_DB)
+            except Exception:
+                pass
         for ch in self.desc['channels']:
             rb = ch['rf_board']
             if rb and rb['card'] == 'rf_out':
@@ -192,6 +260,10 @@ def parser(test, doc):
     p.add_argument('--image', required=True, help='delivered build directory (has build.json)')
     p.add_argument('--out', default=os.environ.get('BOARD_TEST_OUT', os.path.join(os.getcwd(), 'board-test-results')))
     p.add_argument('--dry-run', action='store_true', help='no board: simulated window (qick.qick2.top_fake)')
+    p.add_argument('--dsa-db', type=float, default=DSA_DEFAULT_DB,
+                   help='RFSoC ADC step attenuator, dB (0 .. 27; default %.0f; %.0f on exit)' % (DSA_DEFAULT_DB, DSA_SAFE_DB))
+    p.add_argument('--lead-ms', type=float, default=None,
+                   help='schedule starts this far ahead (default: from the measured register-access cost)')
     p.add_argument('--unsafe-limits', action='store_true',
                    help='allow amplitudes and attenuations outside the cold-sample limits (recorded in the result)')
     return p
@@ -271,9 +343,41 @@ def env_samples(board, tone):
 
 # ---- analysis
 def alias_mhz(f, fs):
-    """Where a tone at f appears after sampling at fs (0 .. fs/2)."""
+    """Where a tone at f appears after sampling at fs (0 .. fs/2), any Nyquist zone."""
     r = f % fs
     return min(r, fs - r)
+
+
+def tone_in_capture(x, fs_mhz, f_mhz, n_on, pre, at=None, max_delay_ns=2000.0):
+    """Coherent detection of a tone in a capture that starts `pre` samples before the tone's
+    start time. The capture is demodulated at f_mhz (any zone: f mod fs); the noise is the
+    complex standard deviation sigma of the demodulated samples before the start time (where
+    the tone cannot be yet); the tone's amplitude A is |mean| over n_on samples (the pulse
+    train, cut so that it fits the capture after any onset) at the offset within max_delay_ns of
+    the start that maximises it (the onset: path delay through converters, cables and fridge),
+    or at sample `at` if given (to measure a tone's
+    absence where it was seen). The standard error of A on noise alone is sigma / sqrt(n_on);
+    detected = A >= DETECT_SIGMA standard errors. Returns dict(amp, onset_ns, at, sigma,
+    stderr, n_sigma, detected)."""
+    x = np.asarray(x, dtype=float)
+    n = np.arange(len(x))
+    y = (x - x.mean()) * np.exp(-2j * np.pi * (f_mhz % fs_mhz) / fs_mhz * n)
+    pre = int(pre)
+    D = int(round(max_delay_ns * fs_mhz / 1000.0))
+    L = int(max(1, min(n_on, len(x) - pre - D)))
+    sigma = float(np.std(y[:pre])) if pre >= 16 else float(np.std(y))
+    c = np.concatenate([[0], np.cumsum(y)])
+    if at is None:
+        ks = np.arange(pre, min(pre + D, len(x) - L) + 1)
+        a = np.abs(c[ks + L] - c[ks]) / L
+        k = int(ks[np.argmax(a)])
+    else:
+        k = int(at)
+    amp = float(abs(c[k + L] - c[k]) / L)
+    se = sigma / np.sqrt(L) if sigma > 0 else float('inf')
+    ns = amp / se if se > 0 else float('inf')
+    return dict(amp=amp, onset_ns=(k - pre) / fs_mhz * 1e3, at=k, sigma=sigma, stderr=float(se),
+                n_sigma=float(ns), detected=bool(ns >= DETECT_SIGMA))
 
 
 def spectrum(x, fs_mhz):

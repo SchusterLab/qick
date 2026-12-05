@@ -44,6 +44,8 @@ def add_args(p):
     p.add_argument('--adc-att', type=float, default=20.0)
     p.add_argument('--dac-filter', default='bypass')
     p.add_argument('--adc-filter', default='bypass')
+    p.add_argument('--zone', type=int, default=None, choices=[1, 2],
+                   help='DAC Nyquist zone (default: 2 if a tone is above fs/2, else 1)')
 
 
 def body(board, args, res):
@@ -67,7 +69,7 @@ def body(board, args, res):
     words = top.read_hex(prog)
     board.set_dac_card(0, args.dac_att[0], args.dac_att[1], filt(args.dac_filter))
     board.set_ro_card(ro['index'], args.adc_att, filt(args.adc_filter))
-    board.set_nyquist(0, 1)
+    board.dac_zone(0, [args.freq_r], args.zone)
     amps = np.linspace(args.amp_min, args.amp_max, args.rows)
     gains = [board.gain_word(a) for a in amps]
     fbg = board.gain_word(args.amp_max)
@@ -84,7 +86,7 @@ def body(board, args, res):
     if nbins * args.rows > av['entries']:
         raise Q.Abort('rows x bins = %d > %d table entries' % (nbins * args.rows, av['entries']))
     shift = args.shift if args.shift is not None else int(np.ceil(np.log2(args.presum))) + 8
-    pinc = q2.ro_freq_word(Q.alias_mhz(args.freq_r, fs_adc))
+    pinc = q2.ro_word_for(q2.freq_word(args.freq_r))   # exactly the frequency the generator plays (any zone)
     never = (1 << 47) - 1
     q2.ro_template(ro['index'], 0, pinc, 0, nsamp, thr=never)              # feedback window (observe)
     q2.ro_template(ro['index'], 1, pinc, 0, nsamp, thr=never, trace=True)  # averaged window

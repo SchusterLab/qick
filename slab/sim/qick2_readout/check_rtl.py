@@ -31,7 +31,8 @@ import ro_model as rm  # noqa: E402
 CONFIGS = {   # name: (L, CPLX, W)
     "A": (8, 0, 1), "A0": (8, 0, 0), "B": (1, 1, 1), "B0": (1, 1, 0), "B2": (2, 1, 1),
 }
-NW, QD, RSTC = 10, 4, 1100
+NW, RSTC = 10, 1100
+QD = int(os.environ.get("RO_QD", 4))   # record queue depth built and modelled (RO_QD=64: the deeper queue)
 T0 = 0x11FFFF800          # = tb_ro.T0; 8 T wraps 2^32 inside the run
 rng = np.random.default_rng(29)
 

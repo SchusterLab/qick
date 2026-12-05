@@ -5,10 +5,17 @@
 Copies the bitstream, .hwh, description, C header, constraints and reports from a build
 directory (one `generate` wrote and Vivado finished), builds the conductor programs against
 the build's q2_build.h (s2_test.hex when there is a conductor, s3_reset.hex when there is also
-a readout, s3_avg.hex when there is an averager), and writes build.json with the `files` and `sha256` entries that
+a readout, s3_avg.hex and s3_sweep.hex when there is an averager), and writes build.json with the `files` and `sha256` entries that
 slab/board-tests/qick2/q2_harness.py checks before loading, plus the timing result. Refuses a
 build whose timing was not met (BUILD_TIMING ... met in build.log) unless forced; a forced
 delivery records it.
+
+    q2.py deliver --add-programs DELIVERY OUT_DIR
+
+copies an existing delivery to a new directory byte for byte and adds the conductor programs it
+lacks (built against its own q2_build.h); the programs it has are kept as they are, and the
+bitstream and .hwh are checked against the checksums it recorded. build.json then names the
+delivery it came from (`from_delivery`).
 """
 import glob
 import hashlib
@@ -48,6 +55,66 @@ def timing(build_dir):
     return (float(m.group(1)), float(m.group(2)), m.group(3) == "met") if m else None
 
 
+def programs(desc, out_dir):
+    """(name, extra flags) of the conductor programs an image with this description gets."""
+    if not desc.get("conductor"):
+        return []
+    progs = [("s2_test", [])]
+    if desc.get("readouts"):
+        progs.append(("s3_reset", [f"-I{out_dir}"]))
+    if desc.get("averagers"):
+        progs.append(("s3_avg", [f"-I{out_dir}"]))
+        progs.append(("s3_sweep", [f"-I{out_dir}"]))
+    return progs
+
+
+def build_program(desc, out_dir, p, extra):
+    kb = str(desc["conductor"].get("memory_kb", 16))
+    pre = os.path.join(out_dir, p)
+    subprocess.run([os.path.join(SW, "build.sh"), pre, os.path.join(SW, p + ".c"), kb] + extra,
+                   check=True, stdout=subprocess.DEVNULL)
+    for ext in (".elf", ".bin"):
+        if os.path.exists(pre + ext):
+            os.remove(pre + ext)
+    return p + ".hex"
+
+
+def write_sums(out_dir, out, files, desc_name):
+    with open(os.path.join(out_dir, "build.json"), "w") as f:
+        json.dump(out, f, indent=1, sort_keys=True)
+    with open(os.path.join(out_dir, "SHA256SUMS"), "w") as f:
+        for k in sorted(files):
+            f.write(f"{out['sha256'][k]}  {files[k]}\n")
+        f.write(f"{out['sha256']['description']}  {desc_name}\n")
+
+
+def add_programs(src, out_dir):
+    """Copy delivery src to out_dir (which must not exist) and add the programs it lacks."""
+    info = json.load(open(os.path.join(src, "build.json")))
+    if os.path.exists(out_dir):
+        raise DeliverError(f"{out_dir} exists")
+    for k in ("bit", "hwh"):
+        if sha256(os.path.join(src, info["files"][k])) != info["sha256"][k]:
+            raise DeliverError(f"{src}: {info['files'][k]} does not match its recorded checksum")
+    shutil.copytree(src, out_dir, copy_function=shutil.copy2)
+    desc_name = info["description"]
+    desc = json.load(open(os.path.join(out_dir, desc_name)))
+    files = dict(info["files"])
+    added = []
+    for p, extra in programs(desc, out_dir):
+        if p not in files:
+            files[p] = build_program(desc, out_dir, p, extra)
+            added.append(p)
+    out = dict(info)
+    out["files"] = files
+    out["sha256"] = dict(info["sha256"])
+    for p in added:
+        out["sha256"][p] = sha256(os.path.join(out_dir, files[p]))
+    out["from_delivery"] = dict(name=os.path.basename(os.path.normpath(src)), added=added)
+    write_sums(out_dir, out, files, desc_name)
+    return out
+
+
 def deliver(build_dir, out_dir, force=False, build_programs=True):
     info = json.load(open(os.path.join(build_dir, "build.json")))
     if info.get("kind") != "qick2":
@@ -72,30 +139,13 @@ def deliver(build_dir, out_dir, force=False, build_programs=True):
             shutil.copy2(os.path.join(build_dir, f), os.path.join(out_dir, f))
     desc = json.load(open(os.path.join(build_dir, desc_name)))
     files = {"bit": os.path.basename(bit), "hwh": os.path.basename(hwh)}
-    if build_programs and desc.get("conductor"):
-        kb = str(desc["conductor"].get("memory_kb", 16))
-        progs = [("s2_test", [])]
-        if desc.get("readouts"):
-            progs.append(("s3_reset", [f"-I{out_dir}"]))
-        if desc.get("averagers"):
-            progs.append(("s3_avg", [f"-I{out_dir}"]))
-        for p, extra in progs:
-            pre = os.path.join(out_dir, p)
-            subprocess.run([os.path.join(SW, "build.sh"), pre, os.path.join(SW, p + ".c"), kb] + extra,
-                           check=True, stdout=subprocess.DEVNULL)
-            for ext in (".elf", ".bin"):
-                if os.path.exists(pre + ext):
-                    os.remove(pre + ext)
-            files[p] = p + ".hex"
+    if build_programs:
+        for p, extra in programs(desc, out_dir):
+            files[p] = build_program(desc, out_dir, p, extra)
     out = dict(info)
     out["files"] = files
     out["sha256"] = {k: sha256(os.path.join(out_dir, v)) for k, v in files.items()}
     out["sha256"]["description"] = sha256(os.path.join(out_dir, desc_name))
     out["timing"] = dict(wns_ns=t[0], whs_ns=t[1], met=t[2], forced=bool(force and not t[2]))
-    with open(os.path.join(out_dir, "build.json"), "w") as f:
-        json.dump(out, f, indent=1, sort_keys=True)
-    with open(os.path.join(out_dir, "SHA256SUMS"), "w") as f:
-        for k in sorted(files):
-            f.write(f"{out['sha256'][k]}  {files[k]}\n")
-        f.write(f"{out['sha256']['description']}  {desc_name}\n")
+    write_sums(out_dir, out, files, desc_name)
     return out

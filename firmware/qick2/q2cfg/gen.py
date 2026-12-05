@@ -89,6 +89,9 @@ Q2_RANGE = 0x0100_0000
 # by the step-1 simulation (sim/run_s1.py) for this generator: see slab/notes/qick2-top.md
 AVG_PIPE = 2          # R registers between a readout's trace outputs and its averager (all signals alike)
 PLAYER = dict(CHIRP=0, KE=16, D_LEAD=24, CNOTICE=24, FIFO=32, LW=4, T_OFF=20, TIME_ZERO=1, TP_NUM=1, TP_DEN=1)
+# FIFO: pulse records outstanding at the generator (not a command limit). CMDQ (from the
+# configuration, player_start_queue, default 8): startAt commands a player holds before their
+# times; one more is dropped and sets cmd_lost.
 
 SOURCES_CORE = [
     "qick2/hdl/q2_axil_split.sv", "qick2/hdl/q2_sys.sv", "qick2/hdl/q2_cmd_sw.sv",
@@ -185,7 +188,7 @@ def plan(c):
         r["addr"] = Q2_BASE + (r["region"] << 16)
     readouts = [dict(index=i, target=len(tones) + i, name=ro["name"], adc=ro["adc"],
                      nw=ro["weight_clocks"].bit_length() - 1, tl=ro["templates"].bit_length() - 1,
-                     fd=ro["results"].bit_length() - 1, avg=ro.get("averager"))
+                     fd=ro["results"].bit_length() - 1, qd=ro.get("window_queue", 4), avg=ro.get("averager"))
                 for i, ro in enumerate(c.get("readouts", []))]
     return dict(clocks=ck, tones=tones, readouts=readouts, dac_blocks=dac_blocks, adc_blocks=adc_blocks, dac_tiles=dac_tiles,
                 adc_tiles=adc_tiles, filler_dac=filler_dac, filler_adc=filler_adc, g_tile=g_tile, regions=regions)
@@ -364,6 +367,8 @@ def gen_core(c, P):
         a(f"wire [31:0] env{i}_tdata; wire env{i}_tvalid, env{i}_tready;")
         # a block's player leads by its block latency (schema.player_lead): T_OFF + lead
         prm = ", ".join(f".{k}({v + (t['lead'] if k == 'T_OFF' else 0)})" for k, v in PLAYER.items())
+        if schema.player_start_queue(c) != 8:
+            prm += f", .CMDQ({schema.player_start_queue(c)})"
         if t["lead"]:
             a(f"// player {i} runs {t['lead']} G cycles ahead (T_OFF {PLAYER['T_OFF']} + {t['lead']}): its block adds "
               f"{t['lead']} clocks, so its output for player time T leaves at T + the DAC latency like every tone's")
@@ -435,7 +440,8 @@ def gen_core(c, P):
     for r in ROs:
         k = r["index"]
         a(f"// ---------------------------------------------------------------- readout {k}: {r['name']}, ADC {r['adc']} (command target {r['target']})")
-        a(f"q2_ro #(.NW({r['nw']}), .TL({r['tl']}), .FD({r['fd']})) u_ro{k} (.aclk(aclk), .aresetn(aresetn),")
+        qd = f", .QD({r['qd']})" if r["qd"] != 4 else ""
+        a(f"q2_ro #(.NW({r['nw']}), .TL({r['tl']}), .FD({r['fd']}){qd}) u_ro{k} (.aclk(aclk), .aresetn(aresetn),")
         a(f"   {axi(idx['ro%d' % k], prefix='s_')},")
         a(f"   .gclk(gclk), .g_redge(g_redge), .gresetn(gr_ro{k}), .t_now(t_now), .clr_g(clr_g),")
         a(f"   .s_tdata(pc_tdata[168*{r['target']} +: 168]), .s_tvalid(pc_tvalid[{r['target']}]), .s_tready(pc_tready[{r['target']}]),")
@@ -1143,7 +1149,10 @@ def gen_description(c, P, seg, uid):
         ch = c["channels"][t["channel"]]
         tones.append(dict(index=t["index"], name=t["name"], channel=t["channel"], dac=ch["dac"],
                           player=dict(addr=reg[f"player{t['index']}"]["addr"],
-                                      params=dict(PLAYER, T_OFF=PLAYER["T_OFF"] + t["lead"]),
+                                      params=dict(PLAYER, T_OFF=PLAYER["T_OFF"] + t["lead"],
+                                                  CMDQ=schema.player_start_queue(c)),
+                                      # startAt commands it holds before their times (one more: cmd_lost)
+                                      start_queue=schema.player_start_queue(c),
                                       # G cycles this player's time runs ahead of the others' (a block's
                                       # latency): the same T gives the same DAC time, its commands need
                                       # this much more notice
@@ -1198,6 +1207,8 @@ def gen_description(c, P, seg, uid):
         ros.append(dict(index=r["index"], name=r["name"], adc=r["adc"], kind=ro["kind"], target=r["target"],
                         regs=reg[f"ro{r['index']}"]["addr"], weight_clocks=ro["weight_clocks"],
                         templates=ro["templates"], results=ro["results"], lanes=8, fs_MSps=ck["adc_fs_MSps"],
+                        # windows pushed and not yet started it holds (one more is dropped: flag "dropped")
+                        window_queue=r["qd"],
                         flag_bit=len(c["channels"]) + r["index"],
                         rf_board=dict(slot=slot, card_channel=port, card=c["rf_board"]["adc_slots"][slot],
                                       port=2 * slot + port) if (c["rf_board"]["present"] and slot is not None) else None))

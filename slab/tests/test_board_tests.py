@@ -270,7 +270,7 @@ sys.modules['xrfdc'].RFdc = RFdc
 sys.modules['cffi'].FFI = FFI
 import qick
 bu = types.ModuleType('qick.board_utils')
-bu.read_dac_avtt = bu.set_dac_avtt = lambda *a: 0
+bu.read_dac_avtt = bu.set_dac_avtt = bu.check_dac_avtt_control = lambda *a: 0
 sys.modules['qick.board_utils'] = bu
 import qick.qick as qq
 import qick.drivers.tproc as tp

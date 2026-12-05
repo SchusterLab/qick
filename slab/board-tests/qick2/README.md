@@ -1,7 +1,9 @@
 # QICK II board tests (configurator images)
 
-For the images built by `firmware/qick2` (`slab/notes/qick2-top.md`). None has run on
-hardware; all are checked offline with `--dry-run` (`slab/tests/test_qick2_top.py`).
+For the images built by `firmware/qick2` (`slab/notes/qick2-top.md`). Image P ran q2t00..q2t05
+on the BF1 box on 2026-12-05 (`slab/notes/qick2-k-bringup.md`); the fabric behaved as simulated
+and the scripts were then fixed as below. All are checked offline with `--dry-run`
+(`slab/tests/test_qick2_top.py`).
 
 ## Before the first run
 
@@ -9,8 +11,9 @@ hardware; all are checked offline with `--dry-run` (`slab/tests/test_qick2_top.p
    `lab/qick2-top`): it has `qick.qick2.top` and the lab `QickBoxSoc`.
 2. Copy the delivered build directory to the board (`build/<name>/` of the lab checkout, written
    by `firmware/qick2/q2.py deliver`: `q2_<name>.bit`, `.hwh`, `<name>.q2.json`, `build.json` with
-   the checksums, and the conductor programs `s2_test.hex`, `s3_reset.hex`, and `s3_avg.hex` on an
-   image with an averager).
+   the checksums, and the conductor programs `s2_test.hex`, `s3_reset.hex`, and `s3_avg.hex` and
+   `s3_sweep.hex` on an image with an averager). `q2.py deliver --add-programs OLD NEW` copies an
+   older delivery byte for byte and adds the programs it lacks (as `..._P-0x25C3FD4D-sweep`).
 3. Run as root from `slab/board-tests/qick2/`. Any script runs without a board with
    `--dry-run` (simulated numbers, said so in the result).
 
@@ -25,19 +28,53 @@ attenuators and filters from their arguments every time and refuse, before drivi
 amplitude above 0.05 of full scale, RF Out attenuation att1 + att2 below 30 dB, RF In
 attenuation below 10 dB (the RF In chain is overdriven by the room-temperature amplifiers at low
 attenuation). `--unsafe-limits` lifts this and is recorded. On exit every player is held and the
-RF Out attenuators go to maximum. Frequencies are arguments (`--freq`, MHz); there is no
-default on a board.
+RF Out attenuators go to maximum, every RF In amplifier is switched off and every ADC step
+attenuator goes to 27 dB. Frequencies are arguments (`--freq`, MHz); there is no default on a
+board.
+
+Arguments every script shares (since the first board run):
+
+- `--zone 1|2`: the DAC's Nyquist zone. Frequencies are RF frequencies anywhere below the DAC
+  rate (8601.6 MS/s on the N = 35 images); the default zone is 2 when a tone is above fs/2 (the
+  RFDC's mixed mode), else 1. A readout above fs/2 needs only its RF frequency (`--freq`). The ADC side
+  needs no zone: the readout's frequency word and the detection take the alias.
+- `--dsa-db D`: the ADC's built-in step attenuator, 0..27 dB, default 20 (the BF1 box's stock
+  setting); 27 dB on exit.
+- `--lead-ms T`: how far ahead start times are put. By default the harness measures the cost of
+  one register access at start-up (`Qick2Core.io_cost`; about 90 us on the BF1 board, a table
+  load about 19 ms) and sizes every lead from it (`Q2Board.ahead`). A start or capture time that
+  had already passed when everything was written stops the test with ERROR `LateError ... increase
+  the lead`, never an empty capture analysed as data (a capture's late bit does the same in
+  `capture_read`).
+- Readout words are matched to the generator word they demodulate (`Qick2Core.ro_word_for`,
+  `matched_freq_words`): on the integer clock plan the readout word is exactly 4 x the generator
+  word, so the readout phase of a tone does not drift with time or between sweep points (two
+  words rounded separately drifted by hundreds of degrees over a sweep on the board).
+- Queue limits: each player holds 8 pending startAt commands and each readout 4 pending windows
+  on images up to S (one more is dropped: the player's `cmd_lost`, the readout's "dropped").
+  `qick.qick2.top.queue_limits(desc)` gives them (`tones[].player.start_queue`,
+  `readouts[].window_queue` in newer descriptions) and `pace(shots, limits)` the earliest push
+  time of each shot of a list. The description's `params.FIFO` (32) is the player's pulse-record
+  FIFO, not a command limit.
+- Tone tests (q2t01..q2t03) detect coherently (`q2_harness.tone_in_capture`): the capture starts
+  `--pre-ns` (1 us) before the start time; the samples before it give the noise sigma; the tone's
+  amplitude is the mean of the capture demodulated at the tone over the whole `--pulses` train
+  (12 by default, 1.43 us), at the offset within 2 us that maximises it (the onset, reported); it
+  must be at least 6 standard errors (sigma / sqrt(samples)). The numbers are in the result.
 
 | Script | Image | What it shows | Cabling |
 |---|---|---|---|
 | `q2t00_identify.py --image DIR` | any | files, UID, configuration hash, PLLs locked, time base at the description's G clock, box and cards as configured, captures return data | none |
-| `q2t01_tone.py --image DIR --freq F` | step 1 | one tone out of DAC 00 through the fridge into the ADC 20 capture: peak at its ADC alias, >= 10 dB over the floor; delay from start time to onset | BF1 wiring |
-| `q2t02_overlap.py --image DIR --freq1 F1 --freq2 F2` | step 1 | drive and readout tone at the same time on one DAC (the AC-Stark case): both peaks; one peak goes when its tone is off; no clip | BF1 wiring |
-| `q2t03_conductor.py --image DIR --freq1 F1 --freq2 F2 [--result 0/1]` | step 2 | the conductor's C program plays both tones, waits for a result, starts the tone the result chooses | BF1 wiring |
+| `q2t01_tone.py --image DIR --freq F` | step 1 | one tone out of DAC 00 through the fridge into the ADC 20 capture: detected (>= 6 standard errors); delay from start time to onset; player not late | BF1 wiring |
+| `q2t02_overlap.py --image DIR --freq1 F1 --freq2 F2` | step 1 | drive and readout tone at the same time on one DAC (the AC-Stark case): both detected; tone 1 drops by >= 10 dB or below threshold when it is off; no clip | BF1 wiring |
+| `q2t03_conductor.py --image DIR --freq1 F1 --freq2 F2 [--result 0/1]` | step 2 | the conductor's C program plays both tones, waits for a result, starts the tone the result chooses: detected, the other not (or >= 20 dB weaker) | BF1 wiring |
 | `q2t04_feedback.py --image DIR --freq-r FR --freq-q FQ [--thr T]` | step 3 | closed loop: readout pulse, window, its bit to the conductor, drive pulse only on bit 1 (active reset). Without `--thr`: observe mode (I, Q of every window, no pulse played) to choose the threshold. Checks results, timing flags, one drive start per bit 1, and the image's emulator fed the measured bits | BF1 wiring |
 | `q2t05_avg.py --image DIR --freq-r FR [--rows R --reps N]` | step 3 with an averager (`readouts[].averager`, image P) | on-chip averaging: the conductor (`s3_avg.c`) sweeps the readout amplitude over R rows, round robin N times, each shot's trace summed by (row, bin) in `q2_avg`, with a feedback round around each sweep. Checks per-row counts = N, averager counters and flags, the FIFO holds only the feedback results (RMODE), system flags, the emulator's per-row counts; stores the mean trace per row | BF1 wiring |
+| `q2t06_sweep.py --image DIR --freq-q FQ --freq-r FR --exp E [--start A --stop B --steps N] [--shots S --reps N]` | step 3 with an averager | the first qubit experiments timed by the fabric: one program (`s3_sweep.c`, host side `qick.qick2.sweep`) for resonator spectroscopy (`rspec`), qubit spectroscopy (`qspec`), Rabi (`rabi`, `rabilen`), T1 (`t1`), Ramsey with a phase-advanced second pulse (`ramsey --detune`) and readout trace against amplitude (`roamp`); arguments as the measurement side's `q2x_exp.py` (Gaussian drive `--sigma-ns`, `--flat-ns`). Per shot the drive, the readout, an averaged window with the row; rows x shots x reps round robin, one shot per `--period-us`. Checks shots reported, per-row counts, averager counters and flags, players not late and no lost command, the emulator's counts; stores per row I, Q, the signal on the principal axis and the mean trace | BF1 wiring |
 
 Example (step 1 on the fridge, attenuations at the script defaults, 0.02 of full scale):
 
     python3 q2t00_identify.py --image ~/qick2-images/s1-bf1ch
     python3 q2t01_tone.py --image ~/qick2-images/s1-bf1ch --freq <readout MHz> --adc-filter <fc>,<bw>
+    python3 q2t06_sweep.py --image ~/qick2-images/<P-sweep> --exp t1 --start 0 --stop 200 --steps 21 \
+        --freq-q <qubit MHz> --freq-r <readout MHz> --amp-q <pi amplitude> --sigma-ns <sigma> --reps 200

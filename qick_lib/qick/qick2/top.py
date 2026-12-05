@@ -22,6 +22,7 @@ last time zero. A tone player's time is the system time plus ``desc['player_offs
 import json
 import os
 import time
+from fractions import Fraction
 
 import numpy as np
 
@@ -50,6 +51,91 @@ COND_REGS = dict(CTRL=0x00, STATUS=0x04, LADDR=0x08, LDATA=0x0C, LREAD=0x10, RDA
                  MODE=0x20, RES=0x24, INFO=0x28, NPUSH=0x2C)
 # axis_sg_b_v1 (the v6 register map: envelope load)
 GEN_REGS = dict(START_ADDR=0x00, WE=0x04)
+
+
+class LateError(RuntimeError):
+    """Something was scheduled for a time that had already passed when it reached the fabric
+    (a capture armed late, a start pushed too late): raise the lead (Qick2Core.lead_cycles)."""
+
+
+def nyquist_zone(f_mhz, fs_mhz):
+    """Nyquist zone (1, 2, ...) of f_mhz at sample rate fs_mhz."""
+    if f_mhz < 0:
+        raise ValueError('negative frequency %r' % f_mhz)
+    return int(f_mhz // (fs_mhz / 2)) + 1
+
+
+def alias(f_mhz, fs_mhz):
+    """Where a tone at f_mhz appears after sampling at fs_mhz: (frequency 0 .. fs/2, inverted).
+    inverted is True in even Nyquist zones (the spectrum is mirrored: the phase of the sampled
+    tone runs backwards). A frequency word computed from f_mhz itself (mod fs, as
+    ro_freq_word does) already has the right sign; the alias is for spectra and plots."""
+    r = f_mhz % fs_mhz
+    return (min(r, fs_mhz - r), r > fs_mhz / 2)
+
+
+def rate_ratio(fs_dac_mhz, fs_adc_mhz):
+    """DAC samples per ADC sample as a fraction p / q (4 on the integer clock plan: DAC 32 B,
+    ADC 8 B)."""
+    return Fraction(int(round(fs_dac_mhz * 1000)), int(round(fs_adc_mhz * 1000)))
+
+
+def matched_words(f_mhz, fs_dac_mhz, fs_adc_mhz):
+    """(generator word, readout word, frequency played in MHz) for a tone at f_mhz, any Nyquist
+    zone of either converter. The two words are the same frequency exactly: readout word =
+    generator word x (DAC samples per ADC sample), mod 2^32, so the demodulated phase of a pulse
+    is the same at every point of a sweep and from shot to shot (it does not drift with time).
+    Rounding the two words separately (freq_word, ro_freq_word) leaves them up to half an LSB
+    apart each, which turns the readout phase by 2 pi x (difference in Hz) x (time since time
+    zero): hundreds of degrees over a sweep. With a ratio p / q that is not an integer the
+    generator word is rounded to a multiple of q."""
+    r = rate_ratio(fs_dac_mhz, fs_adc_mhz)
+    K = int(round(f_mhz / fs_dac_mhz * 2 ** 32 / r.denominator)) * r.denominator
+    kg = K & 0xFFFFFFFF
+    kr = (K * r.numerator // r.denominator) & 0xFFFFFFFF
+    return kg, kr, K * fs_dac_mhz / 2 ** 32
+
+
+def ro_word_for(gen_word, fs_dac_mhz, fs_adc_mhz):
+    """The readout word of the frequency a generator word plays (exact when DAC samples per ADC
+    sample is an integer, as on the integer clock plan; else ValueError)."""
+    r = rate_ratio(fs_dac_mhz, fs_adc_mhz)
+    if r.denominator != 1:
+        raise ValueError('DAC / ADC rate %s is not an integer: use matched_words' % r)
+    return (gen_word * r.numerator) & 0xFFFFFFFF
+
+
+def queue_limits(desc):
+    """{'starts': {tone index: startAt commands its player holds}, 'windows': {readout index:
+    windows it holds}}: one more is dropped (player cmd_lost; readout flag dropped). From the
+    description (tones[].player.start_queue, readouts[].window_queue); descriptions written
+    before 2026-12-05 (images up to R) lack them and get the RTL defaults, 8 and 4. The player's
+    params.FIFO (32) is its pulse-record FIFO to the generator, not a command limit."""
+    return dict(starts={t['index']: t['player'].get('start_queue', 8) for t in desc['tones']},
+                windows={r['index']: r.get('window_queue', 4) for r in desc.get('readouts', [])})
+
+
+def pace(shots, limits, margin=0):
+    """Earliest system time at which each shot's commands may be pushed so that no queue holds
+    more than its limit. shots: list of dicts with 'starts' [(tone, T)] and 'windows' [(readout,
+    T)] (system times, shots in push order); limits: queue_limits(desc). A command leaves its
+    queue when its time comes (a start when it starts, a window when it opens), so the i-th
+    command of a queue of depth n may be pushed once the (i - n)-th one's time has passed.
+    Returns a list of times (0: at once); push shot k only when the system time is past
+    pace(...)[k] + margin."""
+    hist = {}
+    out = []
+    for sh in shots:
+        t_ok = 0
+        for kind, key in (('starts', 'starts'), ('windows', 'windows')):
+            for q, T in sh.get(key, []):
+                h = hist.setdefault((kind, q), [])
+                n = limits[kind][q]
+                if len(h) >= n:
+                    t_ok = max(t_ok, h[-n] + margin)
+                h.append(T)
+        out.append(t_ok)
+    return out
 
 
 def load_description(path):
@@ -121,6 +207,38 @@ class Qick2Core:
         lo = self.sys.read(SYS_REGS['TIME_LO'])
         return lo | (self.sys.read(SYS_REGS['TIME_HI']) << 32)
 
+    def io_cost(self, n=16):
+        """Measured cost of one register access from this host, seconds: dict(write, read). The
+        writes go to the system CTRL register with value 0 (no action). On a board through
+        pynq.MMIO about 90 us each were seen; size leads from this (lead_cycles)."""
+        t1 = time.perf_counter()
+        for _ in range(n):
+            self.sys.write(SYS_REGS['CTRL'], 0)
+        t2 = time.perf_counter()
+        for _ in range(n):
+            self.sys.read(SYS_REGS['TIME_LO'])
+        t3 = time.perf_counter()
+        self._io = dict(write=(t2 - t1) / n, read=(t3 - t2) / n)
+        return dict(self._io)
+
+    def lead_cycles(self, n_access, factor=4.0, floor_s=0.002):
+        """G cycles to schedule ahead of the time read now, for n_access register accesses that
+        must reach the fabric first: factor x n_access x the measured cost (io_cost, measured on
+        first use), at least floor_s."""
+        io = getattr(self, '_io', None) or self.io_cost()
+        dt = max(floor_s, factor * n_access * max(io['write'], io['read']))
+        return int(np.ceil(dt * self.desc['clocks']['G_MHz'] * 1e6))
+
+    def check_ahead(self, t_sys, what='the start', guard=64):
+        """Raise LateError if system time t_sys (minus guard G cycles: a player's notice) has
+        already passed: call after pushing or arming everything scheduled for t_sys."""
+        now = self.time()
+        if now > t_sys - guard:
+            g = self.desc['clocks']['G_MHz']
+            raise LateError('%s at system time %d had passed when everything was written (now %d, %.1f us late '
+                            'with a %d-cycle guard): increase the lead' % (what, t_sys, now, (now - t_sys + guard) / g, guard))
+        return t_sys - now
+
     def time_zero(self, timeout=0.1):
         self.sys.write(SYS_REGS['CTRL'], 1)
         t0 = time.time()
@@ -151,8 +269,9 @@ class Qick2Core:
         return drv.Player(self.regions['player%d' % self.tone(tone)['index']])
 
     def freq_word(self, f_mhz):
-        """Generator frequency word for f_mhz at the DAC rate (full band, first Nyquist zone
-        for 0 < f < fs/2)."""
+        """Generator frequency word for f_mhz at the DAC rate, any Nyquist zone (mod fs: a tone
+        at fs/2 < f < fs is the second-zone image of fs - f, with the phase the word gives;
+        put the DAC in zone 2, mixed mode, for it: dac_zone / the RFDC's set_nyquist)."""
         return int(round(f_mhz / self.fs_dac * 2 ** 32)) & 0xFFFFFFFF
 
     def load_envelope(self, tone, i, q, addr=0):
@@ -264,8 +383,26 @@ class Qick2Core:
     def _ro(self, ro):
         return self.regions['ro%d' % self.readout(ro)['index']]
 
+    def matched_freq_words(self, f_mhz):
+        """(generator word, readout word, frequency played): the same frequency exactly in both
+        (module matched_words). Use these, not freq_word and ro_freq_word, whenever a readout
+        demodulates a tone this image plays: the readout phase is then stationary."""
+        return matched_words(f_mhz, self.fs_dac, self.fs_adc)
+
+    def ro_word_for(self, gen_word):
+        """The readout word of the frequency a generator (or tone-table) word plays."""
+        return ro_word_for(gen_word, self.fs_dac, self.fs_adc)
+
+    def queue_limits(self):
+        """Pending startAt commands per player and windows per readout (module queue_limits)."""
+        return queue_limits(self.desc)
+
     def ro_freq_word(self, f_mhz):
-        """Readout frequency word per ADC sample for f_mhz (the signal's alias in the ADC band)."""
+        """Readout frequency word per ADC sample for a tone at f_mhz, any Nyquist zone: pass
+        the RF frequency itself (the word is taken mod fs, which gives the alias with the
+        right sign in inverted zones); the alias in 0 .. fs/2 also works in odd zones.
+        Rounded on its own: to demodulate a tone this image plays use matched_freq_words or
+        ro_word_for (the phase drifts otherwise)."""
         return int(round(f_mhz / self.fs_adc * 2 ** 32)) & 0xFFFFFFFF
 
     def ro_template(self, ro, idx, pinc, phase=0, nsamp=128, weights=False, waddr=0, thr=0, trace=False,
@@ -358,6 +495,8 @@ class Qick2Core:
         if not 1 <= n <= c['words']:
             raise ValueError('nwords 1..%d' % c['words'])
         r = self.regions['cap%d' % c['index']]
+        self._cap_start = getattr(self, '_cap_start', {})
+        self._cap_start[c['index']] = int(t_start)
         r.write(CAP_REGS['START_LO'], t_start & 0xFFFFFFFF)
         r.write(CAP_REGS['START_HI'], (t_start >> 32) & 0xFFFF)
         r.write(CAP_REGS['LEN'], n - 1)
@@ -369,8 +508,11 @@ class Qick2Core:
         return dict(armed=bool(s & 1), writing=bool(s & 2), done=bool(s & 4), late=bool(s & 8),
                     t0=r.read(CAP_REGS['T0_LO']) | (r.read(CAP_REGS['T0_HI']) << 32))
 
-    def capture_read(self, cap, nwords=None, timeout=1.0):
-        """Wait for the capture, return (samples int16 array, t0 system time of sample 0)."""
+    def capture_read(self, cap, nwords=None, timeout=1.0, allow_late=False):
+        """Wait for the capture, return (samples int16 array, t0 system time of sample 0).
+        A capture whose start time had passed when it was armed starts at once and sets its
+        late bit: that raises LateError (the samples are not those asked for) unless
+        allow_late."""
         c = self.capture(cap)
         n = c['words'] if nwords is None else int(nwords)
         t1 = time.time()
@@ -380,6 +522,11 @@ class Qick2Core:
                 break
             if time.time() - t1 > timeout:
                 raise TimeoutError('capture %s not done: %s' % (c['name'], st))
+        if st['late'] and not allow_late:
+            ts = getattr(self, '_cap_start', {}).get(c['index'])
+            raise LateError('capture %s was armed after its start time %s had passed: it started at %d (%s G '
+                            'cycles late); increase the lead' % (c['name'], ts, st['t0'],
+                                                                 '?' if ts is None else st['t0'] - ts))
         d = self.regions['cap%d_data' % c['index']]
         r = self.regions['cap%d' % c['index']]
         spw = c['samples_per_word'] // 2                  # 32-bit reads per word

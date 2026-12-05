@@ -235,7 +235,8 @@ every other generator EXTRA_LAT = 4. The DAC latency in the description and in
 which do not change): 54 → 58 at the default pipeline and
 58 → 62 with the step-3 options. Both were measured in the core bench (s1-bf1ch-mt: 58). The
 feedback loop is 4 G longer (about 7.4 ns at N = 35). s3_reset.c places its window from
-Q2_DAC_LATENCY, so it follows.
+Q2_DAC_LATENCY, so it follows. (Until build R. From build S the block's player leads by the 4
+clocks instead and nothing is delayed: see "Player lead" below.)
 
 **Clip handling.** The block does not sum its tones. Each tone saturates only on its own
 path: the gain product saturates to 16 bits, then the core's output `sat16(x·gain)`. The
@@ -519,12 +520,61 @@ cycles before its push, and the bench flagged the player late. The extra latency
 generators costs about 2 × 256 SRL LUTs plus 256 FF each (a 47-deep, 256-bit delay; the
 estimate counts it).
 
-Ways to cut the latency, not built:
+That was the state of build R. Ways to cut the latency:
 - let the block's player issue its words 47 clocks early (a per-player issue lead), so that
-  nothing else is delayed;
+  nothing else is delayed: **done for build S**, see "Player lead" below;
 - compute the carrier and the offsets per set when the table is written, not per pulse
-  (−8 clocks);
+  (−8 clocks); not done, see below;
 - shorter half-band stages, if 60 dB of image rejection is enough (−5 to −8 clocks).
+
+### Player lead (from build S)
+
+A multi-tone block's player runs `lead` = its block latency ahead of the other players (47 for
+the 6-tone band-limited block with the step-3 options, 4 for a full-rate block;
+`schema.player_lead`). Every generator has EXTRA_LAT = 0. What the configurator writes:
+- the block's `qick2_player_axi` gets T_OFF = 20 + lead. The player's time restarts at T_OFF
+  at every time zero (it takes only the zero crossing from the system time), so its time is
+  system time + 15 + lead, where the others' is system time + 15;
+- the block gets TZ_LOAD = 16 × lead. Its sample counter, loaded at time zero, then equals the
+  others' counter for the same DAC sample, so the phase rule (frequency × sample counter + word
+  phase) still holds;
+- `tones[].player.lead` and `player.params.T_OFF` in the description, `timing.max_player_lead`,
+  and `#define Q2_LEAD_<TONE>` in q2_build.h.
+
+What changes for a user:
+- **The same T gives the same DAC sample on every player.** A pulse at player time T leaves
+  q2_core at T + Q2_DAC_LATENCY on every tone. Q2_DAC_LATENCY goes back to a plain generator's:
+  58 with the step-3 options, against 105 in image R. Programs keep computing T = system time +
+  Q2_PLAYER_OFFSET.
+- **The block's commands need `lead` more notice.** A startAt must reach the block's player
+  cnotice (24) cycles before T in *its* time, so lead (47) cycles earlier in system time than
+  for another tone (about 87 ns at N = 35). A readout pulse queued later than that is late; the
+  player raises its late flag and starts the pulse late. The emulator models this (`top_emu`:
+  the block's commands arrive lead cycles later in its own time); `player_drv.min_lead_tproc`
+  with the player's INFO T_OFF gives the larger minimum. s3_reset.c queues the next round's
+  readout pulse a round ahead (about 300 G of notice), so it is unaffected.
+- **Feedback.** A drive pulse on a plain generator is not delayed: the loop is 234 G again
+  (280 G in image R), and Q2_S3_TFB is the conductor clock's s3_tfb (280 on G/2; it was 327).
+- Times the block's player reports (first-fault time, trace) are in its own time,
+  lead cycles ahead of the other players'.
+
+Why the tones stay aligned to the sample: every player's time restarts at the same time-zero
+edge, through identical crossings, and the paths from player to DAC are fixed pipelines. The
+block's path is lead clocks longer, and its player is lead clocks ahead. The core bench checks
+this. It compares each DAC's sum, drive tone plus block, sample by sample at one offset (58),
+in the overlap, clip, conductor and loop cases. It also reads every player's time against the
+system time (15 + lead).
+
+A pulse whose issue falls in the lead cycles before a time zero is cut off on the block, as on
+any player at a time zero. Before the first time zero, generator and player phase are only
+defined up to the reset alignment, as before.
+
+**The carrier at table-write time** was not built. Under the lead it would only shorten the
+block's notice, by about 8 G (15 ns), and save a few LUTs of min/max tree. It needs a per-set
+carrier and offset table, plus a small engine that recomputes a set's min and max after each
+write (a write cannot be undone incrementally). It would also add a new hazard: a pulse
+issued while the engine runs reads a stale carrier, so it would need a rule like the player's
+table-write rule. That is not worth 8 G of notice.
 
 **Out of context** (NT = 6, NS = 16, N = 9, step-3 pipeline options, 1.860 ns,
 `run_ooc.sh`):
@@ -552,8 +602,8 @@ Ways to cut the latency, not built:
 | DSP | 312 | 261 |
 | per tone (LUT / DSP) | 9.6k / 52 | 0.57k / 7 |
 | WNS at 1.860 ns | +0.141 ns | +0.175 ns |
-| clocks added before the core (other generators: EXTRA_LAT) | 4 | 47 (2·LK + 43 − PIPE_IN − PIPE_PH) |
-| DAC latency, step-3 options | 62 | 105 |
+| clocks added before the core (the player's lead from build S; before, other generators' EXTRA_LAT) | 4 | 47 (2·LK + 43 − PIPE_IN − PIPE_PH) |
+| DAC latency, step-3 options | 58 from build S (62 before) | 58 from build S (105 in image R) |
 | band | any tone anywhere | within ±430 MHz of the set's centre |
 | per-tone error against a standalone generator | 0 (bit-exact) | ≤ −76 dBc, ≤ 0.0013 dB, ≤ 0.0024° (6 tones over 600 MHz) |
 | largest spur away from the tones | −90 dBc | −79 to −84 dBc (images ≥ 78.7 dB down) |
@@ -848,6 +898,52 @@ T0 + i PERIOD, its window WOFF later, its conditional drive pulse TFB after the 
 start. The outputs then do not depend on how fast the conductor runs, and a result that is
 too late for TFB shows as the drive player's late flag (the strict-timing rule) instead of a
 moved pulse.
+
+`s3_sweep.c` (from 2026-12-05): the first experiments on a qubit timed by the fabric, every
+number from the parameter block (host side `qick.qick2.sweep`, board test `q2t06_sweep`):
+resonator spectroscopy (the readout's frequency word from a slot, one readout template per row
+with the matched demodulation word), qubit spectroscopy (the drive's frequency from a slot), Rabi
+against gain or length (slots 0 and 1), T1 (the readout's start), Ramsey (a two-pulse drive block
+whose second pulse takes its start offset from slot 3 and its phase, DPH x (length + wait), from
+slot 2) and a readout trace against the readout gain. Rows x shots x reps round robin, one shot
+per PERIOD, averaged on chip. The slot rule is kept by waiting for the previous shot's readout
+start; this also keeps at most two starts and two windows pending. Checked: the emulator for every
+kind (each shot's pulses, phases, frequencies, templates and times against `Sweep.plan`; a mutant
+without the wait gives every shot the last value and fails), and the core bench (case "sweep":
+the length and delay kinds, DAC words bit-exact, the averager against its model). Against the
+Python-timed experiments of the first board run (about 100 shots/s: a lead of 12 ms per batch
+of 4 shots) the rate is set by the period, i.e. by the qubit's relaxation.
+
+### Frequencies, phases and units
+
+- A pulse's frequency word is per DAC sample (f = word x fs_DAC / 2^32), its phase a 32-bit
+  fraction of a turn (2^32 = 360 degrees), added to freq x (samples since time zero) + frame:
+  `player_drv.compile_pulses` documents every field's unit, checked against the generator's bit
+  model. The measurement side assumed the turn fraction and its Ramsey fringe came out right.
+- The readout's word is per ADC sample. Two words rounded separately (`freq_word`,
+  `ro_freq_word`) are different frequencies by up to a few tenths of a hertz each; the
+  demodulated phase then turns with the time since time zero, by hundreds of degrees across a
+  sweep. `qick.qick2.top.matched_words` / `Qick2Core.matched_freq_words` and `ro_word_for` give
+  the readout word of exactly the generator's frequency: on the integer clock plan (DAC 32 B,
+  ADC 8 B) it is 4 x the generator word mod 2^32, in any Nyquist zone of either converter (for
+  the zone-2 readout of the first board run this is the measurement side's -4 x the word of
+  fs - f). With a non-integer rate ratio p / q the generator word is rounded to a multiple of q.
+  The scripts and `qick.qick2.sweep` use them; `slab/tests/test_qick2_top.py` checks that the
+  phase difference is zero at every G cycle up to 2^40 and that separately rounded pairs drift.
+
+### Queue depths
+
+What the board showed (first run): a fifth pending window was dropped, a ninth pending startAt
+was lost. Both are the RTL's: the readout's record queue is `qick2_ro_tone` QD = 4 (q2_ro passed
+4), the player's start-command queue is `qick2_player` CMDQ = 8 (the wrapper did not pass it).
+The description's player `params.FIFO` = 32 is the pulse-record FIFO to the generator, which is
+not a command limit; it misled. Descriptions now carry `tones[].player.start_queue` and
+`readouts[].window_queue`, `qick.qick2.top.queue_limits` reads them (8 and 4 for older ones)
+and `pace` gives each shot of a list the time after which it can be pushed.
+
+Configurator fields (prepared; no build uses them yet): `player.start_queue` (8, 16, 32, 64) and
+`readouts[].window_queue` (2..16, 32, 64, 128), both left out of the normalized configuration
+at their defaults (hashes unchanged).
 
 ## Emulator of the image (`qick.qick2.top_emu`)
 
@@ -1317,6 +1413,35 @@ by a gate before the AXI synchroniser), fixed in the source after P (registered 
 3 configurations pass) and handled in the library (two clear reads). Delivered:
 `build/qick2_s3_bf1_chip_n35_2026-12-04_P-0x25C3FD4D/` (q2.py deliver, with s3_avg.hex); the six
 board tests pass in `--dry-run`. Not yet run on a board.
+
+Build 0xE7EE7309 (build R, configuration s3-bf1-chip-n35-mtbl6: one BF1 chip, the six readout
+tones in a band-limited block on DAC 00 beside the drive tone, six full-band readouts and the raw
+capture on ADC 20, bias on DAC 10, conductor on G/2; commit 1a71b9f9, latency equalised: drive and
+bias generators EXTRA_LAT 47, DAC latency 105; floorplan none, ExtraTimingOpt; measured): **timing
+met in every group, delivered.** 71 min (synthesis 13 min). G WNS +0.008 ns after route
+(post-route phys_opt from -0.017; no polish round needed), WHS +0.008; R +0.275, G->R +0.082,
+R->G +1.120, AXI +1.093, AXI->G +3.102, AXI->R +2.757, G->AXI +0.890, R->AXI +2.866; every net
+routed. Worst per block, G (100 worst paths): u_player1 (the block's player) +0.008 (51 of the
+100), u_player0 +0.048, u_player2 +0.056, u_gen1 (q2_mtbl) +0.066 (16), u_ro4 +0.082, u_ro2
++0.085, u_gen0 +0.089, u_gen2 +0.094. Floorplan: none. The pairs plan would put the six readouts
+(30.5k LUT, 138 DSP) in the four side-column clock regions beside ADC 20 and give the block one
+two-row band. Build K met at N = 35 with no floorplan (+0.101).
+Resources: 115.3k LUT (27.1 %), 165.1k FF, 165.5 RAMB36 tiles, 16 URAM, 505 DSP, against the
+estimate of 107.0k LUT, 133.3k FF, 181.5 tiles, 16 URAM and 568 DSP:
+- block 20.5k LUT, 32.1k FF, 24 + 18 RAMB, 261 DSP (estimate 20.1k / 30.8k / 33 tiles / 261);
+- generators 11.0k LUT each (estimate 7.2k + 0.5k delay; build P's were 10.4k, and the 47-deep
+  delay is the +0.55k);
+- players 9.25-9.30k each (estimate 9.44k);
+- readouts 5.08k each (estimate 5.65k), 23 DSP each as estimated;
+- outside q2_core (shell) 8.1k (estimate 6.0k), AXI split, command port, system and conductor
+  crossing 3.8k (estimate 0.6k).
+The estimate's generator row is the stale one (its source predates build P); with P's generator
+it would be 113.5k. CDC: one CDC-10 in u_cmd (o_valid -> ov_s), as in P. Delivered:
+`build/qick2_s3_bf1_chip_n35_mtbl6_2026-12-05_R-0xE7EE7309/`. Board tests pass in `--dry-run`
+(q2t00-q2t04; q2t05 skips: no averager), q2t04 also with six readout frequencies (1800-2300 MHz).
+They needed changes for a multi-tone readout tone: the tone tests write the block's tone set 0
+(`q2_harness.pulse_freq_word`), and q2t04 fits the readout pulse to the block's 512-word
+envelope (952 ns at N = 35; it was 2000 ns). Not yet run on a board.
 
 ### Time zero at the generators (generator option TZ_FLAG, c940921d)
 

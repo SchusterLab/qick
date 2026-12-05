@@ -60,7 +60,8 @@
 module q2_ro #(
    parameter int NW = 10,          // weight memory: 2^NW R clocks
    parameter int TL = 4,           // templates: 2^TL
-   parameter int FD = 10           // result FIFO depth log2
+   parameter int FD = 10,          // result FIFO depth log2
+   parameter int QD = 4            // pending windows (record queue: 2..16, 32, 64, 128); more are dropped
 )(
    input  wire            aclk,
    input  wire            aresetn,
@@ -329,7 +330,7 @@ wire res_valid, res_bit, res_late, res_ovl, rb_valid, rb_bit;
 wire [15:0] res_tag, rb_tag;
 wire [31:0] res_seq;
 wire [47:0] res_a, res_i, res_q;
-qick2_readout #(.K(1), .L(L), .CPLX(0), .W(1), .NW(NW), .QD(4)) u_ro (
+qick2_readout #(.K(1), .L(L), .CPLX(0), .W(1), .NW(NW), .QD(QD)) u_ro (
    .clk(rclk), .rst(!rresetn || t_jump), .t_now(t_r), .x_in(x),
    .rec_valid(rec_valid), .rec_s(rec_s), .rec_sub(rec_sub), .rec_nm1(rec_nm1),
    .rec_pinc(rec_pinc), .rec_phase(rec_phase), .rec_wen(rec_wen), .rec_waddr(rec_waddr), .rec_thr(rec_thr),

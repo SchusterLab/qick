@@ -117,7 +117,33 @@ configuration `firmware/qick2/configs/s3-bf1-chip-n35-avg.toml`. Image K's chann
 (N = 35: G 537.6 MHz, R 268.8 MHz, DAC 8601.6 MS/s, ADC 2150.4 MS/s) plus an averager `avg0`
 (q2_avg, AW 15, UltraRAM, region 192) on ro0's trace, and the raw capture `cap0` as `q2_rawcap`
 (32768 words in UltraRAM, read in pages of 4096). Timing met in Vivado 2024.1 (G WNS +0.043 ns,
-WHS +0.010 ns). Not yet run on a board. UID `0x25C3FD4D`.
+WHS +0.010 ns). UID `0x25C3FD4D`, configuration hash `0xC4C9F9F9` (q2t00 reads both from the
+fabric; the board reported exactly these on 2026-12-05).
+
+First board run (2026-12-05, BF1 box): q2t00 .. q2t05 ran; every failure was in the scripts or
+the host library, none in the fabric. Fixed on `lab/qick2-top` since (`slab/board-tests/qick2/README.md`):
+the DAC_AVTT GPIO chip is found by its label (it was a fixed `/dev/gpiochip2`, absent on that
+board's kernel) and checked before the bitstream loads; leads are sized from the measured
+register-access cost and a start time already past is an ERROR; the DAC Nyquist zone is an
+argument (`--zone`, default from the frequency); the ADC step attenuator is an argument
+(`--dsa-db`) and goes to 27 dB, with the RF In amplifiers off, on exit; tones are detected
+coherently over the whole pulse train against the noise measured before the start
+(q2t03 now takes `--pulses`). Fabric facts the logs confirm: the capture's T0 is one G cycle
+after an even start time (the RTL rule), the emulator's push counts equal the board's in
+q2t04, q2t05's per-row |mean| grows linearly with the amplitude at a constant phase.
+
+Calibration from that run: the start-to-onset delay q2t01 measures (now a coherent fit) is the
+fabric's DAC latency (58 G = 108 ns, simulated and unchanged) plus the converters, cables and
+fridge; with only the fridge path in the logs the converter part cannot be separated, so no
+emulator constant was changed. The readout lead (Q2_RO_LEAD_G 38) and the feedback time
+(Q2_S3_TFB) showed no late window or late start in q2t04. Still needed from a DAC-to-ADC
+loopback on the box (a short cable, or the RFDC's internal loopback): the converter latency
+(DAC and ADC pipelines and their FIFOs), which sets where a window must open after its pulse
+(`--woff-ns`) and the true feedback round trip.
+
+`build/qick2_s3_bf1_chip_n35_2026-12-04_P-0x25C3FD4D-sweep/` is the same image (bit, hwh,
+description and the three programs byte for byte; `build.json` `from_delivery`) plus
+`s3_sweep.hex` for q2t06 (step 6 below).
 
 Same order and pass criteria as K (q2t00 .. q2t04; q2t00 also checks the averager's and the
 raw capture's INFO), then:
@@ -131,6 +157,13 @@ raw capture's INFO), then:
    `mean_Q` (stored per row and bin) show the readout pulse's envelope across the window.
    On a late or "off" count: the shot period (`--period-us`) is too short for the program,
    or the averager was not configured (STATUS bit 0).
+6. `q2t06_sweep.py --image DIR-sweep --freq-q FQ --freq-r FR --exp E` with E = `rspec`, `qspec`,
+   `rabi`, `rabilen`, `t1`, `ramsey` (`--detune`) or `roamp`; rows from `--start --stop --steps`,
+   drive shape from `--sigma-ns --flat-ns` (the arguments of the measurement side's q2x_exp.py).
+   Pass: conductor DONE and its last MARK = rows x shots x reps; every row has shots x reps
+   windows; averager counters and flags as step 5; neither player late nor with a lost command;
+   the emulator's per-row counts equal. Compare the signal (principal axis) with q2x_exp.py on the
+   same qubit: the same curve, at one shot per `--period-us` instead of about 100 shots/s.
 
 Things that differ from K for software already written: a feedback window that is not the
 last of its round must carry `TAG_BIT` (0x4000) in its tag (`q2_window(..., Q2_TAG_BIT | k)`);
@@ -142,3 +175,17 @@ register (Vivado CDC-10; fixed in the source after P). Effect: a STATUS read dur
 hand-over could see "clearing" low for one read. `avg_configure` and `avg_clear` poll the bit
 and then read counters; a false early "done" would show as non-zero counts right after a clear.
 The library (`avg_clear`) takes "done" only from two reads in a row.
+
+## Image R (537.6 MHz, six-tone band-limited readout block)
+
+`build/qick2_s3_bf1_chip_n35_mtbl6_2026-12-05_R-0xE7EE7309/`: commit `1a71b9f9` on
+`lab/qick2-top`, configuration `firmware/qick2/configs/s3-bf1-chip-n35-mtbl6.toml`, no floorplan.
+Image K's channels and clocks with the readout tone a six-tone band-limited block (q2_mtbl,
+16 sets) and six readouts on ADC 20. Timing met in Vivado 2024.1 (G WNS +0.008 ns, WHS
++0.008 ns). No averager (q2t05 and q2t06 SKIP). Here the other generators wait for the block
+(EXTRA_LAT 47: DAC latency 105 G, against 58 without a block); image S instead starts the
+block's player 47 G earlier and keeps the DAC latency at 58 (`slab/notes/qick2-top.md`,
+"Player lead"). Same order and pass criteria as K, with the
+readout tone written to set 0 of the block's tone table (`pulse_freq_word`: tone 0 at the
+frequency, gain 1/6 each).
+

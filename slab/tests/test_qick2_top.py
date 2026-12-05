@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 
+import numpy as np
 import pytest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -183,17 +184,17 @@ GCC = os.path.join(os.environ.get("GCC_BIN", os.path.expanduser("~/.local/opt/xp
 
 
 @pytest.mark.parametrize("script", ["q2t00_identify", "q2t01_tone", "q2t02_overlap", "q2t03_conductor", "q2t04_feedback",
-                                    "q2t05_avg"])
+                                    "q2t05_avg", "q2t06_sweep"])
 def test_board_test_dry_runs(script, tmp_path):
-    cfg = "s3-bf1-chip-n35-avg.toml" if script == "q2t05_avg" else "s3-bf1-chip.toml"
+    cfg = "s3-bf1-chip-n35-avg.toml" if script in ("q2t05_avg", "q2t06_sweep") else "s3-bf1-chip.toml"
     c, _ = schema.normalize(schema.load(os.path.join(Q2, "configs", cfg)))
     img = tmp_path / "img"
     gen.generate(c, str(img), uid=0x12345678)
     open(img / "s2_test.hex", "w").write("00000013\n" * 8)
-    if script in ("q2t04_feedback", "q2t05_avg"):
+    if script in ("q2t04_feedback", "q2t05_avg", "q2t06_sweep"):
         if not os.path.exists(GCC):
             pytest.skip("no RISC-V GCC to build the conductor program")
-        prog = "s3_reset" if script == "q2t04_feedback" else "s3_avg"
+        prog = dict(q2t04_feedback="s3_reset", q2t05_avg="s3_avg", q2t06_sweep="s3_sweep")[script]
         subprocess.run([os.path.join(Q2, "sw", "build.sh"), str(img / prog), os.path.join(Q2, "sw", prog + ".c"),
                         "16", f"-I{img}"], check=True)
     env = dict(os.environ, PYTHONPATH=os.path.join(REPO, "qick_lib"))
@@ -201,6 +202,14 @@ def test_board_test_dry_runs(script, tmp_path):
                         "--image", str(img), "--dry-run", "--out", str(tmp_path / "out")],
                        capture_output=True, text=True, env=env, timeout=300)
     assert r.returncode == 0, r.stdout + r.stderr
+    if script == "q2t06_sweep":
+        for exp in ("rspec", "qspec", "rabi", "rabilen", "t1", "ramsey", "roamp"):
+            extra = ["--sigma-ns", "20", "--detune", "1"] if exp == "ramsey" else []
+            r = subprocess.run([sys.executable, os.path.join(REPO, "slab", "board-tests", "qick2", script + ".py"),
+                                "--image", str(img), "--dry-run", "--out", str(tmp_path / "out"), "--exp", exp,
+                                "--steps", "5", "--shots", "2", "--reps", "2"] + extra,
+                               capture_output=True, text=True, env=env, timeout=300)
+            assert r.returncode == 0, exp + r.stdout + r.stderr
     if script == "q2t04_feedback":
         r = subprocess.run([sys.executable, os.path.join(REPO, "slab", "board-tests", "qick2", script + ".py"),
                             "--image", str(img), "--dry-run", "--out", str(tmp_path / "out"), "--thr", "0"],
@@ -295,6 +304,30 @@ def test_board_test_dry_runs_band_limited(tmp_path):
         assert r.returncode == rc, (script, extra, r.stdout + r.stderr)
         if rc == 3:
             assert "band-limited" in r.stdout
+
+
+def test_board_test_zone2_and_late_start(tmp_path):
+    """Dry runs: tones above fs/2 play in DAC zone 2 (q2t01, q2t02 with --zone 2); a start time that
+    has passed when everything is written (--lead-ms 0) stops q2t01 with ERROR and a LateError that
+    says to increase the lead, not with an analysis of the wrong samples."""
+    c, _ = schema.normalize(schema.load(os.path.join(Q2, "configs", "s3-bf1-chip-n35-avg.toml")))
+    img = tmp_path / "img"
+    gen.generate(c, str(img), uid=0x12345678)
+    env = dict(os.environ, PYTHONPATH=os.path.join(REPO, "qick_lib"))
+    base = lambda s: [sys.executable, os.path.join(REPO, "slab", "board-tests", "qick2", s + ".py"),
+                      "--image", str(img), "--dry-run", "--out", str(tmp_path / "out")]
+    r = subprocess.run(base("q2t01_tone") + ["--freq", "5500"], capture_output=True, text=True, env=env, timeout=300)
+    assert r.returncode == 0, r.stdout + r.stderr
+    js = json.load(open(sorted((tmp_path / "out").glob("q2t01*.json"))[-1]))
+    assert js["measured"]["DAC 00 Nyquist zone"]["value"] == 2
+    r = subprocess.run(base("q2t02_overlap") + ["--freq1", "5000", "--freq2", "5500", "--zone", "2"],
+                       capture_output=True, text=True, env=env, timeout=300)
+    assert r.returncode == 0, r.stdout + r.stderr
+    r = subprocess.run(base("q2t01_tone") + ["--freq", "9000"], capture_output=True, text=True, env=env, timeout=300)
+    assert r.returncode == 3 and "zones 1 and 2" in r.stdout, r.stdout
+    r = subprocess.run(base("q2t01_tone") + ["--freq", "2000", "--lead-ms", "0"], capture_output=True, text=True,
+                       env=env, timeout=300)
+    assert "ERROR LateError" in r.stdout and "increase the lead" in r.stdout, r.stdout
 
 
 def test_board_test_limits(tmp_path):
@@ -485,6 +518,23 @@ def test_deliver(tmp_path):
     import q2_harness
     info2, files = q2_harness.find_build(str(tmp_path / "o"))
     assert os.path.exists(files["bit"]) and os.path.exists(files["desc"])
+    # --add-programs: a copy with the programs it lacks; what it had stays byte for byte
+    if os.path.exists(GCC):
+        (tmp_path / "o" / "t-img.q2.json").write_text(_json.dumps(dict(uid="0x12345678",
+                                                                       conductor=dict(memory_kb=16))))
+        (tmp_path / "o" / "s2_test.hex").write_text("00000013\n")
+        bj["files"]["s2_test"] = "s2_test.hex"
+        bj["sha256"]["s2_test"] = deliver.sha256(str(tmp_path / "o" / "s2_test.hex"))
+        (tmp_path / "o" / "build.json").write_text(_json.dumps(bj))
+        (tmp_path / "o" / "q2_build.h").write_text("#define Q2_RAM_BYTES 16384u\n")
+        out2 = deliver.add_programs(str(tmp_path / "o"), str(tmp_path / "o2"))
+        assert out2["from_delivery"] == dict(name="o", added=[])          # no readout: nothing to add
+        assert (tmp_path / "o2" / "s2_test.hex").read_text() == "00000013\n"
+        with pytest.raises(deliver.DeliverError):
+            deliver.add_programs(str(tmp_path / "o"), str(tmp_path / "o2"))   # exists
+        (tmp_path / "o" / "q2_t_img.bit").write_bytes(b"other")
+        with pytest.raises(deliver.DeliverError):
+            deliver.add_programs(str(tmp_path / "o"), str(tmp_path / "o3"))   # bitstream changed
 
 
 def test_place_directive():
@@ -658,6 +708,160 @@ def test_collector_rule_in_emulator(tmp_path):
     r = em.run_aligned(words, 0 | (4 << 8) | (3 << 16), 2000)
     assert r.marks[1:] == [2, 2, 2]                          # bit 1 kept although rows 0..3 had bit 0
     assert r.avg["ro0"]["count"] == [3, 3, 3, 3] and r.avg["ro0"]["accepted"] == 12
+
+
+class _DescOnly:
+    """A Qick2Core stand-in for the host-side planning of qick.qick2.sweep (no registers)."""
+    def __init__(self, desc):
+        self.desc = desc
+
+    def tone(self, n):
+        return next(t for t in self.desc["tones"] if t["index"] == n or t["name"] == n)
+
+    def matched_freq_words(self, f):
+        from qick.qick2 import top
+        return top.matched_words(f, self.desc["clocks"]["dac_fs_MSps"], self.desc["clocks"]["adc_fs_MSps"])
+
+    def ro_word_for(self, w):
+        from qick.qick2 import top
+        return top.ro_word_for(w, self.desc["clocks"]["dac_fs_MSps"], self.desc["clocks"]["adc_fs_MSps"])
+
+    def __getattr__(self, k):
+        return lambda *a, **kw: None
+
+
+SWEEP_CASES = [("gain", [0, 8000, 16000]), ("length", [16, 40, 100]), ("delay", [0, 200, 1000]),
+               ("readout_gain", [5000, 10000, 20000]), ("ramsey", [0, 7, 300]), ("drive_freq", [3900.0, 4000.5, 4101.25]),
+               ("readout_freq", [5400.0, 5500.25, 5600.5])]
+
+
+@pytest.mark.parametrize("kind,vals", SWEEP_CASES)
+def test_sweep_program_in_emulator(tmp_path, kind, vals):
+    """sw/s3_sweep.c in top_emu, every kind of qick.qick2.sweep: each shot's drive pulse(s) have the
+    row's gain, length, frequency and (Ramsey's second pulse) start and phase advance, its readout
+    starts D after the drive with the row's gain or frequency, its window opens with the row's
+    template and tag; rows x shots x reps windows reach the averager, nothing late; the order is the
+    plan's (reps round robin)."""
+    if not os.path.exists(GCC):
+        pytest.skip("no RISC-V GCC")
+    sys.path.insert(0, os.path.join(REPO, "qick_lib"))
+    from qick.qick2 import sweep as SW, top
+    c, _ = schema.normalize(_avg_cfg())
+    img = tmp_path / "img"
+    out = gen.generate(c, str(img), uid=1)
+    subprocess.run([os.path.join(Q2, "sw", "build.sh"), str(img / "s3_sweep"), os.path.join(Q2, "sw", "s3_sweep.c"),
+                    "16", f"-I{img}"], check=True)
+    words = [int(x, 16) for x in open(img / "s3_sweep.hex").read().split()]
+    desc = out["desc"]
+    q2 = _DescOnly(desc)
+    sw = SW.Sweep(q2, 0, 1, 0)
+    max_len = 64 if kind == "ramsey" else 128
+    sw.tables[0] = sw.drive_tables(kind, 0x01000000, max_len, max_wait=400)
+    sw.tables[1] = sw.readout_tables(kind, 0x02000000, 512)
+    sw.max_len, sw.max_wait, sw.load_kind = max_len, 400, SW.kind_of(kind)
+    ro_words = None
+    if kind in ("drive_freq", "readout_freq"):
+        gw, ro_words = sw.freq_rows(vals)
+        vals = gw
+        if kind == "drive_freq":
+            ro_words = None
+    shots, reps = 2, 3
+    sw.configure(kind, vals, nsamp=128, pinc=1, shots=shots, reps=reps, period=2000, dgain=12000, dlen=64,
+                 rgain=9000, detune_mhz=1.25, ro_words=ro_words)
+    r = sw.emulate(words, 100000)
+    plan = sw.plan(r.marks[0])
+    n = len(vals) * shots * reps
+    assert r.marks == [100000, n]
+    assert r.avg["ro0"]["count"] == [shots * reps] * len(vals) and r.avg["ro0"]["accepted"] == n
+    assert not any(any(f.values()) for f in r.flags.values()), r.flags
+    toff = desc["timing"]["player_time_offset"]
+
+    def sys_t(res, ev, tone):
+        return ev.t + res.t0 - toff - desc["tones"][tone].get("player", {}).get("lead", 0)
+    rd, rr = r.tones[desc["tones"][0]["name"]], r.tones[desc["tones"][1]["name"]]
+    want_d = []
+    for sh in plan:
+        if sh["t_drive"] is not None:
+            want_d.append((sh["t_drive"], sh["gain"], sh["length"], sh["drive_freq"] or 0x01000000, 0))
+        if sh["t_drive2"] is not None:
+            want_d.append((sh["t_drive2"], sh["gain"], sh["length"], 0x01000000, sh["phase2"]))
+    got_d = [(sys_t(rd, e, 0), e.gain, e.dur, e.freq, e.ph0) for e in rd.pulses]
+    assert got_d == want_d
+    got_r = [(sys_t(rr, e, 1), e.gain, e.freq) for e in rr.pulses]
+    assert got_r == [(sh["t_readout"], sh["readout_gain"], sh["readout_freq"] or 0x02000000) for sh in plan]
+    assert [(w.tag, w.T, w.template["pinc"]) for w in r.windows] == \
+        [(sh["row"], sh["t_window"], sw.tpl[sh["template"]]) for sh in plan]
+    if kind == "delay":
+        assert sorted({sh["t_readout"] - sh["t_drive"] for sh in plan}) == [4 + 8 + v for v in vals]
+    if kind == "ramsey":
+        # the second pulse's phase: 2 pi detune x (pulse + wait), detune 1.25 MHz
+        for sh in plan:
+            dt_us = (sh["t_drive2"] - sh["t_drive"]) / desc["clocks"]["G_MHz"]
+            assert abs(((sh["phase2"] / 2 ** 32 - 1.25 * dt_us) + 0.5) % 1 - 0.5) < 1e-6
+    if kind == "readout_freq":
+        # each row: the readout's generator word and its template's word are the same frequency
+        for sh in plan:
+            assert sw.tpl[sh["template"]] == q2.ro_word_for(sh["readout_freq"])
+
+
+def test_matched_words_phase_stationary():
+    """matched_words: the readout word is the generator's frequency exactly, so the demodulated
+    phase of a tone is the same at any time (here up to 2^40 G cycles after time zero) and any
+    Nyquist zone; words rounded separately drift (ro_freq_word after freq_word)."""
+    sys.path.insert(0, os.path.join(REPO, "qick_lib"))
+    from qick.qick2 import top
+    rng = np.random.default_rng(3)
+    for N in (35, 39):
+        B = 7.68 * N
+        fs_dac, fs_adc = 32 * B, 8 * B                   # integer plan: DAC 16, ADC 4 samples per G
+        drift = 0
+        for f in list(rng.uniform(1, fs_dac, 200)) + [fs_dac / 2 + 1.234, 7012.345]:
+            kg, kr, fp = top.matched_words(f, fs_dac, fs_adc)
+            assert abs(fp - f) <= fs_dac / 2 ** 32 and abs(fp % fs_dac - (kg * fs_dac / 2 ** 32)) < 1e-6
+            for t in rng.integers(0, 1 << 40, 50):        # G cycles
+                t = int(t)
+                assert (kg * 16 * t - kr * 4 * t) % (1 << 32) == 0
+            kr_sep = int(round(f / fs_adc * 2 ** 32)) & 0xFFFFFFFF
+            drift += (kg * 16 * 10 ** 9 - kr_sep * 4 * 10 ** 9) % (1 << 32) != 0
+        assert drift > 100                               # separately rounded: most frequencies drift
+    # non-integer ratio: the generator word is a multiple of q, the pair still exact
+    kg, kr, _ = top.matched_words(1234.5, 3000.0, 2000.0)    # ratio 3/2
+    assert kg % 2 == 0 and (kg * 3 * 2 - kr * 2 * 2) % (1 << 32) == 0
+
+
+def test_queue_limits_and_pace():
+    """queue_limits from a description (old descriptions: 8 starts, 4 windows); pace: the i-th
+    command of a queue of depth n waits for the (i - n)-th one's time."""
+    sys.path.insert(0, os.path.join(REPO, "qick_lib"))
+    from qick.qick2 import top
+    c, _ = schema.normalize(_avg_cfg())
+    d = gen.generate(c, tempfile_dir(), uid=1)["desc"]
+    lim = top.queue_limits(d)
+    assert lim["starts"] == {0: 8, 1: 8, 2: 8} and lim["windows"] == {0: 4}
+    old = json.loads(json.dumps(d))
+    for t in old["tones"]:
+        del t["player"]["start_queue"]
+    del old["readouts"][0]["window_queue"]
+    assert top.queue_limits(old) == lim
+    shots = [dict(starts=[(1, 1000 * k)], windows=[(0, 1000 * k + 100)]) for k in range(10)]
+    t_ok = top.pace(shots, lim)
+    assert t_ok[:4] == [0, 0, 0, 0] and t_ok[4] == 100 and t_ok[9] == 5100
+    c2 = schema.load(os.path.join(Q2, "configs", "s3-bf1-chip-n35-avg.toml"))
+    c2["player"] = {"start_queue": 64}
+    c2["readouts"][0]["window_queue"] = 16
+    c2, _ = schema.normalize(c2)
+    assert gen.cfg_hash(c2) != gen.cfg_hash(c)
+    d2 = gen.generate(c2, tempfile_dir(), uid=1)["desc"]
+    assert top.queue_limits(d2)["starts"][0] == 64 and top.queue_limits(d2)["windows"][0] == 16
+    bad = schema.load(os.path.join(Q2, "configs", "s3-bf1-chip-n35-avg.toml"))
+    bad["readouts"][0]["window_queue"] = 20
+    with pytest.raises(schema.ConfigErrors):
+        schema.normalize(bad)
+
+
+def tempfile_dir():
+    import tempfile
+    return tempfile.mkdtemp()
 
 
 def _mt_cfg():

@@ -10,6 +10,8 @@
   q2.py json     CONFIG          the normalized configuration as JSON (what a web form sends)
   q2.py deliver  BUILD OUTDIR    copy a finished build's image, build its conductor programs,
                  [--force]       write build.json with checksums (refuses unmet timing)
+  q2.py deliver --add-programs DELIVERY OUTDIR
+                                 copy a delivery byte for byte and add the conductor programs it lacks
 Exit status: 0 ok, 2 configuration errors.
 """
 import argparse
@@ -50,10 +52,16 @@ def main(argv=None):
     d.add_argument("build")
     d.add_argument("outdir")
     d.add_argument("--force", action="store_true")
+    d.add_argument("--add-programs", action="store_true",
+                   help="BUILD is an existing delivery: copy it to OUTDIR and add the programs it lacks")
     a = ap.parse_args(argv)
     if a.cmd == "deliver":
         from q2cfg import deliver
         try:
+            if a.add_programs:
+                r = deliver.add_programs(a.build, a.outdir)
+                print(f"copied {a.build} to {a.outdir}, added {r['from_delivery']['added'] or 'nothing'}")
+                return 0
             r = deliver.deliver(a.build, a.outdir, force=a.force)
         except deliver.DeliverError as e:
             print(f"deliver: {e}", file=sys.stderr)

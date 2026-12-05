@@ -43,8 +43,9 @@ def body(board, args, res):
                     res.check('%s slot %d card for %s %s' % (side.upper(), rb['slot'], key, it['name']),
                               got == rb['card'], got, rb['card'])
     for cp in d['captures']:
-        t = q2.time() + 20000
+        t = board.ahead(4, 'capture %s' % cp['name'])
         q2.capture_arm(cp['index'], t, 512)
+        board.check_ahead(t, 'capture %s start' % cp['name'])
         x, t0c = q2.capture_read(cp['index'], 512)
         res.store('capture_%s' % cp['name'], x)
         res.check('capture %s done, started within 4 G cycles of its time' % cp['name'],

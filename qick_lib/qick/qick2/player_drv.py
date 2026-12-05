@@ -58,6 +58,31 @@ def compile_pulses(pulses: Sequence[dict], cfg: Optional[Cfg] = None, reps: int 
                    bounds: Optional[Bounds] = None, check: bool = True) -> Tuple[Tables, int]:
     """One block from a pulse list; returns (tables, block index).
 
+    Units (confirmed against the generator's bit model, slab/sim/qick2_generator/numerics.py
+    cand_rtl_output, and the RTL bench that matches it word for word). DAC sample n of a pulse is
+
+        y[n] = sat16( Re[ (envI + j envQ)[n] * exp(j 2 pi theta[n] / 2^32) ] * gain / 32768 )
+        theta[n] = freq * n_abs + frame + phase   (mod 2^32)
+
+    with n_abs the sample count since time zero (so phase is coherent across pulses and blocks):
+
+    - ``t``: start, G clock cycles (16 DAC samples) from the block's start; ``sub``: extra DAC
+      samples 0..15;
+    - ``freq``: unsigned 32-bit word per DAC sample: f = freq * fs_DAC / 2^32 (Qick2Core.freq_word;
+      a word above 2^31 is a negative frequency, the same samples as f + fs: zone 2);
+    - ``phase``: unsigned 32-bit fraction of a turn: 2^32 = 360 degrees, phase_deg = phase * 360
+      / 2^32 (int(round(deg / 360 * 2^32)) & 0xFFFFFFFF), added to the carrier; a larger phase
+      advances the output (a Ramsey second pulse at +phi: phase = phi / 360 * 2^32);
+    - ``gain``: signed 16-bit, 32767 = the envelope at full scale (gain * envelope / 32768);
+    - ``env``: envelope address in 16-sample words (Qick2Core.load_envelope's addr / 16); the
+      envelope samples are signed 16-bit I, Q;
+    - ``dur``: DAC samples;
+    - ``frame``: frame register (0..NF-1) whose value is added to theta; ``inc``: added to that
+      frame (32-bit turn fraction, like phase) before or after the pulse (``when``);
+    - ``frate`` / ``grate``: per-sample frequency and gain ramps with 16 fractional bits;
+    - ``toff``: index of a slot whose value (G clock cycles, >= 0) is added to the pulse's start
+      (a delay swept at run time; give its range in ``bounds`` so the overlap check holds).
+
     Each pulse is a dict: ``t`` (start, cycles from the block's start), ``freq``, ``phase``,
     ``gain``, ``env`` (envelope address, in 16-sample words), ``dur`` (samples), and
     optionally ``sub`` (sample offset, 0..15; the v6 wave word cannot place it), ``frame``,
@@ -79,7 +104,7 @@ def compile_pulses(pulses: Sequence[dict], cfg: Optional[Cfg] = None, reps: int 
     end = 2
     for p in sorted(pulses, key=lambda p: (p["t"], p.get("sub", 0))):
         kw = {k: p[k] for k in ("freq", "phase", "gain", "env", "dur", "frame", "inc", "when",
-                                         "frate", "grate", "rampEnd") if k in p}
+                                         "frate", "grate", "rampEnd", "toff") if k in p}
         i = tb.pulse(**kw)
         dur = p["dur"] if isinstance(p["dur"], int) else 16
         ents.append((i, p["t"], p.get("sub", 0)))

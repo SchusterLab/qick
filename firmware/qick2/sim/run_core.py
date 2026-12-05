@@ -24,7 +24,13 @@ with tb_q2core.sv, everything through the AXI-Lite window as the PS would do it:
      with a feedback round around each sweep, and PS windows that are late, overlapping,
      beyond the rows and ignored; every row header, entry and counter against avg_model.py,
      the result words against the readout model (averaged windows must not write their bit:
-     Q2_RESMASK_NEG=1 removes the collector's mask, and this check must then fail).
+     Q2_RESMASK_NEG=1 removes the collector's mask, and this check must then fail);
+  7. with an averager, case "sweep": the conductor runs sw/s3_sweep.c twice from its parameter
+     block (rows of drive length, then rows of delay before the readout; shots x reps round
+     robin): every drive pulse's gain and length and every readout's start against the plan
+     (qick.qick2.sweep.plan) on the logged arrivals, the DAC words bit-exact against the player
+     emulator and generator model, the averager's counters, headers and entries against
+     avg_model.py fed with the readout model's trace, the shot count in MARK.
 
 Expected DAC words: for each tone, the player emulator (qick.qick2.player_emu) run on the
 command arrival times the bench logged gives pulse records, and the generator's bit model
@@ -355,6 +361,9 @@ def main():
     avg = None
     if c.get("conductor") and P["readouts"] and P["readouts"][0].get("avg"):
         avg = avg_phase(c, P, v, reg, progs, push, gdir)
+    swp = None
+    if avg is not None:
+        swp = sweep_phase(c, P, v, reg, load_tables, progs, gdir)
     tzj = None
     if P["readouts"]:
         tzj = tz_phase(P, v, reg, push)
@@ -495,7 +504,7 @@ def main():
         f.write(script + "\n")
     if "--nosim" not in sys.argv:
         subprocess.run(["nice", "-n", "15", VSH, "bash", os.path.join(work, "sim.sh")], check=True)
-    return check(c, P, desc, work, v, progs, pushed, envs, starts, T_CAP, cond, ro, loop, tzj, avg)
+    return check(c, P, desc, work, v, progs, pushed, envs, starts, T_CAP, cond, ro, loop, tzj, avg, swp)
 
 
 def ro_phase(c, P, v, reg, load_tables, progs, push, envs):
@@ -815,6 +824,210 @@ def avg_check(c, P, g, reads, avg, fails):
           f"row-0 window) against the RTL's {cnt_rtl}: {'ok' if oke2 else 'FAIL'}")
     if not oke2:
         fails.append("emulator averaging")
+
+
+# case "sweep" (sw/s3_sweep.c): two runs, (kind, row values); shots x reps; G cycles
+SW_RUNS = [("length", [16, 40, 120]), ("delay", [0, 6, 30])]
+SW_SHOTS, SW_REPS, SW_PERIOD, SW_GAP, SW_DLEN, SW_DGAIN, SW_RGAIN = 1, 2, 800, 4, 32, 9000, 20000
+SW_MAXLEN = 16 * NENV        # the drive envelope's length (DAC samples)
+SW_T0 = 3000                 # the conductor's runs start after this system time (a time zero first)
+SW_LEAD = 1000               # G cycles from the program's time read to its first shot
+
+
+def sweep_tables(tones):
+    """Tables of case "sweep": tone 0 the drive block of qick.qick2.sweep (gain slot 0, length
+    slot 1), the readout tone (index 1) its readout block (gain slot 0, RO_DUR clocks), the others
+    as case "loop"."""
+    from qick.qick2 import sweep as SW
+    sw = SW.Sweep.__new__(SW.Sweep)
+    out = []
+    for t in tones:
+        cfg = drv.default_cfg()
+        if t["index"] == 0:
+            out.append((cfg, sw.drive_tables("length", 0x0A3D70A4, SW_MAXLEN)))
+        elif t["k"] != 0:
+            out.append((cfg, sw.readout_tables("length", RO_F, RO_DUR * L)))
+        else:
+            out.append(tone_program(0, False))
+    return out
+
+
+def sweep_phase(c, P, v, reg, load_tables, progs, gdir):
+    """Case "sweep": the tables of qick.qick2.sweep, the averager (NB x rows, M, SH), template 1
+    (trace on, a threshold no window reaches), RMODE 1, a time zero, then per run of SW_RUNS the
+    parameter block (qick.qick2.sweep.params), a run of s3_sweep.c to DONE, and every counter,
+    header and entry read back; then a clear and RMODE 0."""
+    from qick.qick2 import sweep as SW
+    kb = c["conductor"]["memory_kb"]
+    sw = os.path.join(Q2, "sw")
+    prefix = os.path.join(v.work, "s3_sweep")
+    subprocess.run([os.path.join(sw, "build.sh"), prefix, os.path.join(sw, "s3_sweep.c"), str(kb), f"-I{gdir}"], check=True)
+    words = [int(x, 16) for x in open(prefix + ".hex").read().split()]
+    tones = P["tones"]
+    progs["sweep"] = sweep_tables(tones)
+    r0 = P["readouts"][0]
+    base, a, cr = reg["ro0"], reg["avg0"], reg["cond"]
+    load_tables("sweep")
+    v.mark("sweep_load")
+    tpl1 = ro_template(v, base, 1, 4 * RO_F, RO_PHASE, 127, thr=AVG_THR, trace=1)
+    v.w(base + 0x5C, 1)
+    v.w(cr + 0x00, 0)
+    v.w(cr + 0x08, 0)
+    for w in words:
+        v.w(cr + 0x0C, w)
+        v.p(cr + 0x04, 2, 0)
+    mode = progs["sweep"][0][1][1] | (progs["sweep"][1][1][1] << 8)
+    woff = 2 * ((gen.TIMING["dac_latency"] + 17) // 2)
+    nt = len(tones)
+    runs = []
+    v.w(reg["sys"] + 0x10, 2)                           # clear the flags (the averaging case's late windows)
+    v.n(20)
+    v.w(reg["sys"] + 0x10, 1)                           # time zero
+    v.g(SW_T0)
+    for j, (kind, vals) in enumerate(SW_RUNS):
+        prm = SW.params(kind, vals, SW_SHOTS, SW_REPS, SW_PERIOD, woff, SW_GAP, SW_DGAIN, SW_DLEN, SW_RGAIN, SW_LEAD,
+                        0, 1, r0["target"], nt)
+        v.w(a + 0x00, 0)
+        for off, val in ((0x10, AVG_NB), (0x14, len(vals)), (0x18, AVG_M), (0x1C, AVG_SH)):
+            v.w(a + off, val)
+        v.w(a + 0x04, 1)                                # clear
+        v.p(a + 0x08, 1, 0)
+        v.w(a + 0x00, 1)
+        v.w(cr + 0x00, 0)
+        v.w(cr + 0x08, kb * 1024 - 2048)                # the parameter block (sw/qick2.h Q2_PARAMS)
+        for w in prm:
+            v.w(cr + 0x0C, w)
+            v.p(cr + 0x04, 2, 0)
+        v.w(cr + 0x20, mode)
+        v.mark(f"sweep{j}_run")
+        v.w(cr + 0x00, 1)
+        v.p(cr + 0x04, 1, 1)                            # DONE
+        v.n(SW_PERIOD + 600)                            # the last shot's readout and window
+        v.mark(f"sweep{j}_done")
+        v.r(a + 0x08)
+        for idx in (0, 1):
+            avg_read6(v, a, 2, idx)
+        for p_ in range(len(vals)):
+            avg_read6(v, a, 1, p_)
+        for e in range(len(vals) * AVG_NB):
+            avg_read6(v, a, 0, e)
+        v.r(cr + 0x18)                                  # MARK: the shot count
+        runs.append(dict(kind=kind, vals=vals, prm=prm))
+    v.mark("sweep_end")
+    for i in range(2):
+        v.w(reg[f"player{i}"] + drv.SNAP, 1)
+        v.p(reg[f"player{i}"] + drv.STATUS, 1, 0)
+        v.r(reg[f"player{i}"] + drv.FLAGS)
+    v.r(reg["sys"] + 0x20)
+    v.w(a + 0x04, 1)
+    v.p(a + 0x08, 1, 0)
+    v.w(base + 0x5C, 0)
+    return dict(words=words, mode=mode, woff=woff, runs=runs, tpl1=tpl1, tables=progs["sweep"])
+
+
+def sweep_check(c, P, g, reads, swp, envs, arr_all, pushed, fails):
+    """Case "sweep": per run the conductor's pushes and the players' pulses against the plan, the
+    averager against avg_model on the readout model's trace; the DAC words of channel 0 over both
+    runs bit-exact against the player emulator and generator model."""
+    from qick.qick2 import sweep as SW
+    r0 = P["readouts"][0]
+    k = r0["index"]
+    marks = g["marks"]
+    toff = gen.TIMING["player_time_offset"]
+    lo_all = marks.index("sweep0_run") + 1
+    hi_all = marks.index("sweep_end") + 1
+    ep = g["ep_of_mark"][lo_all]
+    # 1. the players on every command of the sweep (arrival times logged by the bench)
+    cp_all = [(g["cpush"][j], g["cpush_t"][j][0]) for j in range(len(g["cpush"])) if lo_all <= g["cpush_t"][j][1] < hi_all]
+    n_before = {i: len(pushed[i]) + sum(1 for (tg, _), (_, mk) in zip(g["cpush"], g["cpush_t"]) if tg == i and mk < lo_all)
+                for i in range(2)}
+    words = {i: [w for (tg, w), _ in cp_all if tg == i] for i in range(2)}
+    sched = {i: list(zip(arr_all[i][n_before[i]:], words[i])) for i in range(2)}
+    t0p = min(a_ for i in sched for a_, _ in sched[i]) - 10
+    tend = max(a_ for i in sched for a_, _ in sched[i]) + 600
+    res_all, exps = {}, []
+    for i in range(2):
+        cfg, (tb, b) = swp["tables"][i]
+        res_i = Player(tb).run(tend - t0p, drv.cmd_inputs(sched[i], cfg, t0p))
+        res_i.t0 = t0p
+        res_all[i] = res_i
+        exps.extend(tone_exps(res_i, t0p, envs[i], tend, i))
+    sm = np.clip(np.sum(exps, axis=0), -32768, 32767)
+    dk = P["dac_blocks"].index(c["channels"][0]["dac"])
+    dac_compare("sweep, channel 0 (drive pulses of the rows' lengths and delays, readout pulses)", sm,
+                {t: wv for t, wv in g["dac_ep"][ep].get(dk, {}).items() if t >= t0p}, fails)
+    leads = {i: P["tones"][i].get("lead", 0) for i in range(2)}
+    pd = [(e.t + t0p - toff - leads[0], e.gain, e.dur) for e in res_all[0].pulses]
+    pr = [(e.t + t0p - toff - leads[1], e.gain) for e in res_all[1].pulses]
+    # 2. per run: the plan, the averager
+    cm = [mv for mv, mk in zip(g["cmark"], g["cmark_m"]) if lo_all <= mk <= hi_all]
+    ip = 0
+    for j, run in enumerate(swp["runs"]):
+        lo, hi = marks.index(f"sweep{j}_run") + 1, marks.index(f"sweep{j}_done") + 1
+        rm_ = [mv for mv, mk in zip(g["cmark"], g["cmark_m"]) if lo <= mk <= hi]
+        sw = SW.Sweep.__new__(SW.Sweep)
+        sw.kind, sw.values, sw.p, sw.nsamp, sw.dph = run["kind"], run["vals"], run["prm"], 128, 0
+        plan = sw.plan(rm_[0]) if rm_ else []
+        n = len(plan)
+        got_d, got_r = pd[ip:ip + n], pr[ip:ip + n]
+        ip += n
+        want_d = [(s_["t_drive"], s_["gain"], s_["length"]) for s_ in plan if s_["t_drive"] is not None]
+        want_r = [(s_["t_readout"], s_["readout_gain"]) for s_ in plan]
+        okp = got_d == want_d and got_r == want_r and len(rm_) == 2 and rm_[1] == n
+        print(f"sweep {run['kind']} {run['vals']}: {n} shots (MARK {rm_[1:]}); drive (time, gain, length) and "
+              f"readout (time, gain) per shot equal the plan (qick.qick2.sweep): {'ok' if okp else 'FAIL'}")
+        print(f"   readout - drive start per row: {sorted({s_['t_readout'] - s_['t_drive'] for s_ in plan})} G")
+        if not okp:
+            fails.append(f"sweep {run['kind']}: shots")
+            for a_, b_ in zip(got_d + got_r, want_d + want_r):
+                if a_ != b_:
+                    print("   got ", a_, "\n   want", b_)
+                    break
+        # the averager on the readout model's trace of this run's windows
+        d = g["adc_ep"][ep].get(P["adc_blocks"].index(r0["adc"]), {})
+        xd = {ts // 2: [((wv >> (16 * q)) & 0xFFFF) - (65536 if (wv >> (16 * q)) & 0x8000 else 0) for q in range(8)]
+              for ts, wv in d.items() if ts % 2 == 0}
+        arrs = [a_ for a_, m in zip(g.get("roarr", {}).get(k, []), g.get("roarr_m", {}).get(k, [])) if lo <= m <= hi]
+        trl = [t for t, m in g.get("rotr", {}).get(k, []) if lo <= m <= hi]
+        cfg = rm.Cfg(L=8, CPLX=0, W=1, NW=10, QD=4)
+        t0 = min(a_["t"] for a_ in arrs) - 4
+        t1 = max(max(a_["t"], a_["S"] + ((a_["sub"] + a_["nm1"]) >> 3)) for a_ in arrs) + 400
+        x = np.array([xd.get(t, [0] * 8) for t in range(t0, t1)], dtype=np.int64)
+        starts, _ = rm.control({a_["t"]: dict(a_) for a_ in arrs}, t0, t1 - t0 - 40, cfg)
+        mtr = []
+        for (A, r, late, ovl, seq) in starts:
+            q = (r["sub"] + r["nm1"]) >> cfg.lg
+            I, Q, (yI, yQ) = rm.integrate(x[A - t0:A - t0 + q + 1], A, r, [0] * 1024, cfg)
+            for m_ in range(q + 1):
+                mtr.append(dict(t=A + m_ + cfg.lat("tr"), first=int(m_ == 0), last=int(m_ == q), tag=r["tag"],
+                                I=int(yI[m_]), Q=int(yQ[m_]), ev=(1 if late else 2 if ovl else 0)))
+        okt = [{kk: vv for kk, vv in t.items() if kk != "ev"} for t in mtr] == trl
+        nr = len(run["vals"])
+        mdl = am.AvgModel(r0["avg"]["aw"], r0["avg"]["rb"])
+        mdl.enable(AVG_NB, nr, AVG_M, AVG_SH)
+        for t in mtr:
+            mdl.step(1, t["first"], t["last"], t["tag"], t["I"], t["Q"], t["ev"] if t["first"] else 0)
+        rr = [val for _, val in reads(f"sweep{j}_done")]
+        stat = [rr[1 + 6 * q: 7 + 6 * q] for q in range(2)]
+        hdr = [rr[13 + 6 * q: 19 + 6 * q] for q in range(nr)]
+        ent = [rr[13 + 6 * nr + 6 * q: 19 + 6 * nr + 6 * q] for q in range(nr * AVG_NB)]
+        mark_rd = rr[13 + 6 * nr + 6 * nr * AVG_NB]
+        oka = (stat == [mdl.status_words(), mdl.fs_words()] and hdr == [mdl.header_words(q) for q in range(nr)]
+               and ent == [mdl.entry_words(q) for q in range(nr * AVG_NB)])
+        cnts = [h[0] for h in hdr]
+        okc = cnts == [SW_SHOTS * SW_REPS] * nr and stat[0][:4] == [n, 0, 0, 0] and mark_rd == n
+        print(f"sweep {run['kind']}: {len(arrs)} windows, trace equal to the readout model: {'ok' if okt else 'FAIL'}; "
+              f"averager counters {stat[0][:5]}, per-row counts {cnts}, MARK {mark_rd} (want {n}); headers and "
+              f"{len(ent)} entries equal avg_model bit for bit: {'ok' if oka and okc else 'FAIL'}")
+        if not (okt and oka and okc):
+            fails.append(f"sweep {run['kind']}: averager")
+    rr = [val for _, val in reads("sweep_end")]
+    okf = (rr[0] & 0xFF) == 0 and (rr[1] & 0xFF) == 0 and rr[2] == 0 and \
+        not res_all[0].flags.late and not res_all[1].flags.late
+    print(f"sweep: player FLAGS 0x{rr[0]:X}, 0x{rr[1]:X}, system FLAGS 0x{rr[2]:X}; emulator late "
+          f"{res_all[0].flags.late, res_all[1].flags.late}: {'ok' if okf else 'FAIL'}")
+    if not okf:
+        fails.append("sweep flags")
 
 
 TZJ_OLD, TZJ_NEW = 3000, 2000
@@ -1507,7 +1720,8 @@ def tone_exps(res, t0, env, nclk, i):
     return out
 
 
-def check(c, P, desc, work, v, progs, pushed, envs, starts, T_CAP, cond=None, ro=None, loop=None, tzj=None, avg=None):
+def check(c, P, desc, work, v, progs, pushed, envs, starts, T_CAP, cond=None, ro=None, loop=None, tzj=None, avg=None,
+          swp=None):
     g = parse(os.path.join(work, "out.txt"))
     g["gdir"] = os.path.join(work, "gen")
     fails = []
@@ -1698,6 +1912,8 @@ def check(c, P, desc, work, v, progs, pushed, envs, starts, T_CAP, cond=None, ro
         loop_check(c, P, g, reads, loop, progs, envs, arr_all, pushed, fails)
     if avg is not None:
         avg_check(c, P, g, reads, avg, fails)
+    if swp is not None:
+        sweep_check(c, P, g, reads, swp, envs, arr_all, pushed, fails)
     if tzj is not None:
         tz_check(P, g, reads, tzj, fails)
     if g["delta"]:

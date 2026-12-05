@@ -51,6 +51,8 @@ def add_args(p):
     p.add_argument('--adc-att', type=float, default=20.0)
     p.add_argument('--dac-filter', default='bypass')
     p.add_argument('--adc-filter', default='bypass')
+    p.add_argument('--zone', type=int, default=None, choices=[1, 2],
+                   help='DAC Nyquist zone (default: 2 if a tone is above fs/2, else 1)')
 
 
 def body(board, args, res):
@@ -73,7 +75,7 @@ def body(board, args, res):
     words = top.read_hex(prog)
     board.set_dac_card(0, args.dac_att[0], args.dac_att[1], filt(args.dac_filter))
     board.set_ro_card(ro['index'], args.adc_att, filt(args.adc_filter))
-    board.set_nyquist(0, 1)
+    board.dac_zone(0, list(args.freq_r) + [args.freq_q], args.zone)
     gr, gq = board.gain_word(args.amp_r), board.gain_word(args.amp_q)
     cap_r = Q.env_samples(board, t_read['index'])
     if args.dur_r_ns is None:
@@ -96,7 +98,7 @@ def body(board, args, res):
     fs_adc = d['clocks']['adc_fs_MSps']
     nsamp = int(round(args.window_ns * fs_adc / 1000.0))
     thr = args.thr if args.thr is not None else (1 << 47) - 1
-    pinc = q2.ro_freq_word(Q.alias_mhz(args.freq_r[0], fs_adc))
+    pinc = q2.ro_word_for(q2.freq_word(args.freq_r[0]))   # exactly the frequency the generator plays (any zone)
     q2.ro_template(ro['index'], 0, pinc, 0, nsamp, thr=thr)
     woff = int(round(args.woff_ns * g))
     # window end to drive start, in G cycles (the loop is a number of G cycles whatever the clock:

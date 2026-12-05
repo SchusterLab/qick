@@ -28,7 +28,7 @@ module qick2_ro_tone
    parameter CPLX = 0,     // 0: real input lanes; 1: complex
    parameter W    = 1,     // integration weights built
    parameter NW   = 10,    // weight memory: 2^NW clocks
-   parameter QD   = 4      // record queue depth (2..16)
+   parameter QD   = 4      // record queue depth (2..16, or 32, 64, 128: then the LUT RAM is QD deep)
 )(
    input  wire                      clk,
    input  wire                      rst,
@@ -101,9 +101,12 @@ localparam YW   = 27;
 wire [2:0]  rsub = (LG == 0) ? 3'd0 : (rec_sub & ((1 << LG) - 1));
 wire [RW-1:0] rec_w = {rec_s, rsub, rec_nm1, rec_pinc, rec_phase, rec_wen, rec_waddr,
                        rec_thr, rec_tag, rec_trace};
-(* ram_style = "distributed" *) reg [RW-1:0] qmem [0:15];
-reg  [3:0]  qwp, qrp;
-reg  [4:0]  qcnt;                                  // records in the queue incl. the head
+// the memory is 16 deep (QD <= 16) or QD deep (a power of two above 16)
+localparam QM   = (QD > 16) ? QD : 16;
+localparam QA   = $clog2(QM);
+(* ram_style = "distributed" *) reg [RW-1:0] qmem [0:QM-1];
+reg  [QA-1:0] qwp, qrp;
+reg  [QA:0]   qcnt;                                // records in the queue incl. the head
 reg         hv;
 reg  [RW-1:0] hd;
 wire [47:0] h_s;  wire [2:0] h_sub; wire [23:0] h_nm1; wire [31:0] h_pinc, h_phase;
@@ -127,7 +130,7 @@ wire        h_past  = (h_s != tdec);               // with start: S < T
 wire        h_inprev = have_prev && (h_s <= e_prev);
 wire [1:0]  dec_f   = (start && h_past) ? (h_inprev ? 2'd2 : 2'd1) : 2'd0;
 wire        pop     = start;
-wire [4:0]  cnt_after = qcnt - pop;
+wire [QA:0] cnt_after = qcnt - pop;
 wire        drop    = rec_valid && (cnt_after >= QD);
 wire        push    = rec_valid && !drop;
 

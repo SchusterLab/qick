@@ -24,7 +24,7 @@ from .drivers.readout import *
 from .drivers.tproc import *
 from .drivers.peripherals import *
 from .drivers.xcom import *
-from .board_utils import read_dac_avtt, set_dac_avtt
+from .board_utils import read_dac_avtt, set_dac_avtt, check_dac_avtt_control
 from .helpers import ADCInterruptError
 
 logger = logging.getLogger(__name__)
@@ -1028,8 +1028,12 @@ class QickSoc(Overlay, QickConfig):
                 print('setting DAC_AVTT to %.1f V' % (avtt_needed))
                 set_dac_avtt(avtt_needed)
 
-        # If download=True, we program the FPGA.
+        # If download=True, we program the FPGA. If DAC_AVTT must be raised after the download, make
+        # sure first that it can be (the port expander is found), so that a missing device stops
+        # us before the bitstream is loaded, not after
         if download:
+            if not no_rf and avtt_needed > avtt_now + 0.1 and self['board'] not in ['RFSoC4x2', 'RFSoC2x4']:
+                check_dac_avtt_control()
             self.download()
 
         if not no_rf:

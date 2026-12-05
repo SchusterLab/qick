@@ -19,6 +19,8 @@ BOARDS = ("zcu216-rfbv2",)
 CHANNEL_KINDS = ("full-band", "band-limited", "multi-tone")
 IMPLEMENTED_CHANNEL_KINDS = ("full-band",)
 READOUT_KINDS = ("full-band", "ddc")
+START_QUEUES = (8, 16, 32, 64)
+WINDOW_QUEUES = tuple(range(2, 17)) + (32, 64, 128)
 IMPLEMENTED_READOUT_KINDS = ("full-band",)
 CONDUCTOR_CORES = ("riscq",)
 CAPTURE_TYPES = ("q2_capture", "q2_rawcap")
@@ -36,6 +38,7 @@ SCHEMA = {
     "description": dict(type="str", default="", doc="one line for people"),
     "floorplan": dict(type="str", default="tone-rows", choices=("tone-rows", "none", "pairs"), doc="placement: tone-rows puts each tone's player and generator in one clock-region row by its UltraRAM (up to 5 tones); pairs gives each tone's player and generator two clock-region rows X0..X3 near its DAC tile, readouts and captures and the summing stages the columns beside the converters (up to 4 tones, 3 with UltraRAM envelopes; nothing else constrained); none leaves placement to Vivado"),
     "player.pipe": dict(type="int", default=12, doc="12 or 13: the tone player's PIPE (lab/qick2-player-build c657644e). 13 adds an emitter stage after the pulse RAM (a record emitted at t reaches the dispatcher's FIFO at t + 13): the same pulses at the same times; which programs raise late / underrun flags follows the model's Cfg.pipe, carried in the description (timing.player_pipe) for the emulator. Left out of the normalized configuration at 12"),
+    "player.start_queue": dict(type="int", default=8, doc="startAt commands each tone player holds before their times (8, 16, 32, 64; power of two). One more is dropped and sets the player's cmd_lost flag. Each slot has its own time comparators: see the cost in slab/notes/qick2-top.md, \"Queue depths\". Left out of the normalized configuration at 8"),
     "place_directive": dict(type="str", default="EarlyBlockPlacement", doc="Vivado place_design directive of the build: " + ", ".join(PLACE_DIRECTIVES) + " (left out of the normalized configuration when it is the default, so existing configurations keep their hash)"),
     "board": dict(type="str", default="zcu216-rfbv2", choices=BOARDS, doc="the hardware: ZCU216 with the QICK-box RF board v2"),
     "clocks.plan": dict(type="str", default="integer", choices=("integer",), doc="clock plan (slab/notes/clock-plan.md); only the integer plan"),
@@ -62,6 +65,7 @@ SCHEMA = {
     "readouts": dict(type="list", default=[], doc="QICK II readouts (array of tables [[readouts]]): window integration with weights, a result per window, its bit on the result bus to the conductor"),
     "readouts[].name": dict(type="str", doc="readout name (default ro<i>)"),
     "readouts[].adc": dict(type="str", required=True, doc="converter: tile and block, e.g. \"20\" (may also be captured)"),
+    "readouts[].window_queue": dict(type="int", default=4, doc="windows the readout holds before they start (2..16, 32, 64, 128). One more is dropped (flag dropped, first fault kind 3). Up to 16 costs nothing (the queue is a 16-deep LUT RAM); above, the RAM grows. Left out of the normalized configuration at 4"),
     "readouts[].kind": dict(type="str", default="full-band", choices=READOUT_KINDS, doc="full-band: mix and integrate all 8 samples per R clock in the fabric (23 DSP). ddc: the converter's mixer (designed, not built)"),
     "readouts[].weight_clocks": dict(type="int", default=1024, doc="integration-weight memory, R clocks (8 samples each): 256, 512, 1024, 2048 or 4096 (1024 = 3.4 us)"),
     "readouts[].templates": dict(type="int", default=16, doc="window templates (frequency, phase, length, weights, threshold) a window command picks from: 4, 8, 16, 32 or 64"),
@@ -151,6 +155,11 @@ def block_lat(tn, c):
     return MT_LAT
 
 
+def player_start_queue(c):
+    """startAt commands a tone player holds (qick2_player CMDQ)."""
+    return (c.get("player") or {}).get("start_queue", 8)
+
+
 def player_lead(tn, c):
     """G cycles a tone entry's player runs ahead of the others (its T_OFF grows by this, its
     generator's TZ_LOAD by 16 x this): the block's added clocks (block_lat), so that its output
@@ -212,11 +221,21 @@ def normalize(raw):
         if not isinstance(pl, dict):
             p.append("player: a table, e.g. [player] pipe = 13.")
         else:
-            _unknown(pl, {"pipe"}, "player", p)
+            _unknown(pl, {"pipe", "start_queue"}, "player", p)
             if pl.get("pipe", 12) not in (12, 13):
                 p.append(f"player.pipe = {pl.get('pipe')!r}: 12 or 13.")
             elif pl.get("pipe", 12) == 12:
                 pl.pop("pipe", None)
+            if pl.get("start_queue", 8) not in START_QUEUES:
+                p.append(f"player.start_queue = {pl.get('start_queue')!r}: startAt commands a player holds before "
+                         f"their times, one of {', '.join(map(str, START_QUEUES))} (default 8; each slot is a full "
+                         "set of time comparators: see slab/notes/qick2-top.md, \"Queue depths\").")
+            elif pl.get("start_queue", 8) == 8:
+                pl.pop("start_queue", None)
+            else:
+                w.append(f"player.start_queue = {pl['start_queue']}: prepared, synthesised out of context only (cost in "
+                         "slab/notes/qick2-top.md, \"Queue depths\"); replay the player bench with this CMDQ before a build "
+                         "relies on it.")
             if not pl:
                 del c["player"]
     if c.get("place_directive") == "EarlyBlockPlacement":
@@ -401,7 +420,15 @@ def normalize(raw):
         if not isinstance(ro, dict):
             p.append(f"{where}: each readout is a table ([[readouts]]).")
             continue
-        _unknown(ro, {"name", "adc", "kind", "weight_clocks", "templates", "results", "band_MHz", "averager"}, where, p)
+        _unknown(ro, {"name", "adc", "kind", "weight_clocks", "templates", "results", "band_MHz", "averager",
+                      "window_queue"}, where, p)
+        if "window_queue" in ro:
+            if ro["window_queue"] not in WINDOW_QUEUES:
+                p.append(f"{where}.window_queue = {ro['window_queue']!r}: windows the readout holds before they start, "
+                         f"one of {', '.join(map(str, WINDOW_QUEUES))} (default 4; up to 16 costs nothing, the queue's "
+                         "LUT RAM is 16 deep; 32..128 about 70 LUT per 16 more).")
+            elif ro["window_queue"] == 4:
+                del ro["window_queue"]               # the default stays out of the hash
         if "averager" in ro:
             av = ro["averager"]
             if not isinstance(av, dict):
