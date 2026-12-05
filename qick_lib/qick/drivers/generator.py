@@ -300,6 +300,35 @@ class AxisSignalGen(AbsArbSignalGen, AbsPulsedSignalGen):
         """
         self.rndq_reg = sel_
 
+class AxisSgB(AxisSignalGen):
+    """
+    axis_sg_b_v1: experimental QICK II candidate-B generator (Schuster Lab fork; see
+    slab/notes/qick2-generator.md). Same registers, envelope memory and wave word as
+    axis_signal_gen_v6, so it reuses that driver; only the configuration differs.
+
+    Parameters read from the firmware:
+    * N: envelope memory depth (2**N words of 16 samples).
+    * COMPAT_HALF: 1 if the product path is scaled like v6 (half of full scale), 0 if
+      gain*envelope reaches the DAC's full scale (outputs twice v6's for the same program).
+    * TIME_ZERO: 1 if the sample counter also restarts when the tProc time leaves zero.
+    * EXTRA_LAT: output delay register stages (0 in the lab build).
+
+    Latency: from wave-word push to DAC word the block is LAT_VS_V6 + EXTRA_LAT generator
+    clocks later than axis_signal_gen_v6 (the carrier-table pipeline registers added for
+    in-design timing). cfg['latency_vs_v6'] holds that number, in generator clocks.
+    """
+    LAT_VS_V6 = 2
+    bindto = ['xilinx.com:module_ref:axis_sg_b_v1:1.0',
+              'QICK:QICK:axis_sg_b_v1:1.0']
+
+    def _init_config(self, description):
+        params = dict(description['parameters'])
+        params.setdefault('N_DDS', str(self.SAMPS_PER_CLK))   # fixed at 16, not a parameter
+        super()._init_config(dict(description, parameters=params))
+        self.cfg['compat_half'] = bool(int(params.get('COMPAT_HALF', '1')))
+        self.cfg['time_zero'] = bool(int(params.get('TIME_ZERO', '0')))
+        self.cfg['latency_vs_v6'] = self.LAT_VS_V6 + int(params.get('EXTRA_LAT', '0'))
+
 class AbsIntSignalGen(AbsArbSignalGen, AbsPulsedSignalGen):
     """
     AXIS Signal Generator with envelope x4 interpolation.
