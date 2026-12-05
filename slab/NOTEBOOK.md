@@ -35,6 +35,22 @@ order: `slab/notes/dac-zero-crossing.md`.
   - Runs on the existing images (r31, sgb) and fully on the zc image.
   - The fake board has three causes (static step, crossing glitch, ADC side), and the offline tests
     check that each gives its verdict.
+- **Timing of the stage** (commit f350e4cb): out of context at 599.04 MHz, WNS +0.066 ns after a
+  down-counting square counter, a 33-bit triangle with registered limits and registered dither
+  uniforms (the first versions failed by 0.280 and 0.004 ns).
+- **First board data** (measurement side, numbers not in the repository): the excess is complex at a
+  fixed angle, the same at gain registers 1-4, changes first at 5 and decays with amplitude. The
+  constant-step model is wrong. `slab/sim/dac_zero_crossing/code_model.py` (commit b69135ce) dumps the
+  exact v6 codes: under truncation registers 1-4 give only codes -1/0 and 5 is the first to add codes,
+  so **the RF-DAC truncates the two low bits**. A static error table near mid-scale times one common
+  rotation fits every register from 1 to 128; a crossing-impulse model does not. Predictions for
+  offset, dither and rounding are in the note.
+- **Sign mode** (commit e53d0786): the stage can turn a pulse into a two-level pattern between two
+  chosen codes at the pulse's frequency and phase, gated to pulses. T12 part `pairs` uses it to read
+  the table code by code; part `square` uses it too (the free-running raw square averaged
+  incoherently over shots). T12 has a verdict H7 (code table), and the fake board a fourth cause.
+- **Open item:** an angle change of about 1.5 degrees between registers 256 and about 768 that the
+  table does not explain (note, "Open item").
 - **zc image build:** see the entry below once it finishes.
 
 ## 2026-12-01: board tests: the box's setup from the measurement side (branch `lab/board-tests`)

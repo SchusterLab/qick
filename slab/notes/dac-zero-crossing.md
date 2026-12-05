@@ -23,7 +23,7 @@ is tile 1 with the `axis_sg_int4_v2` generators.
 | `axis_register_slice_nb` B=256 N=6 (tile 0) | none: a 6-clock delay, tvalid/tready forced to 1 | - | - | - | code |
 | `axis_sg_int4_v2` (tiles 1-3) | interpolation FIR rounds symmetrically; products and gain floored | about -0.5 LSB16 expected (floor), not simulated | not simulated | 0 | code reading only |
 | `axis_sg_mixmux8_v1` (tiles 1-3) | gain floored `[30-:16]`, sum shifted by `qsel` with truncation | floor bias as above | not simulated | 0 | code reading only |
-| RF-DAC input | 16-bit word, MSB-aligned; the DAC uses 14 bits (PG269). Truncation or rounding of the 2 LSBs is not documented | at most 1 code = 4 LSB16 | - | - | PG269 |
+| RF-DAC input | 16-bit word, MSB-aligned; the DAC uses 14 bits (PG269). PG269 does not say whether the 2 LSBs are truncated or rounded; first board data say **truncated (floor)**, see the code-domain model below | at most 1 code = 4 LSB16 | - | - | PG269; board data |
 
 The xsim bench is `slab/sim/dac_zero_crossing/run_small_gain.py`, with output in
 `small_gain_output.txt`. It covers 1824 pulses: gains 0 to 64, negatives, 100 to 32766; phases 0, 90,
@@ -71,6 +71,77 @@ causes each give their own verdicts:
 - static step (scenario `good`): H1 consistent, H2 contradicted;
 - glitch (scenario `glitch`): H1 contradicted, H2 consistent;
 - ADC side (scenario `adcside`): H5 yes.
+
+## Code-domain model (after the first board data)
+
+The first measurements (generator 0, v6, stock lab image, phase-0/180 difference relative to a large
+tone, in Nyquist zone 2) rule out the constant-excess model y = k(g + F sign g) + c that T12 started
+from. The excess has an in-phase and a quadrature part at a fixed angle, is the same at gain registers
+1 to 4, changes first between 4 and 5, and decays with amplitude until it is gone by about 1000. The
+measured points are not in this repository.
+
+**The RF-DAC truncates.** `code_model.py sim` plays the gain registers through the bit-exact v6 (real
+DDS Compiler model) and dumps every sample. Dropping the two low bits by truncation, registers 1 to 4
+produce only codes -1 and 0, and their code streams are identical (code -1 exactly where the DDS sample
+is negative; the DDS phase dither cannot change that, since floor(dds g / 2^15) < 0 exactly when
+dds < 0). Register 5 is the first to add codes (-2 and +1), and each further 4 registers add one pair.
+With rounding, registers 1 and 2 would give only code 0 (no tone at all) and the first change would be
+at 3. The data match truncation, so the RF-DAC floors the two low bits. That is the point PG269 leaves
+open.
+
+**The model.** Each 14-bit code c becomes the analog level 4c + rho e(c) (16-bit units): e is a static
+error table near mid-scale and rho one complex factor for the whole table, the error current arriving
+with its own delay. Fitted to the board data:
+
+| Model | Fit |
+|---|---|
+| Ideal DAC | far off |
+| A window of W codes below zero with error delta, plus an impulse +-a at each mid-scale crossing (static + dynamic) | poor: a fixed impulse per crossing gives an amplitude-independent quadrature, but the measured quadrature decays with the in-phase part |
+| A general real table e(c), plus the crossing impulse | poor, for the same reason |
+| **A real table e(c), c = -32..31, times one rotation rho** | **within about 2 noise sigma at every register from 1 to 128** |
+| Code 0 alone, or code 0 plus a window, times rho | poor to fair: the error extends over about +-12 codes |
+
+The table is dominated by code 0 (its level sits well above the line through its neighbours), on top
+of a step of the codes within about +-12 of mid-scale. The step between levels -1 and 0 and the width
+of the region are well determined. Single entries beyond +-2 are not, because codes enter the data in
+pairs and the fit regularizes the table; T12 part `pairs` measures them one by one. If rho is a pure
+delay, the angle changes by a few degrees over a 5 % frequency span, as observed. The angle at low
+frequency (where a delay would vanish) cannot be measured in the RF Out zone-2 setup, so the split
+between a static error and a delayed one rests on the model.
+
+**Open item: a wider-range term.** Between registers 256 and about 3300 the arriving amplitude is flat
+to 1 %, but its angle moves by about 1.5 degrees, mostly below about 768. The table model does not
+produce this (it has no error that far out), and receive-chain compression does not either: that
+starts at the top of the range, not at the bottom. It may be a second, wider DAC term, such as a slow
+INL bow or the next segment boundary of the current-cell array. Two measurements separate a DAC
+effect from a chain effect: the sign-mode pairs at wider code spacing (`--wide`, a DAC effect depends
+on the codes used), and the zc offset (moving the same tone to other codes changes a DAC term but not a
+chain term, which depends only on the arriving power).
+
+**Predictions of the fitted model for the fixes** (the numbers are model output, not measurements):
+- **Offset B** (zc stage): the error disappears for amplitudes below about B - 60 LSB16. When the
+  amplitude is about B, the trough of the tone sits in the error region and the error is as large as or
+  larger than without the offset. Far above B, the error is the stock error at that amplitude, which is
+  small by then (well below 1 % above about 256). So choose B above the largest small amplitude in use
+  by about 64; 128 to 256 covers registers up to about 64 to 192.
+- **TPDF dither** (zc stage): 4 bits makes the middle amplitudes worse; 6 bits leaves a fraction; 8
+  bits brings the error to a few units at every amplitude; 9 to 10 bits leaves a flat small gain error
+  (the table averaged into a slope). The cost of 8 bits is about 100 LSB16 rms of white noise, more than
+  10 dB above the DAC's own noise; gate it to pulses.
+- **Changing the generator's rounding** (round to nearest, or mid-tread to 14 bits): helps only the
+  very smallest registers (mid-tread to 14 bits silences amplitudes below 2 LSB16) and is the same as
+  stock from about register 8 on, because a tone still crosses code -1/0 and the error region.
+  Not a fix.
+- **Decoder randomisation** (linearity mode): the model cannot predict a number. If the mode changes
+  the table, the excess at every amplitude scales with it; part `pairs` in each mode shows it code by
+  code.
+- **Frequency**: flat magnitude, angle following rho.
+
+T12 now reports the complex excess E(g) = (z(g) - z(-g)) / 2k - g (k complex, from large gains) and
+prints a verdict for **H7 code table**: consistent when E is the same at registers 1 to 4, decays with
+amplitude, and keeps one angle. H1 (constant step) is contradicted when E decays. The fake board has a
+fourth cause, scenario `codetable` (a synthetic table and rotation), and the offline test checks that
+it gives H7 consistent and H1 and H2 contradicted.
 
 ## Fixes and their costs
 
@@ -126,22 +197,28 @@ causes each give their own verdicts:
      - dither of 1 to 12 bits, with shape RPDF, TPDF, high-pass TPDF or low-pass TPDF. It can be on
        only during pulses (the generator's tvalid);
      - raw codes: constant, square of period 2P clocks, or triangle with a slope in 2^-17 LSB16 per
-       clock.
+       clock;
+     - sign mode: C1 where the generator's sample is >= 0 and C0 where it is < 0, so a tone becomes a
+       two-level pattern between two chosen words at the tone's own frequency and phase. With the raw
+       gate it acts only during pulses, so the phase-0/180 readout method works unchanged. It reads the
+       level difference of any two codes at the RF frequency (T12 parts `pairs` and `square`).
    - All settings take effect together on a write to UPDATE.
    - Library: `soc.set_dac_zc(ch, offset=..., dither_bits=..., dither_shape=..., raw=..., c0=..., c1=...,
-     period=..., step=..., seed=...)`, `soc.get_dac_zc(ch)`, `soc.dac_zc_off()`.
+     period=..., step=..., seed=..., raw_gate=...)` with `raw='sign'` for the sign mode, `soc.get_dac_zc(ch)`, `soc.dac_zc_off()`.
      `soccfg['gens'][g]['zc']` names the stage channel. Images without the stage are unchanged and the
      methods raise.
    - Costs:
      - **Offset O**: removes the floor only for amplitudes below O, since larger tones still cross
-       zero. It uses O/32767 of the range. On the AC-coupled RF Out path the offset itself is blocked,
+       zero (see the model's predictions above: about O - 60 LSB16). It uses O/32767 of the range. On the AC-coupled RF Out path the offset itself is blocked,
        so it costs nothing else.
      - **Dither**, estimated: TPDF of k bits has an rms of about 2^k/sqrt(6) LSB16, for example 26
        LSB16 at k = 6. Spread from 0 to 4.79 GHz, that is about -159 dBFS/Hz, a few dB above the DAC's
        own noise in max-SNR mode. The high-pass shape puts most of it near fs/2 (about 4.8 GHz) and
        little below 1 GHz. Gating it to pulses keeps idle outputs quiet.
      - Raw modes are for testing only.
-   - Fabric: see the build section below.
+   - Fabric: out of context at 599.04 MHz on the ZU49DR, WNS +0.066 ns, WHS +0.042 ns, 11,165 LUTs,
+     13,990 FFs, no BRAM or DSP (before the sign mode; the full image's timing is in
+     slab/NOTEBOOK.md and the manifest).
 7. **DC-coupled outputs.**
    - An offset is not a fix: there the offset is the output, and a bipolar waveform has to cross zero.
    - Options:
@@ -171,8 +248,10 @@ fitted curve (33 points).
    - H1 against H2, through the frequency ratios against the sampled-sign prediction.
 3. `--parts adc` (H5). On a box, `--board box --parts atten` (H6).
 4. `--parts qmc`: if the QMC offset acts on tile 0, there is an offset fix without a rebuild.
-5. On the zc image: `--image zc --parts offset,dither,square`.
-   - `square` gives the step d directly.
+5. On the zc image: `--image zc --gen 0 --parts pairs,offset,dither,square`.
+   - `pairs` gives the level difference of every adjacent code pair from -16 to +16 and of wide pairs
+     (-N, N-1): the table e(c) code by code. Run it in both decoder modes.
+   - `square` gives the step at code 0 directly.
    - `offset` and `dither` test fix 6 and decide H1 against H2 once more, since dither moves F in
      opposite directions under the two.
 6. `--parts harm,imd,nqz`: corroboration, a few minutes.
@@ -187,6 +266,8 @@ fitted curve (33 points).
 
 These are not entered in UPSTREAM-LOG.md as numbered items. The coordinator decides.
 
+- **The RF-DAC truncates the two low bits** of its 16-bit input (floor), from the board data and the
+  bit-exact code sequences above. PG269 does not say so.
 - **B9 (open), digital part.** Every tile-0 generator was simulated bit-exact, and the digital error at
   small gain is at most about 0.6 LSB16. If T12 confirms H1 or H4, B9 becomes a question for the
   maintainers: whether the library should expose the decoder mode (PYNQ has `DecoderMode`; QICK sets
