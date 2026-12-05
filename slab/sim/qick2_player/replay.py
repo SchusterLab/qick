@@ -41,7 +41,10 @@ def cfg_key(c):
 
 def generics(k):
     names = NAMES
-    return " ".join(f"-generic_top {n}={v}" for n, v in zip(names, k))
+    g = " ".join(f"-generic_top {n}={v}" for n, v in zip(names, k))
+    if os.environ.get("QICK2_PLAYER_CMDQ"):             # start-command queue depth (default the RTL's 8)
+        g += f" -generic_top CMDQ={int(os.environ['QICK2_PLAYER_CMDQ'])}"
+    return g
 
 
 def compile_all(work, keys):

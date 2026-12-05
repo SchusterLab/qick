@@ -78,6 +78,7 @@ SCHEMA = {
     "conductor.core": dict(type="str", default="riscq", choices=CONDUCTOR_CORES, doc="RISC-Q without predictors, multiplier operands registered, Zicond (slab/notes/qick2-conductor-cores.md)"),
     "conductor.memory_kb": dict(type="int", default=16, doc="program and data memory, KB (power of 2, 4..64)"),
     "conductor.helper": dict(type="bool", default=True, doc="helper registers (q2_helper: masked extract, popcount, lookup table, stalling waits)"),
+    "channels[].output_options": dict(type="bool", default=False, doc="DAC output options in the channel's sum stage (q2_dacopt, slab/notes/qick2-dac-floor.md): DC offset, dither (white, high- or low-pass, +-2^K codes), raw codes (constant, square wave, slow ramp), rounding to the RF-DAC's 14 bits; host registers, off by default (then bit for bit the plain sum, same latency). About 3.8k LUT and 2.0k FF per channel (out-of-context, 537.6 MHz, met by 6 ps). Left out of the normalized configuration when false"),
     "channels[].band_MHz": dict(type="list", default=None, doc="optional [low, high] output band of the channel (MHz): checked against the DAC's Nyquist-zone edges"),
     "readouts[].band_MHz": dict(type="list", default=None, doc="optional [low, high] band the readout must see (MHz), e.g. the resonators: checked against the ADC's Nyquist-zone edges (an edge inside folds the two sides onto each other)"),
     "zone_guard_MHz": dict(type="float", default=50.0, doc="a declared band closer than this to a Nyquist-zone edge (n fs / 2) gets a warning"),
@@ -283,7 +284,12 @@ def normalize(raw):
         if not isinstance(ch, dict):
             p.append(f"{where}: each channel is a table ([[channels]]).")
             continue
-        _unknown(ch, {"name", "dac", "kind", "tones", "band_MHz"}, where, p)
+        _unknown(ch, {"name", "dac", "kind", "tones", "band_MHz", "output_options"}, where, p)
+        if "output_options" in ch:
+            if not isinstance(ch["output_options"], bool):
+                p.append(f"{where}.output_options = {ch['output_options']!r}: true or false.")
+            elif not ch["output_options"]:
+                del ch["output_options"]             # the default stays out of the hash
         ch.setdefault("name", f"ch{i}")
         ch.setdefault("kind", "full-band")
         if not _cv(ch.get("dac")):

@@ -171,6 +171,50 @@ class Qick2Core:
         self.f_g = desc['clocks']['G_MHz']
         self.player_offset = desc.get('timing', {}).get('player_time_offset', 15)
 
+    # ------------------------------------------------------------------ DAC output options
+    def _dacopt(self, channel):
+        ch = self.desc['channels'][channel] if isinstance(channel, int) else \
+            next(c for c in self.desc['channels'] if c['name'] == channel or c['dac'] == channel)
+        if not ch.get('output_options'):
+            raise KeyError('channel %s (DAC %s) has no output options in this image (configuration: '
+                           'channels[].output_options = true)' % (ch['name'], ch['dac']))
+        return self.regions['dacopt%d' % ch['index']]
+
+    def has_dac_options(self, channel):
+        try:
+            self._dacopt(channel)
+            return True
+        except KeyError:
+            return False
+
+    def dac_options(self, channel, timeout=0.1, **settings):
+        """Set a channel's DAC output options (qick.qick2.dacopt.encode: mode tones|const|square|ramp,
+        dither K or None, shape white|highpass|lowpass, offset, codes (A, B), half, seed, step,
+        clocks, bounce, round14) and apply them together. dac_options(ch) turns everything off
+        (the plain tone sum). Returns the settings read back."""
+        from . import dacopt as DO
+        r = self._dacopt(channel)
+        regs = DO.encode(**settings)
+        for k in ('CTRL', 'OFFSET', 'RAW', 'HALF', 'SEED', 'STEP'):
+            r.write(DO.REG[k], regs[k])
+        r.write(DO.REG['APPLY'], 1)
+        t0 = time.time()
+        while r.read(DO.REG['STATUS']) & 1:
+            if time.time() - t0 > timeout:
+                raise RuntimeError('DAC options of channel %r: APPLY not taken (G clock running?)' % (channel,))
+        got = self.dac_options_read(channel)
+        want = DO.decode(regs)
+        if got != want:
+            raise RuntimeError('DAC options of channel %r read back %r, wrote %r' % (channel, got, want))
+        return got
+
+    def dac_options_read(self, channel):
+        from . import dacopt as DO
+        r = self._dacopt(channel)
+        if r.read(DO.REG['ID']) != DO.ID:
+            raise RuntimeError('DAC options region of channel %r: ID %#x' % (channel, r.read(DO.REG['ID'])))
+        return DO.decode({k: r.read(DO.REG[k]) for k in ('CTRL', 'OFFSET', 'RAW', 'HALF', 'SEED', 'STEP')})
+
     # ------------------------------------------------------------------ identity, time
     def info(self):
         r = self.sys.read

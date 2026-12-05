@@ -95,7 +95,7 @@ PLAYER = dict(CHIRP=0, KE=16, D_LEAD=24, CNOTICE=24, FIFO=32, LW=4, T_OFF=20, TI
 
 SOURCES_CORE = [
     "qick2/hdl/q2_axil_split.sv", "qick2/hdl/q2_sys.sv", "qick2/hdl/q2_cmd_sw.sv",
-    "qick2/hdl/q2_axil_stream.sv", "qick2/hdl/q2_sum.sv", "qick2/hdl/q2_capture.sv",
+    "qick2/hdl/q2_axil_stream.sv", "qick2/hdl/q2_sum.sv", "qick2/hdl/q2_dacopt.sv", "qick2/hdl/q2_capture.sv",
     "ip/qick2_player_v1/src/qick2_player.sv", "ip/qick2_player_v1/src/qick2_player_axi.sv",
     "ip/axis_sg_b_v1/src/cand_gen_pkg.sv", "ip/axis_sg_b_v1/src/cand_gen_core.sv",
     "ip/axis_sg_b_v1/src/sg_b_envmem.sv", "ip/axis_sg_b_v1/src/sg_b_top.sv", "ip/axis_sg_b_v1/src/axis_sg_b_v1.v",
@@ -175,6 +175,9 @@ def plan(c):
         regions += [dict(region=b, name=f"player{t['index']}", type="qick2_player_axi", tone=t["index"]),
                     dict(region=b + 1, name=f"gen{t['index']}", type=gen_type(t), tone=t["index"]),
                     dict(region=b + 2, name=f"env{t['index']}", type="q2_axil_stream", tone=t["index"])]
+    for i, ch in enumerate(c["channels"]):
+        if ch.get("output_options"):
+            regions.append(dict(region=224 + i, name=f"dacopt{i}", type="q2_dacopt", channel=i))
     for i, cp in enumerate(c["captures"]):
         ct = cp.get("type", "q2_capture")
         regions += [dict(region=128 + 2 * i, name=f"cap{i}", type=ct, capture=i),
@@ -413,7 +416,16 @@ def gen_core(c, P):
         cat = ", ".join(f"tone{t['index']}_tdata" for t in reversed(ts))
         a(f"// ---------------------------------------------------------------- channel {ci}: {ch['name']}, DAC {ch['dac']}, {K} tone(s)")
         a(f"wire clip{ci};")
-        a(f"q2_sum #(.K({K})) u_sum{ci} (.clk(gclk), .din({{{cat}}}), .dout(dac{ch['dac']}_tdata), .clip(clip{ci}));")
+        if ch.get("output_options"):
+            a(f"// output options (offset, dither, raw codes, round to 14 bits): q2_dacopt, region dacopt{ci}")
+            a(f"wire [16*18-1:0] od{ci}; wire raw_en{ci}, rnd14_{ci}; wire [16*16-1:0] raw_w{ci};")
+            a(f"q2_dacopt u_dopt{ci} (.aclk(aclk), .aresetn(aresetn), {axi(idx['dacopt%d' % ci], aw=8, prefix='s_')},")
+            a(f"   .gclk(gclk), .od(od{ci}), .raw_en(raw_en{ci}), .rnd14(rnd14_{ci}), .raw_w(raw_w{ci}));")
+            a(f"q2_sum #(.K({K}), .OPT(1)) u_sum{ci} (.clk(gclk), .din({{{cat}}}), .dout(dac{ch['dac']}_tdata), .clip(clip{ci}),")
+            a(f"   .od(od{ci}), .raw_en(raw_en{ci}), .rnd14(rnd14_{ci}), .raw_w(raw_w{ci}));")
+        else:
+            a(f"q2_sum #(.K({K})) u_sum{ci} (.clk(gclk), .din({{{cat}}}), .dout(dac{ch['dac']}_tdata), .clip(clip{ci}),")
+            a("   .od('0), .raw_en(1'b0), .rnd14(1'b0), .raw_w('0));")
         flags.append(f"clip{ci}")
         a("")
     for r in ROs:
@@ -1184,6 +1196,13 @@ def gen_description(c, P, seg, uid):
         chans.append(dict(index=i, name=ch["name"], dac=ch["dac"], kind=ch["kind"],
                           tones=[t["index"] for t in P["tones"] if t["channel"] == i], flag_bit=i,
                           fs_MSps=ck["dac_fs_MSps"], samples_per_clock=16,
+                          output_options=(dict(region=reg[f"dacopt{i}"]["region"], addr=reg[f"dacopt{i}"]["addr"],
+                                               type="q2_dacopt", dac_bits=14, codes_per_dac_step=4,
+                                               dither_k_max=10, regs={k: hex(v) for k, v in
+                                                                      dict(ID=0, CTRL=4, OFFSET=8, RAW=0xC, HALF=0x10,
+                                                                           SEED=0x14, APPLY=0x18, STATUS=0x1C,
+                                                                           STEP=0x20).items()})
+                                          if ch.get("output_options") else None),
                           rf_board=dict(slot=slot, card_channel=port, card=c["rf_board"]["dac_slots"][slot],
                                         port=4 * slot + port) if c["rf_board"]["present"] else None))
     caps = []

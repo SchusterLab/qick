@@ -73,7 +73,8 @@ def body(board, args, res):
     amps = np.linspace(args.amp_min, args.amp_max, args.rows)
     gains = [board.gain_word(a) for a in amps]
     fbg = board.gain_word(args.amp_max)
-    nr = int(round(args.dur_r_ns * g)) * 16
+    nr, args.woff_ns, args.window_ns = Q.fit_readout(board, t_read['index'], args.dur_r_ns, args.woff_ns,
+                                                     args.window_ns, res)
     q2.load_envelope(t_read['index'], np.full(nr, 32767, dtype=np.int64), np.zeros(nr, dtype=np.int64))
     tr = drv.compile_pulses([dict(t=0, freq=Q.pulse_freq_word(board, t_read['index'], args.freq_r), gain=Slot(0), env=0, dur=nr)], reps=1,
                             length=nr // 16 + 8)

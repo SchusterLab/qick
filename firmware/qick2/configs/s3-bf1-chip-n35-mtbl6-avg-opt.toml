@@ -1,0 +1,107 @@
+# Build U (prepared): build T's configuration with the DAC output options (q2_dacopt) on both
+# channels, the drive/readout channel on the RF Out card and the bias on the DC Out card
+# (slab/notes/qick2-dac-floor.md). Build T: build S's configuration (one BF1 chip, band-limited six-tone readout block, player
+# lead) with an averager on each of the six readouts and the UltraRAM raw burst of build P, start
+# queues of 16 per player and window queues of 16 per readout. UltraRAM: the drive and bias
+# envelopes 16, the raw burst 16, six averagers of 2^14 entries 8 each = 80 of 80 (aw = 15 on all
+# six would need 96).
+name = "s3-bf1-chip-n35-mtbl6-avg-opt"
+description = "one BF1 chip: DAC 00 drive tone + six readout tones (band-limited multi-tone block), DAC 10 bias, six readouts each with an averager and the UltraRAM raw burst on ADC 20, conductor; start and window queues 16; DAC output options on both channels; N = 35 (build U)"
+floorplan = "none"
+place_directive = "ExtraTimingOpt"
+
+[generator]
+pipe_in = 1
+pipe_ph = 1
+pipe_out = 1
+pipe_dsp = 2
+
+[player]
+start_queue = 16
+
+[clocks]
+N = 35
+
+[rf_board]
+present = true
+dac_slots = ["rf_out", "dc_out", "rf_out", "none"]
+adc_slots = ["rf_in", "none", "rf_in", "rf_in"]
+
+[[channels]]
+name = "q0"
+dac = "00"
+output_options = true
+  [[channels.tones]]
+  name = "drive"
+  [[channels.tones]]
+  name = "readout"
+  kind = "multi"
+  count = 6
+  sets = 16
+  band = "limited"
+  envelope_words = 512
+
+[[channels]]
+name = "q0flux"
+dac = "10"
+output_options = true
+  [[channels.tones]]
+  name = "bias"
+
+[[readouts]]
+name = "ro0"
+adc = "20"
+window_queue = 16
+  [readouts.averager]
+  aw = 14
+  rb = 12
+  mem = "ultra"
+[[readouts]]
+name = "ro1"
+adc = "20"
+window_queue = 16
+  [readouts.averager]
+  aw = 14
+  rb = 12
+  mem = "ultra"
+[[readouts]]
+name = "ro2"
+adc = "20"
+window_queue = 16
+  [readouts.averager]
+  aw = 14
+  rb = 12
+  mem = "ultra"
+[[readouts]]
+name = "ro3"
+adc = "20"
+window_queue = 16
+  [readouts.averager]
+  aw = 14
+  rb = 12
+  mem = "ultra"
+[[readouts]]
+name = "ro4"
+adc = "20"
+window_queue = 16
+  [readouts.averager]
+  aw = 14
+  rb = 12
+  mem = "ultra"
+[[readouts]]
+name = "ro5"
+adc = "20"
+window_queue = 16
+  [readouts.averager]
+  aw = 14
+  rb = 12
+  mem = "ultra"
+
+[[captures]]
+name = "cap0"
+adc = "20"
+type = "q2_rawcap"
+words = 32768
+
+[conductor]
+memory_kb = 16

@@ -339,6 +339,19 @@ def queued_due_now():
     return out
 
 
+def deep_queue(n):
+    """n startAt commands on n consecutive cycles, every one with a time well ahead (the
+    queue holds all n until the first is due): the emulator has no queue limit, so the RTL
+    passes only with CMDQ >= n (a start beyond its queue is lost). Not in all_cases: run with
+    `examples.py --deep N OUT.json` and replay with QICK2_PLAYER_CMDQ set."""
+    cfg = Cfg()
+    tb = Tables(cfg)
+    x = tb.pulse(freq=1, gain=100, dur=16)
+    b = tb.block([(x, 0)], length=40, reps=1)
+    inputs = {i: Inp(cmds=[Cmd.start_at(b, C + 400 + 60 * i)]) for i in range(n)}
+    return to_case(f"ex_deep_queue{n}", tb, inputs, C + 400 + 60 * n + 100)
+
+
 def all_cases():
     # the result at the decision cycle (MEAS block start + 36) counts; one cycle later it
     # is stale; one written 15 cycles before the start (after the entry) counts
@@ -353,7 +366,13 @@ def all_cases():
 
 
 if __name__ == "__main__":
-    cases = all_cases()
+    if sys.argv[1] == "--deep":
+        cases = [deep_queue(int(n)) for n in sys.argv[2].split(",")]
+        for c in cases:
+            c["cfg"] = cfg_dict(Cfg(**c["cfg"]))
+        sys.argv[1:] = sys.argv[3:]
+    else:
+        cases = all_cases()
     json.dump(cases, open(sys.argv[1], "w"))
     for c in cases:
         n = sum(1 for r in c["expect"]["log"] if r[0] == "pulse")

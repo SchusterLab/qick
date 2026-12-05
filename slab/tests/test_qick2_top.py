@@ -184,17 +184,18 @@ GCC = os.path.join(os.environ.get("GCC_BIN", os.path.expanduser("~/.local/opt/xp
 
 
 @pytest.mark.parametrize("script", ["q2t00_identify", "q2t01_tone", "q2t02_overlap", "q2t03_conductor", "q2t04_feedback",
-                                    "q2t05_avg", "q2t06_sweep"])
+                                    "q2t05_avg", "q2t06_sweep", "q2t07_floor"])
 def test_board_test_dry_runs(script, tmp_path):
-    cfg = "s3-bf1-chip-n35-avg.toml" if script in ("q2t05_avg", "q2t06_sweep") else "s3-bf1-chip.toml"
+    cfg = {"q2t05_avg": "s3-bf1-chip-n35-avg.toml", "q2t06_sweep": "s3-bf1-chip-n35-avg.toml",
+           "q2t07_floor": "s3-bf1-chip-n35-mtbl6-avg-opt.toml"}.get(script, "s3-bf1-chip.toml")
     c, _ = schema.normalize(schema.load(os.path.join(Q2, "configs", cfg)))
     img = tmp_path / "img"
     gen.generate(c, str(img), uid=0x12345678)
     open(img / "s2_test.hex", "w").write("00000013\n" * 8)
-    if script in ("q2t04_feedback", "q2t05_avg", "q2t06_sweep"):
+    if script in ("q2t04_feedback", "q2t05_avg", "q2t06_sweep", "q2t07_floor"):
         if not os.path.exists(GCC):
             pytest.skip("no RISC-V GCC to build the conductor program")
-        prog = dict(q2t04_feedback="s3_reset", q2t05_avg="s3_avg", q2t06_sweep="s3_sweep")[script]
+        prog = dict(q2t04_feedback="s3_reset", q2t05_avg="s3_avg", q2t06_sweep="s3_sweep", q2t07_floor="s3_sweep")[script]
         subprocess.run([os.path.join(Q2, "sw", "build.sh"), str(img / prog), os.path.join(Q2, "sw", prog + ".c"),
                         "16", f"-I{img}"], check=True)
     env = dict(os.environ, PYTHONPATH=os.path.join(REPO, "qick_lib"))
@@ -210,6 +211,12 @@ def test_board_test_dry_runs(script, tmp_path):
                                 "--steps", "5", "--shots", "2", "--reps", "2"] + extra,
                                capture_output=True, text=True, env=env, timeout=300)
             assert r.returncode == 0, exp + r.stdout + r.stderr
+    if script == "q2t07_floor":
+        r = subprocess.run([sys.executable, os.path.join(REPO, "slab", "board-tests", "qick2", script + ".py"),
+                            "--image", str(img), "--dry-run", "--out", str(tmp_path / "out"), "--parts", "all",
+                            "--reps", "2", "--batches", "2", "--held", "2"],
+                           capture_output=True, text=True, env=env, timeout=300)
+        assert r.returncode == 0 and "VERDICT step per option" in r.stdout, r.stdout + r.stderr
     if script == "q2t04_feedback":
         r = subprocess.run([sys.executable, os.path.join(REPO, "slab", "board-tests", "qick2", script + ".py"),
                             "--image", str(img), "--dry-run", "--out", str(tmp_path / "out"), "--thr", "0"],
@@ -973,3 +980,40 @@ def test_multi_tone_library_table(tmp_path):
     assert q.set_freq_word("ro", 19) == 3
     with pytest.raises(ValueError):
         q.load_tone_set("drive", 0, [1.0])
+
+
+def test_dacopt_model_and_library(tmp_path):
+    """DAC output options: register encoding round trip, the model's dither statistics, round14
+    odd symmetry, and Qick2Core.dac_options on a fake window of an image with the options."""
+    sys.path.insert(0, os.path.join(REPO, "qick_lib"))
+    from qick.qick2 import dacopt as DO, top, top_fake
+    for st in (dict(), dict(offset=-5, dither=3, shape="highpass", seed=9), dict(mode="square", codes=(-4, 4), half=8),
+               dict(mode="ramp", codes=(-40, 42), step=4, clocks=3, bounce=True), dict(round14=True)):
+        d = DO.decode(DO.encode(**st))
+        for k, v in st.items():
+            assert d["half" if k == "clocks" else k] == (tuple(v) if k == "codes" else v), (k, d)
+    for bad in (dict(mode="square", half=12), dict(dither=11), dict(offset=40000), dict(mode="ramp", step=0)):
+        with pytest.raises(ValueError):
+            DO.encode(**bad)
+    od, _, _, _ = DO.sequence(DO.encode(dither=6, shape="lowpass", seed=1), 3000)
+    x = od.ravel().astype(float)
+    s = DO.dither_stats(6, "lowpass")
+    assert abs(x.mean()) < 5 * np.sqrt(s["var"] / len(x)) and abs(x.var() / s["var"] - 1) < 0.05
+    assert abs(np.corrcoef(x[:-1], x[1:])[0, 1] - 0.5) < 0.03
+    for v in range(-40000, 40000, 7):
+        a, _ = DO.round14(v + 2)
+        b, _ = DO.round14(-v + 2)
+        assert a == -b and a % 4 == 0 and abs(a - v) <= 2 or abs(v) > 32764
+    c, _ = schema.normalize(schema.load(os.path.join(Q2, "configs", "s3-bf1-chip-n35-mtbl6-avg-opt.toml")))
+    gen.generate(c, str(tmp_path / "img"), uid=1)
+    desc = top.load_description(str(tmp_path / "img" / "s3-bf1-chip-n35-mtbl6-avg-opt.q2.json"))
+    q2 = top.Qick2Core(top_fake.FakeWindow(desc), desc)
+    got = q2.dac_options(1, mode="ramp", codes=(-64, 64), step=1, clocks=1 << 14)
+    assert got["mode"] == "ramp" and got["codes"] == (-64, 64)
+    assert q2.dac_options(0)["mode"] == "tones"
+    c0, _ = schema.normalize(schema.load(os.path.join(Q2, "configs", "s3-bf1-chip-n35-mtbl6-avg.toml")))
+    assert gen.cfg_hash(c0) != gen.cfg_hash(c)
+    gen.generate(c0, str(tmp_path / "img0"), uid=1)
+    desc0 = top.load_description(str(tmp_path / "img0" / "s3-bf1-chip-n35-mtbl6-avg.q2.json"))
+    with pytest.raises(KeyError):
+        top.Qick2Core(top_fake.FakeWindow(desc0), desc0).dac_options(0)

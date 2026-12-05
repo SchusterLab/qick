@@ -142,7 +142,8 @@ def body(board, args, res):
     board.set_ro_card(ro['index'], args.adc_att, filt(args.adc_filter))
     fl_all = [args.freq_r, args.freq_q] + (list(args.values) if kind in ('readout_freq', 'drive_freq') else [])
     board.dac_zone(0, fl_all, args.zone)
-    nr = 16 * int(round(args.read_us * 1000 * g))
+    nr, args.woff_ns, args.window_ns = Q.fit_readout(board, t_read['index'], args.read_us * 1000, args.woff_ns,
+                                                     args.window_ns, res)
     sw.load(kind, Q.pulse_freq_word(board, t_drv['index'], args.freq_q), f_r_words[0], max_len, nr,
             drive_env=env, max_wait=max(vals) if kind == 'ramsey' else 0)
     nclk = int(round(args.window_ns * fs_adc / 1000.0)) // 8

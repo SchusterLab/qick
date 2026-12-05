@@ -199,3 +199,22 @@ For a program written by hand: a startAt for the readout block must reach it 47 
 one for another tone (its late flag says when it did not); the same T still gives the same DAC
 time on every tone.
 
+## Image T (image S with averagers on six readouts and deeper queues)
+
+`build/qick2_s3_bf1_chip_n35_mtbl6_avg_2026-12-05_T-0x262F026E/`, configuration
+`s3-bf1-chip-n35-mtbl6-avg.toml`: image S plus an averager on each of readouts 0..5 (aw 14,
+UltraRAM), the raw capture (q2_rawcap, 32768 words), a start queue of 16 per player and a window
+queue of 16 per readout. Timing met: G (RFDAC0_CLK) WNS +0.007 ns, R +0.063 ns, AXI +0.322 ns;
+WHS +0.010 ns. Resources: 133.5k LUT (31 %), 192k FF, 199 BRAM tiles, 529 DSP, **UltraRAM 80 of 80**
+(envelopes 16, raw capture 16, averagers 6 x 8). Delivered with the conductor programs
+(s2_test, s3_reset, s3_avg, s3_sweep).
+
+- Order and pass criteria as P for q2t00 .. q2t06 (all pass as dry runs on this image).
+- The readout tone is the band-limited block, whose envelope memory is 512 words (0.95 us at
+  N = 35). q2t05 and q2t06 shorten a longer readout pulse to that and move the window inside
+  it, and say so in the result (`fit_readout`, defaults: window 674 ns from 238 ns). Give
+  `--dur-r-ns` / `--read-us`, `--woff-ns`, `--window-ns` within 0.95 us to avoid the note.
+- Sixteen starts can wait in a player and sixteen windows in a readout without loss (bench
+  checked); with 8 / 4 (P, S) a deeper burst sets the lost-command or dropped flag.
+- No DAC output options in T (q2t07 parts options, raw, dc are skipped); they are in build U.
+

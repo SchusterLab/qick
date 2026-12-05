@@ -182,6 +182,8 @@ def main():
     gdir = os.path.join(work, "gen")
     out = gen.generate(c, gdir, uid=UID)
     P, desc = out["plan"], out["desc"]
+    global RO_QD
+    RO_QD = P["readouts"][0]["qd"] if P["readouts"] else 4     # readout window queue (window_queue)
     n = c["name"].replace("-", "_")
     if os.environ.get("Q2_RESMASK_NEG"):
         # negative run: the result collector without its mask (every window writes its bit, as
@@ -507,12 +509,16 @@ def main():
     return check(c, P, desc, work, v, progs, pushed, envs, starts, T_CAP, cond, ro, loop, tzj, avg, swp)
 
 
+RO_QD = 4
+
+
 def ro_phase(c, P, v, reg, load_tables, progs, push, envs):
     """Readout case (PS only): templates and weights loaded through q2_ro's registers; the
     readout tone played (looped back into the ADC by the bench); windows pushed through the
     command port: a boxcar window on the pulse, a weighted one back to back with odd start
     and length, two one-word-short ones back to back, then a late one, an overlapping one,
-    and five queued at once (the fifth is dropped). Every result is read from the FIFO."""
+    and QD + 1 queued at once (the last is dropped; QD the window queue, 4 by default). Every result
+    is read from the FIFO."""
     r0 = P["readouts"][0]
     base, tgt = reg["ro0"], r0["target"]
     rng = np.random.default_rng(11)
@@ -543,14 +549,14 @@ def ro_phase(c, P, v, reg, load_tables, progs, push, envs):
         push(tgt, ro_word(0, T + 200, 0, tg))
     v.mark("ro_queue")
     T3 = T + 9000
-    for q in range(5):                                 # five at once: the fifth is dropped (QD = 4)
+    for q in range(RO_QD + 1):                         # QD + 1 at once: the last is dropped
         push(tgt, ro_word(2, T3 + 40 * q, 0, 7 + q))
-    v.g(T3 + 600)
+    v.g(T3 + 600 + 40 * RO_QD)
     v.mark("ro_done")
     for off in (0x04, 0x0C, 0x38, 0x3C):
         v.r(base + off)
     v.r(reg["sys"] + 0x20)
-    ro_read_results(v, base, 10)
+    ro_read_results(v, base, 6 + RO_QD)
     v.r(base + 0x04)                                   # FIFO now empty
     v.w(reg["sys"] + 0x10, 2)                          # clear the flags (also the readout's)
     v.n(20)
@@ -662,7 +668,7 @@ def avg_check(c, P, g, reads, avg, fails):
     arrs = [a for a, m in zip(g.get("roarr", {}).get(k, []), g.get("roarr_m", {}).get(k, [])) if lo <= m <= hi]
     trl = [t for t, m in g.get("rotr", {}).get(k, []) if lo <= m <= hi]
     evl = [(t, e) for t, e, m in g.get("roev", {}).get(k, []) if lo <= m <= hi]
-    cfg = rm.Cfg(L=8, CPLX=0, W=1, NW=10, QD=4)
+    cfg = rm.Cfg(L=8, CPLX=0, W=1, NW=10, QD=RO_QD)
     t0 = min(a["t"] for a in arrs) - 4
     t1 = max(max(a["t"], a["S"] + ((a["sub"] + a["nm1"]) >> 3)) for a in arrs) + 400
     x = np.array([xd.get(t, [0] * 8) for t in range(t0, t1)], dtype=np.int64)
@@ -956,9 +962,10 @@ def sweep_check(c, P, g, reads, swp, envs, arr_all, pushed, fails):
     dk = P["dac_blocks"].index(c["channels"][0]["dac"])
     dac_compare("sweep, channel 0 (drive pulses of the rows' lengths and delays, readout pulses)", sm,
                 {t: wv for t, wv in g["dac_ep"][ep].get(dk, {}).items() if t >= t0p}, fails)
-    leads = {i: P["tones"][i].get("lead", 0) for i in range(2)}
-    pd = [(e.t + t0p - toff - leads[0], e.gain, e.dur) for e in res_all[0].pulses]
-    pr = [(e.t + t0p - toff - leads[1], e.gain) for e in res_all[1].pulses]
+    # a record's time is the time in its startAt word (system time + player_time_offset), also for a
+    # player that leads (it reaches that time earlier in system time; the DAC time is the same)
+    pd = [(e.t + t0p - toff, e.gain, e.dur) for e in res_all[0].pulses]
+    pr = [(e.t + t0p - toff, e.gain) for e in res_all[1].pulses]
     # 2. per run: the plan, the averager
     cm = [mv for mv, mk in zip(g["cmark"], g["cmark_m"]) if lo_all <= mk <= hi_all]
     ip = 0
@@ -991,7 +998,7 @@ def sweep_check(c, P, g, reads, swp, envs, arr_all, pushed, fails):
               for ts, wv in d.items() if ts % 2 == 0}
         arrs = [a_ for a_, m in zip(g.get("roarr", {}).get(k, []), g.get("roarr_m", {}).get(k, [])) if lo <= m <= hi]
         trl = [t for t, m in g.get("rotr", {}).get(k, []) if lo <= m <= hi]
-        cfg = rm.Cfg(L=8, CPLX=0, W=1, NW=10, QD=4)
+        cfg = rm.Cfg(L=8, CPLX=0, W=1, NW=10, QD=RO_QD)
         t0 = min(a_["t"] for a_ in arrs) - 4
         t1 = max(max(a_["t"], a_["S"] + ((a_["sub"] + a_["nm1"]) >> 3)) for a_ in arrs) + 400
         x = np.array([xd.get(t, [0] * 8) for t in range(t0, t1)], dtype=np.int64)
@@ -1344,7 +1351,7 @@ def ro_x(g, P, adc):
 
 
 def ro_model_run(xd, arrs, wts, t0, t1):
-    cfg = rm.Cfg(L=8, CPLX=0, W=1, NW=10, QD=4)
+    cfg = rm.Cfg(L=8, CPLX=0, W=1, NW=10, QD=RO_QD)
     x = np.array([xd.get(t, [0] * 8) for t in range(t0, t1)], dtype=np.int64)
     wmem = [0] * (1 << cfg.NW)
     for k, wv in enumerate(wts):
@@ -1381,7 +1388,7 @@ def ro_check(c, P, g, reads, ro, fails):
     # the records the readout got, against the window commands (template + time conversion)
     want = []
     for tp, tw, sb, tg in ro["wins"] + [(0, ro["T"] + 200, 0, 5), (0, ro["T"] + 200, 0, 6)] + \
-            [(2, ro["T"] + 9000 + 40 * q, 0, 7 + q) for q in range(5)]:
+            [(2, ro["T"] + 9000 + 40 * q, 0, 7 + q) for q in range(RO_QD + 1)]:
         t = ro["tpl"][tp]
         want.append(dict(S=tw >> 1, sub=((tw & 1) << 2) | sb, nm1=t["nm1"], pinc=t["pinc"], phase=t["phase"],
                          wen=t["wen"], waddr=t["waddr"] if t["wen"] else t["waddr"], thr=t["thr"], tag=tg,
@@ -1399,7 +1406,7 @@ def ro_check(c, P, g, reads, ro, fails):
     t0 = min(a["t"] for a in ph) - 4
     t1 = max(max(a["t"], a["S"] + ((a["sub"] + a["nm1"]) >> 3)) for a in ph) + 400
     m = ro_model_run(xd, ph, ro["wts"], t0, t1)
-    res = ro_results(reads("ro_done")[5:5 + 70])
+    res = ro_results(reads("ro_done")[5:5 + 7 * (6 + RO_QD)])
     mres = [d for _, d in m["res"]]
     okm = res == mres
     print(f"readout: {len(res)} results from the FIFO, model {len(mres)}: tags {[d['tag'] for d in res]}, "
@@ -1570,7 +1577,7 @@ def emu_check(c, P, g, loop, progs, cp, bits, mres, res_all, xd, fails):
         em.tables(i, progs["loop"][i])
     t = loop["tpl0"]
     em.template(P["readouts"][0]["name"], 0, t["pinc"], t["phase"], t["nm1"], t["wen"], t["waddr"], t["thr"])
-    cfg = rm.Cfg(L=8, CPLX=0, W=1, NW=10, QD=4)
+    cfg = rm.Cfg(L=8, CPLX=0, W=1, NW=10, QD=RO_QD)
 
     def model(w):
         rec = dict(w.template, S=w.S, sub=w.sub_r, tag=w.tag)

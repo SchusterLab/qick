@@ -28,6 +28,14 @@ export PATH="$HOME/.elan/bin:$PATH"
 # 3. replay; then again with every untimed start command sent up to 9 cycles early
 "$PY" "$HERE/replay.py" "$W/replay" "$W"/r[1-4].json "$W/ex.json"
 "$PY" "$HERE/replay.py" --early=9 "$W/replay_early" "$W"/r[1-4].json "$W/ex.json"
+# 3b. start-queue depth: 8, 12 and 16 starts queued at once; with QICK2_PLAYER_CMDQ=16 all
+#     play; with the default 8 the 12 and 16 cases must lose commands (CMD_LOST)
+"$PY" "$HERE/examples.py" --deep 8,12,16 "$W/deep.json"
+if [ "${QICK2_PLAYER_CMDQ:-8}" -ge 16 ]; then
+  "$PY" "$HERE/replay.py" "$W/replay_deep" "$W/deep.json"
+else
+  "$PY" "$HERE/replay.py" "$W/replay_deep" "$W/deep.json" && { echo "deep queue: no command lost at CMDQ 8"; exit 1; } || true
+fi
 # 4. the player's records into candidate B: DAC samples against emulator + bit model
 "$PY" "$HERE/gen_check.py" "$W/gen"
 # 5. (optional, ~80 min) mutants: python mutants.py "$W/mut" "$W"/r[1-4].json "$W/ex.json"

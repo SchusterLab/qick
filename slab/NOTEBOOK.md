@@ -3,6 +3,34 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-12-05: QICK II build T (averagers on six readouts, deeper queues); DAC output options, small-gain floor script
+
+Branch `lab/qick2-top`. Notes: `slab/notes/qick2-dac-floor.md`, `slab/notes/qick2-top.md`.
+The stock-firmware side of the floor campaign is on `lab/dac-zero-crossing` (another agent).
+
+- Build T (`configs/s3-bf1-chip-n35-mtbl6-avg.toml`): image S plus an averager on readouts 0..5
+  (aw 14, UltraRAM), the raw capture kept, start queue 16 per player, window queue 16 per readout.
+  Met timing (G WNS +0.007 ns, WHS +0.010 ns), UltraRAM 80 of 80, 133.5k LUT; delivered as
+  `qick2_s3_bf1_chip_n35_mtbl6_avg_2026-12-05_T-0x262F026E`. q2t00 .. q2t07 pass as dry runs on it
+  after q2t05/q2t06 learned to fit the readout pulse into the band-limited block's 0.95 us
+  envelope memory (`q2_harness.fit_readout`).
+- Start queue 16 checked by the player replay bench with a deep-queue case (`--deep 8,12,16`):
+  passes at CMDQ 16; at CMDQ 8 the 12- and 16-start cases lose commands, as they should.
+- Core bench (`run_core.py`): the readout case now queues QD + 1 windows (the window queue of
+  the configuration, was a fixed 4) and reads every result; the sweep check took off the player lead twice (a record's
+  time is already the startAt time), which failed only on images with a band-limited block.
+- DAC output options (`q2_dacopt.sv`, `q2_sum.sv` OPT; configuration `channels[].output_options`):
+  offset, dither, raw codes, round14. Bench `slab/sim/qick2_dacopt/check.py` RESULT ok, 13 of 13
+  mutants killed. First version of round14 rounded ties away from zero; that biases a tone's
+  amplitude by +0.66 codes, so it is ties to even now.
+- Sign-symmetry audit of the QICK II datapath from the bit models (`symmetry.py`): every stage
+  odd-symmetric except exact ties (DC below 1e-3 LSB); gain 0 and envelope 0 give exactly 0. The
+  only sizeable asymmetry is a 14-bit converter dropping the two low bits (-1.5 codes DC), which
+  is 50 times too small for the reported floor.
+- `qick.qick2.rfdc_dac` (decoder mode, settings read-out) and board script `q2t07_floor.py`
+  (dry runs on P-sweep and on generated U pass).
+- Build U (T plus output options on both channels) is generated; its core bench is running.
+
 ## 2026-12-05: QICK II image P on the board; script fixes, sweep program, player lead, image R
 
 Branch `lab/qick2-top`. Notes: `slab/notes/qick2-k-bringup.md` (image P, image R),

@@ -33,6 +33,7 @@ class FakeWindow:
         self.ro_bits = None       # fake bits for windows, cycled (see push_window)
         self.page = {}            # q2_rawcap PAGE per capture
         self.avg = {}             # per averager: registers, rows' window counts
+        self.dacopt = {}          # per channel: q2_dacopt registers (written values; APPLY counts)
 
     def inject(self, tones):
         """Tones the fake captures will contain: [(f_MHz, amplitude_lsb)]."""
@@ -81,6 +82,13 @@ class FakeWindow:
             return (int(x[2 * n]) & 0xFFFF) | ((int(x[2 * n + 1]) & 0xFFFF) << 16)
         if t == 'q2_avg':
             return self._avg_read(r, o)
+        if t == 'q2_dacopt':
+            from . import dacopt as DO
+            if o == DO.REG['ID']:
+                return DO.ID
+            if o == DO.REG['STATUS']:
+                return 0
+            return self.dacopt.get(r['channel'], {}).get(o, 0)
         if t == 'q2_ro':
             q = self.ro.setdefault(r['readout'], dict(res=[]))
             if o == top.RO_REGS['STATUS']:
@@ -121,6 +129,16 @@ class FakeWindow:
             self.page[r['capture']] = value
         if r['type'] == 'q2_avg':
             self._avg_write(r, o, value)
+        if r['type'] == 'q2_dacopt':
+            from . import dacopt as DO
+            d = self.dacopt.setdefault(r['channel'], {})
+            if o == DO.REG['APPLY']:
+                d['applied'] = d.get('applied', 0) + 1
+                d['active'] = {k: d.get(v, 0) for k, v in DO.REG.items()}
+            else:
+                mask = {DO.REG['CTRL']: 0xFFF, DO.REG['OFFSET']: 0xFFFF, DO.REG['HALF']: 0xFFFFFF,
+                        DO.REG['STEP']: 0xFFFF}.get(o, 0xFFFFFFFF)
+                d[o] = value & mask
         if r['type'] in ('q2_capture', 'q2_rawcap') and o in (top.CAP_REGS['START_LO'], top.CAP_REGS['START_HI']):
             lo, hi = self.cap_req.get(r['capture'], (0, 0))
             self.cap_req[r['capture']] = (value, hi) if o == top.CAP_REGS['START_LO'] else (lo, value)

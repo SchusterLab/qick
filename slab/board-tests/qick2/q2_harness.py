@@ -307,6 +307,32 @@ def main(test, doc, add_args, body, argv=None):
 
 
 # ---- tones
+def fit_readout(board, tone, read_ns, woff_ns, window_ns, res):
+    """Readout pulse (ns) within the envelope memory of `tone`, and the window inside the pulse.
+    Returns (pulse samples, woff_ns, window_ns). A pulse longer than the memory (a band-limited
+    block has 512 words in images S and T: 0.95 us at N = 35) is shortened to it; then a window
+    that would leave the pulse is moved to start at 1/4 of the pulse and shortened to end 40 ns
+    before the pulse end. Each change is written to the result as a note."""
+    t = board.q2.tone(tone)
+    g = board.desc['clocks']['G_MHz'] / 1000.0
+    mem = t['generator']['env_words'] * 16
+    nr = 16 * int(round(read_ns * g))
+    if nr > mem:
+        nr = mem
+        res.note('readout pulse %.0f ns does not fit the envelope memory of tone %s (%d samples): %.0f ns'
+                 % (read_ns, t['name'], mem, nr / 16 / g))
+    pulse_ns = nr / 16 / g
+    if woff_ns + window_ns > pulse_ns - 40:
+        w0, l0 = woff_ns, window_ns
+        woff_ns = min(woff_ns, pulse_ns / 4)
+        window_ns = min(window_ns, pulse_ns - 40 - woff_ns)
+        if window_ns <= 0:
+            raise Abort('readout pulse %.0f ns has no room for a window' % pulse_ns)
+        res.note('window %.0f ns from %.0f ns moved inside the %.0f ns pulse: %.0f ns from %.0f ns'
+                 % (l0, w0, pulse_ns, window_ns, woff_ns))
+    return nr, woff_ns, window_ns
+
+
 def pulse_freq_word(board, tone, freqs_mhz):
     """The frequency word of a pulse on `tone` that plays freqs_mhz (one value or a list). A plain
     generator plays the first. A multi-tone block (description tones[].multi) gets its tone set 0

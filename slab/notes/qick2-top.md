@@ -941,7 +941,7 @@ not a command limit; it misled. Descriptions now carry `tones[].player.start_que
 `readouts[].window_queue`, `qick.qick2.top.queue_limits` reads them (8 and 4 for older ones)
 and `pace` gives each shot of a list the time after which it can be pushed.
 
-Configurator fields (prepared; no build uses them yet): `player.start_queue` (8, 16, 32) and
+Configurator fields (build T uses start queue 16 and window queue 16): `player.start_queue` (8, 16, 32) and
 `readouts[].window_queue` (2..16, 32, 64, 128), both left out of the normalized configuration
 at their defaults (hashes unchanged). Cost:
 - windows: the record queue is a LUT RAM of 215-bit records, 16 deep whatever QD (QD <= 16),
