@@ -8,11 +8,18 @@ slab/notes/dac-zero-crossing.md). This test measures the transfer curve and fits
 
     y = k * (g + F * sign(g)) + c                    (g: signed gain register, phase 180 for g < 0)
 
+and, from the same points, the complex excess E(g) = (z(g) - z(-g)) / (2 k) - g, k complex from the
+large gains (the phase-0/180 difference over a large tone). A static step at mid-scale (H1) gives a
+constant, in-phase E. The code-domain table (H7: the RF-DAC drops the two low bits by truncation, and
+the codes near mid-scale are off by a table e(c) whose error current arrives rotated) gives an E that
+is the same for gain registers 1-4 (only codes -1 and 0 occur), changes at 5 (codes -2 and +1 appear),
+decays with amplitude, and keeps one angle (slab/sim/dac_zero_crossing/code_model.py fits it).
+
 "linear plus a sign-dependent step": F, with its uncertainty, is the floor in gain-register units. A
 constant leak (another source at the same frequency, the readout's own offset) is in c and cannot
 mimic F, which flips with the sign of the pulse. Each part below repeats the fit under one change, and
 the script prints one verdict line per hypothesis (README of the note: H1 static mid-scale step,
-H2 glitch at each crossing, H3 digital, H4 decoder, H5 ADC side, H6 analog after the DAC).
+H2 glitch at each crossing, H3 digital, H4 decoder, H5 ADC side, H6 analog after the DAC, H7 code table).
 
 Parts (--parts, comma list, or 'quick' or 'all'; they run in this order, shortest path to a verdict
 first):
@@ -27,8 +34,11 @@ first):
             bypassed tile-0 datapath is unverified: this part answers it)
   offset    F with the zc stage's DC offset beyond the small amplitudes (zc image only)
   dither    F with zc dither, white and high-pass shaped (zc image only)
-  square    zc raw square around 0 against the same square away from 0: the step at code 0 directly
-            (zc image only)
+  square    zc two-level square around 0 against the same square away from 0: the step at code 0
+            directly (zc image only; sign mode, so the square is phase-locked to the pulse)
+  pairs     zc sign mode: each adjacent pair of 14-bit codes (c, c+1) for c in --pair-range and the wide
+            pairs (-N, N-1) for N in --wide, as a pulse-gated two-level pattern at --freq, phase 0/180:
+            the level difference of every pair, so the table e(c) code by code (zc image only)
   nqz       F in Nyquist zone 2 (--nqz2-freq)
   harm      2nd and 3rd harmonic against amplitude
   imd       two-tone third-order intermodulation against amplitude (arb envelope, tones f +/- delta)
@@ -55,7 +65,7 @@ import bt_harness as H
 from bt_harness import iq
 
 IMAGES = ('r31', 'sgb', 'zc')
-ORDER = ['refs', 'transfer', 'decoder', 'freq', 'phase', 'adc', 'offset', 'dither', 'square', 'qmc', 'nqz',
+ORDER = ['refs', 'transfer', 'decoder', 'freq', 'phase', 'adc', 'offset', 'dither', 'square', 'pairs', 'qmc', 'nqz',
          'harm', 'imd', 'atten', 'dc']
 QUICK = ['refs', 'transfer', 'decoder', 'freq']
 DECODER = {1: 'max SNR', 2: 'max linearity'}
@@ -67,7 +77,8 @@ def add_args(p):
     p.add_argument('--gen', type=int, default=1)
     p.add_argument('--ro', type=int, default=0)
     p.add_argument('--freq', type=float, default=1000.3, help='incommensurate test frequency, MHz')
-    p.add_argument('--small', default='1,2,3,4,6,8,12,16,24,32,48,64', help='small gain registers (both signs)')
+    p.add_argument('--small', default='1,2,3,4,5,6,8,12,16,20,24,32,40,48,64,128',
+                   help='small gain registers (both signs); 1-5 and 16/20, 32/40 locate the code changes')
     p.add_argument('--large', default='1024,2048,4096,8192,16384', help='large gain registers (slope k)')
     p.add_argument('--reps', type=int, default=4000, help='shots averaged per point')
     p.add_argument('--rounds', type=int, default=1)
@@ -80,6 +91,9 @@ def add_args(p):
                    'f_fabric / (2 P): 74.88 MHz on tile 0 for P = 4)')
     p.add_argument('--sq-levels', default='8,16,32,64', help='zc square half-amplitudes c (levels +c, -c)')
     p.add_argument('--sq-away', type=int, default=2048, help='zc square: the same square around this level')
+    p.add_argument('--pair-range', default='-16,16', help='part pairs: adjacent 14-bit code pairs (c, c+1), c from a to b-1')
+    p.add_argument('--wide', default='1,2,4,8,16,32,64', help='part pairs: wide pairs (-N, N-1), 14-bit codes')
+    p.add_argument('--pair-reg', type=int, default=8192, help='part pairs: gain register of the pulse (only its sign is used)')
     p.add_argument('--nqz2-freq', type=float, default=5800.0, help='MHz, Nyquist zone 2 of the DAC')
     p.add_argument('--harm-freq', type=float, default=500.3, help='MHz, fundamental for part harm')
     p.add_argument('--imd-delta', type=float, default=10.0, help='MHz, tone spacing / 2 for part imd')
@@ -189,6 +203,7 @@ def run_curve(board, args, res, label, f, phase=0.0, ro_f=None, nqz=None, mixer=
     sigma = max(sigma, 1e-9)
     fit = fit_step(regs, zs, sigma)
     fit['noise'] = sigma / abs(fit['k'])
+    fit.update(excess(regs, zs, sigma))
     res.store('%s_regs' % label, np.array(regs))
     res.store('%s_z' % label, np.stack([np.real(zs), np.imag(zs)], -1))
     res.store('%s_zeros' % label, np.stack([np.real(zeros), np.imag(zeros)], -1))
@@ -199,6 +214,41 @@ def run_curve(board, args, res, label, f, phase=0.0, ro_f=None, nqz=None, mixer=
     print('  %-34s F = %7.2f +/- %5.2f gain units   (noise %.2f, linearity %.2g)'
           % (label, fit['F'], fit['sF'], fit['noise'], fit['lin']))
     return fit
+
+
+def excess(regs, zs, sigma):
+    """E(|g|) = (z(g) - z(-g)) / (2 kc) - |g|, kc complex from the large gains, in gain units; its sigma."""
+    z = dict(zip(regs, zs))
+    big = [r for r in regs if abs(r) >= 1000]
+    kc = np.mean([z[r] / r for r in big])
+    E = {r: complex((z[r] - z[-r]) / (2 * kc) - r) for r in regs if 0 < r < 1000 and -r in z}
+    return {'E': E, 'kc': complex(kc), 'sE': sigma / abs(kc) / math.sqrt(2)}
+
+
+def code_shape(E, sE):
+    """Amplitude shape of the excess: plateau over registers 1-4, change at 5, decay by the largest small
+    register, angle spread over the registers where |E| is well above noise."""
+    rs = sorted(E)
+    lo = [E[r] for r in rs if r <= 4]
+    out = {'n': len(rs)}
+    if len(lo) >= 2:
+        m = np.mean(lo)
+        out['plateau'] = float(max(abs(e - m) for e in lo))
+        out['plateau_ok'] = out['plateau'] <= max(3 * sE, 0.1 * abs(m))
+        out['E14'] = complex(m)
+        if 5 in E:
+            out['break5'] = float(abs(E[5] - m))
+    top = [r for r in rs if r >= 32]
+    if top and lo:
+        out['decay'] = float(abs(E[top[-1]]) / max(abs(np.mean(lo)), 1e-12))
+        out['r_top'] = top[-1]
+    strong = [E[r] for r in rs if abs(E[r]) > max(5 * sE, 0.2 * max(abs(e) for e in E.values()))]
+    if strong:
+        ang = np.degrees(np.angle(strong))
+        a0 = np.degrees(np.angle(np.mean(np.exp(1j * np.radians(ang)))))
+        out['angle'] = float(a0)
+        out['angle_spread'] = float(np.max(np.abs((ang - a0 + 180) % 360 - 180)))
+    return out
 
 
 def h1_shape(f, fs, phase):
@@ -372,39 +422,84 @@ def part_dither(board, args, res, R):
     R['dither'] = out
 
 
+def level_diff(board, args, c0, c1, f, k):
+    """Sign mode, pulse-gated: the pattern C1 (16-bit word) where the pulse's sample is >= 0, C0 where
+    it is < 0, at f, phase 0 minus phase 180 over 2, over the complex gain kc. For an ideal DAC this is
+    (C1 - C0) * 2/pi in gain units."""
+    board.soc.set_dac_zc(args.gen, raw='sign', c0=int(c0), c1=int(c1), raw_gate=True)
+    z0 = point(board, args, tone_prog(board.soc, args.gen, args.ro, f, args.pair_reg, 0, args.reps))
+    z1 = point(board, args, tone_prog(board.soc, args.gen, args.ro, f, -args.pair_reg, 0, args.reps))
+    return complex((z0 - z1) / 2 / k)
+
+
+def large_k(board, args, f):
+    big = int(args.large.split(',')[-1])
+    z0 = point(board, args, tone_prog(board.soc, args.gen, args.ro, f, big, 0, args.reps))
+    z1 = point(board, args, tone_prog(board.soc, args.gen, args.ro, f, -big, 0, args.reps))
+    return complex((z0 - z1) / 2 / big)
+
+
 def part_square(board, args, res, R):
     if not has_zc(board, args, res, 'square'):
         return
     gcfg = board.cfg['gens'][args.gen]
     P = args.sq_period
     f_sq = gcfg['f_fabric'] / (2 * P)
+    k = large_k(board, args, f_sq)
     rows = []
     for c in [int(x) for x in args.sq_levels.split(',')] + [1024]:
-        a = {}
-        for name, mid in (('cross', 0), ('away', args.sq_away)):
-            board.soc.set_dac_zc(args.gen, raw='square', c0=mid + c, c1=mid - c, period=P)
-            a[name] = point(board, args, tone_prog(board.soc, args.gen, args.ro, f_sq, 0, 0, args.reps,
-                                                   sig={'kind': 'raw', 'tones': []}, no_pulse=True))
-        rows.append((c, a['cross'], a['away']))
+        rows.append((c, level_diff(board, args, -c, c, f_sq, k),
+                     level_diff(board, args, args.sq_away - c, args.sq_away + c, f_sq, k)))
     board.soc.dac_zc_off(args.gen)
-    # the away square is linear: k from it; the crossing square's fundamental carries the step d:
-    # |cross| = k (2c + d) 2/pi, |away| = k (2c) 2/pi
+    # |cross| = (2c + d) 2/pi, |away| = 2c 2/pi (gain units): the step d at code 0
     cs = np.array([r[0] for r in rows], float)
-    cr = np.array([abs(r[1]) for r in rows])
-    aw = np.array([abs(r[2]) for r in rows])
-    kk = aw[-1] / (2 * cs[-1])
-    d = cr / kk - 2 * cs
+    cr = np.array([r[1] for r in rows])
+    aw = np.array([r[2] for r in rows])
+    d = cr.real * math.pi / 2 - 2 * cs
     res.store('square_levels', cs)
-    res.store('square_cross', np.array([[r[1].real, r[1].imag] for r in rows]))
-    res.store('square_away', np.array([[r[2].real, r[2].imag] for r in rows]))
+    res.store('square_cross', np.stack([cr.real, cr.imag], -1))
+    res.store('square_away', np.stack([aw.real, aw.imag], -1))
     dmed = float(np.median(d[:-1]))
     res.measure('square: step at code 0 (16-bit units, median over small levels)', dmed)
     res.measure('square: step per level', dict(zip(cs[:-1].astype(int).tolist(), d[:-1].round(2).tolist())))
-    away_lin = float(np.max(np.abs(aw[:-1] / (2 * cs[:-1] * kk) - 1)))
+    away_lin = float(np.max(np.abs(np.abs(aw[:-1]) * math.pi / 2 / (2 * cs[:-1]) - 1)))
     res.measure('square: away-from-0 linearity (fraction)', away_lin)
     R['square'] = {'d': dmed, 'F_equiv': 2 * dmed / math.pi, 'away_lin': away_lin, 'f': f_sq}
     print('  square: step at 0 = %.1f units (F equivalent %.1f), away-from-0 linearity %.3f'
           % (dmed, 2 * dmed / math.pi, away_lin))
+
+
+def part_pairs(board, args, res, R):
+    """Adjacent and wide code pairs through the sign mode: the level difference of each pair against
+    the ideal 4 (c1 - c0) in 16-bit units. Adjacent pairs give e(c+1) - e(c) code by code (times the
+    rotation): summed they give the table relative to its first code."""
+    if not has_zc(board, args, res, 'pairs'):
+        return
+    f = args.freq
+    k = large_k(board, args, f)
+    a, b = [int(x) for x in args.pair_range.split(',')]
+    adj = {}
+    for c in range(a, b):
+        L = level_diff(board, args, 4 * c, 4 * (c + 1), f, k)
+        adj[c] = L * math.pi / 2 - 4            # e(c+1) - e(c), 16-bit units, complex
+    wide = {}
+    for N in [int(x) for x in args.wide.split(',')]:
+        L = level_diff(board, args, -4 * N, 4 * (N - 1), f, k)
+        wide[N] = L * math.pi / 2 - 4 * (2 * N - 1)
+    board.soc.dac_zc_off(args.gen)
+    cs = sorted(adj)
+    table = np.concatenate([[0], np.cumsum([adj[c] for c in cs])])     # e(c) - e(a), c = a..b
+    res.store('pairs_adjacent', np.array([[c, adj[c].real, adj[c].imag] for c in cs]))
+    res.store('pairs_wide', np.array([[N, wide[N].real, wide[N].imag] for N in sorted(wide)]))
+    res.store('pairs_table', np.array([[a + i, t.real, t.imag] for i, t in enumerate(table)]))
+    worst = sorted(cs, key=lambda c: -abs(adj[c]))[:3]
+    res.measure('pairs: largest adjacent-pair errors (pair: |e(c+1)-e(c)|, angle)',
+                {'%d/%d' % (c, c + 1): (round(abs(adj[c]), 2), round(float(np.degrees(np.angle(adj[c]))), 1)) for c in worst})
+    res.measure('pairs: wide-pair errors (N: |error| 16-bit units)', {N: round(abs(wide[N]), 2) for N in sorted(wide)})
+    R['pairs'] = {'adj': adj, 'wide': wide, 'worst': worst}
+    print('  pairs: largest adjacent-pair errors at %s; wide pairs %s'
+          % (', '.join('%d/%d %.1f' % (c, c + 1, abs(adj[c])) for c in worst),
+             ', '.join('%d: %.1f' % (N, abs(wide[N])) for N in sorted(wide))))
 
 
 def part_qmc(board, args, res, R):
@@ -744,12 +839,29 @@ def verdicts(res, R):
             good = abs(meas - pred) <= max(0.15 * abs(pred), 3 * err)
             ok1 &= good
             rows.append('%s %.2f (H1 %.2f)' % (name, meas, pred))
-        say('H1 static mid-scale step', 'consistent' if ok1 and sig_level(b['F'], b['sF']) else 'contradicted',
+        shp = code_shape(tr['E'], tr['sE']) if tr else {}
+        flat = shp.get('decay', 1.0) > 0.6
+        if not flat:
+            rows.append('but the excess decays with amplitude (%.2f of its small-gain value at %d)'
+                        % (shp['decay'], shp['r_top']))
+        say('H1 static mid-scale step', 'consistent' if ok1 and flat and sig_level(b['F'], b['sF']) else 'contradicted',
             'F relative to %.4g MHz: %s' % (R['freq_mhz']['incommensurate'], ', '.join(rows)))
         f4, f8 = R['freq_mhz']['fs/4 phase 45'], R['freq_mhz']['fs/8']
         r48 = ratio(fr['fs/4 phase 45'], fr['fs/8'])
         say('H2 glitch at each crossing', 'consistent' if abs(r48 - f4 / f8) < 0.3 * f4 / f8 else 'contradicted',
             'F would scale with the crossing rate: fs/4 over fs/8 = %.2f, glitch %.1f' % (r48, f4 / f8))
+    if tr and tr.get('E'):
+        shp = code_shape(tr['E'], tr['sE'])
+        if 'plateau_ok' in shp and 'decay' in shp and 'angle' in shp:
+            ok = shp['plateau_ok'] and shp['decay'] < 0.6 and shp['angle_spread'] < 20 and \
+                abs(shp['E14']) > 5 * tr['sE']
+            say('H7 code table (truncate + e(c))', 'consistent' if ok else 'contradicted',
+                'excess at registers 1-4 %.1f at %.0f deg (spread %.1f), change at 5 %s, %.2f of it left at %d, '
+                'angle spread %.0f deg' % (abs(shp['E14']), np.degrees(np.angle(shp['E14'])), shp['plateau'],
+                                           '%.1f' % shp['break5'] if 'break5' in shp else 'not measured',
+                                           shp['decay'], shp['r_top'], shp['angle_spread']))
+        else:
+            say('H7 code table (truncate + e(c))', 'cannot tell', 'needs gain registers 1-4 and one >= 32 in --small')
     dec = R.get('decoder')
     if dec and len(dec) == 2:
         rr = dec[2]['F'] / dec[1]['F'] if dec[1]['F'] else float('nan')
@@ -790,6 +902,11 @@ def verdicts(res, R):
         s = R['square']
         say('   zc raw square', 'step %.0f units' % s['d'],
             'the step at code 0 itself (F equivalent %.1f); away from 0 linear to %.3f' % (s['F_equiv'], s['away_lin']))
+    if R.get('pairs'):
+        p = R['pairs']
+        say('   zc code pairs', 'worst %s' % '/'.join('%d,%d' % (c, c + 1) for c in p['worst'][:1]),
+            'largest |e(c+1) - e(c)|: %s (16-bit units; H7 predicts them at -1/0 and 0/1)'
+            % ', '.join('%d/%d %.1f' % (c, c + 1, abs(p['adj'][c])) for c in p['worst']))
     if R.get('qmc'):
         q = R['qmc']
         keys = sorted(q)

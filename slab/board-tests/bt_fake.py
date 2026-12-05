@@ -43,6 +43,12 @@ FLOOR_LIN = 4.0            # assumed floor with the max-linearity decoder (scena
 DELTA_SNR = FLOOR_SNR * math.pi / 2
 DELTA_LIN = FLOOR_LIN * math.pi / 2
 GLITCH = 0.08              # 'glitch': fundamental per crossing, 16-bit units per MHz of tone
+# 'codetable': the RF-DAC keeps the top 14 bits (floor) and each code c near mid-scale is off by
+# rho * e(c) (16-bit units): a static table whose error current arrives rotated by rho. Synthetic values
+# (slab/sim/dac_zero_crossing/code_model.py fits this form); the excess then plateaus while only codes
+# -1/0 occur (registers 1-4), changes at register 5 and decays with amplitude at a fixed angle.
+CODE_TABLE = dict([(0, 100.0)] + [(c, -40.0) for c in range(-10, 0)])
+CODE_ROT_DEG = 40.0
 FB_LATENCY_NS = 80.0
 
 # every QickSoc method name a script reached through the recorder (checked against the real class offline)
@@ -68,6 +74,7 @@ SCENARIOS = {
     'others': 'another process using qick is running (box_session)',
     'glitch': 't12: the floor is a fixed impulse at each zero crossing (grows with frequency), not a static step',
     'adcside': 't12: the floor comes from the ADC side (follows the ADC input level), not the DAC',
+    'codetable': 't12: truncation to 14 bits plus a static error table near mid-scale, rotated (decays with amplitude)',
 }
 # scenarios combine with '+', e.g. 'fridge+sgb_no_delay'
 
@@ -747,7 +754,7 @@ class FakeSoc(QickConfig):
 
     # ---------------------------------------------------------------- t12: the DAC around code 0
     def _delta(self, g):
-        if 'glitch' in self.flags or 'adcside' in self.flags:
+        if 'glitch' in self.flags or 'adcside' in self.flags or 'codetable' in self.flags:
             return 0.0
         mode = self.rf._get_block('dac', self['gens'][g]['dac']).DecoderMode
         return DELTA_LIN if mode == 2 else DELTA_SNR
@@ -779,7 +786,13 @@ class FakeSoc(QickConfig):
         n = np.arange(8192)
         sig = p['sig']
         st = self._zc.get(gcfg['dac'])
-        if st and st['raw'] == 'square':
+        if st and st['raw'] == 'sign':
+            x = np.zeros(n.size)
+            for (fd, reg, ph) in sig['tones']:
+                x += reg * np.cos(2 * np.pi * fd * n / fs + np.radians(ph))
+            on = np.any([reg != 0 for (_, reg, _) in sig['tones']])
+            x = np.where(x >= 0, st['c1'], st['c0']).astype(float) if (on or not st['raw_gate']) else x
+        elif st and st['raw'] == 'square':
             per = st['period'] * gcfg['samps_per_clk']
             x = np.where((n // per) % 2 == 0, st['c0'], st['c1']).astype(float)
         elif st and st['raw'] == 'const':
@@ -790,10 +803,18 @@ class FakeSoc(QickConfig):
                 x += reg * np.cos(2 * np.pi * fd * n / fs + np.radians(ph))
             if st:
                 x = x + st['offset'] + self._dither(st, n.size)
-        y = self._dac_static(x, g)
         fr = sig['ro_fdig']
         w = np.hanning(n.size)
-        resp = 2 * np.sum(w * y * np.exp(-2j * np.pi * fr * n / fs)) / np.sum(w)
+        ph = np.exp(-2j * np.pi * fr * n / fs)
+        if 'codetable' in self.flags:
+            c = np.floor(np.floor(x) / 4)
+            scale = 1.0 if self.rf._get_block('dac', gcfg['dac']).DecoderMode != 2 else FLOOR_LIN / FLOOR_SNR
+            e = np.vectorize(lambda k: CODE_TABLE.get(int(k), 0.0))(c) * scale
+            rot = np.exp(1j * np.radians(CODE_ROT_DEG))
+            resp = 2 * np.sum(w * 4 * c * ph) / np.sum(w) + rot * 2 * np.sum(w * e * ph) / np.sum(w)
+            return resp
+        y = self._dac_static(x, g)
+        resp = 2 * np.sum(w * y * ph) / np.sum(w)
         if 'glitch' in self.flags:
             # an impulse of fixed area per crossing: its fundamental grows with the crossing rate
             s = np.sign(x)
