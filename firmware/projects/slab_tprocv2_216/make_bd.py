@@ -34,6 +34,8 @@ Options (defaults in DEFAULTS):
   int_dac_mult      integer plan: {DAC tile: sample rate / B} for tiles 1-3 (16 only, for now)
   sg_b              generator channel 0 is axis_sg_b_v1 (QICK II candidate B), step 8 below.
                     --sg-b sets it on any variant and adds "-sgb" to the variant name.
+  zc                zero-crossing test stage on DAC tile 0 (offset, dither, raw codes), step 9 below.
+                    --zc sets it on any variant and adds "-zc" to the variant name.
 
 Changes relative to stock, for every variant:
 1. Vivado 2024.1 (the version the lab can run).
@@ -61,6 +63,12 @@ Changes relative to stock, for every variant:
    reference) with the same ports, register map and wave word, plus the tProc
    time base (t_clk, t_time_abs) so its sample counter can start at tProc time
    zero. See slab/notes/qick2-generator.md.
+9. zc (off by default): the four 6-stage register slices between the tile-0 generators and
+   the RF-DAC (axis_register_slice_0..3) become one module reference dac_zc_0
+   (hdl/dac_zc.v), also 6 clocks, with an AXI-Lite register bank on the PS clock: per DAC
+   channel a DC offset, dither (four shapes) and raw-code modes (constant, square, triangle).
+   With its registers at their reset values the stage is the register slice: same latency,
+   same output bit for bit. See slab/notes/dac-zero-crossing.md.
 """
 import argparse
 import datetime
@@ -76,7 +84,7 @@ N_BUFFERS = 11
 VIVADO = "2024.1"
 
 DEFAULTS = dict(buffers="weighted", n_buf={}, n_wgt={}, pmem_aw=12, time_sync_period=28, rfb_gate=True,
-                clocks="stock", int_n=39, int_dac_mult={1: 16, 2: 16, 3: 16}, sg_b=False)
+                clocks="stock", int_n=39, int_dac_mult={1: 16, 2: 16, 3: 16}, sg_b=False, zc=False)
 VARIANTS = {
     # the lab image (NOTEBOOK 2026-11-28): 8192 program words, 16384-sample decimated buffers on readouts 0 and 1,
     # 8192 weights everywhere. The full weighted-large sizes need 99 % of the Block RAM on the RF-board design.
@@ -110,6 +118,7 @@ ap.add_argument("--variant", default="standard", choices=sorted(VARIANTS))
 ap.add_argument("--list", action="store_true", help="print the variants and their options, and exit")
 ap.add_argument("--info", metavar="FILE", help="also write the build description (JSON) to FILE")
 ap.add_argument("--sg-b", action="store_true", help="generator channel 0 becomes axis_sg_b_v1 (adds -sgb to the variant name)")
+ap.add_argument("--zc", action="store_true", help="zero-crossing test stage on DAC tile 0 (adds -zc to the variant name)")
 args = ap.parse_args()
 if args.list:
     for name in VARIANTS:
@@ -120,6 +129,9 @@ opt = variant_options(variant)
 if args.sg_b and not opt["sg_b"]:
     variant += "-sgb"
     opt["sg_b"] = True
+if args.zc and not opt["zc"]:
+    variant += "-zc"
+    opt["zc"] = True
 weighted = opt["buffers"] == "weighted"
 assert opt["buffers"] in ("weighted", "plain")
 assert weighted or not opt["n_wgt"]
@@ -394,6 +406,37 @@ set_clock_groups -name intclk_time_dac0 -asynchronous -group $clk_time -group $c
 set_clock_groups -name intclk_time_dac2 -asynchronous -group $clk_time -group $clk_dac2
 set_false_path -through [get_pins -hier -filter {name =~ */rst_time/peripheral_aresetn[0]}]
 """
+
+# 9. zero-crossing stage on DAC tile 0 in place of the four register slices (before the wiring step,
+# so that its AXI-Lite slave is connected and addressed with the others)
+def add_zc(s):
+    for k in range(4):
+        rs = "axis_register_slice_%d" % k
+        s = once(r"  # Create instance: %s, and set properties\n  set %s \[ create_bd_cell -type ip -vlnv QICK:QICK:axis_register_slice_nb:1\.0 %s \]\n"
+                 r"  set_property -dict \[list \\\n    CONFIG\.B \{256\} \\\n    CONFIG\.N \{6\} \\\n  \] \$%s\n\n\n" % (rs, rs, rs, rs), "", s)
+        s = once(r"  connect_bd_intf_net -intf_net %s_m_axis \[get_bd_intf_pins %s/m_axis\] " % (rs, rs),
+                 "  connect_bd_intf_net -intf_net dac_zc_0_m%d_axis [get_bd_intf_pins dac_zc_0/m%d_axis] " % (k, k), s)
+        s = once(r"\[get_bd_intf_pins %s/s_axis\]" % rs, "[get_bd_intf_pins dac_zc_0/s%d_axis]" % k, s)
+        s = once(r" \[get_bd_pins %s/aclk\]" % rs, " [get_bd_pins dac_zc_0/aclk]" if k == 0 else "", s)
+        s = once(r" \[get_bd_pins %s/aresetn\]" % rs, " [get_bd_pins dac_zc_0/aresetn]" if k == 0 else "", s)
+        s = re.sub(r"\n[^\n]*preplace [^\n]*\b%s(_m_axis)?\b[^\n]*" % rs, "", s)
+        assert not re.search(r"\b%s\b" % rs, s), rs
+    s = once(r"(proc create_root_design \{ parentCell \} \{\n)", lambda m: (
+        "# dac_zc source (module reference)\n"
+        "set zc_fw [file normalize [file join [file dirname [info script]] ../..]]\n"
+        "add_files -norecurse -fileset sources_1 [list [file normalize \"$zc_fw/projects/slab_tprocv2_216/hdl/dac_zc.v\"]]\n"
+        "update_compile_order -fileset sources_1\n\n") + m.group(1), s)
+    return s
+
+
+if opt["zc"]:
+    s = add_zc(s)
+    new_cells.append("""  # Create instance: dac_zc_0 (lab: zero-crossing test stage on DAC tile 0, hdl/dac_zc.v)
+  set dac_zc_0 [ create_bd_cell -type module -reference dac_zc dac_zc_0 ]
+  set_property -dict [list CONFIG.LANES {16} CONFIG.TILE {0}] $dac_zc_0
+
+""")
+    axi_slaves.append(("dac_zc_0/s_axi", "dac_zc_0/s_axi_aclk", "dac_zc_0/s_axi_aresetn", "dac_zc_0/s_axi/reg0"))
 
 # 6. wire up: cells, ports, AXI-Lite slaves on new interconnect ports, addresses
 s = once(r"(  # Create instance: axi_dma_mr, and set properties\n)", lambda m: "\n".join(new_cells) + "\n" + m.group(1), s)
