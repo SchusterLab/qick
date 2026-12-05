@@ -28,7 +28,9 @@ Branch `lab/qick2-top`. Notes: `slab/notes/qick2-top.md`, section "Multi-tone bl
   (about 100 % with build P's generator numbers): they do not fit as configured. Options listed in
   the notes (held-level bias, DDC readouts, band-limited readout tones). 18 readouts also exceed
   the conductor's 16-bit result word.
-- Prepared, not built: `configs/s3-bf1-chip-n35-mt6.toml` (DAC latency 62, hash 0xD06B72E1).
+- Prepared, not built: `configs/s3-bf1-chip-n35-mt6.toml` (DAC latency 62, hash 0xD06B72E1). Its
+  generated core passes the full core bench (56 checks: DAC words of the 7 summed tones, readout,
+  conductor, feedback loop at 234 G, time jumps).
 
 ## 2026-12-04: QICK II image P (averager and UltraRAM raw burst) delivered; build Q (player 19756a78 at 599.04 MHz) met but not delivered
 

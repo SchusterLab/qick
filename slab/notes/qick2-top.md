@@ -272,6 +272,14 @@ clipping; the flag says when it did not.
   cases (the clip case saturates 6 samples, and the flag is set as expected), at a DAC
   latency of 58 = description; RESULT ok. The bench showed one thing to get right: the
   record's phase is `freq × tAbs + frame + phase`, while the word carries only frame + phase.
+- Core bench on the prepared one-chip configuration (`s3-bf1-chip-n35-mt6.toml`: drive and
+  6-tone block on DAC 00, bias, 6 readouts, capture, conductor on G/2): 56 checks ok, RESULT
+  ok. DAC latency 62 = description; DAC 00's 7 tones equal in both cases (23 samples
+  saturated in the clip case); readout 0 equal to its model. The feedback loop works with
+  ro0: the bits follow the gains, and the drive is pushed exactly in the rounds with bit 1.
+  The loop takes 234 G from the last ADC word to the DAC, the same as without a block. In the
+  readout set the bench puts tone 0 at the readout frequency and silences the other five.
+  Readouts 1-5 are generated and elaborated but not exercised.
 
 **Out of context (measured, one run).** Settings:
 - N_T = 6, NS = 16, N = 9 (a 512-word envelope in block RAM);
