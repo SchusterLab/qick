@@ -45,6 +45,9 @@ BLOCKS = {
     "mtbl_per_tone": dict(res=BL_PER, src="measured, the difference of the NT=6 and NT=3 runs / 3", clock="G",
                           slack=BL_SLACK),
     "sum_per_extra_tone": dict(res=(400, 300, 0, 0, 0), src="est (16 lanes x 17-bit add + saturate)", clock="G", slack=None),
+    "dac_options": dict(res=(3840, 1960, 0, 0, 0),
+                        src="measured, routed OOC at 537.6 MHz: q2_sum OPT 1 against OPT 0, two tones (slab/sim/qick2_dacopt/run_ooc.sh)",
+                        clock="G", slack=0.006),
     "capture_4096": dict(res=(400, 600, 14.5, 0, 0), src="est (128 x 4096 block RAM)", clock="R", slack=None),
     "conductor": dict(res=(1777, 1736, 4.5, 0, 4),
                       src="measured, routed OOC as a system, rq_np_zicond_mulreg_rrr (slab/notes/qick2-conductor-cores.md)",
@@ -102,6 +105,9 @@ def estimate(c):
         extra = sum(sum(schema.subtones(tn) for tn in ch["tones"]) - 1 for ch in c["channels"])
         if extra:
             rows.append(("summing stage, per extra tone", extra, BLOCKS["sum_per_extra_tone"]["res"]))
+        nopt = sum(1 for ch in c["channels"] if ch.get("output_options"))
+        if nopt:
+            rows.append(("DAC output options (q2_dacopt), per channel", nopt, BLOCKS["dac_options"]["res"]))
     for cp in c["captures"]:
         if cp.get("type") == "q2_rawcap":
             r = BLOCKS["rawcap"]["res"]
@@ -151,6 +157,9 @@ def estimate(c):
                       "as the generator"))
     if any(len(ch["tones"]) > 1 for ch in c["channels"]):
         risks.append(("summing stage", gl, "low (est)", "one adder and a saturation per register stage"))
+    if any(ch.get("output_options") for ch in c["channels"]):
+        risks.append(("output options", gl, "medium" if slow else "high",
+                      "+0.006 ns routed out of context at 537.6 MHz (measured); worst path the dither add into the lane's offset"))
     if c.get("conductor"):
         risks.append(("conductor", gl if c["conductor"].get("clock") == "G" else rl, hi if c["conductor"].get("clock") == "G" else "low", "+0.012 ns out of context as a system (measured)"))
     if c.get("readouts"):
