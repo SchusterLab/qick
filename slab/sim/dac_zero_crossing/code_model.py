@@ -5,6 +5,7 @@
     python3 code_model.py WORKDIR codes          which 14-bit codes each gain register produces
     python3 code_model.py WORKDIR fit DATA.json  fit the models to measured points (not in the repo)
     python3 code_model.py WORKDIR demo           fit synthetic data made by the model itself
+    python3 code_model.py WORKDIR demo-bits      the per-bit model on a synthetic carry scan
 
 1. `sim` plays const pulses (outsel dds, so the gain register is the amplitude in LSB16) through
    axis_signal_gen_v6 with the real DDS Compiler model, and through axis_sg_b_v1, at phases 0 and 180,
@@ -240,6 +241,82 @@ def show_fit(name, F, regs, z, pred, sigma):
     print("  chi2 %.1f for %d complex points (sigma %.2g)" % (chi2, len(regs), sigma))
 
 
+
+# ----------------------------------------------------------------------------------------------- per-bit model
+#
+# After the carry scan: the error is at every binary carry of the low bits, growing with the number of
+# bits that flip. Two forms are fitted:
+#   'bits'    each of the 14 DAC input bits j has a complex weight error dw_j at the tone frequency
+#             (static mis-weight plus a skew): v[n] = 4 c[n] + sum_j dw_j b_j[n]
+#   'toggle'  an error at each sample where bits change, per bit j, signed by the direction of the
+#             code step: v[n] = 4 c[n] + sum_j g_j |b_j[n] - b_j[n-1]| sign(c[n] - c[n-1])
+# A signed per-bit toggle term (g_j (b_j[n] - b_j[n-1])) is the 'bits' form with a frequency-dependent
+# dw_j, so at one frequency only these two are distinguishable.
+
+NBITS = 14
+
+
+def bits14(c):
+    """Two's-complement bits of 14-bit codes: array (n, 14) of 0/1 (bit 13 the sign bit)."""
+    u = np.asarray(c, np.int64) & 0x3fff
+    return ((u[:, None] >> np.arange(NBITS)) & 1).astype(float)
+
+
+def env_codes(A, B, fd_over_fs, n=11502, phi0=0.3, dither=None, sign=1):
+    """Codes of the full-rate-envelope method: x = floor(sign A cos + B (+ dither)), code floor(x / 4)."""
+    k = np.arange(n)
+    x = sign * A * np.cos(2 * np.pi * fd_over_fs * k + phi0) + B
+    if dither is not None:
+        x = x + dither[:n]
+    x = np.clip(np.floor(x), -32768, 32767).astype(np.int64)
+    return x >> 2
+
+
+def fund_meas(v, fd_over_fs, phi0=0.3, zone=2):
+    """Complex fundamental (amplitude units) relative to a cos of phase phi0, as measured (zone 2: conj)."""
+    k = np.arange(len(v))
+    f = 2 * np.mean(v * np.exp(-1j * (2 * np.pi * fd_over_fs * k + phi0)))
+    return np.conj(f) if zone == 2 else f
+
+
+def bit_features(cp, cm, fd_over_fs, phi0=0.3, zone=2):
+    """Ideal value and per-bit features of the (z+ - z-)/2 measurement for code streams cp (+A) and cm (-A).
+    Returns (ideal, F_bits[14], F_toggle[14])."""
+    def one(c):
+        b = bits14(c)
+        db = np.abs(np.diff(b, axis=0, prepend=b[:1]))
+        sg = np.sign(np.diff(c, prepend=c[:1]))[:, None]
+        return (fund_meas(4.0 * c, fd_over_fs, phi0, zone),
+                np.array([fund_meas(b[:, j], fd_over_fs, phi0, zone) for j in range(NBITS)]),
+                np.array([fund_meas(db[:, j] * sg[:, 0], fd_over_fs, phi0, zone) for j in range(NBITS)]))
+    a, b = one(np.asarray(cp)), one(np.asarray(cm))
+    return tuple((x - y) / 2 for x, y in zip(a, b))
+
+
+def fit_bits(feats, z, sigma, kind="bits", ridge=1e-2):
+    """Complex least squares for dw (kind 'bits') or g ('toggle'): z - ideal = sum_j p_j F_j.
+    feats: list of (ideal, Fb, Ft); z: complex measured values. Ridge in units of sigma^2."""
+    idx = 1 if kind == "bits" else 2
+    A = np.array([f[idx] for f in feats])
+    y = np.array([zz - f[0] for zz, f in zip(z, feats)])
+    AH = A.conj().T
+    p = np.linalg.solve(AH @ A + ridge * np.eye(NBITS), AH @ y)
+    res = y - A @ p
+    return p, res, float(np.sum(np.abs(res) ** 2) / sigma ** 2)
+
+
+def predict_bits(feat, p, kind="bits"):
+    return feat[0] + np.dot(feat[1 if kind == "bits" else 2], p)
+
+
+def synthetic_dw():
+    """Made-up per-bit errors for the demo and the fake: the low 7 bits (a binary segment) together
+    about 30 LSB16 light, rotated by 40 degrees; the upper bits exact. Not a measurement."""
+    dw = np.zeros(NBITS, complex)
+    dw[:7] = -30.0 * 2.0 ** np.arange(7) / (2 ** 7 - 1) * np.exp(1j * np.radians(40))
+    return dw
+
+
 def main():
     work, cmd = sys.argv[1], sys.argv[2]
     if cmd == "sim":
@@ -249,6 +326,19 @@ def main():
     if cmd == "codes":
         report_codes(seq, "trunc")
         report_codes(seq, "round")
+        return
+    if cmd == "demo-bits":
+        # synthetic only: a carry scan (A = 2 on B = 4m) made by the per-bit model, fitted back
+        fr = (FS - F_PHYS[0]) / FS
+        dw = synthetic_dw()
+        Bs = [0, 4, 8, 12, 16, 20, 32, 64, 128, 132, 256, 260, 512, 1024, 1028, 4096, 16384, -4, -256, 2048, 8192]
+        feats = [bit_features(env_codes(2, B, fr), env_codes(2, B, fr, sign=-1), fr) for B in Bs]
+        rng = np.random.default_rng(2)
+        z = [predict_bits(f, dw) + 0.3 * complex(*rng.normal(size=2)) for f in feats]
+        p, res, chi = fit_bits(feats, z, 0.3)
+        print("synthetic carry scan, per-bit fit: chi2 %.1f for %d points" % (chi, len(Bs)))
+        for j in range(NBITS):
+            print("  bit %2d  true %7.2f %7.2f   fit %7.2f %7.2f" % (j, dw[j].real, dw[j].imag, p[j].real, p[j].imag))
         return
     if cmd == "demo":
         F = Features(seq)
@@ -363,6 +453,19 @@ def main():
         z = {int(r): complex(i, q) for r, i, q in zip(d["regs"], d["i"], d["q"])}
         F = Features(seq)
         run_fit(F, sorted(r for r in z if 1 <= r <= int(d.get("rmax", 128))), z, float(d["sigma"]))
+        return
+    if cmd == "demo-bits":
+        # synthetic only: a carry scan (A = 2 on B = 4m) made by the per-bit model, fitted back
+        fr = (FS - F_PHYS[0]) / FS
+        dw = synthetic_dw()
+        Bs = [0, 4, 8, 12, 16, 20, 32, 64, 128, 132, 256, 260, 512, 1024, 1028, 4096, 16384, -4, -256, 2048, 8192]
+        feats = [bit_features(env_codes(2, B, fr), env_codes(2, B, fr, sign=-1), fr) for B in Bs]
+        rng = np.random.default_rng(2)
+        z = [predict_bits(f, dw) + 0.3 * complex(*rng.normal(size=2)) for f in feats]
+        p, res, chi = fit_bits(feats, z, 0.3)
+        print("synthetic carry scan, per-bit fit: chi2 %.1f for %d points" % (chi, len(Bs)))
+        for j in range(NBITS):
+            print("  bit %2d  true %7.2f %7.2f   fit %7.2f %7.2f" % (j, dw[j].real, dw[j].imag, p[j].real, p[j].imag))
         return
     if cmd == "demo":
         # synthetic only: a made-up window table, rotated by 40 degrees, plus noise

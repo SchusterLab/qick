@@ -109,6 +109,30 @@ delay, the angle changes by a few degrees over a 5 % frequency span, as observed
 frequency (where a delay would vanish) cannot be measured in the RF Out zone-2 setup, so the split
 between a static error and a delayed one rests on the model.
 
+**Superseded by the carry scan (per-bit model).** A scan of single code transitions (a tone of 2 units
+on offsets 4m, so the DAC toggles between codes m-1 and m only) shows the error at every binary carry
+of the low bits, growing with the number of bits that flip and saturating near 7-8 bits, always at
+about the same angle; transitions next to a carry show nothing. The table near code 0 above was the
+mid-scale carry (all 14 bits flip) seen through tones centred on 0. The model is now per bit: each DAC
+input bit j has a complex weight error dw_j at the tone frequency (static mis-weight plus skew), and
+the error at the fundamental is sum_j dw_j times bit j's fundamental (`code_model.py`: `bits14`,
+`env_codes`, `bit_features`, `fit_bits`, `demo-bits` with synthetic weights). Fitted to the carry scan
+alone, it predicts the tone-on-offset sets and the stock small-gain sets without refitting, to a few
+units at small amplitude; it misses an extra quadrature at large amplitude (see the open item). A
+toggle model (an error at each sample where bits change, signed by the direction of the code step)
+fits the carry scan equally well but fails the other sets by a factor of ten, so the data prefer the
+per-bit weight form. At one frequency a signed per-bit toggle term is indistinguishable from a complex
+weight; mix mode (every cell switching every half clock) would separate them.
+
+Model predictions (not measurements): uniform dither of full width about 1024 (the stage's RPDF with
+k = 9) removes the floor at small amplitudes and leaves a few units up to amplitude 256, at a noise of
+about 4 units rms per quadrature in a 1 us window; width 64 is too narrow (worse at middle amplitudes).
+An offset helps only if the tone's code range [B - A, B + A] / 4 avoids deep carries: offsets are in
+16-bit units and the carries are in 14-bit codes (offset 256 is code 64, itself a 6-bit carry). A
+digital pre-correction from the fitted weights (a per-bit gain and a one-sample-delayed tap for the
+quadrature) needs iterating because the correction changes the low bits, and is limited by the 4-unit
+code step; it is exact at one frequency and degrades by about 2.5 % of the error per 50 MHz.
+
 **Open item: a wider-range term.** Between registers 256 and about 3300 the arriving amplitude is flat
 to 1 %, but its angle moves by about 1.5 degrees, mostly below about 768. The table model does not
 produce this (it has no error that far out), and receive-chain compression does not either: that
