@@ -11,6 +11,8 @@ Configuration phases (written over AXI-Lite, then UPDATE), one every 700 clocks:
   3  ch0 all off again; ch1 triangle -300..300, 4.5 LSB / 2 clocks, + TPDF k=2; ch2 dither on, k=0;
      ch3 triangle with C0 > C1 (holds C0)
   4  ch0 offset -32768 with dither k=12 RPDF (negative saturation); ch1 off; ch2 square P=0; ch3 off
+  5  ch0 sign mode -1/0; ch1 sign mode -16/15 gated by tvalid; ch2 square -3/2 gated by tvalid;
+     ch3 sign mode over triangle (sign wins) with offset +5
 Every phase also checks that the bits are those of the model. Inputs: full-range random, small
 values around 0, values near both rails; tvalid in windows.
 """
@@ -27,8 +29,8 @@ L, NCH = 16, 4
 M32 = 0xffffffff
 
 
-def ctrl(off=0, dith=0, gate=0, shape=0, k=0, raw=0):
-    return off | dith << 1 | gate << 2 | shape << 4 | k << 8 | raw << 12
+def ctrl(off=0, dith=0, gate=0, shape=0, k=0, raw=0, sign=0, rgate=0):
+    return off | dith << 1 | gate << 2 | shape << 4 | k << 8 | raw << 12 | sign << 14 | rgate << 15
 
 
 def raw_reg(c0, c1):
@@ -52,6 +54,10 @@ PHASES = {
         1: dict(ctrl=0),
         2: dict(ctrl=ctrl(raw=2), raw=raw_reg(100, -100), per=0),
         3: dict(ctrl=0)},
+    5: {0: dict(ctrl=ctrl(sign=1), raw=raw_reg(-1, 0)),
+        1: dict(ctrl=ctrl(sign=1, rgate=1), raw=raw_reg(-16, 15)),
+        2: dict(ctrl=ctrl(raw=2, rgate=1), raw=raw_reg(-3, 2), per=2),
+        3: dict(ctrl=ctrl(raw=3, sign=1, off=1), raw=raw_reg(-7, 7), off=5, step=0x10000)},
 }
 REG = dict(ctrl=0x00, off=0x04, raw=0x08, per=0x0C, step=0x10, seed=0x14)
 
@@ -97,12 +103,12 @@ class Ch:
 
     def __init__(self, ch):
         self.ch = ch
-        self.cfg = dict(off_en=0, dith_en=0, gate=0, shape=0, raw=0, k=0, off=0, c0=0, c1=0, per=0, step=0, seed=0)
+        self.cfg = dict(off_en=0, dith_en=0, gate=0, shape=0, raw=0, sign=0, rgate=0, k=0, off=0, c0=0, c1=0, per=0, step=0, seed=0)
         self.load_d = 0
         self.sq_lvl = 0; self.sq_cnt = 0; self.tri_acc = 0; self.tri_cand = 0; self.tri_dir = 0; self.tri_ph = 0
         self.raw_val = 0
         self.st = [0] * L; self.um = [0] * L; self.vm = [0] * L; self.um_pl = 0; self.dmax_r = 0
-        self.x1 = [0] * L; self.v1 = 0; self.x2 = [0] * L; self.d2 = [0] * L; self.dith_on2 = 0
+        self.x1 = [0] * L; self.v1 = 0; self.sign_act1 = 0; self.raw_act1 = 0; self.x2 = [0] * L; self.d2 = [0] * L; self.dith_on2 = 0
         self.s3 = [0] * L; self.d3 = [0] * L; self.s4 = [0] * L; self.y5 = [0] * L; self.y6 = [0] * L
 
     def edge(self, din, vin, load, shadow):
@@ -113,7 +119,7 @@ class Ch:
             sc = shadow["ctrl"]
             k = (sc >> 8) & 15
             n["cfg"] = dict(off_en=sc & 1, dith_en=(sc >> 1) & 1, gate=(sc >> 2) & 1, shape=(sc >> 4) & 3,
-                            k=min(k, 12), raw=(sc >> 12) & 3, off=s16(shadow["off"]), c0=s16(shadow["raw"]),
+                            k=min(k, 12), raw=(sc >> 12) & 3, sign=(sc >> 14) & 1, rgate=(sc >> 15) & 1, off=s16(shadow["off"]), c0=s16(shadow["raw"]),
                             c1=s16(shadow["raw"] >> 16), per=shadow["per"] & 0xffffff, step=s32(shadow["step"]),
                             seed=shadow["seed"])
         mask = (1 << c["k"]) - 1
@@ -161,7 +167,12 @@ class Ch:
         dmax = self.dmax_r
         x2, d2, s3, d3, s4, y5 = [], [], [], [], [], []
         for j in range(L):
-            x2.append(self.raw_val if c["raw"] != 0 else self.x1[j])
+            if self.sign_act1:
+                x2.append(c["c0"] if self.x1[j] < 0 else c["c1"])
+            elif self.raw_act1:
+                x2.append(self.raw_val)
+            else:
+                x2.append(self.x1[j])
             u, v = self.um[j], self.vm[j]
             up = self.um_pl if j == 0 else self.um[j - 1]
             d = [2 * u - dmax, u - v, u - up, u + up - dmax][c["shape"]]
@@ -170,6 +181,8 @@ class Ch:
             d3.append(self.d2[j] if self.dith_on2 else 0)
             s4.append(self.s3[j] + self.d3[j])
             y5.append(max(-32768, min(32767, self.s4[j])))
+        sign_act1 = int(c["sign"] and ((not c["rgate"]) or vin))
+        raw_act1 = int((not c["sign"]) and c["raw"] != 0 and ((not c["rgate"]) or vin))
         dith_on2 = int(c["dith_en"] and c["k"] != 0 and ((not c["gate"]) or self.v1))
         # commit
         if "cfg" in n:
@@ -182,6 +195,7 @@ class Ch:
         self.y5, self.s4, self.d3, self.s3 = y5, s4, d3, s3
         self.d2, self.x2, self.dith_on2 = d2, x2, dith_on2
         self.x1, self.v1 = list(din), vin
+        self.sign_act1, self.raw_act1 = sign_act1, raw_act1
         return [y & 0xffff for y in self.y6]
 
 

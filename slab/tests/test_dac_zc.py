@@ -82,11 +82,13 @@ def test_encode_decode_round_trip(qq):
     assert off['offset'] == 0 and off['dither_bits'] == 0 and off['raw'] == 'off'
     assert zc_encode()['ctrl'] & 0x3003 == 0       # everything off: no offset, no dither, no raw
     kw = dict(offset=-6, dither_bits=5, dither_shape='tpdf_hp', dither_gate=True, raw='triangle',
-              c0=-100, c1=100, period=7, step=0.25, seed=0xdeadbeef)
+              c0=-100, c1=100, period=7, step=0.25, seed=0xdeadbeef, raw_gate=False)
     r = zc_encode(**kw)
     assert r['ctrl'] == 1 | 2 | 4 | (2 << 4) | (5 << 8) | (3 << 12)
     assert r['offset'] == 0xfffa and r['raw'] == (0xff9c | (100 << 16)) and r['step'] == 32768
     assert zc_decode(r) == kw
+    s = zc_encode(raw='sign', c0=-1, c1=0, raw_gate=True)
+    assert s['ctrl'] >> 12 == 0b1100 and zc_decode(s)['raw'] == 'sign' and zc_decode(s)['raw_gate']
 
 
 @pytest.mark.parametrize('bad', [dict(offset=40000), dict(offset=0.5), dict(dither_bits=13),

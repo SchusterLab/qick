@@ -24,12 +24,18 @@
 //     1 const     C0
 //     2 square    C0 for P clocks, C1 for P clocks, repeating
 //     3 triangle  from C0 up to C1 and back, STEP/65536 LSB per 2 clocks (C0 < C1)
+// Sign mode (CTRL[14], over the raw mode): each sample is C1 where the generator's sample is >= 0
+// and C0 where it is < 0, so a tone from the generator becomes a two-level pattern between two
+// chosen codes at the tone's frequency and phase (reads the DAC's levels with an RF readout; phase
+// 180 swaps the levels). Raw gate (CTRL[15]): raw and sign modes act only while the generator's
+// tvalid is high (during pulses); otherwise its samples pass through.
 //
 // Registers (AXI-Lite, s_axi_aclk). Channel c at 0x20*c; writes go to shadow registers and
 // take effect together when UPDATE is written (which also restarts the raw generator and
 // reseeds the dither). Reads return the shadow registers.
 //   0x00 CTRL    [0] offset on  [1] dither on  [2] dither only during pulses
 //                [5:4] dither shape  [11:8] dither bits k (0..12)  [13:12] raw mode
+//                [14] sign mode  [15] raw/sign only during pulses
 //   0x04 OFFSET  [15:0] signed offset, LSB16
 //   0x08 RAW     [15:0] C0, [31:16] C1 (signed)
 //   0x0C PERIOD  [23:0] square half period, clocks (0 is taken as 1)
@@ -188,6 +194,7 @@ module dac_zc_ch #(
    (* max_fanout = 32 *) reg cfg_off_en;
    reg        cfg_dith_en, cfg_gate;
    (* max_fanout = 32 *) reg [1:0] cfg_shape, cfg_raw;
+   (* max_fanout = 32 *) reg cfg_sign, cfg_rgate;
    reg [3:0]  cfg_k;
    reg [15:0] cfg_off;
    reg signed [15:0] cfg_c0, cfg_c1;
@@ -196,11 +203,12 @@ module dac_zc_ch #(
    always @(posedge clk) begin
       if (!rstn) begin
          cfg_off_en <= 0; cfg_dith_en <= 0; cfg_gate <= 0; cfg_shape <= 0; cfg_raw <= 0; cfg_k <= 0;
+         cfg_sign <= 0; cfg_rgate <= 0;
          cfg_off <= 0; cfg_c0 <= 0; cfg_c1 <= 0; cfg_per <= 0; cfg_step <= 0; cfg_seed <= 0;
       end else if (load) begin
          cfg_off_en <= sh_ctrl[0]; cfg_dith_en <= sh_ctrl[1]; cfg_gate <= sh_ctrl[2];
          cfg_shape <= sh_ctrl[5:4]; cfg_k <= (sh_ctrl[11:8] > 4'd12) ? 4'd12 : sh_ctrl[11:8];
-         cfg_raw <= sh_ctrl[13:12];
+         cfg_raw <= sh_ctrl[13:12]; cfg_sign <= sh_ctrl[14]; cfg_rgate <= sh_ctrl[15];
          cfg_off <= sh_off[15:0]; cfg_c0 <= sh_raw[15:0]; cfg_c1 <= sh_raw[31:16];
          cfg_per <= sh_per[23:0]; cfg_step <= sh_step; cfg_seed <= sh_seed;
       end
@@ -286,6 +294,7 @@ module dac_zc_ch #(
 
    // ---------------------------------------------------------------- datapath, 6 registers
    reg [16*LANES-1:0] x1;  reg v1;                   // r1
+   (* max_fanout = 32 *) reg sign_act1, raw_act1;    // r1: sign / raw source for this clock (timing)
    reg signed [15:0]  x2 [0:LANES-1];                // r2
    reg signed [13:0]  d2 [0:LANES-1];
    reg                dith_on2;
@@ -296,14 +305,16 @@ module dac_zc_ch #(
    wire signed [13:0] dmax = $signed({1'b0, dmax_r});       // D - 1
    always @(posedge clk) begin
       if (!rstn) begin
-         x1 <= 0; v1 <= 1'b0; dith_on2 <= 1'b0; y5 <= 0; y6 <= 0;
+         x1 <= 0; v1 <= 1'b0; sign_act1 <= 1'b0; raw_act1 <= 1'b0; dith_on2 <= 1'b0; y5 <= 0; y6 <= 0;
          for (j = 0; j < LANES; j = j + 1) begin x2[j] <= 0; d2[j] <= 0; s3[j] <= 0; d3[j] <= 0; s4[j] <= 0; end
       end else begin
          x1 <= din; v1 <= vin;
+         sign_act1 <= cfg_sign & (~cfg_rgate | vin);
+         raw_act1  <= ~cfg_sign & (cfg_raw != 2'd0) & (~cfg_rgate | vin);
          dith_on2 <= cfg_dith_en & (cfg_k != 4'd0) & (~cfg_gate | v1);
          for (j = 0; j < LANES; j = j + 1) begin
             // r2: source select and dither value
-            x2[j] <= (cfg_raw != 2'd0) ? raw_val : x1[16*j +: 16];
+            x2[j] <= sign_act1 ? (x1[16*j+15] ? cfg_c0 : cfg_c1) : raw_act1 ? raw_val : x1[16*j +: 16];
             case (cfg_shape)
                2'd0: d2[j] <= $signed({1'b0, um[j]}) * 2 - dmax;
                2'd1: d2[j] <= $signed({1'b0, um[j]}) - $signed({1'b0, vm[j]});
