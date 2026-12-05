@@ -791,6 +791,130 @@ class RFDC(SocIP, xrfdc.RFdc):
         self.settings_cache['dac'][blockname]['output_curr'] = rounded
         return rounded
 
+    # RF-DAC decoder modes (xrfdc.h: XRFDC_DECODER_MAX_SNR_MODE 1, XRFDC_DECODER_MAX_LINEARITY_MODE 2).
+    # PG269 (XRFdc_SetDecoderMode): "Maximum SNR, for non-randomized decoder", "Maximum linearity,
+    # for randomized decoder". DS926 table 6 (ZU4xDR, 20 mA, 240 MHz, typical): noise density
+    # -164.4 dBm/Hz (low noise) vs -158.4 dBm/Hz (high linearity); HD2 -71.8 vs -87.5 dBc.
+    DAC_DECODER_MODES = {'snr': 1, 'linearity': 2}
+
+    def get_dac_decoder_mode(self, blockname):
+        """Read the RF-DAC decoder mode back from the converter.
+
+        Parameters
+        ----------
+        blockname : str
+            Channel ID (2-digit string)
+
+        Returns
+        -------
+        str
+            'snr' (maximum SNR, non-randomized decoder; the IP's default) or 'linearity'
+            (maximum linearity, randomized decoder)
+        """
+        code = self._get_block('dac', blockname).DecoderMode
+        names = {v: k for k, v in self.DAC_DECODER_MODES.items()}
+        if code not in names:
+            raise RuntimeError("DAC %s: unexpected decoder mode code %r" % (blockname, code))
+        return names[code]
+
+    def set_dac_decoder_mode(self, blockname, mode):
+        """Set the RF-DAC decoder mode, and return the mode read back.
+
+        A run-time register write (XRFdc_SetDecoderMode writes the decoder control and decoder
+        clock registers of the block); the driver neither restarts the tile nor recalibrates.
+        'linearity' randomizes the selection of the DAC's current cells, which spreads their
+        static mismatch into noise: about 6 dB more noise density in exchange for lower
+        harmonics and intermodulation (DS926, ZU4xDR). See slab/notes/dac-zero-crossing.md.
+
+        Parameters
+        ----------
+        blockname : str
+            Channel ID (2-digit string)
+        mode : str or int
+            'snr' (1) or 'linearity' (2)
+
+        Returns
+        -------
+        str
+            the mode read back after the write
+        """
+        if isinstance(mode, str):
+            if mode not in self.DAC_DECODER_MODES:
+                raise RuntimeError("DAC decoder mode must be one of %s, not %r" % (list(self.DAC_DECODER_MODES), mode))
+            code = self.DAC_DECODER_MODES[mode]
+        else:
+            code = int(mode)
+            if code not in self.DAC_DECODER_MODES.values():
+                raise RuntimeError("DAC decoder mode code must be 1 (snr) or 2 (linearity), not %r" % (mode,))
+        self.logger.info('DAC %s: setting decoder mode %d' % (blockname, code))
+        self._get_block('dac', blockname).DecoderMode = code
+        got = self.get_dac_decoder_mode(blockname)
+        if self.DAC_DECODER_MODES[got] != code:
+            raise RuntimeError("DAC %s: decoder mode reads back %s after writing %d" % (blockname, got, code))
+        self.settings_cache['dac'][blockname]['decoder_mode'] = got
+        return got
+
+    def get_dac_qmc(self, blockname):
+        """Read the RF-DAC block's QMC settings (gain, phase, offset; xrfdc QMCSettings) as a dict."""
+        return dict(self._get_block('dac', blockname).QMCSettings)
+
+    def set_dac_qmc_offset(self, blockname, offset):
+        """Set the offset of the RF-DAC block's QMC (quadrature modulator correction) stage.
+
+        Experimental. The driver writes the offset for DAC blocks as for ADC blocks
+        (XRFdc_SetQMCSettings, a signed 12-bit field, -2048..2047; PG269: "Offset correction is done
+        by adding a fixed LSB value to the sampled signal" and "the QMC block can supply gain and
+        offset correction to a converter used in real mode"). Not verified: whether the QMC stage is
+        in the signal path when the DAC datapath is bypassed (datapath mode 4, the full-speed
+        generators' tile), the size of its LSB, and where it sits relative to the mixer on
+        interpolated tiles (before the mixer an offset is a tone at the NCO frequency, not DC).
+        Measure before relying on it (slab/board-tests/t12_zero_crossing.py, part "qmc").
+
+        The other QMC settings are read and written back unchanged; the update is immediate.
+
+        Parameters
+        ----------
+        blockname : str
+            Channel ID (2-digit string)
+        offset : int
+            -2048..2047
+
+        Returns
+        -------
+        int
+            the offset read back
+        """
+        offset = int(offset)
+        if not -2048 <= offset <= 2047:
+            raise RuntimeError("QMC offset must be in -2048..2047, not %d" % offset)
+        blk = self._get_block('dac', blockname)
+        qmc = dict(blk.QMCSettings)
+        qmc['OffsetCorrectionFactor'] = offset
+        qmc['EventSource'] = xrfdc.EVNT_SRC_IMMEDIATE
+        self.logger.info('DAC %s: setting QMC offset %d' % (blockname, offset))
+        blk.QMCSettings = qmc
+        got = int(dict(blk.QMCSettings)['OffsetCorrectionFactor'])
+        if got >= 2048:      # in case the driver returns the raw 12-bit field
+            got -= 4096
+        return got
+
+    def get_dac_settings(self, blockname):
+        """Read back the analog and datapath settings of an RF-DAC block that bear on small-signal
+        linearity, as a dict. Fields that the installed xrfdc cannot read are given as
+        'unreadable: <error>'."""
+        blk = self._get_block('dac', blockname)
+        out = {}
+        for name in ('DecoderMode', 'NyquistZone', 'InvSincFIR', 'DataPathMode', 'InterpolationFactor',
+                     'IMRPassMode', 'OutputCurr', 'QMCSettings', 'MixerSettings'):
+            try:
+                v = getattr(blk, name)
+                out[name] = v if isinstance(v, (int, float, str)) else dict(v)
+            except Exception as e:
+                out[name] = 'unreadable: %s' % (e,)
+        out['decoder_mode'] = {v: k for k, v in self.DAC_DECODER_MODES.items()}.get(out['DecoderMode'], None)
+        out['dac_power'] = self['dac_power']
+        return out
+
     def get_adc_cal(self, blockname):
         """Get the current calibration coefficients for an ADC.
 
@@ -944,7 +1068,14 @@ class QickSoc(Overlay, QickConfig):
     #gain_resolution_signed_bits = 16
 
     # Constructor.
-    def __init__(self, bitfile=None, download=True, no_tproc=False, no_rf=False, force_init_clks=False, clk_output=None, external_clk=None, dac_sample_rates=None, adc_sample_rates=None, **kwargs):
+    def __init__(self, bitfile=None, download=True, no_tproc=False, no_rf=False, force_init_clks=False, clk_output=None, external_clk=None, dac_sample_rates=None, adc_sample_rates=None, dac_decoder_mode=None, **kwargs):
+        """
+        dac_decoder_mode : None, str or dict
+            RF-DAC decoder mode to set after loading (lab addition, see set_dac_decoder_mode()).
+            None (default) leaves every DAC as the firmware configured it; 'snr' or 'linearity'
+            sets every DAC; a dict sets some: keys are DAC blocknames ('00') or generator indices.
+            The modes read back are in soccfg['rf']['dacs'][blockname]['decoder_mode'].
+        """
         if bitfile is None:
             bitfile = bitfile_path()
 
@@ -1060,6 +1191,9 @@ class QickSoc(Overlay, QickConfig):
                 self.rf.configure_sample_rates(dac_sample_rates, adc_sample_rates)
 
         self.map_signal_paths(no_tproc)
+
+        if not no_rf:
+            self._init_dac_decoder_modes(dac_decoder_mode)
         if not no_tproc:
             #self.tnet = self.qick_net_0
             self._streamer = DataStreamer(self)
@@ -1602,6 +1736,75 @@ class QickSoc(Overlay, QickConfig):
         """
 
         self.gens[ch].set_nyquist(nqz)
+
+    def _dac_blockname(self, ch):
+        """A DAC blockname ('00') from a blockname or a generator index."""
+        if isinstance(ch, str):
+            if ch not in self['rf']['dacs']:
+                raise RuntimeError("no DAC block %r; DACs: %s" % (ch, list(self['rf']['dacs'])))
+            return ch
+        return self['gens'][ch]['dac']
+
+    def _init_dac_decoder_modes(self, dac_decoder_mode):
+        """Apply the constructor's dac_decoder_mode and record every DAC's decoder mode in the config."""
+        if dac_decoder_mode is not None:
+            if isinstance(dac_decoder_mode, dict):
+                todo = {self._dac_blockname(k): v for k, v in dac_decoder_mode.items()}
+            else:
+                todo = {b: dac_decoder_mode for b in self['rf']['dacs']}
+            for b, m in todo.items():
+                self.rf.set_dac_decoder_mode(b, m)
+        for b, d in self['rf']['dacs'].items():
+            try:
+                d['decoder_mode'] = self.rf.get_dac_decoder_mode(b)
+            except Exception as e:
+                # an xrfdc without the DecoderMode property: leave the firmware's setting alone
+                if dac_decoder_mode is not None:
+                    raise
+                logger.info("DAC %s: decoder mode not readable (%s)" % (b, e))
+                d['decoder_mode'] = None
+
+    def set_dac_decoder_mode(self, ch, mode):
+        """Set the RF-DAC decoder mode of a generator's DAC (or of a DAC given by its blockname).
+
+        'snr' is the IP's default (maximum SNR, non-randomized decoder); 'linearity' randomizes the
+        decoder (lower harmonics and intermodulation, about 6 dB more noise density per DS926).
+        A run-time register write; no reload needed. Lab addition: slab/notes/dac-zero-crossing.md.
+
+        Parameters
+        ----------
+        ch : int or str
+            generator index (in 'gens'), or DAC blockname ('00')
+        mode : str
+            'snr' or 'linearity'
+
+        Returns
+        -------
+        str
+            the mode read back
+        """
+        b = self._dac_blockname(ch)
+        got = self.rf.set_dac_decoder_mode(b, mode)
+        self['rf']['dacs'][b]['decoder_mode'] = got
+        return got
+
+    def get_dac_decoder_mode(self, ch):
+        """The RF-DAC decoder mode ('snr' or 'linearity') of a generator's DAC, read from the converter."""
+        b = self._dac_blockname(ch)
+        got = self.rf.get_dac_decoder_mode(b)
+        self['rf']['dacs'][b]['decoder_mode'] = got
+        return got
+
+    def get_dac_settings(self, ch):
+        """Read back a generator's RF-DAC settings that bear on small-signal linearity (decoder mode,
+        Nyquist zone, inverse sinc, datapath mode, interpolation, output current, QMC, mixer)."""
+        return self.rf.get_dac_settings(self._dac_blockname(ch))
+
+    def set_dac_qmc_offset(self, ch, offset):
+        """Experimental: set the QMC offset (-2048..2047) of a generator's RF-DAC block.
+        Whether it reaches the output on a bypassed datapath is not verified; see
+        RFDC.set_dac_qmc_offset(). Returns the offset read back."""
+        return self.rf.set_dac_qmc_offset(self._dac_blockname(ch), offset)
 
     def set_mixer_freq(self, ch, f, ro_ch=None, phase_reset=True, fullscale=False):
         """
