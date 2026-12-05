@@ -751,6 +751,9 @@ class RFQickSocMixin(ABC):
         self.biases = []
 
         self._rfb_config()
+        # lab addition: QickSoc(dac_dither=...) waits until the board's cards are known
+        if hasattr(self, '_apply_dac_dither'):
+            self._apply_dac_dither()
 
     @abstractmethod
     def _rfb_config(self):

@@ -1069,10 +1069,16 @@ class QickSoc(Overlay, QickConfig):
     #gain_resolution_signed_bits = 16
 
     # Constructor.
-    def __init__(self, bitfile=None, download=True, no_tproc=False, no_rf=False, force_init_clks=False, clk_output=None, external_clk=None, dac_sample_rates=None, adc_sample_rates=None, dac_decoder_mode=None, **kwargs):
+    def __init__(self, bitfile=None, download=True, no_tproc=False, no_rf=False, force_init_clks=False, clk_output=None, external_clk=None, dac_sample_rates=None, adc_sample_rates=None, dac_decoder_mode=None, dac_dither=None, **kwargs):
         """
         dac_decoder_mode : None, str or dict
             RF-DAC decoder mode to set after loading (lab addition, see set_dac_decoder_mode()).
+        dac_dither : None, bool, int or dict
+            Lab addition, off by default. On images with the zero-crossing stage (make_bd.py --zc), turn on
+            pulse-gated RPDF dither in front of the RF outputs that have the stage, never on DC-coupled
+            outputs (see set_dac_dither()). True: the default width (dither_bits 9, full width about
+            1024 DAC-word units); an int: that many dither bits; a dict: generator index or DAC
+            blockname -> bits. None or False: the stage is left as the firmware starts (off).
             None (default) leaves every DAC as the firmware configured it; 'snr' or 'linearity'
             sets every DAC; a dict sets some: keys are DAC blocknames ('00') or generator indices.
             The modes read back are in soccfg['rf']['dacs'][blockname]['decoder_mode'].
@@ -1195,6 +1201,10 @@ class QickSoc(Overlay, QickConfig):
 
         if not no_rf:
             self._init_dac_decoder_modes(dac_decoder_mode)
+        self._dac_dither_req = dac_dither
+        if not hasattr(type(self), '_rfb_config'):
+            # an RF-board SoC applies it after the board's cards are known (RFQickSocMixin)
+            self._apply_dac_dither()
         if not no_tproc:
             #self.tnet = self.qick_net_0
             self._streamer = DataStreamer(self)
@@ -1859,6 +1869,67 @@ class QickSoc(Overlay, QickConfig):
         else:
             blk, c = self._zc(ch)
             blk.off(c)
+
+    DAC_DITHER_BITS = 9      # full width about 1024 DAC-word units: covers the binary low segment (F7 note)
+
+    def _gen_index(self, ch):
+        if isinstance(ch, str):
+            for i, gen in enumerate(self.gens):
+                if gen['dac'] == ch:
+                    return i
+            raise RuntimeError('no generator drives DAC %s' % ch)
+        return int(ch)
+
+    def dac_is_dc_coupled(self, ch):
+        """True if a generator's output is DC-coupled: a DC Out card on the RF board (lab addition)."""
+        chain = getattr(self.gens[self._gen_index(ch)], 'rfb_ch', None)
+        card = getattr(chain, 'card', None)
+        return card is not None and getattr(card, 'NAME', '') == 'DC Out'
+
+    def dac_dither_targets(self):
+        """Generators that set_dac_dither() acts on by default: those with a zero-crossing stage in
+        front of their DAC whose output is not DC-coupled."""
+        return [i for i, gen in enumerate(self.gens)
+                if 'zc' in gen.cfg and not self.dac_is_dc_coupled(i)]
+
+    def set_dac_dither(self, ch=None, bits=None, shape='rpdf', gated=True, allow_dc=False):
+        """Turn on dither in the zero-crossing stage (lab images built with make_bd.py --zc) to remove
+        the small-amplitude error of the RF-DAC's binary low bits (slab/notes/dac-zero-crossing.md).
+
+        ch: a generator index or DAC blockname, a list of them, or None for every generator in
+        dac_dither_targets(). bits: dither_bits (default DAC_DITHER_BITS = 9, uniform of full width
+        1022); 0 turns the dither off. shape: a dither shape of the stage ('rpdf' is uniform).
+        gated: dither only while the generator plays a pulse, so idle outputs stay quiet.
+        allow_dc: also on a DC-coupled output (refused otherwise: there the dither is in the band).
+        The stage's other settings (offset, raw modes) go back to off. Returns {generator: settings
+        read back}.
+        """
+        bits = self.DAC_DITHER_BITS if bits is None else int(bits)
+        if ch is None:
+            todo = self.dac_dither_targets()
+        else:
+            todo = [self._gen_index(c) for c in (ch if isinstance(ch, (list, tuple)) else [ch])]
+        out = {}
+        for g in todo:
+            if self.dac_is_dc_coupled(g) and not allow_dc and bits:
+                raise RuntimeError('generator %d drives a DC-coupled output; dither there is in the signal '
+                                   'band (pass allow_dc=True to do it anyway)' % g)
+            if bits:
+                out[g] = self.set_dac_zc(g, dither_bits=bits, dither_shape=shape, dither_gate=gated)
+            else:
+                self.dac_zc_off(g)
+                out[g] = self.get_dac_zc(g)
+        return out
+
+    def _apply_dac_dither(self):
+        req = getattr(self, '_dac_dither_req', None)
+        if req is None or req is False:
+            return
+        if isinstance(req, dict):
+            for ch, bits in req.items():
+                self.set_dac_dither(ch, bits=bits)
+        else:
+            self.set_dac_dither(None, bits=None if req is True else int(req))
 
     def set_mixer_freq(self, ch, f, ro_ch=None, phase_reset=True, fullscale=False):
         """

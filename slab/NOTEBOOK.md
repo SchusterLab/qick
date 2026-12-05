@@ -51,6 +51,12 @@ order: `slab/notes/dac-zero-crossing.md`.
   incoherently over shots). T12 has a verdict H7 (code table), and the fake board a fourth cause.
 - **Open item:** an angle change of about 1.5 degrees between registers 256 and about 768 that the
   table does not explain (note, "Open item").
+- **Carry scan and per-bit model** (commit ac380d16): the error sits at every binary carry of the low
+  bits; per-bit complex weights fit it and predict the other sets; dither of width ~1024 predicted to
+  remove it. Measured afterwards: dither confirmed, mix mode keeps the floor (static weight and skew).
+- **Opt-in fix** `QickSoc(dac_dither=True)` / `set_dac_dither()`: pulse-gated RPDF, 9 bits, stage
+  generators that are not DC-coupled; default off. T12 part `ditherfix`, per-bit patterns in part
+  `pairs`, fake cause `lowbits` (replaces `codetable`).
 - **zc image build:** see the entry below once it finishes.
 
 ## 2026-12-01: board tests: the box's setup from the measurement side (branch `lab/board-tests`)

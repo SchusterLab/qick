@@ -310,10 +310,11 @@ def predict_bits(feat, p, kind="bits"):
 
 
 def synthetic_dw():
-    """Made-up per-bit errors for the demo and the fake: the low 7 bits (a binary segment) together
-    about 30 LSB16 light, rotated by 40 degrees; the upper bits exact. Not a measurement."""
+    """Made-up per-bit errors for the demo: each of the low 8 bits (a binary segment) 9 LSB16 light and
+    lagging by 50 degrees, the upper bits exact. A carry of k low bits then errs by about (k - 1) * 9,
+    growing with the number of bits that flip. Not a measurement."""
     dw = np.zeros(NBITS, complex)
-    dw[:7] = -30.0 * 2.0 ** np.arange(7) / (2 ** 7 - 1) * np.exp(1j * np.radians(40))
+    dw[:8] = -9.0 * np.exp(-1j * np.radians(50))
     return dw
 
 

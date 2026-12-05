@@ -10,8 +10,8 @@ slab/notes/dac-zero-crossing.md). This test measures the transfer curve and fits
 
 and, from the same points, the complex excess E(g) = (z(g) - z(-g)) / (2 k) - g, k complex from the
 large gains (the phase-0/180 difference over a large tone). A static step at mid-scale (H1) gives a
-constant, in-phase E. The code-domain table (H7: the RF-DAC drops the two low bits by truncation, and
-the codes near mid-scale are off by a table e(c) whose error current arrives rotated) gives an E that
+constant, in-phase E. The per-bit model (H7: the RF-DAC drops the two low bits by truncation, and its
+low binary bits are light and lag, so the error sits at every binary carry) gives an E that
 is the same for gain registers 1-4 (only codes -1 and 0 occur), changes at 5 (codes -2 and +1 appear),
 decays with amplitude, and keeps one angle (slab/sim/dac_zero_crossing/code_model.py fits it).
 
@@ -19,7 +19,7 @@ decays with amplitude, and keeps one angle (slab/sim/dac_zero_crossing/code_mode
 constant leak (another source at the same frequency, the readout's own offset) is in c and cannot
 mimic F, which flips with the sign of the pulse. Each part below repeats the fit under one change, and
 the script prints one verdict line per hypothesis (README of the note: H1 static mid-scale step,
-H2 glitch at each crossing, H3 digital, H4 decoder, H5 ADC side, H6 analog after the DAC, H7 code table).
+H2 glitch at each crossing, H3 digital, H4 decoder, H5 ADC side, H6 analog after the DAC, H7 low binary bits).
 
 Parts (--parts, comma list, or 'quick' or 'all'; they run in this order, shortest path to a verdict
 first):
@@ -37,8 +37,11 @@ first):
   square    zc two-level square around 0 against the same square away from 0: the step at code 0
             directly (zc image only; sign mode, so the square is phase-locked to the pulse)
   pairs     zc sign mode: each adjacent pair of 14-bit codes (c, c+1) for c in --pair-range and the wide
-            pairs (-N, N-1) for N in --wide, as a pulse-gated two-level pattern at --freq, phase 0/180:
-            the level difference of every pair, so the table e(c) code by code (zc image only)
+            pairs (-N, N-1) for N in --wide, and the per-bit patterns 0|2^k and 0|2^k-1 (--bits), as a
+            pulse-gated two-level pattern at --freq, phase 0/180: the level difference of every pair,
+            so the level error e(c) code by code and each bit's weight error (zc image only)
+  ditherfix the small-gain set with the stage's pulse-gated RPDF dither off and at --fix-bits (default
+            9 and 11): the transparent fix (QickSoc(dac_dither=...)), as checked on a board (zc image only)
   nqz       F in Nyquist zone 2 (--nqz2-freq)
   harm      2nd and 3rd harmonic against amplitude
   imd       two-tone third-order intermodulation against amplitude (arb envelope, tones f +/- delta)
@@ -65,7 +68,8 @@ import bt_harness as H
 from bt_harness import iq
 
 IMAGES = ('r31', 'sgb', 'zc')
-ORDER = ['refs', 'transfer', 'decoder', 'freq', 'phase', 'adc', 'offset', 'dither', 'square', 'pairs', 'qmc', 'nqz',
+ORDER = ['refs', 'transfer', 'decoder', 'freq', 'phase', 'adc', 'offset', 'dither', 'ditherfix', 'square', 'pairs',
+         'qmc', 'nqz',
          'harm', 'imd', 'atten', 'dc']
 QUICK = ['refs', 'transfer', 'decoder', 'freq']
 DECODER = {1: 'max SNR', 2: 'max linearity'}
@@ -93,6 +97,8 @@ def add_args(p):
     p.add_argument('--sq-away', type=int, default=2048, help='zc square: the same square around this level')
     p.add_argument('--pair-range', default='-16,16', help='part pairs: adjacent 14-bit code pairs (c, c+1), c from a to b-1')
     p.add_argument('--wide', default='1,2,4,8,16,32,64', help='part pairs: wide pairs (-N, N-1), 14-bit codes')
+    p.add_argument('--bits', type=int, default=9, help='part pairs: per-bit patterns up to bit k (0|2^k, 0|2^k-1)')
+    p.add_argument('--fix-bits', default='9,11', help='part ditherfix: RPDF dither bits to try (besides off)')
     p.add_argument('--pair-reg', type=int, default=8192, help='part pairs: gain register of the pulse (only its sign is used)')
     p.add_argument('--nqz2-freq', type=float, default=5800.0, help='MHz, Nyquist zone 2 of the DAC')
     p.add_argument('--harm-freq', type=float, default=500.3, help='MHz, fundamental for part harm')
@@ -182,7 +188,9 @@ def fit_step(g, z, sigma):
     cov = sigma ** 2 * np.linalg.inv(A.T @ A)
     F = b / k
     sF = abs(F) * math.sqrt(cov[1, 1] / b ** 2 + cov[0, 0] / k ** 2) if b else math.sqrt(cov[1, 1]) / abs(k)
-    lin = float(np.max(np.abs((y - A @ sol)[big] / (k * g[big])))) if np.any(big) else float('nan')
+    # linearity from the largest gains only: the low binary bits leave about 1 % at gain ~1000 (F7 note)
+    sel = np.abs(g) >= 4000 if np.any(np.abs(g) >= 4000) else big
+    lin = float(np.max(np.abs((y - A @ sol)[sel] / (k * g[sel])))) if np.any(sel) else float('nan')
     return {'F': float(F), 'sF': float(sF), 'k': float(k), 'c': float(c / k), 'phi': float(phi), 'lin': lin,
             'y': y, 'g': g, 'resid': (y - A @ sol) / k}
 
@@ -439,6 +447,29 @@ def large_k(board, args, f):
     return complex((z0 - z1) / 2 / big)
 
 
+def part_ditherfix(board, args, res, R):
+    """The small-gain set (complex excess E) with the stage's pulse-gated RPDF dither off and on, as
+    QickSoc(dac_dither=...) / set_dac_dither() set it."""
+    if not has_zc(board, args, res, 'ditherfix'):
+        return
+    out = {0: R.get('transfer') or run_curve(board, args, res, 'ditherfix off', args.freq)}
+    for kb in [int(x) for x in args.fix_bits.split(',')]:
+        got = board.soc.set_dac_zc(args.gen, dither_bits=kb, dither_shape='rpdf', dither_gate=True)
+        res.check('zc dither %d bits read back' % kb, got['dither_bits'] == kb, got['dither_bits'], kb)
+        out[kb] = run_curve(board, args, res, 'ditherfix rpdf %d bits' % kb, args.freq)
+    board.soc.dac_zc_off(args.gen)
+    rows = {}
+    for kb, fit in out.items():
+        small = [r for r in sorted(fit['E']) if r <= 64]
+        rows[kb] = {'max_small': float(max(abs(fit['E'][r]) for r in small)), 'noise': fit['noise'],
+                    'E': {r: (round(fit['E'][r].real, 2), round(fit['E'][r].imag, 2)) for r in small}}
+        res.measure('ditherfix: excess at gain <= 64, dither %s (gain units, I/Q)' % (kb or 'off'), rows[kb]['E'])
+        res.measure('ditherfix: largest |excess| at gain <= 64, dither %s' % (kb or 'off'), rows[kb]['max_small'])
+        print('  ditherfix %-4s largest |excess| at gain <= 64: %.1f (noise %.2f)'
+              % (kb or 'off', rows[kb]['max_small'], fit['noise']))
+    R['ditherfix'] = rows
+
+
 def part_square(board, args, res, R):
     if not has_zc(board, args, res, 'square'):
         return
@@ -476,17 +507,25 @@ def part_pairs(board, args, res, R):
     if not has_zc(board, args, res, 'pairs'):
         return
     f = args.freq
-    k = large_k(board, args, f)
+    k_ = large_k(board, args, f)
     a, b = [int(x) for x in args.pair_range.split(',')]
     adj = {}
     for c in range(a, b):
-        L = level_diff(board, args, 4 * c, 4 * (c + 1), f, k)
+        L = level_diff(board, args, 4 * c, 4 * (c + 1), f, k_)
         adj[c] = L * math.pi / 2 - 4            # e(c+1) - e(c), 16-bit units, complex
     wide = {}
     for N in [int(x) for x in args.wide.split(',')]:
-        L = level_diff(board, args, -4 * N, 4 * (N - 1), f, k)
+        L = level_diff(board, args, -4 * N, 4 * (N - 1), f, k_)
         wide[N] = L * math.pi / 2 - 4 * (2 * N - 1)
+    bits = {}
+    for k in range(args.bits + 1):
+        for hi in ((2 ** k, 2 ** k - 1) if k >= 2 else (2 ** k,)):
+            L = level_diff(board, args, 0, 4 * hi, f, k_)
+            bits[hi] = L * math.pi / 2 - 4 * hi        # error of the level of code hi against code 0
     board.soc.dac_zc_off(args.gen)
+    res.store('pairs_bits', np.array([[h, bits[h].real, bits[h].imag] for h in sorted(bits)]))
+    res.measure('pairs: per-bit pattern errors (code hi against 0: |error| 16-bit units, angle)',
+                {h: (round(abs(bits[h]), 2), round(float(np.degrees(np.angle(bits[h]))), 1)) for h in sorted(bits)})
     cs = sorted(adj)
     table = np.concatenate([[0], np.cumsum([adj[c] for c in cs])])     # e(c) - e(a), c = a..b
     res.store('pairs_adjacent', np.array([[c, adj[c].real, adj[c].imag] for c in cs]))
@@ -855,13 +894,13 @@ def verdicts(res, R):
         if 'plateau_ok' in shp and 'decay' in shp and 'angle' in shp:
             ok = shp['plateau_ok'] and shp['decay'] < 0.6 and shp['angle_spread'] < 20 and \
                 abs(shp['E14']) > 5 * tr['sE']
-            say('H7 code table (truncate + e(c))', 'consistent' if ok else 'contradicted',
+            say('H7 low bits (truncate + per-bit)', 'consistent' if ok else 'contradicted',
                 'excess at registers 1-4 %.1f at %.0f deg (spread %.1f), change at 5 %s, %.2f of it left at %d, '
                 'angle spread %.0f deg' % (abs(shp['E14']), np.degrees(np.angle(shp['E14'])), shp['plateau'],
                                            '%.1f' % shp['break5'] if 'break5' in shp else 'not measured',
                                            shp['decay'], shp['r_top'], shp['angle_spread']))
         else:
-            say('H7 code table (truncate + e(c))', 'cannot tell', 'needs gain registers 1-4 and one >= 32 in --small')
+            say('H7 low bits (truncate + per-bit)', 'cannot tell', 'needs gain registers 1-4 and one >= 32 in --small')
     dec = R.get('decoder')
     if dec and len(dec) == 2:
         rr = dec[2]['F'] / dec[1]['F'] if dec[1]['F'] else float('nan')
@@ -902,10 +941,18 @@ def verdicts(res, R):
         s = R['square']
         say('   zc raw square', 'step %.0f units' % s['d'],
             'the step at code 0 itself (F equivalent %.1f); away from 0 linear to %.3f' % (s['F_equiv'], s['away_lin']))
+    if R.get('ditherfix'):
+        d = R['ditherfix']
+        base = d[0]['max_small']
+        ons = {k: v['max_small'] for k, v in d.items() if k}
+        best = min(ons, key=ons.get)
+        say('   zc dither fix (RPDF, gated)', 'removes it' if ons[best] < max(base / 10, 3 * d[best]['noise'] + 1)
+            else ('reduces' if ons[best] < base / 2 else 'little effect'),
+            'largest |excess| at gain <= 64: off %.1f, %s' % (base, ', '.join('%d bits %.1f' % kv for kv in sorted(ons.items()))))
     if R.get('pairs'):
         p = R['pairs']
         say('   zc code pairs', 'worst %s' % '/'.join('%d,%d' % (c, c + 1) for c in p['worst'][:1]),
-            'largest |e(c+1) - e(c)|: %s (16-bit units; H7 predicts them at -1/0 and 0/1)'
+            'largest |e(c+1) - e(c)|: %s (16-bit units; H7 predicts them at the binary carries, largest at -1/0)'
             % ', '.join('%d/%d %.1f' % (c, c + 1, abs(p['adj'][c])) for c in p['worst']))
     if R.get('qmc'):
         q = R['qmc']

@@ -717,11 +717,11 @@ def verdict(doc, name):
 @pytest.mark.parametrize('fake,expect', [
     ('good', {'H1 static mid-scale step': 'consistent', 'H2 glitch at each crossing': 'contradicted',
               'H4 decoder (mid-scale cells)': 'yes', 'H5 ADC side': 'excluded',
-              'H7 code table (truncate + e(c))': 'contradicted'}),
+              'H7 low bits (truncate + per-bit)': 'contradicted'}),
     ('glitch', {'H1 static mid-scale step': 'contradicted', 'H2 glitch at each crossing': 'consistent'}),
     ('adcside', {'H5 ADC side': 'yes', 'H1 static mid-scale step': 'contradicted'}),
-    ('codetable', {'H7 code table (truncate + e(c))': 'consistent', 'H1 static mid-scale step': 'contradicted',
-                   'H2 glitch at each crossing': 'contradicted', 'H4 decoder (mid-scale cells)': 'yes'}),
+    ('lowbits', {'H7 low bits (truncate + per-bit)': 'consistent', 'H1 static mid-scale step': 'contradicted',
+                   'H2 glitch at each crossing': 'contradicted', 'H4 decoder (mid-scale cells)': 'no'}),
 ])
 def test_t12_verdicts_follow_the_cause(fake, expect, tmp_path):
     """The fake's three causes of the floor (static step, crossing glitch, ADC side) each give their verdict."""
@@ -735,16 +735,20 @@ def test_t12_zc_parts_skip_without_the_stage(tmp_path):
     assert sum('needs the zc image' in n for n in doc['notes']) == 3
 
 
-def test_t12_pairs_find_the_table_on_the_zc_image(tmp_path):
-    """Sign-mode code pairs on the zc image: with the code-table fake the largest pair errors sit at the
-    table's edges, and the summed adjacent pairs give back the fake's table."""
+def test_t12_pairs_and_dither_fix_on_the_zc_image(tmp_path):
+    """zc image, low-bits fake: the largest code-pair error is the mid-scale carry, then the 3-bit carries;
+    the per-bit patterns come back; the gated RPDF dither fix removes the floor."""
     import bt_fake
     import bt_harness as H
     if 'zc' not in H.IMAGES:
         pytest.skip('the zc image is not in the manifest yet')
-    code, doc = run('t12_zero_crossing', 'zc', ['--parts', 'transfer,pairs,square', '--gen', '0', '--pair-range=-12,12',
-                                                '--wide', '1,4,16'], fake='codetable', tmp=tmp_path)
-    worst = doc['measured']['pairs: largest adjacent-pair errors (pair: |e(c+1)-e(c)|, angle)']['value']
-    assert set(worst) == {'-1/0', '0/1', '-11/-10'}, worst
-    v = worst['-1/0']
-    assert abs(v[0] - 140) < 10 and abs(v[1] - bt_fake.CODE_ROT_DEG) < 5, v
+    code, doc = run('t12_zero_crossing', 'zc', ['--parts', 'transfer,ditherfix,pairs', '--gen', '0', '--pair-range=-12,12',
+                                                '--wide', '1,4,16', '--bits', '8'], fake='lowbits', tmp=tmp_path)
+    m = doc['measured']
+    worst = m['pairs: largest adjacent-pair errors (pair: |e(c+1)-e(c)|, angle)']['value']
+    assert list(worst)[0] == '-1/0' and ('7/8' in worst or '-9/-8' in worst), worst
+    total = -sum(bt_fake.LOWBITS_DW)
+    assert abs(worst['-1/0'][0] - total) < 5 and abs(worst['-1/0'][1] - bt_fake.LOWBITS_ROT_DEG) < 5, worst
+    bits = m['pairs: per-bit pattern errors (code hi against 0: |error| 16-bit units, angle)']['value']
+    assert abs(bits['255'][0] - total) < 5, bits
+    assert verdict(doc, '   zc dither fix (RPDF, gated)') == 'removes', m['verdicts']['value']

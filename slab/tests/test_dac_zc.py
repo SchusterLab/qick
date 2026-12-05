@@ -164,9 +164,11 @@ def make_soc(qq, with_zc=True):
     soc.ip_dict = {'dac_zc_0': {'driver': qq.DacZc}} if with_zc else {}
     soc.ip_dict['other'] = {'driver': type('X', (), {})}
     soc._get_block = lambda k: zc
-    for n in ('_map_dac_zc', '_zc', '_dac_blockname', 'set_dac_zc', 'get_dac_zc', 'dac_zc_off'):
+    for n in ('_map_dac_zc', '_zc', '_dac_blockname', 'set_dac_zc', 'get_dac_zc', 'dac_zc_off', '_gen_index',
+              'dac_is_dc_coupled', 'dac_dither_targets', 'set_dac_dither', '_apply_dac_dither'):
         setattr(soc, n, types.MethodType(getattr(qq.QickSoc, n), soc))
     soc._map_dac_zc()
+    soc.DAC_DITHER_BITS = qq.QickSoc.DAC_DITHER_BITS
     return soc, zc
 
 
@@ -188,3 +190,28 @@ def test_soc_without_stage(qq):
     with pytest.raises(RuntimeError):
         soc.get_dac_zc(0)
     soc.dac_zc_off()                                       # nothing to do, no error
+
+
+def test_dac_dither_switch(qq):
+    """Opt-in dither: default off; on, gated RPDF k=9 on the stage DACs; never on a DC Out card."""
+    soc, zc = make_soc(qq)
+    soc._dac_dither_req = None
+    soc._apply_dac_dither()
+    assert all(soc.get_dac_zc(g)['dither_bits'] == 0 for g in range(4))
+    # generator 3 sits on a DC Out card (as if the RF board had one in DAC slot 0)
+    soc.gens[3].rfb_ch = types.SimpleNamespace(card=types.SimpleNamespace(NAME='DC Out'))
+    assert soc.dac_dither_targets() == [0, 1, 2]
+    soc._dac_dither_req = True
+    soc._apply_dac_dither()
+    for g in (0, 1, 2):
+        st = soc.get_dac_zc(g)
+        assert (st['dither_bits'], st['dither_shape'], st['dither_gate'], st['offset']) == (9, 'rpdf', True, 0)
+    assert soc.get_dac_zc(3)['dither_bits'] == 0
+    with pytest.raises(RuntimeError):
+        soc.set_dac_dither(3)
+    assert soc.set_dac_dither(3, allow_dc=True)[3]['dither_bits'] == 9
+    assert soc.set_dac_dither('01', bits=11)[1]['dither_bits'] == 11
+    soc.set_dac_dither(bits=0)
+    assert all(soc.get_dac_zc(g)['dither_bits'] == 0 for g in (0, 1, 2))
+    with pytest.raises(RuntimeError):
+        soc.set_dac_dither(4)                              # no stage on tile 1

@@ -133,6 +133,18 @@ digital pre-correction from the fitted weights (a per-bit gain and a one-sample-
 quadrature) needs iterating because the correction changes the low bits, and is limited by the 4-unit
 code step; it is exact at one frequency and degrades by about 2.5 % of the error per 50 MHz.
 
+**Measured on a board after the predictions** (numbers not in the repository): uniform dither of full
+width 1024, played through the full-rate envelope, removes the floor at every small amplitude tested,
+with no visible noise cost on a fridge readout line; width 256 leaves part of it at amplitude 256 and
+width 64 fails, both as predicted. With the DAC in mix mode (Nyquist zone 2) the floor stays, with the
+same in-phase part and a smaller angle: a static weight and skew, not data-dependent switching. The
+per-bit patterns 0|2^k and 0|2^k-1 confirm that the low bits are light and lag, all eight together by
+about the mid-scale carry's error. Refitted on the carry scan plus the patterns, the per-bit model
+predicts tones placed between carries without refitting (a few units), but it cannot fit the patterns
+at codes 256-512 and the large-amplitude stock points together: the extra quadrature of about 1 degree
+at amplitudes 256-1024 (relative to the reference tone) is not a linear per-bit effect. It stays open
+below.
+
 **Open item: a wider-range term.** Between registers 256 and about 3300 the arriving amplitude is flat
 to 1 %, but its angle moves by about 1.5 degrees, mostly below about 768. The table model does not
 produce this (it has no error that far out), and receive-chain compression does not either: that
@@ -210,6 +222,16 @@ it gives H7 consistent and H1 and H2 contradicted.
    - Pulses whose envelope is exactly 0 outside the shape avoid it.
 
 ### Rebuild needed: the zc image (`make_bd.py --zc`)
+
+**The transparent fix (proposed name `dac_dither`, off by default):** `QickSoc(..., dac_dither=True)`
+or `soc.set_dac_dither()` turns on the stage's pulse-gated RPDF dither with `dither_bits` 9 (uniform,
+full width 1022 DAC-word units) on every generator that has the stage and whose output is not
+DC-coupled (`soc.dac_dither_targets()`; a DC Out card on the RF board is refused unless
+`allow_dc=True`). `dac_dither=11` or `set_dac_dither(bits=11)` gives width 4094; a dict sets it per
+generator; `bits=0` turns it off. It does nothing on images without the stage. Measured on a board:
+the floor goes away (see above). T12 part `ditherfix` repeats that check (off, 9, 11 bits). The
+remaining cost is the dither's noise, about 4 units rms per quadrature in a 1 us window at 9 bits (an
+estimate), spread over the whole Nyquist band; gating keeps idle outputs quiet.
 
 6. The **`dac_zc` stage** (`firmware/projects/slab_tprocv2_216/hdl/dac_zc.v`).
    - Four channels replace the four 6-stage register slices in front of DACs 00 to 03. Latency stays

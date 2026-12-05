@@ -43,12 +43,13 @@ FLOOR_LIN = 4.0            # assumed floor with the max-linearity decoder (scena
 DELTA_SNR = FLOOR_SNR * math.pi / 2
 DELTA_LIN = FLOOR_LIN * math.pi / 2
 GLITCH = 0.08              # 'glitch': fundamental per crossing, 16-bit units per MHz of tone
-# 'codetable': the RF-DAC keeps the top 14 bits (floor) and each code c near mid-scale is off by
-# rho * e(c) (16-bit units): a static table whose error current arrives rotated by rho. Synthetic values
-# (slab/sim/dac_zero_crossing/code_model.py fits this form); the excess then plateaus while only codes
-# -1/0 occur (registers 1-4), changes at register 5 and decays with amplitude at a fixed angle.
-CODE_TABLE = dict([(0, 100.0)] + [(c, -40.0) for c in range(-10, 0)])
-CODE_ROT_DEG = 40.0
+# 'lowbits': the RF-DAC keeps the top 14 bits (floor) and each of its low binary bits j is off by a
+# complex weight dw_j (light and lagging): v = 4 c + sum_j dw_j b_j. The error sits at every binary carry
+# and grows with the number of bits that flip; for tones around 0 it plateaus while only codes -1/0
+# occur (registers 1-4), changes at 5 and decays with amplitude at a fixed angle. Synthetic values
+# (slab/sim/dac_zero_crossing/code_model.py fits this form).
+LOWBITS_ROT_DEG = -50.0
+LOWBITS_DW = [-9.0] * 8                                          # bits 0-7 each 9 units light: 72 together
 FB_LATENCY_NS = 80.0
 
 # every QickSoc method name a script reached through the recorder (checked against the real class offline)
@@ -74,7 +75,7 @@ SCENARIOS = {
     'others': 'another process using qick is running (box_session)',
     'glitch': 't12: the floor is a fixed impulse at each zero crossing (grows with frequency), not a static step',
     'adcside': 't12: the floor comes from the ADC side (follows the ADC input level), not the DAC',
-    'codetable': 't12: truncation to 14 bits plus a static error table near mid-scale, rotated (decays with amplitude)',
+    'lowbits': 't12: truncation to 14 bits plus light, lagging low binary bits (error at every carry)',
 }
 # scenarios combine with '+', e.g. 'fridge+sgb_no_delay'
 
@@ -754,7 +755,7 @@ class FakeSoc(QickConfig):
 
     # ---------------------------------------------------------------- t12: the DAC around code 0
     def _delta(self, g):
-        if 'glitch' in self.flags or 'adcside' in self.flags or 'codetable' in self.flags:
+        if 'glitch' in self.flags or 'adcside' in self.flags or 'lowbits' in self.flags:
             return 0.0
         mode = self.rf._get_block('dac', self['gens'][g]['dac']).DecoderMode
         return DELTA_LIN if mode == 2 else DELTA_SNR
@@ -806,11 +807,12 @@ class FakeSoc(QickConfig):
         fr = sig['ro_fdig']
         w = np.hanning(n.size)
         ph = np.exp(-2j * np.pi * fr * n / fs)
-        if 'codetable' in self.flags:
-            c = np.floor(np.floor(x) / 4)
-            scale = 1.0 if self.rf._get_block('dac', gcfg['dac']).DecoderMode != 2 else FLOOR_LIN / FLOOR_SNR
-            e = np.vectorize(lambda k: CODE_TABLE.get(int(k), 0.0))(c) * scale
-            rot = np.exp(1j * np.radians(CODE_ROT_DEG))
+        if 'lowbits' in self.flags:
+            c = np.floor(np.floor(x) / 4).astype(np.int64)
+            scale = 1.0 if self.rf._get_block('dac', gcfg['dac']).DecoderMode != 2 else 0.87
+            rot = np.exp(1j * np.radians(LOWBITS_ROT_DEG))
+            u = c & 0x3fff
+            e = sum(dw * ((u >> j) & 1) for j, dw in enumerate(LOWBITS_DW)) * scale
             resp = 2 * np.sum(w * 4 * c * ph) / np.sum(w) + rot * 2 * np.sum(w * e * ph) / np.sum(w)
             return resp
         y = self._dac_static(x, g)
