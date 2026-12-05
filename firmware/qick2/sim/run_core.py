@@ -33,11 +33,13 @@ are summed and saturated to 16 bits (q2_sum). The DAC words must equal them samp
 sample at one constant offset (the pipeline latency, reported). The player's flags and
 counts are read back and compared with the emulator's.
 """
+import dataclasses
 import json
 import os
 import shutil
 import subprocess
 import sys
+import types
 
 import numpy as np
 
@@ -52,6 +54,8 @@ sys.path.insert(0, os.path.join(REPO, "slab", "sim", "qick2_readout"))
 import ro_model as rm  # noqa: E402
 sys.path.insert(0, os.path.join(REPO, "slab", "sim", "qick2_avgcap"))
 import avg_model as am  # noqa: E402
+sys.path.insert(0, os.path.join(REPO, "slab", "sim", "qick2_mtone"))
+import mtone_model as mtm  # noqa: E402
 from q2cfg import schema, gen  # noqa: E402
 from qick.qick2 import player_drv as drv  # noqa: E402
 from qick.qick2.player_emu import Player, Slot  # noqa: E402
@@ -64,6 +68,9 @@ CAP_PAGE = 4096              # q2_rawcap words per page (PAGE register)
 CAP_ODD = 20001              # the odd-START capture after the time-jump phase (system time)
 UID = 0x1234ABCD
 SYS_ID = 0x51325450
+
+
+MT_TABS = {}                 # tone index -> mtone_model.Table of a multi-tone block (written by main)
 
 
 def is_raw(c, k):
@@ -162,7 +169,7 @@ def main():
     # generator pipeline options delay the loopback by gen_pipe_clocks G (16 RO_F of phase per G):
     # turn the readout template with it so that the bits still follow the gains
     global RO_PHASE
-    RO_PHASE = (RO_PHASE - 16 * RO_F * schema.gen_pipe_clocks(c)) & 0xFFFFFFFF
+    RO_PHASE = (RO_PHASE - 16 * RO_F * (schema.gen_pipe_clocks(c) + gen.timing(c)["multi_tone_lat"])) & 0xFFFFFFFF
     gdir = os.path.join(work, "gen")
     out = gen.generate(c, gdir, uid=UID)
     P, desc = out["plan"], out["desc"]
@@ -217,6 +224,31 @@ def main():
                 e = envs[i]
                 v.w(reg[f"env{i}"], ((int(e[a, j, 1]) & 0xFFFF) << 16) | (int(e[a, j, 0]) & 0xFFFF))
         v.w(reg[f"gen{i}"] + 0x04, 0)
+        if t["multi"]:
+            # multi-tone block: a random tone table (every set), written through the same stream
+            # from sample address 16 x env_words (q2_mtone, description multi.table_base)
+            nt, ns = t["multi"]["count"], t["multi"]["sets"]
+            tab = mtm.Table(nt, ns)
+            for s_ in range(ns):
+                for k_ in range(nt):
+                    tab.pinc[s_][k_] = int(rng.integers(0, 1 << 32))
+                    tab.phase[s_][k_] = int(rng.integers(0, 1 << 32))
+                    tab.gain[s_][k_] = int(rng.integers(-32768, 32768))
+            if P["readouts"]:
+                # the readout pulse's set (RO_F mod sets): tone 0 is the readout tone at RO_F, phase
+                # 0, full gain; the others are silent, so the looped-back pulse is the single-tone one
+                s_ = RO_F % ns
+                for k_ in range(nt):
+                    tab.pinc[s_][k_], tab.phase[s_][k_], tab.gain[s_][k_] = RO_F, 0, (32767 if k_ == 0 else 0)
+            MT_TABS[i] = tab
+            v.mark(f"mtab{i}")
+            base = desc["tones"][i]["multi"]["table_base"]
+            for w0, vals in tab.words():
+                v.w(reg[f"gen{i}"] + 0x00, base + w0)
+                v.w(reg[f"gen{i}"] + 0x04, 1)
+                for val in vals:
+                    v.w(reg[f"env{i}"], val)
+                v.w(reg[f"gen{i}"] + 0x04, 0)
     TZ_WAIT = 400
 
     def load_tables(case):
@@ -1008,6 +1040,10 @@ def dac_compare(label, s, got, fails):
           f"differing {bad}, saturated samples {nsat}; stray words {len(stray)}: {'ok' if good else 'FAIL'}")
     if not good:
         fails.append(label)
+        rows = np.nonzero((gg != s[lo:hi]).any(axis=1))[0]
+        for r in rows[:2]:
+            print(f"   first differences: time {lo + r}: want {list(s[lo + r])}")
+            print(f"   {' ' * (len(str(lo + r)) + 17)}got  {list(gg[r])}")
     return off
 
 
@@ -1046,7 +1082,7 @@ def cond_check(c, P, g, reads, cond, progs, envs, arr_all, pushed, fails):
         cfg, (tb, b) = progs["cond"][i]
         res = Player(tb).run(m[1] + 400 - t0, drv.cmd_inputs(sched[i], cfg, t0))
         res_all[i] = res
-        exps.append(expected_tone(res, t0, envs[i], m[1] + 400))
+        exps.extend(tone_exps(res, t0, envs[i], m[1] + 400, i))
         print(f"conductor case, tone {i}: {len(res.pulses)} pulses (emulator)")
     sm = np.clip(np.sum(exps, axis=0), -32768, 32767)
     dk = P["dac_blocks"].index(c["channels"][0]["dac"])
@@ -1250,7 +1286,7 @@ def loop_check(c, P, g, reads, loop, progs, envs, arr_all, pushed, fails):
         res_i = Player(tb).run(tend - t0p, drv.cmd_inputs(sched[i], cfg, t0p))
         res_i.t0 = t0p
         res_all[i] = res_i
-        exps.append(expected_tone(res_i, t0p, envs[i], tend))
+        exps.extend(tone_exps(res_i, t0p, envs[i], tend, i))
     sm = np.clip(np.sum(exps, axis=0), -32768, 32767)
     dk = P["dac_blocks"].index(c["channels"][0]["dac"])
     off = dac_compare("loop, channel 0 (readout pulses, drive pulses where the bit was 1)", sm,
@@ -1426,6 +1462,28 @@ def expected_tone(res, t0, env, nclk):
     return exp
 
 
+def tone_exps(res, t0, env, nclk, i):
+    """Expected output words of tone i: [one array], or one per tone of a multi-tone block (each
+    pulse with the tone's table frequency, table phase + pulse phase, sat16 gain product; the
+    block plays whole clocks, so the pulse must start on a clock and last whole clocks)."""
+    tab = MT_TABS.get(i)
+    if tab is None:
+        return [expected_tone(res, t0, env, nclk)]
+    out = []
+    for k in range(tab.nt):
+        pk = []
+        for e in res.pulses:
+            assert e.sub == 0 and e.dur % L == 0, "multi-tone pulses start on a clock and last whole clocks"
+            # the wave word's phase is frame + pulse phase (the generator adds frequency x time):
+            # the record's phase is freq x tAbs + that, so the tone's is pinc_k x tAbs + its word phase
+            w = dict(pinc=e.freq, phase=(e.frame + e.ph0) % (1 << 32), gain=e.gain)
+            tw = mtm.tone_word(w, tab, k)
+            pk.append(dataclasses.replace(e, freq=tw["pinc"], phase=(tw["phase"] + tw["pinc"] * e.tAbs) % (1 << 32),
+                                          gain=tw["gain"]))
+        out.append(expected_tone(types.SimpleNamespace(pulses=pk), t0, env, nclk))
+    return out
+
+
 def check(c, P, desc, work, v, progs, pushed, envs, starts, T_CAP, cond=None, ro=None, loop=None, tzj=None, avg=None):
     g = parse(os.path.join(work, "out.txt"))
     g["gdir"] = os.path.join(work, "gen")
@@ -1516,8 +1574,7 @@ def check(c, P, desc, work, v, progs, pushed, envs, starts, T_CAP, cond=None, ro
             res = Player(tb).run(starts[case] - t0 + 300, drv.cmd_inputs(sched, cfg, t0))
             results[(i, case)] = res
             nclk = starts[case] + 200
-            e = expected_tone(res, t0, envs[i], nclk)
-            ch_exp.setdefault(t["channel"], []).append(e)
+            ch_exp.setdefault(t["channel"], []).extend(tone_exps(res, t0, envs[i], nclk, i))
             fl = res.flags
             print(f"case {case}, tone {i}: {len(res.pulses)} pulses; emulator flags late {fl.late} overlap "
                   f"{fl.overlap} stale {fl.stale} underrun {fl.underrun}")

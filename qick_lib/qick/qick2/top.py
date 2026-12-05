@@ -175,6 +175,47 @@ class Qick2Core:
             e.write(0, ((int(b) & 0xFFFF) << 16) | (int(a) & 0xFFFF))
         g.write(GEN_REGS['WE'], 0)
 
+    def load_tone_set(self, tone, s, freqs_mhz, phases_deg=None, gains=None):
+        """Tone set `s` of a multi-tone block (description tones[].multi; q2_mtone): one
+        frequency (MHz), phase (degrees) and gain (-1..1 of full scale) per tone of the block.
+        A pulse of the block's player picks the set with the low bits of its frequency word
+        (frequency word mod sets: use set_freq_word); tone k then plays at freqs_mhz[k] with
+        phase phases_deg[k] + the pulse's phase and gain gains[k] x the pulse's gain. Write
+        sets between runs: a write meets any pulse that reads the set in that clock."""
+        t = self.tone(tone)
+        m = t.get('multi')
+        if not m:
+            raise ValueError('tone %r is not a multi-tone block' % t['name'])
+        nt, ns = m['count'], m['sets']
+        if not 0 <= s < ns:
+            raise ValueError('set %d: the block has sets 0..%d' % (s, ns - 1))
+        phases_deg = [0.0] * nt if phases_deg is None else list(phases_deg)
+        gains = [1.0 / nt] * nt if gains is None else list(gains)
+        if not len(freqs_mhz) == len(phases_deg) == len(gains) == nt:
+            raise ValueError('one frequency, phase and gain per tone (%d tones)' % nt)
+        words = []
+        for k in range(1 << m['kw']):
+            if k < nt:
+                g = int(round(gains[k] * 32767))
+                if not -32768 <= g <= 32767:
+                    raise ValueError('gain %r beyond -1..1' % gains[k])
+                words += [self.freq_word(freqs_mhz[k]), int(round(phases_deg[k] / 360 * 2 ** 32)) & 0xFFFFFFFF,
+                          g & 0xFFFF, 0]
+            else:
+                words += [0, 0, 0, 0]
+        g_ = self.regions['gen%d' % t['index']]
+        e = self.regions['env%d' % t['index']]
+        g_.write(GEN_REGS['START_ADDR'], m['table_base'] + ((s << m['kw']) << 2))
+        g_.write(GEN_REGS['WE'], 1)
+        for w in words:
+            e.write(0, w)
+        g_.write(GEN_REGS['WE'], 0)
+
+    def set_freq_word(self, tone, s):
+        """The frequency word a pulse of multi-tone block `tone` carries to play tone set s
+        (only its low bits count)."""
+        return s % self.tone(tone)['multi']['sets']
+
     def player_cfg(self):
         """The player model's configuration for this image (player_drv.default_cfg with the
         image's PIPE, description timing.player_pipe): compile tables with it so that the

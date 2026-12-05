@@ -1,0 +1,70 @@
+# One BF1 chip in full (prepared, not built): DAC 00 carries the drive tone and a multi-tone block
+# of six readout tones (one player, q2_mtone: each tone its own frequency, phase and gain from a
+# table of 16 sets, all sharing start, length, envelope and output mode), DAC 10 the bias line,
+# ADC 20 six full-band readouts (one per readout tone, each its own q2_ro on the same ADC words)
+# and the raw capture. N = 35 (G 537.6 MHz, R 268.8 MHz), the step-3 generator pipeline options.
+# Readout envelopes of 512 words (0.95 us of shaped samples in block RAM; a flat-top readout pulse
+# plays its flat part in the generator's constant mode). Floorplan none: neither plan has a
+# region sized for a six-tone block yet.
+name = "s3-bf1-chip-n35-mt6"
+description = "one BF1 chip: DAC 00 drive tone + six readout tones (multi-tone block), DAC 10 bias, six readouts and a capture on ADC 20, conductor; N = 35"
+floorplan = "none"
+place_directive = "ExtraTimingOpt"
+
+[generator]
+pipe_in = 1
+pipe_ph = 1
+pipe_out = 1
+pipe_dsp = 2
+
+[clocks]
+N = 35
+
+[rf_board]
+present = true
+dac_slots = ["rf_out", "dc_out", "rf_out", "none"]
+adc_slots = ["rf_in", "none", "rf_in", "rf_in"]
+
+[[channels]]
+name = "q0"
+dac = "00"
+  [[channels.tones]]
+  name = "drive"
+  [[channels.tones]]
+  name = "readout"
+  kind = "multi"
+  count = 6
+  sets = 16
+  envelope_words = 512
+
+[[channels]]
+name = "q0flux"
+dac = "10"
+  [[channels.tones]]
+  name = "bias"
+
+[[readouts]]
+name = "ro0"
+adc = "20"
+[[readouts]]
+name = "ro1"
+adc = "20"
+[[readouts]]
+name = "ro2"
+adc = "20"
+[[readouts]]
+name = "ro3"
+adc = "20"
+[[readouts]]
+name = "ro4"
+adc = "20"
+[[readouts]]
+name = "ro5"
+adc = "20"
+
+[[captures]]
+name = "cap0"
+adc = "20"
+
+[conductor]
+memory_kb = 16

@@ -3,6 +3,33 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-12-04: QICK II multi-tone block `q2_mtone` (IDEAS A29); player 19756a78 in lab/qick2-top
+
+Branch `lab/qick2-top`. Notes: `slab/notes/qick2-top.md`, section "Multi-tone block".
+
+- Player lab/qick2-player-build 19756a78 (RTL) copied in. run_core s1, s2, s2cg, s3, s3cg, avg pass
+  (16, 21, 21, 53, 53, 65 checks); table-race negatives as expected; slab/tests pass.
+- Multi-tone block: one player's wave words play N_T tones (2..16), each with frequency, phase and
+  gain from a table of NS sets (the pulse's frequency word picks the set), sharing start, length,
+  envelope and output mode. Tone k is bit for bit `axis_sg_b_v1` at EXTRA_LAT = 4 (block bench:
+  four configurations, 89 499 tone-clocks, 0 differences against reference generators and the
+  model; 21 mutants, 19 caught, 2 expected survivors).
+- First version took 2 clocks (table read, product and saturation in one clock) and missed
+  1.860 ns by 0.94 ns out of context. With the product in three DSP stages (D_MT = 4) the routed
+  OOC run (6 tones, 16 sets, N = 9) gives WNS +0.141 ns, WHS +0.019 ns; 58.5k LUT, 110k FF, 56
+  block-RAM tiles, 312 DSP (9.6k LUT per tone, 1.2k fixed). Images with a block give every other
+  generator EXTRA_LAT = 4; the DAC latency grows by 4 (core bench: 58 at the default pipeline).
+- Core bench with a block (`configs/s1-bf1ch-mt.toml`): every DAC word equal to the emulator's
+  records with each tone substituted, both cases, clip flag as expected. On the way: the word's
+  phase is frame + pulse phase (the generator adds f t), the emulator record's phase includes
+  f tAbs; the substitution has to use the former.
+- Several full-band readouts on one ADC allowed (each its own `q2_ro`: 5.1k LUT, 23 DSP in build
+  P). One chip with 6 readout tones and 6 readouts estimates at 34.5 % LUT; three chips at 99.4 %
+  (about 100 % with build P's generator numbers): they do not fit as configured. Options listed in
+  the notes (held-level bias, DDC readouts, band-limited readout tones). 18 readouts also exceed
+  the conductor's 16-bit result word.
+- Prepared, not built: `configs/s3-bf1-chip-n35-mt6.toml` (DAC latency 62, hash 0xD06B72E1).
+
 ## 2026-12-04: QICK II image P (averager and UltraRAM raw burst) delivered; build Q (player 19756a78 at 599.04 MHz) met but not delivered
 
 Branch `lab/qick2-top` (merged `lab/qick2-avgcap`). Notes: `slab/notes/qick2-top.md` (averaging

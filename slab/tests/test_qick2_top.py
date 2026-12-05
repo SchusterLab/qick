@@ -74,7 +74,12 @@ CASES = [
     (bad(readouts=["x"]), "each readout is a table"),
     (bad(readouts=[{"adc": "2"}]), "two digits, ADC tile"),
     (bad(readouts=[{"adc": "12"}]), "which has no card"),
-    (bad(readouts=[{"adc": "20"}, {"adc": "20"}]), "already read out by readouts[0]"),
+    (bad(channels__0__tones__1__kind="multi", channels__0__tones__1__count=1), "2..16 tones in a multi-tone block"),
+    (bad(channels__0__tones__1__kind="multi", channels__0__tones__1__count=17), "2..16 tones in a multi-tone block"),
+    (bad(channels__0__tones__1__kind="multi", channels__0__tones__1__sets=3), "a power of two, 1..256"),
+    (bad(channels__0__tones__1__kind="multi", channels__0__tones__1__count=8), "at most 8"),
+    (bad(channels__0__tones__1__count=3), "only for kind = \"multi\""),
+    (bad(channels__0__tones__1__kind="many"), "single (a player and a generator) or multi"),
     (bad(readouts=[{"adc": "20", "kind": "ddc"}]), "candidate B"),
     (bad(readouts=[{"adc": "20", "kind": "pfb"}]), "one of full-band, ddc"),
     (bad(readouts=[{"adc": "20", "weight_clocks": 100}]), "256, 512, 1024, 2048 or 4096"),
@@ -580,3 +585,65 @@ def test_collector_rule_in_emulator(tmp_path):
     r = em.run_aligned(words, 0 | (4 << 8) | (3 << 16), 2000)
     assert r.marks[1:] == [2, 2, 2]                          # bit 1 kept although rows 0..3 had bit 0
     assert r.avg["ro0"]["count"] == [3, 3, 3, 3] and r.avg["ro0"]["accepted"] == 12
+
+
+def _mt_cfg():
+    c = copy.deepcopy(GOOD)
+    c["channels"][0]["tones"][1].update(kind="multi", count=6, sets=16, envelope_words=512)
+    c["readouts"] = [{"name": "ro%d" % k, "adc": "20"} for k in range(6)]
+    return c
+
+
+def test_multi_tone_generate(tmp_path):
+    """A multi-tone tone: q2_mtone with NT = count, the channel's q2_sum takes all its tones,
+    every other generator gets EXTRA_LAT = 4 and the DAC latency follows; six readouts on one
+    ADC are allowed (a warning each); the description carries the table layout."""
+    c, w = schema.normalize(_mt_cfg())
+    assert sum("also read out by readouts[0]" in x for x in w) == 5
+    out = gen.generate(c, str(tmp_path), uid=1)
+    core = open(tmp_path / "q2_core_t1.sv").read()
+    assert "q2_mtone #(.N(9), .NT(6), .NS(16)," in core and core.count("q2_mtone #(") == 1
+    assert core.count(".EXTRA_LAT(4)") == 1 and "q2_sum #(.K(7)) u_sum0" in core
+    assert "wire [1535:0] tone1_tdata" in core and core.count("q2_ro #(") == 6
+    srcs = open(tmp_path / "sources_t1.f").read()
+    assert "src/q2_mtone_top.sv" in srcs and "src/q2_mtone.sv" in srcs
+    d = out["desc"]
+    base = gen.timing(schema.normalize(copy.deepcopy(GOOD))[0])["dac_latency"]
+    assert d["timing"]["dac_latency"] == base + 4 and d["timing"]["multi_tone_lat"] == 4
+    t1 = d["tones"][1]
+    assert t1["kind"] == "multi" and t1["generator"]["type"] == "q2_mtone"
+    assert (t1["multi"]["count"], t1["multi"]["sets"], t1["multi"]["kw"], t1["multi"]["table_base"]) == (6, 16, 3, 8192)
+    assert d["tones"][0]["kind"] == "single" and d["tones"][0]["multi"] is None
+    hdr = open(tmp_path / "q2_build.h").read()
+    assert "#define Q2_DAC_LATENCY %d " % (base + 4) in hdr
+    text, e = estimate.report(c)
+    assert "multi-tone block ro (6 tones" in text
+
+
+def test_multi_tone_library_table(tmp_path):
+    """top.Qick2Core.load_tone_set writes one set through the envelope stream at table_base."""
+    sys.path.insert(0, os.path.join(REPO, "qick_lib"))
+    from qick.qick2 import top
+    c, _ = schema.normalize(_mt_cfg())
+    d = gen.generate(c, str(tmp_path), uid=1)["desc"]
+    log = []
+
+    class R:
+        def __init__(self, name):
+            self.name = name
+
+        def write(self, off, v):
+            log.append((self.name, off, v))
+
+    q = top.Qick2Core.__new__(top.Qick2Core)
+    q.desc = d
+    q.fs_dac = d["channels"][0]["fs_MSps"]
+    q.regions = {r["name"]: R(r["name"]) for r in d["regions"]}
+    q.load_tone_set("ro", 3, [100.0 * k for k in range(1, 7)], [90.0] * 6, [0.5] * 6)
+    assert log[0] == ("gen1", top.GEN_REGS["START_ADDR"], 8192 + ((3 << 3) << 2)) and log[1][2] == 1
+    data = [v for n, o, v in log if n == "env1"]
+    assert len(data) == 32 and data[1] == 1 << 30 and data[2] == 16384 and data[3] == 0 and data[24:] == [0] * 8
+    assert data[0] == q.freq_word(100.0) and log[-1] == ("gen1", top.GEN_REGS["WE"], 0)
+    assert q.set_freq_word("ro", 19) == 3
+    with pytest.raises(ValueError):
+        q.load_tone_set("drive", 0, [1.0])

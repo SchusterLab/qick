@@ -17,6 +17,15 @@ BLOCKS = {
                       src="measured, routed OOC, N=12 (slab/notes/qick2-generator.md, fourth run)", clock="G", slack=0.169),
     "generator_in_design": dict(res=None, src="measured in the tProc v2 lab design: +0.003 ns (box-firmware)",
                                 clock="G", slack=0.003),
+    # multi-tone block (q2_mtone): fixed part (issue stage, FIFO, write path, tone table) and per
+    # tone (a generator core with the step-3 pipeline options, its gain product); the envelope
+    # memory is added by depth (board.env_cost)
+    "multitone_fixed": dict(res=(1173, 2470, 0, 0, 0),
+                            src="measured, routed OOC at 537.6 MHz, NT=6 NS=16 N=9, PIPE 1/1/2/1 (slab/notes/qick2-top.md, multi-tone)",
+                            clock="G", slack=0.141),
+    "multitone_per_tone": dict(res=(9560, 17880, 8, 0, 52),
+                               src="measured, same run: cand_gen_core with the pipeline options (16 RAMB18) + 1 DSP gain",
+                               clock="G", slack=0.141),
     "sum_per_extra_tone": dict(res=(400, 300, 0, 0, 0), src="est (16 lanes x 17-bit add + saturate)", clock="G", slack=None),
     "capture_4096": dict(res=(400, 600, 14.5, 0, 0), src="est (128 x 4096 block RAM)", clock="R", slack=None),
     "conductor": dict(res=(1777, 1736, 4.5, 0, 4),
@@ -36,6 +45,10 @@ BLOCKS = {
 }
 
 
+def schema_has_multi(c):
+    return any(tn.get("kind") == "multi" for ch in c.get("channels", []) for tn in ch.get("tones", []))
+
+
 def estimate(c):
     """Return dict(rows=[(name, count, res)], total, percent, risks=[...])."""
     rows = []
@@ -45,13 +58,22 @@ def estimate(c):
     if ntone:
         rows.append(("tone player", ntone, BLOCKS["player"]["res"]))
         g = BLOCKS["generator"]["res"]
+        mf, mp = BLOCKS["multitone_fixed"]["res"], BLOCKS["multitone_per_tone"]["res"]
         for ch in c["channels"]:
             for tn in ch["tones"]:
                 el, eb, eu = board.env_cost(tn["envelope_words"])
                 mem = board.env_memory(tn["envelope_words"]).replace("lutram", "LUT RAM").replace("block", "block RAM").replace("ultra", "UltraRAM")
+                if tn.get("kind") == "multi":
+                    n, ns = tn["count"], tn["sets"]
+                    tab = (n * ns * 80 + 63) // 64            # tone table in LUT RAM (64 bits per LUT)
+                    rows.append((f"multi-tone block {tn['name']} ({n} tones, {ns} sets, {tn['envelope_words']} env words, {mem})", 1,
+                                 tuple(mf[i] + n * mp[i] + (el + tab if i == 0 else eb if i == 2 else eu if i == 3 else 0)
+                                       for i in range(5))))
+                    continue
                 rows.append((f"generator {tn['name']} ({tn['envelope_words']} env words, {mem})", 1,
                              (g[0] + el, g[1], g[2] + eb, eu, g[4])))
-        extra = sum(len(ch["tones"]) - 1 for ch in c["channels"])
+        extra = sum(sum(tn.get("count", 1) if tn.get("kind") == "multi" else 1 for tn in ch["tones"]) - 1
+                    for ch in c["channels"])
         if extra:
             rows.append(("summing stage, per extra tone", extra, BLOCKS["sum_per_extra_tone"]["res"]))
     for cp in c["captures"]:
@@ -94,6 +116,10 @@ def estimate(c):
         risks.append(("generator", gl, hi,
                       "+0.169 ns out of context; +0.003 ns in the tProc v2 lab design (measured)"))
         risks.append(("player", gl, hi, "+0.053 ns out of context with its AXI wrapper; at 599.04 MHz the full step-3 builds missed by -0.04 to -0.17 ns (measured)"))
+    if schema_has_multi(c):
+        risks.append(("multi-tone", gl, "medium" if slow else "high",
+                      "+0.141 ns routed out of context at 537.6 MHz, 6 tones (measured); worst path in a core's phase, "
+                      "as the generator"))
     if any(len(ch["tones"]) > 1 for ch in c["channels"]):
         risks.append(("summing stage", gl, "low (est)", "one adder and a saturation per register stage"))
     if c.get("conductor"):

@@ -73,6 +73,10 @@ def timing(c):
     n = schema.gen_pipe_clocks(c)
     t["gen_pipe_clocks"] = n
     t["dac_latency"] += n
+    # a multi-tone block adds MT_LAT clocks before its generator cores; every other generator of the
+    # image then gets EXTRA_LAT = MT_LAT, so all tones keep one DAC latency
+    t["multi_tone_lat"] = schema.MT_LAT if schema.has_multi(c) else 0
+    t["dac_latency"] += t["multi_tone_lat"]
     t["player_pipe"] = schema.player_pipe(c)   # the model's Cfg.pipe (flags only; no time changes)
     return t
 
@@ -122,7 +126,8 @@ def plan(c):
     for i, ch in enumerate(c["channels"]):
         for k, tn in enumerate(ch["tones"]):
             tones.append(dict(index=len(tones), channel=i, k=k, name=tn["name"],
-                              env_words=tn["envelope_words"], env_log2=tn["envelope_words"].bit_length() - 1))
+                              env_words=tn["envelope_words"], env_log2=tn["envelope_words"].bit_length() - 1,
+                              multi=(dict(count=tn["count"], sets=tn["sets"]) if tn.get("kind") == "multi" else None)))
     dac_blocks = sorted({ch["dac"] for ch in c["channels"]})
     adc_blocks = sorted({cp["adc"] for cp in c["captures"]} | {ro["adc"] for ro in c.get("readouts", [])})
     # The sample clock goes from the distribution tile to the others through each tile in
@@ -144,7 +149,8 @@ def plan(c):
     for t in tones:
         b = 16 + 3 * t["index"]
         regions += [dict(region=b, name=f"player{t['index']}", type="qick2_player_axi", tone=t["index"]),
-                    dict(region=b + 1, name=f"gen{t['index']}", type="axis_sg_b_v1", tone=t["index"]),
+                    dict(region=b + 1, name=f"gen{t['index']}", type="q2_mtone" if t["multi"] else "axis_sg_b_v1",
+                         tone=t["index"]),
                     dict(region=b + 2, name=f"env{t['index']}", type="q2_axil_stream", tone=t["index"])]
     for i, cp in enumerate(c["captures"]):
         ct = cp.get("type", "q2_capture")
@@ -331,7 +337,8 @@ def gen_core(c, P):
         a(f"// ---------------------------------------------------------------- tone {i}: {t['name']} "
           f"(channel {c['channels'][t['channel']]['name']}, DAC {c['channels'][t['channel']]['dac']})")
         a(f"wire [159:0] wave{i}_tdata; wire wave{i}_tvalid, wave{i}_tready;")
-        a(f"wire [255:0] tone{i}_tdata; wire tone{i}_tvalid;")
+        nsub = t["multi"]["count"] if t["multi"] else 1
+        a(f"wire [{256 * nsub - 1}:0] tone{i}_tdata; wire tone{i}_tvalid;")
         a(f"wire [31:0] env{i}_tdata; wire env{i}_tvalid, env{i}_tready;")
         prm = ", ".join(f".{k}({v})" for k, v in PLAYER.items())
         a(f"qick2_player_axi #({prm}) u_player{i} (")
@@ -345,9 +352,17 @@ def gen_core(c, P):
             a(f"defparam u_player{i}.player.PIPE = {schema.player_pipe(c)};")
         a(f"q2_axil_stream u_env{i} (.aclk(aclk), .aresetn(aresetn), {axi(idx['env%d' % i], prefix='s_')},")
         a(f"   .m_tdata(env{i}_tdata), .m_tvalid(env{i}_tvalid), .m_tready(env{i}_tready));")
-        a(f"axis_sg_b_v1 #(.N({t['env_log2']}), .COMPAT_HALF(0), .TIME_ZERO(1), .TZ_LOAD(0), .EXTRA_LAT(0), "
-          f".PIPE_IN({gpp['pipe_in']}), .PIPE_PH({gpp['pipe_ph']}), .PIPE_DSP({gpp['pipe_dsp']}), .PIPE_OUT({gpp['pipe_out']})"
-          + (", .TZ_FLAG(1)" if tzf else "") + f") u_gen{i} (")
+        mtl = timing(c)["multi_tone_lat"]
+        if t["multi"]:
+            a(f"// multi-tone block: {t['multi']['count']} tones from one player, {t['multi']['sets']} tone sets "
+              f"(q2_mtone; tone k of the block at tone{i}_tdata[256 k +: 256])")
+            a(f"q2_mtone #(.N({t['env_log2']}), .NT({t['multi']['count']}), .NS({t['multi']['sets']}), .TIME_ZERO(1), "
+              f".TZ_LOAD(0), .EXTRA_LAT(0), .PIPE_IN({gpp['pipe_in']}), .PIPE_PH({gpp['pipe_ph']}), "
+              f".PIPE_DSP({gpp['pipe_dsp']}), .PIPE_OUT({gpp['pipe_out']})" + (", .TZ_FLAG(1)" if tzf else "") + f") u_gen{i} (")
+        else:
+            a(f"axis_sg_b_v1 #(.N({t['env_log2']}), .COMPAT_HALF(0), .TIME_ZERO(1), .TZ_LOAD(0), .EXTRA_LAT({mtl}), "
+              f".PIPE_IN({gpp['pipe_in']}), .PIPE_PH({gpp['pipe_ph']}), .PIPE_DSP({gpp['pipe_dsp']}), .PIPE_OUT({gpp['pipe_out']})"
+              + (", .TZ_FLAG(1)" if tzf else "") + f") u_gen{i} (")
         a(f"   .s_axi_aclk(aclk), .s_axi_aresetn(aresetn), {axi(idx['gen%d' % i], aw=6, prot=True)},")
         a(f"   .s0_axis_aclk(aclk), .s0_axis_aresetn(aresetn), .s0_axis_tdata(env{i}_tdata), .s0_axis_tvalid(env{i}_tvalid), .s0_axis_tready(env{i}_tready),")
         a(f"   .aclk(gclk), .aresetn(gr_g{i}), .s1_axis_tdata(wave{i}_tdata), .s1_axis_tvalid(wave{i}_tvalid), .s1_axis_tready(wave{i}_tready),")
@@ -357,7 +372,7 @@ def gen_core(c, P):
     flags = []
     for ci, ch in enumerate(c["channels"]):
         ts = [t for t in tones if t["channel"] == ci]
-        K = len(ts)
+        K = sum(t["multi"]["count"] if t["multi"] else 1 for t in ts)
         cat = ", ".join(f"tone{t['index']}_tdata" for t in reversed(ts))
         a(f"// ---------------------------------------------------------------- channel {ci}: {ch['name']}, DAC {ch['dac']}, {K} tone(s)")
         a(f"wire clip{ci};")
@@ -1096,9 +1111,20 @@ def gen_description(c, P, seg, uid):
         ch = c["channels"][t["channel"]]
         tones.append(dict(index=t["index"], name=t["name"], channel=t["channel"], dac=ch["dac"],
                           player=dict(addr=reg[f"player{t['index']}"]["addr"], params=dict(PLAYER)),
-                          generator=dict(addr=reg[f"gen{t['index']}"]["addr"], type="axis_sg_b_v1",
+                          generator=dict(addr=reg[f"gen{t['index']}"]["addr"],
+                                         type="q2_mtone" if t["multi"] else "axis_sg_b_v1",
                                          env_words=t["env_words"], samples_per_word=16, compat_half=0,
                                          time_zero=1),
+                          kind="multi" if t["multi"] else "single",
+                          multi=(dict(count=t["multi"]["count"], sets=t["multi"]["sets"],
+                                      # tone table: stream words from sample address table_base (START_ADDR)
+                                      table_base=16 * t["env_words"],
+                                      table_word="((s << kw) | k) << 2 | f, f: 0 pinc, 1 phase, 2 gain",
+                                      kw=max(1, (t["multi"]["count"] - 1).bit_length()),
+                                      set_select="pulse frequency word mod sets",
+                                      gain_rule="sat16((table gain * pulse gain + 2^14) >> 15)",
+                                      phase_rule="table phase + pulse phase", version=1)
+                                 if t["multi"] else None),
                           env_port=reg[f"env{t['index']}"]["addr"]))
     chans = []
     for i, ch in enumerate(c["channels"]):
@@ -1252,7 +1278,8 @@ def generate(c, outdir, uid=None, src_at=None):
             shutil.rmtree(dst)
         shutil.copytree(os.path.join(FW, "ip", ip), dst)
     srcs = []
-    extra = (["qick2/hdl/q2_avg.sv"] if any(ro.get("averager") for ro in c.get("readouts", [])) else []) + \
+    extra = (["qick2/hdl/q2_mtone_top.sv", "qick2/hdl/q2_mtone.sv"] if schema.has_multi(c) else []) + \
+            (["qick2/hdl/q2_avg.sv"] if any(ro.get("averager") for ro in c.get("readouts", [])) else []) + \
             (["qick2/hdl/q2_rawcap.sv"] if any(cp.get("type") == "q2_rawcap" for cp in c["captures"]) else [])
     pending = dict(src_at or {})
     for s in SOURCES_CORE + extra + (SOURCES_RO if c.get("readouts") else []) + (SOURCES_COND if c.get("conductor") else []) + (SOURCES_TOP if c["rf_board"]["present"] else []):

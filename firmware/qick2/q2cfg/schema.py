@@ -49,6 +49,9 @@ SCHEMA = {
     "channels[].kind": dict(type="str", default="full-band", choices=CHANNEL_KINDS, doc="full-band: every tone computed at the DAC rate (16 samples per G clock). band-limited, multi-tone: not built yet"),
     "channels[].tones": dict(type="list", default=[{}], doc="tones summed on this DAC (array of tables [[channels.tones]]); each has its own player and generator"),
     "channels[].tones[].name": dict(type="str", doc="tone name (default <channel>.t<k>)"),
+    "channels[].tones[].kind": dict(type="str", default="single", choices=("single", "multi"), doc="single: one tone (player and generator). multi: one player plays `count` tones summed on this DAC (q2_mtone, slab/notes/qick2-top.md), each its own frequency, phase and gain from a table of `sets`; they share start, length, envelope and output mode. Left out of the normalized configuration when single"),
+    "channels[].tones[].count": dict(type="int", default=6, doc="multi: tones of the block, 2..16"),
+    "channels[].tones[].sets": dict(type="int", default=16, doc="multi: tone sets (frequency, phase, gain of every tone), a power of two 1..256; a pulse picks one with the low bits of its frequency word"),
     "channels[].tones[].envelope_words": dict(type="int", default=4096, doc="envelope memory, words of 16 samples: 32-64 LUT RAM, 128-512 block RAM (8 RAMB36), 1024-4096 UltraRAM (8 URAM; 4096 = 6.8 us at 9.58 GS/s); below 1024 needs the generator's memory-type option (not yet: estimate only); 8192 and 16384 designed, not built"),
     "captures": dict(type="list", default=[], doc="raw ADC captures (array of tables [[captures]])"),
     "captures[].name": dict(type="str", doc="capture name (default cap<i>)"),
@@ -100,6 +103,21 @@ def load(path):
         return tomllib.loads(text.decode())
     except tomllib.TOMLDecodeError as e:
         raise ConfigErrors([f"{path}: not valid TOML: {e}. Check quotes and brackets on that line."])
+
+
+MT_MAX = 16            # tones in one multi-tone block
+MT_CHANNEL_MAX = 8     # tones summed on one DAC (q2_sum in one G clock; 7 measured, see the notes)
+MT_LAT = 4             # clocks a multi-tone block adds before its generator cores (table read, gain product)
+
+
+def subtones(tn):
+    """Tones a tone entry puts on its DAC: 1, or count for a multi-tone block."""
+    n = tn.get("count", 6)
+    return (n if isinstance(n, int) else 1) if tn.get("kind") == "multi" else 1
+
+
+def has_multi(c):
+    return any(tn.get("kind") == "multi" for ch in c.get("channels", []) for tn in ch.get("tones", []))
 
 
 def _cv(s):
@@ -238,9 +256,24 @@ def normalize(raw):
             if not isinstance(tn, dict):
                 p.append(f"{tw}: each tone is a table ([[channels.tones]]).")
                 continue
-            _unknown(tn, {"name", "envelope_words"}, tw, p)
+            _unknown(tn, {"name", "envelope_words", "kind", "count", "sets"}, tw, p)
             tn.setdefault("name", f"{ch['name']}.t{k}")
             tn.setdefault("envelope_words", 4096)
+            kind = tn.get("kind", "single")
+            if kind == "multi":
+                tn.setdefault("count", 6)
+                tn.setdefault("sets", 16)
+                if not (isinstance(tn["count"], int) and 2 <= tn["count"] <= MT_MAX):
+                    p.append(f"{tw}.count = {tn['count']!r}: 2..{MT_MAX} tones in a multi-tone block.")
+                if not (isinstance(tn["sets"], int) and 1 <= tn["sets"] <= 256 and tn["sets"] & (tn["sets"] - 1) == 0):
+                    p.append(f"{tw}.sets = {tn['sets']!r}: a power of two, 1..256 (tone sets a pulse picks from).")
+            elif kind == "single":
+                tn.pop("kind", None)
+                for f in ("count", "sets"):
+                    if f in tn:
+                        p.append(f"{tw}.{f}: only for kind = \"multi\".")
+            else:
+                p.append(f"{tw}.kind = {kind!r}: single (a player and a generator) or multi (a player and `count` tones, q2_mtone).")
             ew = tn["envelope_words"]
             if ew not in board.ENV_SIZES:
                 p.append(f"{tw}.envelope_words = {ew!r}: one of {', '.join(map(str, board.ENV_SIZES))} (words of 16 "
@@ -255,12 +288,22 @@ def normalize(raw):
                          "(ENV_MEM auto, lab/qick2-generator 494ba58f); not yet timed in a full build. A flat-top readout pulse needs only its edges in the envelope (the flat part "
                          "plays from the generator's constant mode).")
             ntone += 1
+        nsub = sum(subtones(tn) for tn in tones if isinstance(tn, dict))
+        if nsub > MT_CHANNEL_MAX:
+            p.append(f"{where}: {nsub} tones summed on one DAC (multi-tone blocks count each tone); at most "
+                     f"{MT_CHANNEL_MAX} (the channel's sum stage adds them in one G clock).")
+    if c.get("floorplan") != "none" and any(isinstance(tn, dict) and tn.get("kind") == "multi"
+                                            for ch in chans if isinstance(ch, dict)
+                                            for tn in (ch.get("tones") if isinstance(ch.get("tones"), list) else [])):
+        w.append(f"floorplan = {c.get('floorplan')!r}: the plan places a multi-tone block like one generator (its "
+                 "region is not sized for several cores); floorplan = \"none\" leaves it to Vivado.")
     nuram = sum(board.env_cost(tn["envelope_words"])[2] for ch in chans if isinstance(ch, dict)
                 for tn in ch.get("tones", []) if isinstance(tn, dict) and tn.get("envelope_words") in board.ENV_SIZES)
     if nuram > board.DEVICE["uram"]:
         p.append(f"channels: {ntone} full-band tones need {nuram} UltraRAMs for their envelopes; the device has "
                  f"{board.DEVICE['uram']} (at most {board.DEVICE['uram'] // 8} full-band tones of 4096 words). "
-                 "Many tones per DAC need the multi-tone channel kind (designed, not built yet).")
+                 "Many tones on one DAC: a multi-tone tone (kind = \"multi\", count = tones) shares one envelope "
+                 "and one player.")
     if ntone == 0 and not c.get("captures") and not c.get("readouts"):
         p.append("channels: the build has no DAC channel and no capture; add at least one [[channels]] table.")
 
@@ -344,9 +387,11 @@ def normalize(raw):
             p.append(f"{where}.adc = {ro.get('adc')!r}: give the converter as two digits, ADC tile then block, e.g. adc = \"20\".")
         else:
             if ro["adc"] in used_ro:
-                p.append(f"{where}.adc = {ro['adc']!r}: already read out by readouts[{used_ro[ro['adc']]}]; one full-band "
-                         "readout per ADC (several tones on one ADC need the ddc kind).")
-            used_ro[ro["adc"]] = i
+                # several full-band readouts on one ADC: each its own q2_ro (own mixer, 23 DSP and ~5 k LUT),
+                # all fed the same ADC words (frequency-multiplexed readout of one feedline)
+                w.append(f"{where}.adc = {ro['adc']!r}: also read out by readouts[{used_ro[ro['adc']]}]; each full-band "
+                         "readout is its own q2_ro on the same ADC words (23 DSP, about 5 k LUT each).")
+            used_ro.setdefault(ro["adc"], i)
             _adc_slot_check(ro["adc"], where, rb, p)
         if ro["weight_clocks"] not in (256, 512, 1024, 2048, 4096):
             p.append(f"{where}.weight_clocks = {ro['weight_clocks']!r}: 256, 512, 1024, 2048 or 4096 (R clocks of "
