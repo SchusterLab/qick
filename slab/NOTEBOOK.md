@@ -3,6 +3,40 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-12-05: DAC zero crossing and the small-gain floor on the stock firmware (branch `lab/dac-zero-crossing`)
+
+F7/B9, aimed at the stock tProc v2 firmware and library first. Full account, hypotheses, fixes and run
+order: `slab/notes/dac-zero-crossing.md`.
+
+- **Library, no rebuild** (commit 7a4281e5):
+  - RF-DAC decoder mode per DAC: `QickSoc(dac_decoder_mode=...)`, `set_dac_decoder_mode`, read-back
+    in the config. The default leaves the firmware setting (max SNR, `DAC_Decoder_Mode` 0 in the
+    stock design).
+  - `set_dac_qmc_offset`: `XRFdc_SetQMCSettings` takes a DAC offset, so QMC is not ADC-only. Whether
+    it acts in tile 0's bypass datapath is unverified; T12 `qmc` tests it.
+  - Things that do not exist: `SetDither` is ADC-only, and there is no DAC DEM switch other than the
+    decoder mode. 32 mA (`SetDACVOP`) needs AVTT 3.0 V; the lab images run 20 mA with AVTT 2.5 V.
+- **Digital audit** (commit 9e05c23a, `slab/sim/dac_zero_crossing/`):
+  - v6, with the real DDS Compiler model, is bit-exact against the RTL arithmetic: 0 of 933,888
+    samples differ.
+  - Gains 1-40: fundamental error at most 0.58 LSB16 for v6 and 0.59 for B, or about 2.3 with the
+    14-bit step.
+  - v6 has a DC of -0.5 LSB16 (floor rounding). Its DDS phase dither breaks odd symmetry by up to 2
+    LSB16 at small gain. Gain 0 is exactly 0 in both generators.
+  - The 75-unit floor is therefore not digital.
+- **Stage `dac_zc`** (commit da3a9c7c):
+  - Tile 0, in place of the four 6-stage register slices: offset, dither (4 shapes) and raw codes,
+    on AXI-Lite.
+  - xsim against a clock-level model: 268,736 samples, 0 differ. Identity when off.
+  - `make_bd.py --zc`; Vivado `validate_bd_design` passes, address 0x4003E0000. The other variants'
+    block designs are unchanged.
+- **Library for the stage** (commit 6fc0e18b): driver, tracing through the stage, and `set_dac_zc`.
+- **T12** (commit faf199bc): `slab/board-tests/t12_zero_crossing.py`.
+  - Runs on the existing images (r31, sgb) and fully on the zc image.
+  - The fake board has three causes (static step, crossing glitch, ADC side), and the offline tests
+    check that each gives its verdict.
+- **zc image build:** see the entry below once it finishes.
+
 ## 2026-12-01: board tests: the box's setup from the measurement side (branch `lab/board-tests`)
 
 The measurement side sent the box's setup. The scripts now take everything site-specific from a local,

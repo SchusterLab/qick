@@ -239,6 +239,7 @@ the dry run cannot check, the test's section says so.
 | T07 noise floor | r31 | bare | DAC to analyser; then through a known pad to the ADC; then a 50 Ω terminator | spectrum analyser, pad, terminator | 10 min |
 | T08 clock plan | intclk | bare | none (a terminator on the ADC input is better) | none | 3 min |
 | T11 bias | r31 | box | none (scope probe for `--scope`) | optional scope | 3 min |
+| T12 zero crossing | r31 or sgb (offset, dither, square parts: zc) | bare (box for `atten`, `dc`) | 1 loopback cable as T06; `dc`: the DC output to a DMM and a scope | none; `dc`: DMM, scope | `quick`: about 10 min, `all`: about 40 min (estimates) |
 | T09 rate override | r31, then intclk | bare (not a box with cold chips) | none | none | 3 min |
 | T04 / T10 / T06 through the fridge | sgb / r31 / r31 | box (`--board box --path fridge`) | RF Out → fridge input; fridge output → RF In. T04: the fridge input cable moved from DAC 00 to DAC 01 and back (`--cabling swap`, default), or a two-way combiner (`--cabling combiner`) | none | about 6 / 4 / 3 min (estimates) |
 | `box_session.py start` / `end` | stock | box | none | none | 1 / 2 min |
@@ -546,6 +547,22 @@ The default test frequencies are 400-1000 MHz. If your breakout's baluns do not 
   - readback differs: the SPI read path is broken;
   - slow calls: today's software ramps are slower than planned.
 
+### 11a. T12 zero crossing: `python3 t12_zero_crossing.py --image r31 --parts quick`
+
+- **Purpose:** find the cause of the small-gain floor (B9, F7), and test the fixes. The hypotheses,
+  the prediction of each for every part, the fixes and the run order are in
+  `slab/notes/dac-zero-crossing.md`.
+- **Cabling:** as for T06: generator `--gen` (default 1) into readout `--ro` (default 0).
+- **What it does:**
+  - fits y = k (g + F sign g) + c to the transfer curve (signed gains on a log grid, long
+    averaging) under one change per part;
+  - prints one verdict line per hypothesis.
+- **Checks:** clean references (no pulse, previous-shot leakage) and a usable fit (linearity at large
+  gain, noise, uncertainty of F). The verdicts are information.
+- **What it puts back:** the decoder mode, QMC offset, RF-ADC attenuator and zc stage.
+  - `--board box --parts atten` leaves the RF Out attenuators at the first `--att-steps` setting.
+    Run `box_session.py end` afterwards.
+
 ### 12. T09 rate override (last): `python3 t09_rate_override.py --image r31`, then `--image intclk`
 
 - **Purpose:** find out whether changing the rate of the tile that clocks the tProc leaves the tProc
@@ -686,7 +703,7 @@ Examples:
 | `site.template.json` | the fields of the site file; copy to `site.json` (git-ignored) and fill in |
 | `box_session.py` | start and end of a session on a box |
 | `mock/soccfg_<image>.json` | offline configurations, made by `mock/make_mock_cfg.py` from a real ZCU216 tProc v2 configuration plus each image's `.hwh` parameters. They have generators 0-3 and readouts 0-2 only. Replace them with T00's dumps once they exist |
-| `t00_identify.py` ... `t11_bias.py` | one script per test |
+| `t00_identify.py` ... `t12_zero_crossing.py` | one script per test |
 | `run_all.py` | runs the tests in order |
 | `slab/tests/test_board_tests.py` | the offline tests: see below |
 
