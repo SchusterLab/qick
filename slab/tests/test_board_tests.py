@@ -33,7 +33,7 @@ import bt_fake  # noqa: E402
 
 SCRIPTS = ['t00_identify', 't01_late_flag', 't02_stale_push', 't03_lost_push', 't04_sgb_vs_v6',
            't05_box_presence', 't06_output_floor', 't07_noise_floor', 't08_clock_plan', 't09_rate_override',
-           't10_readout_timing', 't11_bias', 'box_session']
+           't10_readout_timing', 't11_bias', 't12_zero_crossing', 'box_session']
 import bt_box  # noqa: E402
 
 # A site file for the offline runs: illustrative values only, not any real box's (the real one is
@@ -68,6 +68,8 @@ FAST = {
     't06_output_floor': ['--gains', '0,1,4,16,64,1024,4096,16384', '--reps', '200', '--repeats-at-zero', '3'],
     't10_readout_timing': ['--stream-seconds', '0.01', '--fb-max-ns', '120', '--fb-step', '4', '--fb-repeats', '2'],
     't05_box_presence': ['--expect', 'bare'],
+    't12_zero_crossing': ['--reps', '200', '--zeros', '3', '--small', '1,2,4,8,16,32', '--large', '1024,4096,16384',
+                          '--amps', '16,64,256,4096', '--sq-levels', '8,32'],
 }
 
 
@@ -102,6 +104,9 @@ GOOD = [
     ('t09_rate_override', 'r31', []), ('t09_rate_override', 'intclk', []),
     ('t10_readout_timing', 'r31', []), ('t10_readout_timing', 'intclk', []),
     ('t10_readout_timing', 'r31', ['--no-loopback']),
+    ('t12_zero_crossing', 'r31', []), ('t12_zero_crossing', 'sgb', ['--parts', 'all', '--gen', '0']),
+    ('t12_zero_crossing', 'sgb', ['--parts', 'dc', '--dc-gen', '2', '--dc-readback', 'adc']),
+    ('t12_zero_crossing', 'sgb', ['--parts', 'dc', '--dc-gen', '2']),
 ]
 
 
@@ -698,3 +703,30 @@ def test_mock_matches_image(alias):
             assert m['type'] == cfg['gens'][i]['type'] and 2 ** int(m['params']['N']) * 16 == cfg['gens'][i]['maxlen']
     info = json.load(open(os.path.join(d, 'build.json')))
     assert info.get('uid', entry['uid']).upper() == entry['uid'].upper()
+
+
+# ------------------------------------------------------------------------------- t12 verdicts
+
+def verdict(doc, name):
+    for ln in doc['measured']['verdicts']['value']:
+        if ln.startswith(name):
+            return ln[34:].split()[0]
+    raise KeyError(name)
+
+
+@pytest.mark.parametrize('fake,expect', [
+    ('good', {'H1 static mid-scale step': 'consistent', 'H2 glitch at each crossing': 'contradicted',
+              'H4 decoder (mid-scale cells)': 'yes', 'H5 ADC side': 'excluded'}),
+    ('glitch', {'H1 static mid-scale step': 'contradicted', 'H2 glitch at each crossing': 'consistent'}),
+    ('adcside', {'H5 ADC side': 'yes', 'H1 static mid-scale step': 'contradicted'}),
+])
+def test_t12_verdicts_follow_the_cause(fake, expect, tmp_path):
+    """The fake's three causes of the floor (static step, crossing glitch, ADC side) each give their verdict."""
+    code, doc = run('t12_zero_crossing', 'sgb', ['--parts', 'transfer,decoder,freq,adc'], fake=fake, tmp=tmp_path)
+    for name, v in expect.items():
+        assert verdict(doc, name) == v, (name, doc['measured']['verdicts']['value'])
+
+
+def test_t12_zc_parts_skip_without_the_stage(tmp_path):
+    code, doc = run('t12_zero_crossing', 'sgb', ['--parts', 'offset,dither,square'], tmp=tmp_path)
+    assert sum('needs the zc image' in n for n in doc['notes']) == 3

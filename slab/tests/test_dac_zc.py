@@ -77,7 +77,7 @@ def make_zc(qq, mmio=None):
 
 
 def test_encode_decode_round_trip(qq):
-    from qick.drivers.dac_zc import zc_encode, zc_decode
+    from qick.dac_zc_regs import zc_encode, zc_decode
     off = zc_decode(zc_encode())
     assert off['offset'] == 0 and off['dither_bits'] == 0 and off['raw'] == 'off'
     assert zc_encode()['ctrl'] & 0x3003 == 0       # everything off: no offset, no dither, no raw
@@ -93,7 +93,7 @@ def test_encode_decode_round_trip(qq):
                                  dict(dither_shape='pink'), dict(raw='sine'), dict(period=0),
                                  dict(raw='triangle', c0=5, c1=5), dict(step=-1)])
 def test_encode_rejects(qq, bad):
-    from qick.drivers.dac_zc import zc_encode
+    from qick.dac_zc_regs import zc_encode
     with pytest.raises(RuntimeError):
         zc_encode(**bad)
 

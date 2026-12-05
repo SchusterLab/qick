@@ -36,6 +36,13 @@ AMP = 6000.0               # readout units per unit gain at the ADC
 NOISE = 47.0               # per I/Q component per decimated sample
 FLOOR_SNR = 75.0           # B9 floor, gain-register units (decoder max SNR)
 FLOOR_LIN = 4.0            # assumed floor with the max-linearity decoder (scenario 'good')
+# t12 (zero crossing): the DAC as a static mid-scale step of DELTA 16-bit units between code -1 and 0,
+# y = x + DELTA/2 sign(x), which puts 2*DELTA/pi on a tone's fundamental: the B9 floor. Scenario
+# 'glitch' replaces it by an impulse of fixed area at every zero crossing (a floor growing with
+# frequency); 'adcside' moves the floor to the ADC (it follows the ADC level, not the DAC code).
+DELTA_SNR = FLOOR_SNR * math.pi / 2
+DELTA_LIN = FLOOR_LIN * math.pi / 2
+GLITCH = 0.08              # 'glitch': fundamental per crossing, 16-bit units per MHz of tone
 FB_LATENCY_NS = 80.0
 
 # every QickSoc method name a script reached through the recorder (checked against the real class offline)
@@ -59,6 +66,8 @@ SCENARIOS = {
     'notflat': 'resonances 4 MHz apart across the whole band: no clean frequency (fridge)',
     'server': 'the measurement server\'s systemd unit is active (box_session)',
     'others': 'another process using qick is running (box_session)',
+    'glitch': 't12: the floor is a fixed impulse at each zero crossing (grows with frequency), not a static step',
+    'adcside': 't12: the floor comes from the ADC side (follows the ADC input level), not the DAC',
 }
 # scenarios combine with '+', e.g. 'fridge+sgb_no_delay'
 
@@ -458,6 +467,8 @@ class FakeSoc(QickConfig):
         self._dmem = {}
         self._stream = None
         self._bias = {}
+        self._zc = {}                    # DAC blockname -> stage settings (images with the stage)
+        self._qmc = {}
 
     @classmethod
     def for_image(cls, alias, scenario='good', reload_index=0, out_dir=None):
@@ -502,6 +513,12 @@ class FakeSoc(QickConfig):
             return -10.0
         if 'rise time' in t:
             return 120.0
+        if '[code ' in t:
+            # t12 DC levels: 10 uV per 16-bit unit through the static-step model of generator 1's DAC
+            code = float(t.split('[code ')[1].split(']')[0])
+            return 0.01 * float(self._dac_static(np.array([code]), 1)[0])
+        if 'zero crossing on the scope' in t:
+            return 0.01 * self._delta(1)
         return 0.0
 
     # ---------------------------------------------------------------- recorder
@@ -645,6 +662,13 @@ class FakeSoc(QickConfig):
         if not p.get('reset_gen', True):
             phase += 0.7                  # phase from program start; 'good': the same after every load
         amp = self._gen_amp(g) * self._effective_gain(p, g)
+        if 'sig' in p and p['sig']['kind'] == 'wave':
+            # a DC-coupled readback of a commanded level x(t) (16-bit units), at baseband
+            x = np.interp(t - p['sig']['t0'] - d, p['sig']['t'], p['sig']['x'], left=0.0, right=0.0)
+            y = self._dac_static(x, g)
+            return AMP * y / self['gens'][g]['maxv'] + noise
+        if 'sig' in p:
+            amp = amp * self._zc_resp(p, g) / self['gens'][g]['maxv']
         if fridge:
             lin, sat = self._fridge_gain(g, ch, f)
             sig = lin * (amp / AMP) * env * np.exp(1j * phase)
@@ -720,6 +744,111 @@ class FakeSoc(QickConfig):
             done += n
             out.append((n, (data, (i * 0.5e-3, done, 0, n))))
         return out
+
+    # ---------------------------------------------------------------- t12: the DAC around code 0
+    def _delta(self, g):
+        if 'glitch' in self.flags or 'adcside' in self.flags:
+            return 0.0
+        mode = self.rf._get_block('dac', self['gens'][g]['dac']).DecoderMode
+        return DELTA_LIN if mode == 2 else DELTA_SNR
+
+    def _dac_static(self, x, g):
+        return x + 0.5 * self._delta(g) * np.where(x >= 0, 1.0, -1.0)
+
+    def _dither(self, st, n):
+        k = st['dither_bits']
+        if not k:
+            return 0.0
+        D = 2 ** k
+        u = self.rng.integers(0, D, n + 1).astype(float)
+        v = self.rng.integers(0, D, n).astype(float)
+        shape = st['dither_shape']
+        if shape == 'rpdf':
+            return 2 * u[1:] - (D - 1)
+        if shape == 'tpdf':
+            return u[1:] - v
+        if shape == 'tpdf_hp':
+            return u[1:] - u[:-1]
+        return u[1:] + u[:-1] - (D - 1)
+
+    def _zc_resp(self, p, g):
+        """Complex amplitude (16-bit units) at the readout frequency of what the DAC puts out for the
+        plan's digital signal, through the stage (offset, dither, raw codes) and the DAC model."""
+        gcfg = self['gens'][g]
+        fs = gcfg['fs']
+        n = np.arange(8192)
+        sig = p['sig']
+        st = self._zc.get(gcfg['dac'])
+        if st and st['raw'] == 'square':
+            per = st['period'] * gcfg['samps_per_clk']
+            x = np.where((n // per) % 2 == 0, st['c0'], st['c1']).astype(float)
+        elif st and st['raw'] == 'const':
+            x = np.full(n.size, float(st['c0']))
+        else:
+            x = np.zeros(n.size)
+            for (fd, reg, ph) in sig['tones']:
+                x += reg * np.cos(2 * np.pi * fd * n / fs + np.radians(ph))
+            if st:
+                x = x + st['offset'] + self._dither(st, n.size)
+        y = self._dac_static(x, g)
+        fr = sig['ro_fdig']
+        w = np.hanning(n.size)
+        resp = 2 * np.sum(w * y * np.exp(-2j * np.pi * fr * n / fs)) / np.sum(w)
+        if 'glitch' in self.flags:
+            # an impulse of fixed area per crossing: its fundamental grows with the crossing rate
+            s = np.sign(x)
+            crossings = np.count_nonzero(s[1:] != s[:-1]) / (n.size / fs)      # per us
+            resp += GLITCH * crossings / 2 * resp / (abs(resp) + 1e-12)
+        if 'adcside' in self.flags:
+            att = self.rf.get_adc_attenuator(self['readouts'][p['ro']]['adc'])
+            lvl = abs(resp) * 10 ** (-att / 20)
+            if lvl > 0:
+                resp *= (lvl + FLOOR_SNR * math.exp(-lvl / 40)) / lvl
+        return resp
+
+    def set_dac_zc(self, ch, **kw):
+        from qick.dac_zc_regs import zc_encode, zc_decode
+        self.calls.append('set_dac_zc')
+        RECORDED.add('set_dac_zc')
+        gcfg = self['gens'][ch] if not isinstance(ch, str) else None
+        if gcfg is None or 'zc' not in gcfg:
+            raise RuntimeError('DAC has no zero-crossing stage in this firmware')
+        self._zc[gcfg['dac']] = zc_decode(zc_encode(**kw))
+        return dict(self._zc[gcfg['dac']])
+
+    def get_dac_zc(self, ch):
+        from qick.dac_zc_regs import zc_encode, zc_decode
+        self.calls.append('get_dac_zc')
+        RECORDED.add('get_dac_zc')
+        gcfg = self['gens'][ch]
+        if 'zc' not in gcfg:
+            raise RuntimeError('DAC has no zero-crossing stage in this firmware')
+        return dict(self._zc.get(gcfg['dac'], zc_decode(zc_encode())))
+
+    def dac_zc_off(self, ch=None):
+        self.calls.append('dac_zc_off')
+        RECORDED.add('dac_zc_off')
+        if ch is None:
+            self._zc.clear()
+        else:
+            self._zc.pop(self['gens'][ch]['dac'], None)
+
+    def set_dac_qmc_offset(self, ch, offset):
+        """The fake takes the QMC offset as having no effect on a bypassed datapath (unverified on hardware)."""
+        self.calls.append('set_dac_qmc_offset')
+        RECORDED.add('set_dac_qmc_offset')
+        self._qmc[self['gens'][ch]['dac']] = int(offset)
+        return int(offset)
+
+    def get_dac_settings(self, ch):
+        self.calls.append('get_dac_settings')
+        RECORDED.add('get_dac_settings')
+        b = self.rf._get_block('dac', self['gens'][ch]['dac'])
+        return {'DecoderMode': b.DecoderMode, 'decoder_mode': 'linearity' if b.DecoderMode == 2 else 'snr',
+                'DataPathMode': b.DataPathMode, 'NyquistZone': b.NyquistZone, 'InvSincFIR': b.InvSincFIR,
+                'OutputCurr': b.OutputCurr, 'InterpolationFactor': b.InterpolationFactor,
+                'QMCSettings': {'OffsetCorrectionFactor': self._qmc.get(self['gens'][ch]['dac'], 0)},
+                'MixerSettings': dict(b.MixerSettings), 'dac_power': '20mA'}
 
     # ---------------------------------------------------------------- bias (RF board)
     def rfb_set_bias(self, bias_ch, v):
