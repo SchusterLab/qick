@@ -73,7 +73,7 @@ Branch `lab/qick2-top`. Notes: `slab/notes/qick2-k-bringup.md` (image P, image R
     The sweep wrapper and q2t06 now take lengths in whole clocks; compile_pulses says so;
   - at a period of 800 G every shot was late in the RTL although the emulator's conductor model
     kept up: the minimum shot period is now 2000 G (3.7 us) in `qick.qick2.sweep`
-    (MIN_PERIOD_G). Qubit experiments use periods of hundreds of us, so this costs nothing there.
+    (MIN_PERIOD_G); with it the whole core bench passes (RESULT ok). Qubit experiments use periods of hundreds of us, so this costs nothing there.
 
 ## 2026-12-05: QICK II band-limited multi-tone block `q2_mtbl`, result word to 32 readouts (IDEAS A29)
 
