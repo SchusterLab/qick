@@ -207,13 +207,24 @@ class Floor:
         q2, a = self.q2, self.a
         if a.held <= 0:
             return None
-        sums = []
+        # board.ahead() is already a system time (now + lead). Until 2026-12-05 this added q2.time()
+        # to it: windows at twice the current time, which held the readout's window queue for as
+        # long again, and every averaged window after them was dropped (ro0 set) -- on BF1 the first
+        # option rows, which looked like a fault of dac_options.
+        ro_i = self.ro['index']
+        z = []
+        t = 0
         for _ in range(a.held):
-            t = q2.time() + self.b.ahead(2, 'held window')
-            q2.ro_window(self.ro['index'], 1, t, tag=0x8000)
-        r = q2.ro_results(self.ro['index'])
-        z = np.array([x['I'] + 1j * x['Q'] for x in r]) if r else np.zeros(0)
+            t = self.b.ahead(2, 'held window')
+            q2.ro_window(ro_i, 1, t, tag=0x8000)
+            z += [x['I'] + 1j * x['Q'] for x in q2.ro_results(ro_i)]
+        t_end = t + int(round((a.window_ns / 1000.0 + 50) * self.gpn * 1000))   # the last window, plus 50 us
+        t0 = time.time()
+        while len(z) < a.held and q2.time() < t_end + int(self.gpn * 1e6) and time.time() - t0 < 2:
+            z += [x['I'] + 1j * x['Q'] for x in q2.ro_results(ro_i)]
+        z = np.array(z)
         m = complex(z.mean()) if len(z) else complex('nan')
+        self.res.check('%s: every window returned' % label, len(z) == a.held, len(z), a.held)
         self.res.measure('%s: windows, mean I+jQ' % label, [len(z), [m.real, m.imag]])
         return m
 
@@ -302,7 +313,7 @@ class Floor:
         try:
             for A, B in pairs:
                 self.q2.dac_options(ch, mode='square', codes=(A, B), half=self.a.sq_half)
-                t = self.q2.time() + self.b.ahead(4, 'capture')
+                t = self.b.ahead(4, 'capture')            # a system time already (not + time())
                 self.q2.capture_arm(cap['name'], t)
                 x, t0 = self.q2.capture_read(cap['name'])
                 x = np.asarray(x, dtype=float)

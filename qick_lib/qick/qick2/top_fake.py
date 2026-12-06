@@ -18,7 +18,9 @@ class FakeWindow:
         self.desc = desc
         self.wb = desc['window']['base']
         self.by_off = {r['addr'] - self.wb: r for r in desc['regions']}
-        self.t_start = time.time()
+        # system time starts T0_S in (a board's time counts from its last time zero, usually long
+        # before a script): a time added to itself is then seconds ahead, which _far catches
+        self.t_start = time.time() - self.T0_S
         self.f_g = desc['clocks']['G_MHz'] * 1e6
         self.mem = {}
         self.tones = []           # (f_MHz, amplitude in ADC LSB) per capture: see inject
@@ -146,6 +148,7 @@ class FakeWindow:
             # as q2_capture: starts at its time, or at once (late bit) if that time has passed
             lo, hi = self.cap_req.get(r['capture'], (0, 0))
             want, now = lo | (hi << 32), self._now()
+            self._far(want, now, 'capture %s start' % r['capture'])
             self.cap_start[r['capture']] = max(want, now)
             self.cap_late[r['capture']] = now > want
             self.mem.pop(('cap', r['capture']), None)
@@ -178,6 +181,17 @@ class FakeWindow:
                 # s2_test.c: the second start (and mark) 0.1 s after the result
                 c['mark'] = (self._now() + int(0.1 * self.f_g)) & 0xFFFFFFFF
 
+    FAR_S = 2.0
+    T0_S = 5.0
+
+    def _far(self, t, now, what):
+        """A time more than FAR_S ahead is a scheduling bug (e.g. time() added to a time that
+        already includes it): on the board such a window holds the readout's queue until then,
+        and every later window is dropped (as on BF1 with image U2, q2t07 held rows)."""
+        if t - now > self.FAR_S * self.f_g:
+            raise RuntimeError('fake window: %s at system time %d, %.1f s ahead of now (%d): a time added twice?'
+                               % (what, t, (t - now) / self.f_g, now))
+
     def _cmd_push(self):
         """A window pushed to a readout gets a fake result (noise-like I, Q; bit from ro_bits)."""
         cmd = {o: v for (off, v) in self.writes[-8:] for o in [off]}
@@ -188,6 +202,7 @@ class FakeWindow:
             return
         k = tgt - nt
         d0w = cmd.get(base, 0)
+        self._far(cmd.get(base + 4, 0) | ((cmd.get(base + 8, 0) & 0xFFFF) << 32), self._now(), 'readout %d window' % k)
         for a in self.desc.get('averagers', []):
             st = self.avg.get(a['name'])
             if a['readout'] == k and st and st['regs'].get(0, 0) & 1 and not (d0w >> 30) & 3:

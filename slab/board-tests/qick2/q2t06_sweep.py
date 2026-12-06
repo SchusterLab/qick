@@ -63,7 +63,7 @@ def add_args(p):
     p.add_argument('--len-q-ns', type=float, default=40.0, help='flat drive length when --sigma-ns is 0')
     p.add_argument('--gap-ns', type=float, default=10.0, help='readout start after the drive end')
     p.add_argument('--detune', type=float, default=0.0, help='ramsey: artificial detuning, MHz')
-    p.add_argument('--amp-r', type=float, default=0.01, help='readout amplitude')
+    p.add_argument('--amp-r', type=float, default=Q.DEFAULT_AMP, help='readout amplitude (default %(default)s)')
     p.add_argument('--read-us', type=float, default=2.0, help='readout pulse length')
     p.add_argument('--woff-ns', type=float, default=600.0, help='window start after the readout pulse start')
     p.add_argument('--window-ns', type=float, default=1000.0, help='window (trace) length')
@@ -121,6 +121,9 @@ def body(board, args, res):
     env, dlen = drive_envelope(args, g)
     sw = SW.Sweep(q2, t_drv['index'], t_read['index'], ro['index'], av['name'])
     ro_words = None
+    # (pulse word, readout word) of the readout tone; on a multi-tone block this writes tone set 0
+    # (before readout_freq_rows, which writes one set per row from set 0 on)
+    f_r_words = sw.readout_words(args.freq_r)
     if kind in ('gain', 'readout_gain'):
         vals = [board.gain_word(v) for v in args.values]
     elif kind == 'length':
@@ -128,12 +131,15 @@ def body(board, args, res):
         env = np.full(16 * ((max(vals) + 15) // 16), 32767, dtype=np.int64)
     elif kind in ('delay', 'ramsey'):
         vals = [int(round(v * 1000 * g)) for v in args.values]
+    elif kind == 'drive_freq':
+        vals, _ = sw.freq_rows(args.values)
     else:
-        vals, ro_words = sw.freq_rows(args.values)
-        if kind == 'drive_freq':
-            ro_words = None
+        # the readout tone: a multi-tone block (images R .. U2) plays tone sets, one per row
+        try:
+            vals, ro_words = sw.readout_freq_rows(args.values)
+        except ValueError as e:
+            raise Q.Abort(str(e))
     max_len = dlen if kind != 'length' else max(vals)
-    f_r_words = q2.matched_freq_words(args.freq_r)
     prog = args.program or os.path.join(args.image_dir, 's3_sweep.hex')
     if not os.path.exists(prog):
         raise Q.Abort('%s not found: deliver the image with q2.py deliver (or --add-programs)' % prog)

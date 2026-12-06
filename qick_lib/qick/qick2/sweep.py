@@ -134,9 +134,47 @@ class Sweep:
     # -------------------------------------------------------------- frequencies
     def freq_rows(self, freqs_mhz):
         """(generator words, readout words) of a frequency sweep, each pair the same frequency
-        exactly (Qick2Core.matched_freq_words); any Nyquist zone."""
+        exactly (Qick2Core.matched_freq_words); any Nyquist zone. For a plain generator (the
+        drive); for the readout tone use readout_freq_rows (a multi-tone block needs tone sets)."""
         pairs = [self.q2.matched_freq_words(f) for f in freqs_mhz]
         return [p[0] for p in pairs], [p[1] for p in pairs]
+
+    def _ro_multi(self):
+        return self.q2.tone(self.tro).get("multi")
+
+    def _load_ro_set(self, s, gen_word):
+        """Tone set s of a multi-tone readout block: tone 0 at gen_word with gain 1, the others
+        gain 0 (at the same word: a band-limited block's carrier is the centre of the tones with
+        gain != 0, so this tone sits on the carrier)."""
+        m = self._ro_multi()
+        nt = m["count"]
+        self.q2.load_tone_set(self.tro, s, None, gains=[1.0] + [0.0] * (nt - 1), freq_words=[gen_word] * nt)
+
+    def readout_words(self, f_mhz):
+        """(pulse frequency word, readout word) of the readout tone at f_mhz, the same frequency
+        exactly in both. A multi-tone readout block (description tones[].multi) takes its
+        frequency from a tone set, not from the pulse: tone set 0 is written (one tone at f_mhz)
+        and the pulse word selects it."""
+        g, r, _ = self.q2.matched_freq_words(f_mhz)
+        if not self._ro_multi():
+            return g, r
+        self._load_ro_set(0, g)
+        return self.q2.set_freq_word(self.tro, 0), r
+
+    def readout_freq_rows(self, freqs_mhz):
+        """(pulse words, readout words) of a readout frequency sweep ("readout_freq"). On a
+        multi-tone readout block row r is tone set r (written here, one tone at freqs_mhz[r]) and
+        its pulse word selects that set: at most `sets` rows."""
+        pairs = [self.q2.matched_freq_words(f) for f in freqs_mhz]
+        m = self._ro_multi()
+        if not m:
+            return [p[0] for p in pairs], [p[1] for p in pairs]
+        if len(pairs) > m["sets"]:
+            raise ValueError("readout_freq on the multi-tone block %s: at most %d rows (one tone set each)"
+                             % (self.q2.tone(self.tro)["name"], m["sets"]))
+        for s_, p in enumerate(pairs):
+            self._load_ro_set(s_, p[0])
+        return [self.q2.set_freq_word(self.tro, s_) for s_ in range(len(pairs))], [p[1] for p in pairs]
 
     # -------------------------------------------------------------- tables
     def drive_tables(self, kind, freq_word, max_len, max_wait=0):

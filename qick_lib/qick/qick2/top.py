@@ -338,13 +338,15 @@ class Qick2Core:
             e.write(0, ((int(b) & 0xFFFF) << 16) | (int(a) & 0xFFFF))
         g.write(GEN_REGS['WE'], 0)
 
-    def load_tone_set(self, tone, s, freqs_mhz, phases_deg=None, gains=None):
+    def load_tone_set(self, tone, s, freqs_mhz, phases_deg=None, gains=None, freq_words=None):
         """Tone set `s` of a multi-tone block (description tones[].multi; q2_mtone): one
         frequency (MHz), phase (degrees) and gain (-1..1 of full scale) per tone of the block.
         A pulse of the block's player picks the set with the low bits of its frequency word
         (frequency word mod sets: use set_freq_word); tone k then plays at freqs_mhz[k] with
         phase phases_deg[k] + the pulse's phase and gain gains[k] x the pulse's gain. Write
-        sets between runs: a write meets any pulse that reads the set in that clock."""
+        sets between runs: a write meets any pulse that reads the set in that clock.
+        freq_words: generator frequency words in place of freqs_mhz (e.g. the generator word of
+        matched_freq_words, so that a readout demodulates the tone at exactly its frequency)."""
         t = self.tone(tone)
         m = t.get('multi')
         if not m:
@@ -354,7 +356,9 @@ class Qick2Core:
             raise ValueError('set %d: the block has sets 0..%d' % (s, ns - 1))
         phases_deg = [0.0] * nt if phases_deg is None else list(phases_deg)
         gains = [1.0 / nt] * nt if gains is None else list(gains)
-        if not len(freqs_mhz) == len(phases_deg) == len(gains) == nt:
+        if freq_words is None:
+            freq_words = [self.freq_word(f) for f in freqs_mhz]
+        if not len(freq_words) == len(phases_deg) == len(gains) == nt:
             raise ValueError('one frequency, phase and gain per tone (%d tones)' % nt)
         words = []
         for k in range(1 << m['kw']):
@@ -362,7 +366,7 @@ class Qick2Core:
                 g = int(round(gains[k] * 32767))
                 if not -32768 <= g <= 32767:
                     raise ValueError('gain %r beyond -1..1' % gains[k])
-                words += [self.freq_word(freqs_mhz[k]), int(round(phases_deg[k] / 360 * 2 ** 32)) & 0xFFFFFFFF,
+                words += [int(freq_words[k]) & 0xFFFFFFFF, int(round(phases_deg[k] / 360 * 2 ** 32)) & 0xFFFFFFFF,
                           g & 0xFFFF, 0]
             else:
                 words += [0, 0, 0, 0]

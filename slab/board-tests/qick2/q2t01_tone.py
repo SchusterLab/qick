@@ -33,12 +33,12 @@ def add_args(p):
     p.add_argument('--tone', default=None, help='tone name or index (default: the channel\'s last tone)')
     p.add_argument('--capture', type=int, default=0)
     p.add_argument('--freq', type=float, default=None, help='tone frequency, MHz (required on a board)')
-    p.add_argument('--amp', type=float, default=0.02, help='amplitude, fraction of full scale (default 0.02)')
+    p.add_argument('--amp', type=float, default=Q.DEFAULT_AMP, help='amplitude, fraction of full scale (default %(default)s)')
     p.add_argument('--dac-att', type=float, nargs=2, default=[20.0, 20.0], metavar=('ATT1', 'ATT2'))
     p.add_argument('--adc-att', type=float, default=20.0)
     p.add_argument('--dac-filter', default='bypass', help="'bypass' or 'FC,BW' in MHz (band-pass)")
     p.add_argument('--adc-filter', default='bypass', help="'bypass' or 'FC,BW' in MHz (band-pass)")
-    p.add_argument('--pulses', type=int, default=12, help='1024-sample pulses back to back, integrated (12: 1.43 us at 8601.6 MS/s)')
+    p.add_argument('--pulses', type=int, default=None, help='1024-sample pulses back to back, integrated (default: as many as the capture holds, at most %d)' % Q.MAX_PULSES)
     p.add_argument('--zone', type=int, default=None, choices=[1, 2],
                    help='DAC Nyquist zone (default: 2 if --freq > fs/2, else 1)')
     p.add_argument('--pre-ns', type=float, default=1000.0, help='capture starts this long before the tone (the noise reference)')
@@ -101,6 +101,9 @@ def body(board, args, res):
     tone = args.tone if args.tone is not None else ch['tones'][-1]
     tone = q2.tone(int(tone) if str(tone).isdigit() else tone)['index']
     cap = d['captures'][args.capture]
+    if args.pulses is None:
+        args.pulses = Q.default_pulses(board, cap, args.pre_ns)
+    res.measure('pulses integrated (1024 samples each)', args.pulses)
     fs_adc = d['clocks']['adc_fs_MSps']
     board.set_dac_card(args.channel, args.dac_att[0], args.dac_att[1], filt(args.dac_filter))
     board.set_adc_card(args.capture, args.adc_att, filt(args.adc_filter))
@@ -123,6 +126,7 @@ def body(board, args, res):
     res.measure('expected at the ADC (alias)', f_seen, 'MHz')
     res.check('tone detected: coherent amplitude >= %g standard errors of the noise before the start' % Q.DETECT_SIGMA,
               r['detected'], round(r['n_sigma'], 1), '>= %g' % Q.DETECT_SIGMA)
+    Q.detect_hint(res, r, args.amp, args.pulses, board.limits['max_gain'])
     if r['detected']:
         res.measure('start time to onset in the capture', round(r['onset_ns'], 1), 'ns')
     if not board.fake:

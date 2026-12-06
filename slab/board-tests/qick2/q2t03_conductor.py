@@ -24,12 +24,12 @@ def add_args(p):
     p.add_argument('--result', type=int, default=1, choices=[0, 1])
     p.add_argument('--freq1', type=float, default=None)
     p.add_argument('--freq2', type=float, default=None)
-    p.add_argument('--amp', type=float, default=0.02)
+    p.add_argument('--amp', type=float, default=Q.DEFAULT_AMP, help='amplitude, fraction of full scale (default %(default)s)')
     p.add_argument('--dac-att', type=float, nargs=2, default=[20.0, 20.0], metavar=('ATT1', 'ATT2'))
     p.add_argument('--adc-att', type=float, default=20.0)
     p.add_argument('--dac-filter', default='bypass')
     p.add_argument('--adc-filter', default='bypass')
-    p.add_argument('--pulses', type=int, default=12, help='1024-sample pulses per start, integrated')
+    p.add_argument('--pulses', type=int, default=None, help='1024-sample pulses per start, integrated (default: as many as the capture holds, at most %d)' % Q.MAX_PULSES)
     p.add_argument('--zone', type=int, default=None, choices=[1, 2], help='DAC Nyquist zone (default from the frequencies)')
     p.add_argument('--pre-ns', type=float, default=1000.0, help='capture starts this long before the second start')
 
@@ -49,6 +49,9 @@ def body(board, args, res):
     ch = d['channels'][0]
     tones = [ch['tones'][0], ch['tones'][-1]]
     cap = d['captures'][0]
+    if args.pulses is None:
+        args.pulses = Q.default_pulses(board, cap, args.pre_ns)
+    res.measure('pulses integrated (1024 samples each)', args.pulses)
     fs_adc = d['clocks']['adc_fs_MSps']
     board.set_dac_card(0, args.dac_att[0], args.dac_att[1], filt(args.dac_filter))
     board.set_adc_card(0, args.adc_att, filt(args.adc_filter))
@@ -98,6 +101,7 @@ def body(board, args, res):
         r2 = detect(board, res, 'other tone', x, t0c, t2, f_other, n_on, at=r1['at'])
         res.check('the chosen tone plays after the result (>= %g standard errors)' % Q.DETECT_SIGMA, r1['detected'],
                   round(r1['n_sigma'], 1), '>= %g' % Q.DETECT_SIGMA)
+        Q.detect_hint(res, r1, args.amp, args.pulses, board.limits['max_gain'], 'the chosen tone')
         res.check('the other tone does not (not detected, or >= 20 dB weaker)',
                   not r2['detected'] or r2['amp'] <= r1['amp'] / 10, [round(r1['amp'], 2), round(r2['amp'], 2)],
                   '< %g standard errors or ratio >= 20 dB' % Q.DETECT_SIGMA, 'LSB')

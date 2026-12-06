@@ -31,7 +31,7 @@ def add_args(p):
     p.add_argument('--program', default=None)
     p.add_argument('--freq-r', type=float, default=None, help='readout tone, MHz')
     p.add_argument('--amp-min', type=float, default=0.005)
-    p.add_argument('--amp-max', type=float, default=0.02)
+    p.add_argument('--amp-max', type=float, default=Q.DEFAULT_AMP)
     p.add_argument('--rows', type=int, default=8, help='parameter values (rows), 1 .. 16')
     p.add_argument('--reps', type=int, default=32, help='round-robin repetitions of the sweep, 1 .. 255')
     p.add_argument('--dur-r-ns', type=float, default=2000.0, help='readout pulse length')
@@ -40,6 +40,9 @@ def add_args(p):
     p.add_argument('--presum', type=int, default=4, help='trace samples (R clocks) per bin, 1 .. 16')
     p.add_argument('--shift', type=int, default=None, help='right shift before rounding (default log2(presum) + 8)')
     p.add_argument('--period-us', type=float, default=5.0)
+    p.add_argument('--emu-timeout-s', type=float, default=60.0,
+                   help='time limit of the emulator comparison (it runs the program instruction by instruction: '
+                        'long periods and many reps take minutes); 0: skip it. The measured data are saved first')
     p.add_argument('--dac-att', type=float, nargs=2, default=[20.0, 20.0], metavar=('ATT1', 'ATT2'))
     p.add_argument('--adc-att', type=float, default=20.0)
     p.add_argument('--dac-filter', default='bypass')
@@ -141,14 +144,31 @@ def body(board, args, res):
               not (ast['sat_in'] or ast['sat_acc'] or ast['length'] or ast['abort']), ast, 'clear')
     res.check('FIFO holds only the feedback results (RMODE)', len(rr) == 2 * args.reps, len(rr), 2 * args.reps)
     res.check('system flags clear', not any(fl.values()), fl, 'all False')
-    em = top_emu.Q2Emu(d)
-    em.tables(t_read['index'], (drv.default_cfg(), tr))
-    em.template(ro['name'], 0, pinc, 0, nsamp - 1, thr=never)
-    em.template(ro['name'], 1, pinc, 0, nsamp - 1, thr=never, trace=1)
-    em.averager(ro['name'], nbins, args.rows, args.presum, shift)
-    em.measure_with(lambda w: 0)
-    pr = em.run_aligned(words, mode, 1000, params=params)
-    pc = pr.avg.get(ro['name'], {}).get('count', [])
+    # the measured data first (BF1, U2: a 4 us readout at 20 us period ran the comparison for minutes
+    # and the traces were lost when it was interrupted)
+    saved = Q.checkpoint(res, args.out)
+    res.measure('measured data saved before the emulator comparison', saved)
+
+    def predict():
+        em = top_emu.Q2Emu(d)
+        em.tables(t_read['index'], (drv.default_cfg(), tr))
+        em.template(ro['name'], 0, pinc, 0, nsamp - 1, thr=never)
+        em.template(ro['name'], 1, pinc, 0, nsamp - 1, thr=never, trace=1)
+        em.averager(ro['name'], nbins, args.rows, args.presum, shift)
+        em.measure_with(lambda w: 0)
+        pr = em.run_aligned(words, mode, 1000, params=params)
+        return [int(c) for c in pr.avg.get(ro['name'], {}).get('count', [])]
+
+    if args.emu_timeout_s <= 0:
+        res.note('emulator comparison skipped (--emu-timeout-s 0)')
+        return
+    t_e = time.time()
+    pc = Q.run_limited(predict, args.emu_timeout_s)
+    res.measure('emulator comparison time', round(time.time() - t_e, 1), 's')
+    if pc is None:
+        res.note('emulator comparison stopped after --emu-timeout-s %g s (the board results stand; raise the limit '
+                 'to compare)' % args.emu_timeout_s)
+        return
     res.check('emulator predicts the same per-row counts', list(pc) == cnt.tolist(), list(pc), cnt.tolist())
 
 

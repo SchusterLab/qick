@@ -34,7 +34,7 @@ def add_args(p):
     p.add_argument('--freq-r', type=float, nargs='+', default=None,
                    help='readout tone, MHz (a multi-tone readout block: up to its count of tones; the window takes the first)')
     p.add_argument('--freq-q', type=float, default=None, help='drive tone, MHz')
-    p.add_argument('--amp-r', type=float, default=0.02)
+    p.add_argument('--amp-r', type=float, default=Q.DEFAULT_AMP)
     p.add_argument('--amp-q', type=float, default=0.02)
     p.add_argument('--dur-r-ns', type=float, default=None,
                    help='readout pulse length (default 2000 ns, or what the readout tone\'s envelope memory holds)')

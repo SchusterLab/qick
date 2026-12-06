@@ -3,6 +3,45 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-12-06: image U2 on BF1 -- causes of the two faults, script and library fixes (no build)
+
+Build U2 met timing (RFDAC0_CLK WNS +0.015 / WHS +0.007 ns, rclk +0.029, AXI +0.540; crossings
++1.017 and +0.027) and was delivered; the measurement project ran it on BF1 (q2t00..q2t05 and
+q2t08 pass once patched; dither 8 removes the floor here too). Two faults and four script problems:
+
+1. q2t06 sweep with the band-limited readout block: no readout signal. Cause: library/script.
+   A multi-tone block takes its frequencies from tone sets; a pulse's frequency word only selects
+   the set (word mod sets). q2t06 passed the matched generator word of the readout frequency, so
+   the pulse selected an arbitrary set the script never wrote (zero gain): every counter right,
+   I and Q noise. q2t05 worked because the harness's `pulse_freq_word` writes set 0. The core
+   bench missed it: its sweep case used the bench's own pre-written set and checked counts and
+   bit equality with the model, never that the readout carried signal. Fixed: `Sweep.readout_words`
+   and `readout_freq_rows` (one set per row for rspec, at most `sets` rows); the bench's sweep case
+   silences set 0 and lets the library write it through the vectors, and checks the median
+   demodulated trace magnitude (about 2.5e6 when the tone plays, threshold 5e5). A negative run
+   with the old behaviour fails the check.
+2. Windows dropped "after the first dac_options call". Cause: q2t07's held row. `board.ahead()`
+   already returns a system time; `held()` added `q2.time()` to it, so its 200 windows were
+   scheduled at about twice the current system time. They sat at the head of the readout's
+   window queue until then, and every averaged window pushed behind them was dropped (ro0 set)
+   -- the first option rows, which followed the held row. The partial third row is the moment
+   system time reached the held windows. Not the options path. The raw-capture part had the same
+   bug. Fixed; the held row now checks that every window returned; the fake window raises on any
+   window or capture time more than 2 s ahead (and starts its time at 5 s, so a doubled time shows
+   in a dry run; the old script fails the dry-run test).
+3. RF In switch-on: `Q2Board.rf_in_settle` after `enable_rf`, once per port: short captures every
+   0.25 s until the rms changes by < 3 % twice (at least 1 s), limit `--rf-settle-s` (6 s, a note
+   if not settled; a fixed wait without a capture on that ADC).
+4. Defaults: amplitude 0.04 (limit 0.05 kept), pulses to fill the capture (at most 96, 11.4 us);
+   a note with the amplitude or pulses that would reach 9 standard errors when a tone is weak.
+5. q2t08: the amplitude limit through `board.gain_word` (so `--unsafe-limits` applies); `--freq`
+   up to fs (second zone directly); tolerance 6 x the per-pulse phase noise from the measured SNR
+   (sigma / (sqrt(2 Nw) |z|)), plus a check that the tolerance is below half the slip step and that
+   no pulse is nearer the slip step than 0.
+6. q2t05: the measured arrays saved (`*_measured.npz`) before the emulator comparison, which runs
+   in a forked process with `--emu-timeout-s` (60 s; 0 skips). The emulator steps the conductor's
+   busy-wait loops instruction by instruction, so long periods take minutes; it is not made faster.
+
 ## 2026-12-05 (evening): build U missed timing; U2 restructured and queued; long readout envelope; start-slip check
 
 Branch `lab/qick2-top`. Notes: `slab/notes/qick2-dac-floor.md` section 6, `slab/notes/qick2-k-bringup.md`

@@ -204,6 +204,18 @@ def test_board_test_dry_runs(script, tmp_path):
                        capture_output=True, text=True, env=env, timeout=300)
     assert r.returncode == 0, r.stdout + r.stderr
     if script == "q2t06_sweep":
+        # the band-limited readout block (images R .. U2): rspec and rabi through tone sets
+        c2, _ = schema.normalize(schema.load(os.path.join(Q2, "configs", "s3-bf1-chip-n35-mtbl6-avg-opt.toml")))
+        img2 = tmp_path / "img2"
+        gen.generate(c2, str(img2), uid=0x12345679)
+        subprocess.run([os.path.join(Q2, "sw", "build.sh"), str(img2 / "s3_sweep"), os.path.join(Q2, "sw", "s3_sweep.c"),
+                        "16", f"-I{img2}"], check=True)
+        for exp in ("rspec", "rabi"):
+            r = subprocess.run([sys.executable, os.path.join(REPO, "slab", "board-tests", "qick2", script + ".py"),
+                                "--image", str(img2), "--dry-run", "--out", str(tmp_path / "out"), "--exp", exp,
+                                "--steps", "5", "--shots", "2", "--reps", "2"],
+                               capture_output=True, text=True, env=env, timeout=300)
+            assert r.returncode == 0, "mtbl " + exp + r.stdout + r.stderr
         for exp in ("rspec", "qspec", "rabi", "rabilen", "t1", "ramsey", "roamp"):
             extra = ["--sigma-ns", "20", "--detune", "1"] if exp == "ramsey" else []
             r = subprocess.run([sys.executable, os.path.join(REPO, "slab", "board-tests", "qick2", script + ".py"),
@@ -217,11 +229,29 @@ def test_board_test_dry_runs(script, tmp_path):
                             "--reps", "2", "--batches", "2", "--held", "2"],
                            capture_output=True, text=True, env=env, timeout=300)
         assert r.returncode == 0 and "VERDICT step per option" in r.stdout, r.stdout + r.stderr
+    if script == "q2t05_avg":
+        # the emulator comparison under a time limit; the measured data saved before it
+        out = tmp_path / "out5"
+        r = subprocess.run([sys.executable, os.path.join(REPO, "slab", "board-tests", "qick2", script + ".py"),
+                            "--image", str(img), "--dry-run", "--out", str(out), "--emu-timeout-s", "0.01"],
+                           capture_output=True, text=True, env=env, timeout=300)
+        assert r.returncode == 0 and "emulator comparison stopped" in r.stdout, r.stdout + r.stderr
+        assert any(f.endswith("_measured.npz") for f in os.listdir(out))
     if script == "q2t08_startslip":
         r = subprocess.run([sys.executable, os.path.join(REPO, "slab", "board-tests", "qick2", script + ".py"),
                             "--image", str(img), "--dry-run", "--out", str(tmp_path / "out"), "--starts", "8",
                             "--dry-slip"], capture_output=True, text=True, env=env, timeout=300)
         assert r.returncode != 0 and "at the slip step" in r.stdout, r.stdout + r.stderr
+        # a second-zone carrier given directly, and --unsafe-limits lifting the amplitude limit
+        r = subprocess.run([sys.executable, os.path.join(REPO, "slab", "board-tests", "qick2", script + ".py"),
+                            "--image", str(img), "--dry-run", "--out", str(tmp_path / "out"), "--starts", "4",
+                            "--freq", "6809.4", "--amp", "0.5", "--unsafe-limits"],
+                           capture_output=True, text=True, env=env, timeout=300)
+        assert r.returncode == 0 and "second Nyquist zone" in r.stdout + r.stderr, r.stdout + r.stderr
+        r = subprocess.run([sys.executable, os.path.join(REPO, "slab", "board-tests", "qick2", script + ".py"),
+                            "--image", str(img), "--dry-run", "--out", str(tmp_path / "out"), "--starts", "4",
+                            "--amp", "0.5"], capture_output=True, text=True, env=env, timeout=300)
+        assert r.returncode != 0 and "limit" in r.stdout + r.stderr, r.stdout + r.stderr
     if script == "q2t04_feedback":
         r = subprocess.run([sys.executable, os.path.join(REPO, "slab", "board-tests", "qick2", script + ".py"),
                             "--image", str(img), "--dry-run", "--out", str(tmp_path / "out"), "--thr", "0"],
@@ -1022,3 +1052,77 @@ def test_dacopt_model_and_library(tmp_path):
     desc0 = top.load_description(str(tmp_path / "img0" / "s3-bf1-chip-n35-mtbl6-avg.q2.json"))
     with pytest.raises(KeyError):
         top.Qick2Core(top_fake.FakeWindow(desc0), desc0).dac_options(0)
+
+
+def test_sweep_readout_words_multi_tone(tmp_path):
+    """A multi-tone readout block takes its frequency from a tone set, not from the pulse word
+    (the U2 board fault: q2t06 passed the generator word, whose low bits picked a tone set never
+    written, and the readout played nothing). Sweep.readout_words writes set 0 (tone 0 at the
+    matched generator word, gain 1, the rest gain 0) and returns its set word; readout_freq_rows
+    writes one set per row and refuses more rows than sets."""
+    sys.path.insert(0, os.path.join(REPO, "qick_lib"))
+    from qick.qick2 import top, top_fake, sweep as SW
+    c, _ = schema.normalize(schema.load(os.path.join(Q2, "configs", "s3-bf1-chip-n35-mtbl6-avg-opt.toml")))
+    gen.generate(c, str(tmp_path / "img"), uid=1)
+    desc = top.load_description(str(tmp_path / "img" / "s3-bf1-chip-n35-mtbl6-avg-opt.q2.json"))
+    q2 = top.Qick2Core(top_fake.FakeWindow(desc), desc)
+    ch = desc["channels"][0]
+    t_drv, t_ro = desc["tones"][ch["tones"][0]], desc["tones"][ch["tones"][-1]]
+    m = t_ro["multi"]
+    assert m, "the configuration's readout tone is a multi-tone block"
+    sw = SW.Sweep(q2, t_drv["index"], t_ro["index"], 0)
+    calls = []
+    q2.load_tone_set = lambda tone, s, f, phases_deg=None, gains=None, freq_words=None: calls.append(
+        (tone, s, list(gains), list(freq_words)))
+    f = 6900.0
+    pw, rw = sw.readout_words(f)
+    g, r, _ = q2.matched_freq_words(f)
+    assert (pw, rw) == (q2.set_freq_word(t_ro["index"], 0), r) and pw % m["sets"] == 0
+    assert calls == [(t_ro["index"], 0, [1.0] + [0.0] * (m["count"] - 1), [g] * m["count"])]
+    calls.clear()
+    fl = [6898.0, 6900.0, 6902.0]
+    pws, rws = sw.readout_freq_rows(fl)
+    assert [p % m["sets"] for p in pws] == [0, 1, 2] and rws == [q2.matched_freq_words(x)[1] for x in fl]
+    assert [cl[1] for cl in calls] == [0, 1, 2] and [cl[3][0] for cl in calls] == [q2.matched_freq_words(x)[0] for x in fl]
+    with pytest.raises(ValueError):
+        sw.readout_freq_rows([6900.0] * (m["sets"] + 1))
+    # a plain generator: the words themselves, nothing written
+    calls.clear()
+    sw2 = SW.Sweep(q2, t_drv["index"], t_drv["index"], 0)
+    assert sw2.readout_words(f) == (g, r) and calls == []
+
+
+def test_rf_in_settle_level_check(monkeypatch):
+    """q2_harness.Board.rf_in_settle: waits until the capture rms stops changing (the RF In chain's
+    switch-on, BF1 U2), once per port, and gives up with a note at --rf-settle-s."""
+    sys.path.insert(0, os.path.join(REPO, "slab", "board-tests", "qick2"))
+    sys.path.insert(0, os.path.join(REPO, "slab", "board-tests"))
+    import types
+    import q2_harness as Q
+    clock = [0.0]
+    monkeypatch.setattr(Q.time, "time", lambda: clock[0])
+    monkeypatch.setattr(Q.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
+
+    def board(levels, tmax=6.0):
+        b = types.SimpleNamespace(fake=False, args=types.SimpleNamespace(rf_settle_s=tmax),
+                                  desc=dict(captures=[dict(index=0, adc="20", words=4096)]), notes=[], meas={})
+        it = iter(levels)
+        b.q2 = types.SimpleNamespace(capture_arm=lambda *a: None,
+                                     capture_read=lambda *a: (np.array([1.0, -1.0] * 256) * next(it), 0))
+        b.ahead = lambda *a: 0
+        b.res = types.SimpleNamespace(note=b.notes.append, measure=lambda k, v, u='': b.meas.__setitem__(k, v))
+        for k in ("SETTLE_MIN_S", "SETTLE_STEP_S", "SETTLE_TOL"):
+            setattr(b, k, getattr(Q.Q2Board, k))
+        b.rf_in_settle = types.MethodType(Q.Q2Board.rf_in_settle, b)
+        return b
+
+    b = board([22, 203, 243, 364, 384, 390, 391, 392, 392, 392])
+    b.rf_in_settle(0, "20")
+    rms = next(v for k, v in b.meas.items() if "rms" in k)
+    assert rms[-1] >= 390 and not b.notes
+    n = len(rms)
+    b.rf_in_settle(0, "20")                       # once per port
+    assert len(next(v for k, v in b.meas.items() if "rms" in k)) == n
+    b = board([22 + 40 * k for k in range(100)])   # never settles: a note at the timeout
+    b.rf_in_settle(1, "20")
+    assert b.notes and clock[0] > 0

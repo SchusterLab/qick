@@ -80,6 +80,8 @@ SYS_ID = 0x51325450
 
 MT_TABS = {}                 # tone index -> mtone_model.Table of a multi-tone block (written by main)
 MT_BL = {}                   # tone index -> envelope address bits, for band-limited blocks (q2_mtbl)
+MT_SWEEP = {}                # tone index -> the Table during case "sweep" (its readout set written by the library)
+DESC = {}                    # the image description (written by main)
 
 
 def is_raw(c, k):
@@ -182,6 +184,8 @@ def main():
     gdir = os.path.join(work, "gen")
     out = gen.generate(c, gdir, uid=UID)
     P, desc = out["plan"], out["desc"]
+    DESC.clear()
+    DESC.update(desc)
     global RO_QD
     RO_QD = P["readouts"][0]["qd"] if P["readouts"] else 4     # readout window queue (window_queue)
     n = c["name"].replace("-", "_")
@@ -835,15 +839,81 @@ def avg_check(c, P, g, reads, avg, fails):
 # case "sweep" (sw/s3_sweep.c): two runs, (kind, row values); shots x reps; G cycles
 SW_RUNS = [("length", [16, 48, 128]), ("delay", [0, 6, 30])]   # lengths: whole clocks (generator SR = 0)
 SW_SHOTS, SW_REPS, SW_PERIOD, SW_GAP, SW_DLEN, SW_DGAIN, SW_RGAIN = 1, 2, 2000, 4, 32, 9000, 20000
+SW_SIG_MIN = 500000          # median trace magnitude the readout tone must give (about 2.5e6 when it plays)
 SW_MAXLEN = 16 * NENV        # the drive envelope's length (DAC samples)
 SW_T0 = 3000                 # the conductor's runs start after this system time (a time zero first)
 SW_LEAD = 3000               # G cycles from the program's time read to its first shot
 
 
-def sweep_tables(tones):
+class _VecRegion:
+    """A register region of the bench: writes become vector writes."""
+
+    def __init__(self, v, base):
+        self.v, self.base = v, base
+
+    def write(self, off, val):
+        self.v.w(self.base + off, val)
+
+
+class _VecCore:
+    """Just enough of qick.qick2.top.Qick2Core for qick.qick2.sweep to write a multi-tone
+    readout block's tone set through the bench's vectors (the library's own code path)."""
+
+    def __init__(self, v, reg, desc, i):
+        from qick.qick2 import top
+        self.desc = desc
+        self.regions = {f"gen{i}": _VecRegion(v, reg[f"gen{i}"]), f"env{i}": _VecRegion(v, reg[f"env{i}"])}
+        self.fs_dac = desc["clocks"]["dac_fs_MSps"]
+        self._top = top
+
+    def tone(self, i):
+        return next(t for t in self.desc["tones"] if t["index"] == i or t["name"] == i)
+
+    def freq_word(self, f):
+        return self._top.Qick2Core.freq_word(self, f)
+
+    def matched_freq_words(self, f):
+        return RO_F, (4 * RO_F) & 0xFFFFFFFF, None        # the bench's readout frequency
+
+    def set_freq_word(self, tone, s):
+        return self._top.Qick2Core.set_freq_word(self, tone, s)
+
+    def load_tone_set(self, *a, **k):
+        return self._top.Qick2Core.load_tone_set(self, *a, **k)
+
+
+def sweep_readout_word(v, reg, tones):
+    """The readout tone's pulse word for case "sweep", through qick.qick2.sweep.Sweep.readout_words
+    as q2t06 calls it. A multi-tone readout block: tone set 0 is first silenced by the bench, so
+    the readout pulse plays only if the library writes the set its word selects (MT_SWEEP holds
+    the table the model uses for this case)."""
+    from qick.qick2 import sweep as SW
+    t = tones[1]
+    if not t["multi"]:
+        return RO_F
+    i = t["index"]
+    core = _VecCore(v, reg, DESC, i)
+    nt = t["multi"]["count"]
+    v.mark("sweep_set_silence")
+    core.load_tone_set(i, 0, None, gains=[0.0] * nt, freq_words=[0] * nt)
+    sw = SW.Sweep.__new__(SW.Sweep)
+    sw.q2, sw.tro = core, i
+    word, _ = sw.readout_words(0.0)
+    tab = MT_TABS[i].copy()
+    s_ = word % t["multi"]["sets"]
+    for k_ in range(nt):
+        tab.pinc[s_][k_], tab.phase[s_][k_], tab.gain[s_][k_] = RO_F, 0, (32767 if k_ == 0 else 0)
+    if s_ != 0:
+        for k_ in range(nt):
+            tab.gain[0][k_] = 0
+    MT_SWEEP[i] = tab
+    return word
+
+
+def sweep_tables(tones, ro_word=RO_F):
     """Tables of case "sweep": tone 0 the drive block of qick.qick2.sweep (gain slot 0, length
-    slot 1), the readout tone (index 1) its readout block (gain slot 0, RO_DUR clocks), the others
-    as case "loop"."""
+    slot 1), the readout tone (index 1) its readout block (gain slot 0, RO_DUR clocks, pulse word
+    ro_word), the others as case "loop"."""
     from qick.qick2 import sweep as SW
     sw = SW.Sweep.__new__(SW.Sweep)
     out = []
@@ -852,7 +922,7 @@ def sweep_tables(tones):
         if t["index"] == 0:
             out.append((cfg, sw.drive_tables("length", 0x0A3D70A4, SW_MAXLEN)))
         elif t["k"] != 0:
-            out.append((cfg, sw.readout_tables("length", RO_F, RO_DUR * L)))
+            out.append((cfg, sw.readout_tables("length", ro_word, RO_DUR * L)))
         else:
             out.append(tone_program(0, False))
     return out
@@ -870,7 +940,7 @@ def sweep_phase(c, P, v, reg, load_tables, progs, gdir):
     subprocess.run([os.path.join(sw, "build.sh"), prefix, os.path.join(sw, "s3_sweep.c"), str(kb), f"-I{gdir}"], check=True)
     words = [int(x, 16) for x in open(prefix + ".hex").read().split()]
     tones = P["tones"]
-    progs["sweep"] = sweep_tables(tones)
+    progs["sweep"] = sweep_tables(tones, sweep_readout_word(v, reg, tones))
     r0 = P["readouts"][0]
     base, a, cr = reg["ro0"], reg["avg0"], reg["cond"]
     load_tables("sweep")
@@ -957,7 +1027,14 @@ def sweep_check(c, P, g, reads, swp, envs, arr_all, pushed, fails):
         res_i = Player(tb).run(tend - t0p, drv.cmd_inputs(sched[i], cfg, t0p))
         res_i.t0 = t0p
         res_all[i] = res_i
-        exps.extend(tone_exps(res_i, t0p, envs[i], tend, i))
+        keep = MT_TABS.get(i)
+        if i in MT_SWEEP:
+            MT_TABS[i] = MT_SWEEP[i]                     # the tone set as the library wrote it for this case
+        try:
+            exps.extend(tone_exps(res_i, t0p, envs[i], tend, i))
+        finally:
+            if keep is not None:
+                MT_TABS[i] = keep
     sm = np.clip(np.sum(exps, axis=0), -32768, 32767)
     dk = P["dac_blocks"].index(c["channels"][0]["dac"])
     dac_compare("sweep, channel 0 (drive pulses of the rows' lengths and delays, readout pulses)", sm,
@@ -1025,6 +1102,16 @@ def sweep_check(c, P, g, reads, swp, envs, arr_all, pushed, fails):
                and ent == [mdl.entry_words(q) for q in range(nr * AVG_NB)])
         cnts = [h[0] for h in hdr]
         okc = cnts == [SW_SHOTS * SW_REPS] * nr and stat[0][:4] == [n, 0, 0, 0] and mark_rd == n
+        # the readout signal itself: the demodulated trace of every window of the run (RTL) must
+        # carry the looped-back readout tone (a sweep whose readout pulse plays nothing -- e.g. a
+        # multi-tone block's tone set never written -- passes every count above with zeros)
+        mag = [abs(complex(t["I"], t["Q"])) for t in trl]
+        sig = float(np.median(mag)) if mag else 0.0
+        oks = sig >= SW_SIG_MIN
+        print(f"sweep {run['kind']}: demodulated readout trace, median |I + jQ| per R clock {sig:.0f} "
+              f"(>= {SW_SIG_MIN}): {'ok' if oks else 'FAIL'}")
+        if not oks:
+            fails.append(f"sweep {run['kind']}: no readout signal")
         print(f"sweep {run['kind']}: {len(arrs)} windows, trace equal to the readout model: {'ok' if okt else 'FAIL'}; "
               f"averager counters {stat[0][:5]}, per-row counts {cnts}, MARK {mark_rd} (want {n}); headers and "
               f"{len(ent)} entries equal avg_model bit for bit: {'ok' if oka and okc else 'FAIL'}")

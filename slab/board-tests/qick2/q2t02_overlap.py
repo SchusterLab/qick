@@ -22,12 +22,12 @@ def add_args(p):
     p.add_argument('--capture', type=int, default=0)
     p.add_argument('--freq1', type=float, default=None, help='first tone (drive), MHz')
     p.add_argument('--freq2', type=float, default=None, help='last tone (readout), MHz')
-    p.add_argument('--amp', type=float, default=0.02)
+    p.add_argument('--amp', type=float, default=Q.DEFAULT_AMP, help='amplitude, fraction of full scale (default %(default)s)')
     p.add_argument('--dac-att', type=float, nargs=2, default=[20.0, 20.0], metavar=('ATT1', 'ATT2'))
     p.add_argument('--adc-att', type=float, default=20.0)
     p.add_argument('--dac-filter', default='bypass')
     p.add_argument('--adc-filter', default='bypass')
-    p.add_argument('--pulses', type=int, default=12, help='1024-sample pulses back to back, integrated')
+    p.add_argument('--pulses', type=int, default=None, help='1024-sample pulses back to back, integrated (default: as many as the capture holds, at most %d)' % Q.MAX_PULSES)
     p.add_argument('--zone', type=int, default=None, choices=[1, 2], help='DAC Nyquist zone (default from the frequencies)')
     p.add_argument('--pre-ns', type=float, default=1000.0, help='capture starts this long before the tones')
 
@@ -61,6 +61,9 @@ def body(board, args, res):
         raise Q.Skip('channel %s has one tone' % ch['name'])
     tones = [ch['tones'][0], ch['tones'][-1]]
     cap = d['captures'][args.capture]
+    if args.pulses is None:
+        args.pulses = Q.default_pulses(board, cap, args.pre_ns)
+    res.measure('pulses integrated (1024 samples each)', args.pulses)
     board.set_dac_card(args.channel, args.dac_att[0], args.dac_att[1], filt(args.dac_filter))
     board.set_adc_card(args.capture, args.adc_att, filt(args.adc_filter))
     board.dac_zone(args.channel, [args.freq1, args.freq2], args.zone)
@@ -73,6 +76,7 @@ def body(board, args, res):
         r = detect(board, res, '%s, both playing' % name, x, t0, t, fr, n_on)
         res.check('%s detected, both playing (>= %g standard errors)' % (name, Q.DETECT_SIGMA), r['detected'],
                   round(r['n_sigma'], 1), '>= %g' % Q.DETECT_SIGMA)
+        Q.detect_hint(res, r, args.amp, args.pulses, board.limits['max_gain'], name)
         r1 = r1 or r
     fl = q2.flags()
     res.check('clip flag clear', not fl.get('clip%d' % args.channel, False), fl, 'clear')

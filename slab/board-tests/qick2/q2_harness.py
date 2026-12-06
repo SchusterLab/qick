@@ -18,6 +18,7 @@ import argparse
 import json
 import os
 import sys
+import time
 import traceback
 
 import numpy as np
@@ -37,6 +38,35 @@ DSA_DEFAULT_DB = 20.0               # RFSoC ADC step attenuator (0 .. 27 dB) unl
 DSA_SAFE_DB = 27.0                  # ... and on exit
 DETECT_SIGMA = 6.0                  # a tone is "there" when its coherent amplitude is >= this many
                                     # standard errors of the noise (see tone_in_capture)
+# Test tone defaults. On BF1 (image U2, through the chip line) amplitude 0.02 with 12 pulses gave
+# about 2 standard errors and 128 pulses about 5: the pulse-train tests now integrate as long as
+# the capture allows (default_pulses) at DEFAULT_AMP, inside SAFE['max_gain'].
+DEFAULT_AMP = 0.04
+MAX_PULSES = 96                     # 1024-sample pulses: 11.4 us at 8601.6 MS/s, inside 4096 capture words
+
+
+def default_pulses(board, cap, pre_ns, lo=4):
+    """The most 1024-sample pulses (at most MAX_PULSES) whose train, with pre_ns before it and 2 us
+    after, fits the capture (its words, at most SAFE max_cap_words)."""
+    d = board.desc
+    words = min(cap['words'], SAFE['max_cap_words'])
+    t_us = words * cap['samples_per_word'] / d['clocks']['adc_fs_MSps'] - pre_ns / 1000.0 - 2.0
+    n = int(t_us * d['clocks']['dac_fs_MSps'] // 1024)
+    return max(lo, min(MAX_PULSES, n))
+
+
+def detect_hint(res, r, amp, pulses, max_gain, what='the tone'):
+    """When a tone was not detected but something is there (1.5 .. DETECT_SIGMA standard errors),
+    note what would reach 1.5 x DETECT_SIGMA: n_sigma grows with the amplitude and with the
+    square root of the pulses integrated."""
+    ns = r.get('n_sigma', 0.0)
+    if r.get('detected') or not 1.5 <= ns:
+        return
+    f = 1.5 * DETECT_SIGMA / ns
+    res.note('%s at %.1f standard errors: for %.0f, raise --amp to %.3g%s or --pulses to %d (capture permitting), '
+             'or lower the attenuation' % (what, ns, 1.5 * DETECT_SIGMA, amp * f,
+                                          ' (above the limit %.3g)' % max_gain if amp * f > max_gain else '',
+                                          int(np.ceil(pulses * f * f))))
 
 
 def find_build(image_dir, need_files=True):
@@ -177,6 +207,7 @@ class Q2Board:
         chain.enable_rf(att)
         self._filter(chain, filt)
         self._dsa(cp['adc'])
+        self.rf_in_settle(rb['port'], cp['adc'])
 
     def set_ro_card(self, readout, att, filt):
         """The RF In card of readout `readout` (as set_adc_card for a capture)."""
@@ -195,6 +226,53 @@ class Q2Board:
         chain.enable_rf(att)
         self._filter(chain, filt)
         self._dsa(rd['adc'])
+        self.rf_in_settle(rb['port'], rd['adc'])
+
+    # RF In switch-on (BF1, image U2): after enable_rf the receive chain needs 1-2 s before a
+    # capture carries the line; a capture at once has the ADC's own noise only.
+    SETTLE_MIN_S, SETTLE_STEP_S, SETTLE_TOL = 1.0, 0.25, 0.03
+
+    def rf_in_settle(self, port, adc):
+        """Wait, once per RF In port (again after safe_off), until its chain has switched on: the
+        rms of a short capture on the same ADC stops changing (SETTLE_TOL between captures
+        SETTLE_STEP_S apart, after at least SETTLE_MIN_S), or --rf-settle-s passes (then a note:
+        the first measurement may be low). Without a capture on that ADC: a fixed --rf-settle-s
+        wait. --rf-settle-s 0: no wait."""
+        done = getattr(self, '_rf_settled', set())
+        self._rf_settled = done
+        tmax = self.args.rf_settle_s
+        if self.fake or port in done or tmax <= 0:
+            return
+        done.add(port)
+        caps = [c for c in self.desc.get('captures', []) if str(c.get('adc')) == str(adc)]
+        t0 = time.time()
+        if not caps:
+            time.sleep(tmax)
+            self.res.measure('RF In port %d: switch-on wait (no capture on ADC %s to check the level)' % (port, adc),
+                             tmax, 's')
+            return
+        cap = caps[0]
+        rms = []
+        while True:
+            t = self.ahead(4, 'RF In level capture')
+            self.q2.capture_arm(cap['index'], t, min(512, cap['words']))
+            x, _ = self.q2.capture_read(cap['index'], min(512, cap['words']))
+            rms.append(float(np.std(np.asarray(x, dtype=float))))
+            el = time.time() - t0
+            if el >= self.SETTLE_MIN_S and len(rms) >= 3 and \
+                    max(abs(rms[-1] - rms[-2]), abs(rms[-2] - rms[-3])) <= self.SETTLE_TOL * rms[-1]:
+                ok = True
+                break
+            if el >= tmax:
+                ok = False
+                break
+            time.sleep(self.SETTLE_STEP_S)
+        self.res.measure('RF In port %d switch-on: capture rms (ADC LSB) every %.2f s' % (port, self.SETTLE_STEP_S),
+                         [round(v, 1) for v in rms])
+        self.res.measure('RF In port %d switch-on: settled' % port, ok, 'after %.2f s' % (time.time() - t0))
+        if not ok:
+            self.res.note('RF In port %d: the capture level was still changing after %.1f s (%s): the first '
+                          'measurements may be low' % (port, tmax, [round(v, 1) for v in rms[-3:]]))
 
     def _dsa(self, adc):
         """The RFSoC ADC's step attenuator (--dsa-db, 0 .. 27 dB), set every time and recorded."""
@@ -230,6 +308,7 @@ class Q2Board:
                     self.soc.adc_chains[rb['port']].disable()
                 except Exception:
                     pass
+                getattr(self, '_rf_settled', set()).discard(rb['port'])
         for adc in getattr(self, '_dsa_used', ()):
             try:
                 self.soc.set_adc_attenuator(adc, DSA_SAFE_DB)
@@ -260,6 +339,9 @@ def parser(test, doc):
     p.add_argument('--image', required=True, help='delivered build directory (has build.json)')
     p.add_argument('--out', default=os.environ.get('BOARD_TEST_OUT', os.path.join(os.getcwd(), 'board-test-results')))
     p.add_argument('--dry-run', action='store_true', help='no board: simulated window (qick.qick2.top_fake)')
+    p.add_argument('--rf-settle-s', type=float, default=6.0,
+                   help='RF In switch-on: wait at most this long for the capture level to settle after enable_rf '
+                        '(once per port; a fixed wait without a capture on the ADC; 0: none)')
     p.add_argument('--dsa-db', type=float, default=DSA_DEFAULT_DB,
                    help='RFSoC ADC step attenuator, dB (0 .. 27; default %.0f; %.0f on exit)' % (DSA_DEFAULT_DB, DSA_SAFE_DB))
     p.add_argument('--lead-ms', type=float, default=None,
@@ -304,6 +386,54 @@ def main(test, doc, add_args, body, argv=None):
     print('=== %s: %s %s' % (test, res.status, res.reason))
     print('    result: %s' % files['json'])
     return EXIT_CODES[res.status]
+
+
+def checkpoint(res, out_dir):
+    """Save what has been measured so far (the stored arrays and the measurements) before a long
+    analysis step, so that an interruption loses nothing: <test>_<image>_<stamp>_measured.npz / .json.
+    The final result is saved as usual. Returns the .npz path (None without arrays)."""
+    import datetime
+    os.makedirs(out_dir, exist_ok=True)
+    stamp = datetime.datetime.now().strftime('%Y%m%d-%H%M%S')
+    base = os.path.join(out_dir, '%s_%s_%s%s_measured' % (res.test, getattr(res.args, 'image', 'none'), stamp,
+                                                         '_dryrun' if getattr(res.args, 'dry_run', False) else ''))
+    if not res.arrays:
+        return None
+    np.savez_compressed(base + '.npz', **res.arrays)
+    with open(base + '.json', 'w') as f:
+        json.dump(dict(test=res.test, measured=res.measured, checks=res.checks, notes=res.notes),
+                  f, indent=1, default=str)
+    return base + '.npz'
+
+
+def run_limited(fn, timeout_s):
+    """fn() in a forked process, its result back (picklable); None if it takes longer than
+    timeout_s (the process is then terminated). Without fork (not Linux): fn() directly."""
+    import multiprocessing as mp
+    try:
+        ctx = mp.get_context('fork')
+    except ValueError:
+        return fn()
+    q = ctx.Queue()
+
+    def child():
+        try:
+            q.put(('ok', fn()))
+        except BaseException as e:  # noqa: B036 -- report anything to the parent
+            q.put(('err', '%s: %s' % (type(e).__name__, e)))
+
+    p = ctx.Process(target=child, daemon=True)
+    p.start()
+    try:
+        kind, val = q.get(timeout=timeout_s)
+    except Exception:
+        p.terminate()
+        p.join(5)
+        return None
+    p.join(5)
+    if kind == 'err':
+        raise RuntimeError('in the time-limited step: ' + val)
+    return val
 
 
 # ---- tones

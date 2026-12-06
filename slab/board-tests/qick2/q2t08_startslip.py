@@ -29,6 +29,7 @@ within --tol-deg; single-shot spread stated; no player late flag; tone detected.
 phase table (start x pulse), the step a one-clock slip would give, the largest deviation.
 Cold-sample limits as q2t01 (q2_harness.SAFE).
 """
+import math
 import sys
 
 import numpy as np
@@ -42,14 +43,18 @@ def add_args(p):
     p.add_argument('--tone', default=None, help="tone (default: the channel's first tone, a full-band generator)")
     p.add_argument('--capture', type=int, default=0)
     p.add_argument('--freq', type=float, default=None,
-                   help='carrier inside the envelope, MHz, below fs/2 (best near (k + 1/2) G: a slip then gives ~180 deg)')
-    p.add_argument('--amp', type=float, default=0.02)
+                   help='carrier inside the envelope, MHz, below fs (above fs/2: the second Nyquist zone, '
+                        'mixed mode unless --zone 1); best near (k + 1/2) G: a slip then gives ~180 deg')
+    p.add_argument('--amp', type=float, default=Q.DEFAULT_AMP, help='(default %(default)s; the limit applies, '
+                   'or --unsafe-limits)')
     p.add_argument('--len-g', type=int, default=64, help='pulse length, G clocks')
     p.add_argument('--period-g', type=int, default=128, help='pulse spacing within a shot, G clocks')
     p.add_argument('--pulses-per-shot', type=int, nargs='+', default=[1, 2, 3, 4])
     p.add_argument('--starts', type=int, default=40, help='starts per pulses-per-shot value')
     p.add_argument('--no-time-zero', action='store_true', help='do not reset the system time between starts')
-    p.add_argument('--tol-deg', type=float, default=None, help='largest allowed deviation (default: a quarter of the slip step)')
+    p.add_argument('--tol-deg', type=float, default=None,
+                   help='largest allowed deviation (default: from the measured SNR, TOL_SIGMA x the per-pulse phase '
+                        'noise, at least 2 deg)')
     p.add_argument('--dac-att', type=float, nargs=2, default=[20.0, 20.0], metavar=('ATT1', 'ATT2'))
     p.add_argument('--adc-att', type=float, default=20.0)
     p.add_argument('--dac-filter', default='bypass')
@@ -57,6 +62,9 @@ def add_args(p):
     p.add_argument('--zone', type=int, default=None, choices=[1, 2])
     p.add_argument('--dry-slip', action='store_true',
                    help='dry run only: the model plays every other pulse one G clock late in every fourth start (B29), to see the check fail')
+
+
+TOL_SIGMA = 6.0        # default tolerance: this many standard deviations of a pulse's phase (from the SNR)
 
 
 def carrier_env(f_mhz, fs_dac, nsamp, scale=1.0):
@@ -83,16 +91,19 @@ def body(board, args, res):
         if not board.fake:
             raise Q.Abort('--freq is required on a board (MHz)')
         args.freq = 1075.2 * 0.5 + 537.6 * 0.5                     # (k + 1/2) G at N = 35
-    if args.amp > Q.SAFE['max_gain']:
-        raise Q.Abort('--amp %g above the cold-sample limit %g' % (args.amp, Q.SAFE['max_gain']))
+    gain = board.gain_word(args.amp)          # the amplitude limit (board.limits: --unsafe-limits lifts it)
     ck = d['clocks']
     G, fs_dac, fs_adc = ck['G_MHz'], ck['dac_fs_MSps'], ck['adc_fs_MSps']
     spg = fs_adc / G                                                # ADC samples per G clock
     if abs(spg - round(spg)) > 1e-9:
         raise Q.Abort('ADC samples per G clock %g not whole' % spg)
     spg = int(round(spg))
-    if args.freq >= fs_dac / 2:
-        raise Q.Abort('--freq below fs/2 = %.1f MHz (the carrier is in the envelope)' % (fs_dac / 2))
+    if not 0 < args.freq < fs_dac:
+        raise Q.Abort('--freq in 0 .. fs = %.1f MHz (the carrier is in the envelope; above fs/2 its image in the '
+                      'second zone is used)' % fs_dac)
+    if args.freq > fs_dac / 2:
+        res.note('--freq %.1f MHz is in the second Nyquist zone: the envelope holds its first-zone image '
+                 '(%.1f MHz, the same samples) and the DAC is set to the second zone' % (args.freq, fs_dac - args.freq))
     ch = d['channels'][args.channel]
     tn = args.tone if args.tone is not None else ch['tones'][0]
     tone = q2.tone(int(tn) if str(tn).isdigit() else tn)
@@ -101,9 +112,7 @@ def body(board, args, res):
     cap = d['captures'][args.capture]
     step_deg = 360.0 * ((args.freq / G) % 1.0)
     step_deg = step_deg if step_deg <= 180 else step_deg - 360
-    tol = args.tol_deg if args.tol_deg is not None else max(2.0, abs(step_deg) / 4)
     res.measure('carrier phase step a one-G-clock slip would give', round(step_deg, 2), 'deg')
-    res.measure('tolerance', round(tol, 2), 'deg')
     if abs(step_deg) < 4 * 2.0:
         res.note('--freq gives a slip step of only %.1f deg: choose f near (k + 1/2) x %.1f MHz' % (step_deg, G))
     board.set_dac_card(args.channel, args.dac_att[0], args.dac_att[1], filt(args.dac_filter))
@@ -112,7 +121,6 @@ def body(board, args, res):
     nsamp = 16 * args.len_g
     ei, eq = carrier_env(args.freq, fs_dac, nsamp, 1.0)
     q2.load_envelope(tone['index'], ei, eq)
-    gain = board.gain_word(args.amp)
     f_seen = Q.alias_mhz(args.freq, fs_adc)
     if board.fake:
         board.window.inject([(f_seen, 300.0)])
@@ -126,6 +134,7 @@ def body(board, args, res):
     table = {}
     late_any = False
     det = []
+    mags = []
     lag = None
     # the loop delay (converters, cables, fridge) from one single-pulse shot first: with several
     # pulses the onset search could lock onto a later one
@@ -162,32 +171,49 @@ def body(board, args, res):
                 lag = r['at'] - (t - t0) * spg
                 res.measure('loop delay (start time to onset)', round(lag / fs_adc * 1000, 1), 'ns')
                 break
-            ph = []
+            ph, mg = [], []
             for k in range(npp):
                 n0 = (t + k * args.period_g - t0) * spg + lag
                 seg = x[n0 + w0:n0 + w1]
                 n = np.arange(w0, w1)                                   # sample index from the pulse's start
                 z = np.mean(seg * np.exp(-2j * np.pi * f_seen / fs_adc * n))
                 ph.append(float(np.angle(z)))
+                mg.append(float(abs(z)))
             rows.append(ph)
+            mags.append(mg)
             if not board.fake:
                 late_any |= bool(q2.player(tone['index']).snapshot()['late'])
         if not calib:
             table[npp] = np.array(rows)
     allph = np.concatenate([v.ravel() for v in table.values()])
     ref = circ_mean(allph)                                              # one reference for the whole run
+    # the tolerance from the measured SNR: a pulse's phase is the angle of the mean of Nw demodulated
+    # samples; with the noise sigma (complex rms per sample, the calibration shot before its onset)
+    # its standard deviation is sigma / (sqrt(2 Nw) |z|) radians
+    nw = w1 - w0
+    zm = float(np.median(np.concatenate([np.ravel(m) for m in mags]))) if mags else 0.0
+    sig = det[0]['sigma'] if det else float('nan')
+    sd_deg = math.degrees(sig / (math.sqrt(2 * nw) * zm)) if zm > 0 else float('inf')
+    tol = args.tol_deg if args.tol_deg is not None else max(2.0, TOL_SIGMA * sd_deg)
+    res.measure('per-pulse phase noise from the SNR (noise sigma %.2f LSB, %d samples, |z| %.2f LSB)'
+                % (sig, nw, zm), round(sd_deg, 2), 'deg')
+    res.measure('tolerance (%s)' % ('--tol-deg' if args.tol_deg is not None else '%g x the phase noise, at least 2 deg'
+                                     % TOL_SIGMA), round(tol, 2), 'deg')
+    res.check('the SNR separates a slip: tolerance below half the slip step', tol < abs(step_deg) / 2,
+              round(tol, 2), '< %.1f' % (abs(step_deg) / 2), 'deg')
     worst, lines = 0.0, []
     for npp, A in table.items():
         dev = np.degrees(wrap(A - ref))                                 # starts x pulses
         res.store('phase_dev_deg_%dpp' % npp, dev)
         worst = max(worst, float(np.max(np.abs(dev))))
         spread = float(np.std(dev))
-        # clusters: deviations near 0 and near the slip step
-        nslip = int(np.sum(np.abs(wrap(np.radians(dev - step_deg))) < np.radians(tol)) if abs(step_deg) > tol else 0)
+        # clusters: pulses nearer the slip step than 0
+        nslip = int(np.sum(np.abs(wrap(np.radians(dev - step_deg))) < np.abs(np.radians(dev))))
         lines.append('%d pulse(s) per shot: %d starts, spread %.2f deg, largest %.2f deg, %d of %d pulses at the slip step'
                      % (npp, len(A), spread, float(np.max(np.abs(dev))), nslip, A.size))
         res.check('%d pulse(s) per shot: every pulse of every start within %.1f deg of the run mean' % (npp, tol),
                   bool(np.all(np.abs(dev) <= tol)), round(float(np.max(np.abs(dev))), 2), '<= %.1f' % tol, 'deg')
+        res.check('%d pulse(s) per shot: no pulse nearer the slip step than 0' % npp, nslip == 0, nslip, 0)
     for ln in lines:
         print('  ' + ln)
     res.measure('summary', lines)
