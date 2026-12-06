@@ -57,15 +57,16 @@ maintainers, we should use 2 as our default until we are ready to try out 3."
 | Image directory | `line1_tprocv2_216rfb_<date>[-<n>]` | `slab_tprocv2_216rfb_<date>_<variant>` (as before) | `qick2_<date>_<config>` |
 | Manifest | `lab_firmware.json`, `"line": 1` | `"line": 2` (entries without the field are line 2) | `"line": 3` |
 | Release notes | `LAB_RELEASE.md`, section "Line 1" | the numbered releases | QICK II notes on its branch |
-| Defaults | upstream's; every new feature off (the dither stage is opt-in) | lab defaults, e.g. DAC dither per program on known RF outputs, phase reference 't0' | its own |
+| Defaults | upstream's; every new feature off (the dither stage is opt-in) | lab defaults, all explicit (`prog.describe()`): DAC dither on for known RF outputs; phase reference 'free' unless a program asks for 't0' | its own |
 
 Current images: line 1 has none yet (the first, from `lab/line1`, is being built). Line 2's default is
 `slab_tprocv2_216rfb_2026-11-29_standard-r31` (v6 generators, weighted buffers, the three tProc fixes,
 late flag) until its successor passes a board run.
 
 The successor is `slab_tprocv2_216rfb_2026-12-05_standard-zc`, harness alias `l2zc`. It is r31 plus the
-crossing fix (B29) and the dither stage. It goes with the 12-06 library: dither 'auto' per program,
-phase reference 't0', weighted-buffer scale, dispatch checks.
+crossing fix (B29) and the dither stage. It goes with the 12-06 library: dither on for known RF outputs at
+initialization, phase reference 'free' unless written, weighted-buffer scale, dispatch checks, and
+`lab_settings()`/`describe()`.
 
 The `-sgb` images are line 2 with a line-3 generator, for comparison only.
 
