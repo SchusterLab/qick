@@ -362,3 +362,18 @@ the extra time needed.
 
 The model is within 3 t_clk of xsim on the cases above, always on the late side. The fix for users is a
 `final_delay` of at least about 0.15 us on this clock plan, or the first entry later in the shot.
+
+### Warning by default, error on request
+
+The compile-time finding stays a warning: the library never moves an instruction or raises `final_delay` to
+avoid a late dispatch, because that would change the program without the user writing it.
+- To make it an error, set `STRICT_DISPATCH = True` on the program class, or `qick.asm_v2.STRICT_DISPATCH =
+  True` for every program. The program then does not compile, and the message gives the extra time each
+  late entry needs.
+- Strict and non-strict builds of a program that is on time are identical.
+- `prog.lab_settings()['dispatch']` lists the computation for every program, late or not:
+  - `final_delay`;
+  - every lead the check computed, and its margin over `LATE_LEAD`;
+  - the predicted lateness `late_est`, about 6 - lead t_clk;
+  - the smallest margin at the top of a loop.
+- `prog.describe()` and `print(prog)` show the same as text.
