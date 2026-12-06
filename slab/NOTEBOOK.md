@@ -28,6 +28,26 @@ Full account: `slab/notes/cdcsync-latency.md`.
   some power-ups; `axis_cdcsync_det` (tick-count release, `--cdc-det`, simulation only) would remove it
   at 3-5 clocks of extra latency.
 
+## 2026-12-06: first board run of the zc image: differences from stock explained
+
+The measurement side ran the 2026-12-05 standard-sgb-zc image against the stock firmware and listed six
+differences. Causes (numbers stay outside the repository):
+- Smallest gains lower on generator 0: sg_b rounds where v6 floors (`notes/dac-zero-crossing.md`,
+  "sg_b against v6"). Size at register 1 larger than modelled: open item.
+- Readout half scale and rotated, plus a constant offset: the weighted buffer with the library's default
+  weights (upstream default (32766, 0) is -j/2) and the matched filter's floor. Library fixed (default
+  (0, 32766), scale and floor bias undone in processed data); `notes/weighted-readout.md`.
+- Phase changes from start to start: sg_b's TIME_ZERO against a free-running readout DDS. By design;
+  library warning and an opt-in automatic readout reset (`notes/qick2-generator.md`).
+- Pulse later than stock and a wider spread over tick phases: sg_b's +2 clocks account for part; the
+  rest is not yet assigned (a run on the standard-r31 image separates the tProc and buffer from sg_b).
+  The extra spread fits B29 on the stock crossing.
+- Late flag on a readout config at t = 0: the flag working. While checking it, found in xsim that every
+  multi-word pulse sets the flag (equal stamps); library fixed, with compile-time dispatch checks
+  (`notes/tproc-late-flag.md`).
+- The RF-board output gate was not opened by the library: `RFQickSoc216V1` now opens it.
+- The 256-1024 angle open item closed: the sample, not the DAC.
+
 ## 2026-12-05: DAC zero crossing and the small-gain floor on the stock firmware (branch `lab/dac-zero-crossing`)
 
 F7/B9, aimed at the stock tProc v2 firmware and library first. Full account, hypotheses, fixes and run

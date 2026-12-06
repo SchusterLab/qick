@@ -185,6 +185,21 @@ amplitude, and keeps one angle. H1 (constant step) is contradicted when E decays
 fourth cause, scenario `codetable` (a synthetic table and rotation), and the offline test checks that
 it gives H7 consistent and H1 and H2 contradicted.
 
+### sg_b against v6 at the smallest gains (2026-12-06)
+
+On the standard-sgb images generator 0 is `axis_sg_b_v1`. At gain register 1 it does not produce v6's
+samples: v6 floors (gain-1 samples are -1 or 0, half each, so the RF-DAC's 14-bit code is -1 half the
+time), sg_b rounds (samples -1, 0, +1 a third each, so code -1 a third of the time). The -1/0 mid-scale
+carry that drives the error near zero is therefore weaker, and register 1 arrives lower than on v6; from
+register 4 up the duty of code -1 is close to v6's and the two agree. This is in every standard-sgb image,
+not caused by the zc stage, and not a fault (sg_b is the more accurate of the two). The per-bit model with
+the fitted weights, fed the bit-exact sample sequences of both generators, gives the right direction.
+
+**Open item: the size at register 1.** On a board the register-1 deficit of sg_b against v6 is larger than
+the model predicts (registers 2 and up agree with it). The numbers are kept outside the repository.
+Candidates: weights fitted on v6 sequences only, a second DAC term that the 1/3 duty excites differently,
+or a sequence difference not in the bit-exact model (the dither or the generator's phase at start).
+
 ## Fixes and their costs
 
 ### Available today, library only, existing images

@@ -17,6 +17,16 @@ from .helpers import to_int, check_bytes, check_keys
 
 logger = logging.getLogger(__name__)
 
+# lab: dispatch rules of the tProc v2 output queues (slab/notes/tproc-late-flag.md). An entry is dispatched late
+# if it is pushed less than LATE_LEAD t_clk before its time, or if it follows the previous entry on its port by
+# less than PORT_GAP t_clk (a port pops at most once per PORT_GAP t_clk). Firmware with LATE_FLAG flags both.
+LATE_LEAD = 10
+PORT_GAP = 3
+# lab: with a generator whose phase counts from the tProc's time zero (TIME_ZERO, e.g. axis_sg_b_v1), add a phase
+# reset of every tProc-configured readout at the program's start, so that the generator-readout phase is the same
+# on every start. Off by default; a program class can override it with the attribute RO_PHASE_AT_ZERO.
+AUTO_RO_PHASE_AT_ZERO = False
+
 # user units, multi-dimension
 class QickParam:
     """Defines a parameter for use in pulses or times.
@@ -1033,11 +1043,16 @@ class Pulse(TimedMacro):
         imm_time = isinstance(t_reg, Integral)
         if not imm_time:
             insts.append(self.set_timereg(prog, "t"))
-        for wave in pulse.get_wavenames():
+        # lab: on firmware with the late flag, word k of a multi-word pulse is stamped t + k*PORT_GAP. The port pops
+        # one word per PORT_GAP t_clk, so the dispatch is the same as with equal stamps, but no word is flagged late.
+        gap = prog._word_gap()
+        for k, wave in enumerate(pulse.get_wavenames()):
             idx = prog.wave2idx[wave]
+            if k and gap and not imm_time:
+                insts.append(IncReg(dst='s_out_time', src=gap))
             insts.append(AsmInst(inst={'CMD':'WPORT_WR', 'DST':str(tproc_ch) ,'SRC':'wmem', 'ADDR':'&'+str(idx)}, addr_inc=1))
             # add the immediate value
-            if imm_time: insts[-1].inst['TIME'] = '@'+str(t_reg)
+            if imm_time: insts[-1].inst['TIME'] = '@'+str(t_reg + k*gap)
         return insts
 
 class ConfigReadout(TimedMacro):
@@ -1057,10 +1072,13 @@ class ConfigReadout(TimedMacro):
         imm_time = isinstance(t_reg, Integral)
         if not imm_time:
             insts.append(self.set_timereg(prog, "t"))
-        for wave in pulse.get_wavenames():
+        gap = prog._word_gap()
+        for k, wave in enumerate(pulse.get_wavenames()):
             idx = prog.wave2idx[wave]
+            if k and gap and not imm_time:
+                insts.append(IncReg(dst='s_out_time', src=gap))
             if imm_time:
-                insts.append(AsmInst(inst={'CMD':'WPORT_WR', 'DST':str(tproc_ch) ,'SRC':'wmem', 'ADDR':'&'+str(idx), 'TIME':'@'+str(t_reg)}, addr_inc=1))
+                insts.append(AsmInst(inst={'CMD':'WPORT_WR', 'DST':str(tproc_ch) ,'SRC':'wmem', 'ADDR':'&'+str(idx), 'TIME':'@'+str(t_reg + k*gap)}, addr_inc=1))
             else:
                 insts.append(AsmInst(inst={'CMD':'WPORT_WR', 'DST':str(tproc_ch) ,'SRC':'wmem', 'ADDR':'&'+str(idx)}, addr_inc=1))
         return insts
@@ -1183,9 +1201,17 @@ class ResetPhases(TimedMacro):
             name = "phrst_gen%d" % (ch)
             self.macros.append(Pulse(ch=ch, name=name, t=prog.cycles2us(cycles), tag=None))
             lengths.append(prog.pulses[name].get_length().maxval())
+        # lab: readouts configured through one tProc port (all dynamic readouts share one) can't all be
+        # dispatched at one time: the k-th on a port goes k steps later, a step being the period (so it stays
+        # on a legal tick) or PORT_GAP t_clk without one. Each readout's phase is still fixed by its own reset time.
+        step = grid.period if grid.strict else PORT_GAP
+        on_port = defaultdict(int)
         for ch, name in self.ros.items():
-            self.macros.append(ConfigReadout(ch=ch, name=name, t=prog.cycles2us(cycles), tag=None))
-            lengths.append(prog.pulses[name].get_length().maxval())
+            port = prog.soccfg['readouts'][ch]['tproc_ctrl']
+            k = on_port[port]
+            on_port[port] += 1
+            self.macros.append(ConfigReadout(ch=ch, name=name, t=prog.cycles2us(cycles + k*step), tag=None))
+            lengths.append(prog.pulses[name].get_length().maxval() + prog.cycles2us(k*step))
         # move the reference time to the end of the resets, rounded up to the grid
         length = int(np.ceil(np.round(prog.us2cycles(max(lengths), as_float=True), 6)))
         if grid.strict:
@@ -1231,6 +1257,10 @@ class TimeGrid:
         self.resets = []
         # in recording-only mode: why recording stopped, if it did
         self.failed = None
+        # lab: per output port, the loop context and absolute time of the last word, for the dispatch-rule check
+        self.port_last = {}
+        # lab: entries that will be dispatched late (strings), reported by finish()
+        self.late_risks = []
 
     def _fmt(self, cycles):
         return "%d cycles (%.4f us)" % (cycles, self.prog.cycles2us(cycles))
@@ -1349,6 +1379,30 @@ class TimeGrid:
             return self.prog.reg_dict[t_reg].init
         return t_reg
 
+    def port_entry(self, port, t, what, nwords):
+        """Lab: check one timed entry (nwords words from time t, relative to the reference) on an output port
+        against the dispatch rules (LATE_LEAD, PORT_GAP). Only times known at compile time are checked, and only
+        the first iteration of loops; this never raises."""
+        try:
+            if isinstance(t, QickRawParam):
+                t = t.start
+            if self.ref is None or not isinstance(t, Integral):
+                self.port_last.pop(port, None)
+                return
+            t_abs = self.ref + int(t)
+            ctx = tuple(id(l) for l in self.loops)
+            if t_abs < LATE_LEAD:
+                self.late_risks.append("%s is at tProc time %d cycles after time zero; an entry must be pushed at least %d cycles before its time, "
+                        "so it will be dispatched late. Start it later (initial_delay, or a delay() before it)." % (what, t_abs, LATE_LEAD))
+            prev = self.port_last.get(port)
+            if prev is not None and prev[0] == ctx and t_abs - prev[1] < PORT_GAP:
+                self.late_risks.append("%s is at tProc time %d cycles, %d cycles after %s on the same tProc output port (%s %d); a port dispatches "
+                        "at most one entry every %d cycles, so it will be dispatched late." % (what, t_abs, t_abs - prev[1], prev[2], port[0], port[1], PORT_GAP))
+            gap = self.prog._word_gap() or PORT_GAP
+            self.port_last[port] = (ctx, t_abs + (nwords - 1)*gap, what)
+        except Exception:
+            self.port_last.pop(port, None)
+
     def observe(self, macro):
         """Update the state after a macro has been preprocessed."""
         if self.strict:
@@ -1378,9 +1432,13 @@ class TimeGrid:
         elif isinstance(macro, Pulse):
             if self.has_phrst(prog.pulses[macro.name], gen_ch=macro.ch):
                 self.check("pulse '%s' on gen %d" % (macro.name, macro.ch), self._raw(macro.t_regs['t']), 'gen', macro.ch)
+            self.port_entry(('wave port', prog.soccfg['gens'][macro.ch]['tproc_ch']), self._raw(macro.t_regs['t']),
+                    "pulse '%s' on gen %d" % (macro.name, macro.ch), len(prog.pulses[macro.name].get_wavenames()))
         elif isinstance(macro, ConfigReadout):
             if self.has_phrst(prog.pulses[macro.name]):
                 self.check("readout config '%s' on readout %d" % (macro.name, macro.ch), self._raw(macro.t_regs['t']), 'ro', macro.ch)
+            self.port_entry(('wave port', prog.soccfg['readouts'][macro.ch]['tproc_ctrl']), self._raw(macro.t_regs['t']),
+                    "readout config '%s' on readout %d" % (macro.name, macro.ch), len(prog.pulses[macro.name].get_wavenames()))
         elif type(macro) in self.BRANCHES:
             if self.branch is None: self.branch = "%s('%s')" % (self.BRANCHES[type(macro)], macro.label)
         elif isinstance(macro, AsmInst):
@@ -2592,13 +2650,83 @@ class QickProgramV2(AsmV2, AbsQickProgram):
             if progsize > memsize:
                 raise RuntimeError("compiled program uses %d words of %s, but the size of that tProc memory is only %d"%(progsize, name, memsize))
 
+    def _word_gap(self):
+        """Lab: t_clk between the time stamps of consecutive words of one pulse or readout config.
+        PORT_GAP on firmware with the late flag (the dispatch is the same as with equal stamps, which that firmware
+        flags as late), 0 otherwise (upstream's equal stamps)."""
+        return PORT_GAP if self.tproccfg.get('late_flags', False) else 0
+
+    def _time_zero_gens(self):
+        # lab: declared generators whose phase counts from the tProc's time zero (TIME_ZERO)
+        return [ch for ch in self.gen_chs if self.soccfg['gens'][ch].get('time_zero', False)]
+
+    def _reset_ros(self, macros):
+        # lab: readouts whose phase some macro in the list resets (reset_phases(), or a readout config with phrst)
+        ros = set()
+        for m in macros:
+            if isinstance(m, ResetPhases):
+                ros.update(m.ros.keys())
+            elif isinstance(m, ConfigReadout) and m.name in self.pulses and _has_phrst(self, self.pulses[m.name]):
+                ros.add(m.ch)
+        return ros
+
+    def _auto_ro_phase_macros(self):
+        """Lab: the phase-reset macros added at the start of the program when RO_PHASE_AT_ZERO is on
+        (see AUTO_RO_PHASE_AT_ZERO): with a TIME_ZERO generator declared, every tProc-configured readout with one
+        readout config whose phase the program does not reset itself gets a copy of that config with phrst, at the
+        first legal tick at least 2*LATE_LEAD after time zero; readouts sharing a port are a period (or PORT_GAP) apart.
+        The reference time is not moved, so the rest of the program is unchanged."""
+        on = getattr(self, 'RO_PHASE_AT_ZERO', None)
+        if on is None:
+            on = AUTO_RO_PHASE_AT_ZERO
+        if not on or not self._time_zero_gens():
+            return []
+        done = self._reset_ros(self.macro_list)
+        grid = self._time_grid
+        t0 = grid.next_tick(2*LATE_LEAD)
+        step = grid.period if grid.strict else PORT_GAP
+        macros = []
+        on_port = defaultdict(int)
+        for ch in self.ro_chs:
+            if ch in done or self._ro_mgrs[ch] is None:
+                continue
+            names = self._ro_configs(ch)
+            if len(names) != 1:
+                if names:
+                    logger.warning("RO_PHASE_AT_ZERO: readout %d has several readout configs %s, so its phase is not reset automatically; "
+                            "call reset_phases(ros={%d: name}) yourself" % (ch, names, ch))
+                continue
+            port = self.soccfg['readouts'][ch]['tproc_ctrl']
+            k = on_port[port]
+            on_port[port] += 1
+            macros.append(ConfigReadout(ch=ch, name=self._ro_reset_config(ch, names[0]), t=self.cycles2us(t0 + k*step), tag=None))
+        return macros
+
+    def _warn_ro_phase(self, macros):
+        # lab: a TIME_ZERO generator's phase is fixed relative to the program's time zero; a dynamic readout's
+        # DDS runs from power-up unless reset, so their relative phase then changes from start to start
+        tz = self._time_zero_gens()
+        if not tz:
+            return
+        done = self._reset_ros(macros)
+        free = [ch for ch in self.ro_chs if self._ro_mgrs[ch] is not None and ch not in done]
+        if free:
+            logger.warning("generator(s) %s count their phase from the program's time zero (TIME_ZERO), but readout(s) %s are never phase-reset, "
+                    "so the phase between them will differ from one program start to the next. Call reset_phases() at a fixed time "
+                    "(e.g. at the start of the body), or set RO_PHASE_AT_ZERO = True on the program class (or qick.asm_v2.AUTO_RO_PHASE_AT_ZERO) "
+                    "to reset them automatically after time zero." % (tz, free))
+
     def _make_asm(self):
         # convert the high-level program definition (macros and pulses) to low-level (ASM and waveform list)
 
         # reset the low-level program objects
         self._init_instructions()
 
-        for macro in self.macro_list:
+        # lab: optional readout phase resets at the start (RO_PHASE_AT_ZERO); they don't move the reference time
+        macro_list = self._auto_ro_phase_macros() + self.macro_list
+        self._warn_ro_phase(macro_list)
+
+        for macro in macro_list:
             # get the loop names and counts and fill the loop dict
             # this needs to be done first, to convert sweeps to steps
             if isinstance(macro, OpenLoop):
@@ -2617,15 +2745,22 @@ class QickProgramV2(AsmV2, AbsQickProgram):
             w.fill_steps(self.loop_dict)
         # preprocess macros
         # this means stepping through the timeline (evaluating "auto" times etc.)
-        for i, macro in enumerate(self.macro_list):
+        for i, macro in enumerate(macro_list):
             macro.preprocess(self)
             self._time_grid.observe(macro)
         self._time_grid.finish()
+        # lab: entries that the tProc will dispatch late (flagged on firmware with LATE_FLAG)
+        risks = self._time_grid.late_risks
+        if risks:
+            more = "" if len(risks) <= 5 else " (and %d more)" % (len(risks) - 5)
+            logger.warning("%d timed instruction(s) will be dispatched late%s%s:\n  " % (len(risks), more,
+                    ", and this firmware's late flag will report it" if self.tproccfg.get('late_flags', False) else "")
+                    + "\n  ".join(risks[:5]))
         # initialize sweep registers
         for k,v in self.reg_dict.items():
             if v.init is not None:
                 WriteReg(dst=k, src=v.init.start).translate(self)
-        for i, macro in enumerate(self.macro_list):
+        for i, macro in enumerate(macro_list):
             macro.translate(self)
 
     def _add_asm(self, inst, addr_inc=1):
