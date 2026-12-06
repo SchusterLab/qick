@@ -133,6 +133,9 @@ class QickConfig():
         lines.append('\tGroups of related clocks: ' + ', '.join(groupdescs))
 
         lines.append("\n\tDAC output power mode: %s" % (self['rf']['dac_power']))
+        if self._cfg.get('rfb_gate') is not None:
+            g = self['rfb_gate']
+            lines.append("\tRF-board output gate: %s (status 0x%x)" % (g['state'], g['status']))
 
         if 'gens' in self._cfg: # self['gens'] may not exist for a non-tproc firmware
             lines.append("\n\t%d signal generator channels:" % (len(self['gens'])))
@@ -152,6 +155,11 @@ class QickConfig():
                 if 'zc' in gen:
                     lines.append("\t\tzero-crossing stage %s channel %d (offset, dither, raw codes)" %
                                  (gen['zc']['block'], gen['zc']['ch']))
+                    dd = self._cfg.get('dac_dither', {}).get('gens', {})
+                    d = dd.get(iGen, dd.get(str(iGen)))
+                    if d is not None:
+                        lines.append("\t\tdither at initialization: %s (%s)" %
+                                     ({True: 'on', False: 'off', None: 'not set by the library'}[d['dither']], d['why']))
 
         if 'iqs' in self._cfg and self['iqs']: # if there are no IQ generators, don't print this section
             lines.append("\n\t%d constant-IQ outputs:" % (len(self['iqs'])))

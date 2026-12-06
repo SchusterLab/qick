@@ -148,7 +148,7 @@ def make_program(soccfg, g, ro, f, kind, args, reps=None, burst_len=None, scale=
             else:
                 self.pulse(ch=g, name='p', t=PULSE_T)
             self.trigger(ros=[ro], t=PULSE_T + args.trig_offset)
-    return P(soccfg, reps=reps or args.reps, final_delay=1.0, cfg={'plan': plan})
+    return P(soccfg, reps=reps or args.reps, final_delay=1.0, align=True, cfg={'plan': plan})
 
 
 def shots(d):
@@ -252,7 +252,7 @@ def scope_mode(board, args, res):
             for g in (gb, gv):
                 self.pulse(ch=g, name='p%d' % g, t=0.1)
     reps = int(args.scope_seconds / 2e-6)
-    prog = P(board.soc, reps=reps, final_delay=2.0, cfg={'plan': {'kind': 'scope', 'freq': f}})
+    prog = P(board.soc, reps=reps, final_delay=2.0, align=True, cfg={'plan': {'kind': 'scope', 'freq': f}})
     board.prompt('Connect DAC outputs of generator %d and %d to two oscilloscope inputs (50 ohm), and PMOD0 '
                  'pin 0 to the trigger input. Nothing else.' % (gb, gv))
     board.run(prog, wait_s=0.5)

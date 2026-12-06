@@ -3,6 +3,19 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-12-06: F13 defaults decided
+
+- **Dither:** on by default for RF outputs (`dac_dither='rf'`), set once at initialization. DC Out and unknown
+  outputs are never dithered. A hand setting wins. `'auto'` remains as an opt-in.
+- **Phase reference:** 'free' by default on every line; 't0' only where written. A 't0' channel used before T0
+  is an error.
+- **Grid padding:** only with `align=True`.
+- **RF-board gate:** its status is logged.
+- **Check against stock:** six board-test programs with a reset in the shot now pass `align=True`, which pads
+  exactly what `align=None` padded before. A program with no lab options compiles on the line-2 configuration
+  as on stock (upstream's library, same configuration without the firmware options), except the flat-top word
+  stamps (t + 3k), which the late flag requires (`explicit-settings.md`).
+
 ## 2026-12-06: explicit settings (F13)
 
 Rule: nothing silently changes a program; defaults must be explicit and the emulator must show them.

@@ -30,12 +30,11 @@ WAIT_RELEASE_CCLK = 10
 LOOP_JUMP_CCLK = 10
 LOOP_EXIT_CCLK = 4
 # lab: the phase reference of generators and tProc-configured readouts (QickProgramV2.phase_refs()).
-# 'free': a channel's phase counts from power-up or its last phase reset (stock behaviour).
+# 'free' (the default, as on stock): a channel's phase counts from power-up or its last phase reset.
 # 't0': it counts from T0, a fixed legal tick just after the program's time zero, the same for every channel.
-# None: 't0' on firmware with a time-sync period (time_sync_period > 1), 'free' otherwise.
-# A program class can override this with the attribute PHASE_REF; a channel with declare_gen/declare_readout(phase_ref=...).
-DEFAULT_PHASE_REF = None
-_PHASE_REF_NOTED = False
+# 't0' is used only where it is written: here (set by the user), the class attribute PHASE_REF, or
+# declare_gen/declare_readout(phase_ref='t0'). With no 't0' the library adds no phase resets and no compensation.
+DEFAULT_PHASE_REF = 'free'
 # lab: with QickSoc(dac_dither='auto'), an output gets dither for a program only if that program plays a pulse on it
 # whose peak is below this many units of 32768 (the undithered RF-DAC error is above about 1 % there); a program
 # class can override it with the attribute ZC_DITHER_BELOW.
@@ -1314,14 +1313,16 @@ class TimeGrid:
         prog = self.prog
         if not isinstance(prog, AveragerProgramV2):
             return ""
-        if prog.align is False:
-            return " AveragerProgramV2 has align=False; with align=None (the default) or True it pads initial_delay and final_delay so every shot is a multiple of the period."
         hints = []
+        if prog.align is not True and (prog.initial_delay is not None or prog.final_delay is not None):
+            # nothing is padded unless asked
+            hints.append("align=%s pads nothing; with align=True it pads initial_delay and final_delay so every "
+                         "shot is a multiple of the period" % (prog.align))
         if prog.initial_delay is None:
             hints.append("with initial_delay=None, start the loops on the grid with delay_auto(..., align=True) in _initialize()")
         if prog.final_delay is None:
             hints.append("with final_delay=None, end the shot with delay_auto(..., align=True) so every shot is a multiple of the period")
-        return (" In AveragerProgramV2, " + "; ".join(hints) + ".") if hints else ""
+        return (" In AveragerProgramV2: " + "; ".join(hints) + ".") if hints else ""
 
     def _raise(self, msg):
         if self.strict:
@@ -2737,7 +2738,7 @@ class QickProgramV2(AsmV2, AbsQickProgram):
         # without a period it only records the times of the phase resets, for phase_reset_times()
         self._time_grid = TimeGrid(self, period)
         # lab: what the library decided for this program, for lab_settings() and describe()
-        self._lab_log = {'align': [], 'fallback': {}, 'ro_phase_comp': {}, 'warnings': [], 'strict': None}
+        self._lab_log = {'align': [], 'ro_phase_comp': {}, 'warnings': [], 'strict': None}
 
         # low-level ASM management
 
@@ -2850,7 +2851,7 @@ class QickProgramV2(AsmV2, AbsQickProgram):
         if mode is None:
             mode = DEFAULT_PHASE_REF
         if mode is None:
-            mode = 't0' if self.tproccfg.get('time_sync_period', 0) > 1 else 'free'
+            mode = 'free'
         return mode
 
     def phase_refs(self):
@@ -2865,8 +2866,10 @@ class QickProgramV2(AsmV2, AbsQickProgram):
         Channels that can't be reset (muxed generators, readouts not configured by the tProc) are always 'free'.
 
         The mode of a channel is set with declare_gen(..., phase_ref=) / declare_readout(..., phase_ref=); None takes the
-        program default: the class attribute PHASE_REF, else qick.asm_v2.DEFAULT_PHASE_REF, else 't0' on firmware with a
-        time-sync period and 'free' on other firmware (where a reset lands on a start-dependent sample).
+        program default: the class attribute PHASE_REF, else qick.asm_v2.DEFAULT_PHASE_REF ('free' unless the user sets it).
+        A program default of 't0' applies to the channels that can be reset; the others stay 'free' (lab_settings() says
+        which). On firmware without a time-sync period a 't0' reset lands on a start-dependent sample (a warning).
+        Nothing is sent to a 't0' channel before its reset: a program that does so does not compile.
 
         Returns
         -------
@@ -2877,6 +2880,8 @@ class QickProgramV2(AsmV2, AbsQickProgram):
         if default not in ('free', 't0'):
             raise RuntimeError("phase reference must be 'free' or 't0', not %r" % (default,))
         gens, ros = {}, {}
+        # channels a program default of 't0' does not apply to, and why (for lab_settings())
+        self._phase_ref_skipped = {}
         for ch, cfg in self.gen_chs.items():
             mode = cfg.get('phase_ref')
             explicit = mode is not None
@@ -2890,6 +2895,7 @@ class QickProgramV2(AsmV2, AbsQickProgram):
                     if explicit:
                         raise RuntimeError("gen %d was declared with phase_ref='t0', but its phase can't be reset: %s" % (ch, e))
                     mode = 'free'
+                    self._phase_ref_skipped[('gen', ch)] = "its phase can't be reset"
             gens[ch] = mode
         for ch, cfg in self.ro_chs.items():
             mode = cfg.get('phase_ref')
@@ -2901,10 +2907,12 @@ class QickProgramV2(AsmV2, AbsQickProgram):
                 if explicit:
                     raise RuntimeError("readout %d was declared with phase_ref='t0', but it is not configured by the tProc, so its phase can't be reset" % (ch))
                 mode = 'free'
+                self._phase_ref_skipped[('ro', ch)] = "not configured by the tProc"
             if mode == 't0' and not self._ro_configs(ch):
                 if explicit:
                     raise RuntimeError("readout %d was declared with phase_ref='t0', but has no readout config (add_readoutconfig()) to reset it with" % (ch))
                 mode = 'free'
+                self._phase_ref_skipped[('ro', ch)] = "no readout config to reset it with"
             ros[ch] = mode
         return {'gens': gens, 'ros': ros, 't0': self.phase_ref_t0()}
 
@@ -2959,7 +2967,6 @@ class QickProgramV2(AsmV2, AbsQickProgram):
     def _phase_ref_macros(self, refs):
         """Lab: the phase resets added at the start of the program for 't0' channels the program doesn't reset itself.
         They don't move the reference time, so the rest of the program is unchanged."""
-        global _PHASE_REF_NOTED
         t0 = refs['t0']
         gens = [ch for ch, m in refs['gens'].items() if m == 't0' and ch not in self._reset_gens(self.macro_list)]
         ros = [ch for ch, m in refs['ros'].items() if m == 't0' and ch not in self._reset_ros(self.macro_list)]
@@ -2980,18 +2987,6 @@ class QickProgramV2(AsmV2, AbsQickProgram):
             m._phase_ref = True
             macros.append(m)
             self._t0_guard[('ro', ch)] = (t + 1, "its phase reset at T0 + %d cycles" % (t - t0))
-        explicit = any(self.gen_chs[ch].get('phase_ref') for ch in gens) or any(self.ro_chs[ch].get('phase_ref') for ch in ros)
-        if (gens or ros) and not explicit:
-            note = ("note (shown once): on this firmware generators and readouts count their phase from T0, %d cycles after the "
-                    "program's time zero (phase_ref 't0', see QickProgramV2.phase_refs()), so generator-readout phases are the same on every "
-                    "start and power-up. Phase offsets calibrated with free-running phases change once. "
-                    "PHASE_REF = 'free' on the program class, or phase_ref='free' on a channel, keeps the old behaviour." % (t0))
-            if not _PHASE_REF_NOTED:
-                _PHASE_REF_NOTED = True
-                logger.warning(note)
-            else:
-                # logged once per session, but always listed in this program's lab_settings()
-                self._lab_log['warnings'].append(note)
         if self.tproccfg.get('time_sync_period', 0) <= 1 and (gens or ros):
             logger.warning("phase_ref 't0' on firmware without a time-sync period: a phase reset lands on a sample that depends on the "
                     "start, so the phase reference has a start-to-start jitter of up to one DAC/ADC clock")
@@ -3107,11 +3102,14 @@ class QickProgramV2(AsmV2, AbsQickProgram):
 
         Keys:
         "phase_ref": T0 (cycles) and, per generator and readout, the mode and where it came from
-            ('declared', 'PHASE_REF', 'library default', or 'fallback: ...' for a default channel used before T0).
+            ('declared', 'PHASE_REF', 'library default' (qick.asm_v2.DEFAULT_PHASE_REF), or why a program default of 't0'
+            does not apply to the channel).
         "phase_resets": every phase reset with its absolute time and who added it ('program', 'reset_phases()',
             or 'library (phase_ref t0)'); see phase_reset_times().
         "ro_phase_comp": per readout config, the phase the library added for a 't0' readout reset k slots after T0.
-        "dither": the per-program dither plan (used only with QickSoc(dac_dither='auto')), per generator.
+        "dither": the dither in the stage registers ("state", read from soc, or as recorded when the program was
+            loaded), the QickSoc mode, what QickSoc set at initialization ("init"), and "auto_plan", what the
+            opt-in mode dac_dither='auto' writes for this program.
         "stamps": multi-word pulses whose words are stamped t + k*gap (firmware with the late flag).
         "align": delays the library lengthened to keep the shot on the time-sync grid.
         "dispatch": final_delay, the lead of every entry the dispatch check followed, the smallest margin over the
@@ -3122,7 +3120,7 @@ class QickProgramV2(AsmV2, AbsQickProgram):
         Parameters
         ----------
         soc : QickSoc, optional
-            If given, the dither entry also says the QickSoc's dither mode and which outputs it would write.
+            If given, the dither state is read from its stage registers.
         """
         if self.binprog is None:
             self.compile()
@@ -3132,8 +3130,9 @@ class QickProgramV2(AsmV2, AbsQickProgram):
         refs = getattr(self, '_phase_refs', None) or {'gens': {}, 'ros': {}, 't0': None}
         cls_ref = getattr(self, 'PHASE_REF', None)
         def src(kind, ch, cfg):
-            if (kind, ch) in log['fallback']:
-                return "fallback to 'free': " + log['fallback'][(kind, ch)]
+            skipped = getattr(self, '_phase_ref_skipped', {})
+            if (kind, ch) in skipped:
+                return "program default 't0' does not apply: " + skipped[(kind, ch)]
             if cfg.get('phase_ref') is not None:
                 return 'declared'
             if cls_ref is not None:
@@ -3144,7 +3143,8 @@ class QickProgramV2(AsmV2, AbsQickProgram):
                 'ros': {ch: {'mode': m, 'source': src('ro', ch, self.ro_chs[ch])} for ch, m in refs['ros'].items()}}
         out['phase_resets'] = [dict(r) for r in self._time_grid.resets]
         out['ro_phase_comp'] = {k: dict(v) for k, v in log['ro_phase_comp'].items()}
-        # dither
+        # dither: the state of the stage registers (read from soc, or recorded when the program was loaded),
+        # and the per-program plan that the opt-in mode dac_dither='auto' would write
         below = getattr(self, 'ZC_DITHER_BELOW', ZC_DITHER_BELOW)
         plan = {}
         try:
@@ -3154,15 +3154,24 @@ class QickProgramV2(AsmV2, AbsQickProgram):
                 plan[ch] = {'dither': want, 'peak': peak, 'why': why}
         except Exception as e:
             plan = {'error': repr(e)}
-        dither = {'below': below, 'plan': plan,
-                  'applies': "only with QickSoc(dac_dither='auto'), on outputs with a dac_zc stage known to be AC-coupled RF; "
-                             "written when the program is loaded (config_all)"}
+        dither = {'auto_plan': plan, 'auto_below': below, 'state': None, 'mode': None, 'init': None}
+        loaded = log.get('dither_loaded')
         if soc is not None:
-            dither['soc_mode'] = getattr(soc, '_dac_dither_mode', None)
+            dither['mode'] = getattr(soc, '_dac_dither_mode', None)
             try:
-                dither['soc_targets'] = list(soc.dac_dither_targets(known_rf=True))
+                dither['state'] = soc.dac_dither_state()
             except Exception:
-                dither['soc_targets'] = None
+                dither['state'] = None
+            try:
+                dither['init'] = soc['dac_dither']
+            except Exception:
+                pass
+        elif loaded is not None:
+            dither['mode'] = loaded['mode']
+            dither['state'] = loaded['state']
+        if dither['state'] is not None:
+            dither['state'] = {g: {k: v for k, v in st.items() if k.startswith('dither')} if isinstance(st, dict) else st
+                               for g, st in dither['state'].items()}
         out['dither'] = dither
         # word stamps
         gap = self._word_gap()
@@ -3229,10 +3238,16 @@ class QickProgramV2(AsmV2, AbsQickProgram):
                 L.append("\t'%s' (readout %s, slot %d, reset %d cycles after T0): phase + %s" % (k, v['readouts'], v['slot'], v['cycles'],
                          ("%d (%.3f deg)" % (added, v['phase_added_deg'])) if isinstance(added, Integral) else added))
         dt = d['dither']
-        L.append("dither plan (below %d; %s)%s:" % (dt['below'], dt['applies'],
-                 (", QickSoc mode %s, targets %s" % (dt['soc_mode'], dt['soc_targets'])) if 'soc_mode' in dt else ""))
-        for ch, v in dt['plan'].items():
-            L.append("\tgen %s: %s" % (ch, v) if ch == 'error' else "\tgen %d: %s (%s)" % (ch, 'dither' if v['dither'] else 'no dither', v['why']))
+        if dt['state'] is None:
+            L.append("dither: not known (pass soc, or load the program; set by QickSoc(dac_dither=...) at initialization)")
+        else:
+            L.append("dither (QickSoc mode %s), in the stage registers:" % (dt['mode']))
+            for g, st in dt['state'].items():
+                L.append("\tgen %s: %s" % (g, st))
+        if dt['mode'] == 'auto':
+            L.append("dac_dither='auto' plan (below %d):" % (dt['auto_below']))
+            for ch, v in dt['auto_plan'].items():
+                L.append("\tgen %s: %s" % (ch, v) if ch == 'error' else "\tgen %d: %s (%s)" % (ch, 'dither' if v['dither'] else 'no dither', v['why']))
         for v in d['stamps']:
             L.append("word stamps: %s, %d words at t + %s cycles" % (v['what'], v['words'], v['offsets']))
         for v in d['align']:
@@ -3261,6 +3276,11 @@ class QickProgramV2(AsmV2, AbsQickProgram):
             f = None
         if f is not None:
             f(self.dac_dither_plan())
+        # the dither actually in the stage registers when this program was loaded, for lab_settings()
+        try:
+            self._lab_log['dither_loaded'] = {'mode': getattr(soc, '_dac_dither_mode', None), 'state': soc.dac_dither_state()}
+        except Exception:
+            pass
         refs = getattr(self, '_phase_refs', None)
         if refs:
             sgb = {g: m for g, m in refs['gens'].items()
@@ -3279,7 +3299,7 @@ class QickProgramV2(AsmV2, AbsQickProgram):
         if free:
             logger.warning("generator(s) %s count their phase from the program's time zero (TIME_ZERO), but readout(s) %s are 'free' and never "
                     "phase-reset, so the phase between them will differ from one program start to the next. Declare the readouts with "
-                    "phase_ref='t0' (the default on firmware with a time-sync period), or call reset_phases() at a fixed time." % (tz, free))
+                    "phase_ref='t0', or call reset_phases() at a fixed time." % (tz, free))
 
     def _make_asm(self):
         # lab: every warning the library logs while compiling is also kept for lab_settings()
@@ -3304,15 +3324,13 @@ class QickProgramV2(AsmV2, AbsQickProgram):
             # the earlier opt-in (2026-12-06), kept as an alias
             self.PHASE_REF = 't0'
         refs = self.phase_refs()
-        # a channel left at the default 't0' that the program uses before T0 stays 'free' (an explicit 't0' is an error)
-        for (kind, ch), what in self._early_entries(refs).items():
-            cfg = self.gen_chs[ch] if kind == 'gen' else self.ro_chs[ch]
-            if cfg.get('phase_ref') is None:
-                refs['gens' if kind == 'gen' else 'ros'][ch] = 'free'
-                self._lab_log['fallback'][(kind, ch)] = "used before T0: %s" % (what)
-                logger.warning("%s %d stays phase_ref 'free': the program sends it %s, before T0 (%d cycles after time zero) when its "
-                        "phase would be reset; start it later (e.g. a delay() first) to give it the 't0' reference"
-                        % ('gen' if kind == 'gen' else 'readout', ch, what, refs['t0']))
+        # nothing may be sent to a 't0' channel before its reset at T0 (no fallback to 'free')
+        early = self._early_entries(refs)
+        if early:
+            (kind, ch), what = next(iter(early.items()))
+            raise RuntimeError("%s %d has phase_ref 't0', but the program sends it %s, before T0 (%d cycles after time zero) when its "
+                    "phase is reset. Start it later (e.g. a delay() first), or give the channel phase_ref='free'"
+                    % ('gen' if kind == 'gen' else 'readout', ch, what, refs['t0']))
         self._phase_refs = refs
         macro_list = self._phase_ref_macros(refs) + self.macro_list
         self._lab_macros = macro_list
@@ -3906,8 +3924,8 @@ class AveragerProgramV2(AcquireProgramV2):
         On firmware with a time-sync period (see time_sync_period_us()), round initial_delay up so the loops start on the grid,
         and lengthen final_delay so that every shot ends on the grid (by less than one period); a phase reset in the shot (e.g. reset_phases()) is then on the same tick in every shot.
         If final_delay is swept, its max value is used.
-        None (the default): do this only if the shot contains a phase reset. True: always. False: never.
-        No effect on other firmware.
+        True: do this. None (the default) or False: never; a shot with a phase reset that does not keep it on the grid
+        then does not compile, and the error says so (nothing is lengthened unless asked). No effect on other firmware.
     """
 
     COUNTER_ADDR = 1
@@ -4024,12 +4042,9 @@ class AveragerProgramV2(AcquireProgramV2):
         # play the initialization
         self.set_ext_counter(addr=self.COUNTER_ADDR)
         self._initialize(self.cfg)
-        # the delays that align pads; with align=None this is decided once the shot is known
-        padded = []
+        # with align=True these delays are padded to the grid (Delay.preprocess)
         if self.initial_delay is not None:
             self.delay_auto(self.initial_delay, align=self.align is True)
-            padded.append(self.macro_list[-1])
-        shot_start = len(self.macro_list)
 
         for name, count, before, after in self.loops:
             self.open_loop(count, name=name)
@@ -4041,7 +4056,6 @@ class AveragerProgramV2(AcquireProgramV2):
             self.wait_auto(self.final_wait, no_warn=True)
         if self.final_delay is not None:
             self.delay_auto(self.final_delay, align=self.align is True)
-            padded.append(self.macro_list[-1])
         self.inc_ext_counter(addr=self.COUNTER_ADDR)
 
         # close the loops in reverse order
@@ -4050,13 +4064,6 @@ class AveragerProgramV2(AcquireProgramV2):
             if after is not None: self.extend_macros(after)
             self.close_loop()
 
-        # automatic alignment: only if there is a period and the shot (or a subroutine) has a phase reset
-        if self.align is None and self.tproccfg.get('time_sync_period', 0) > 1:
-            shot = self.macro_list[shot_start:] + [m for asm in self.subroutines.values() for m in asm.macro_list]
-            if self._has_reset(shot):
-                for m in padded:
-                    m.align = True
-                    m._align_by = "AveragerProgramV2 align=None: the shot has a phase reset"
 
         self._cleanup(self.cfg)
 

@@ -29,8 +29,7 @@ def soccfg(period=28, late_flags=True):
 
 @pytest.fixture(autouse=True)
 def fresh(monkeypatch):
-    monkeypatch.setattr(asm_v2, 'DEFAULT_PHASE_REF', None)
-    monkeypatch.setattr(asm_v2, '_PHASE_REF_NOTED', True)
+    monkeypatch.setattr(asm_v2, 'DEFAULT_PHASE_REF', 'free')
 
 
 class Shot(AveragerProgramV2):
@@ -53,12 +52,16 @@ class Shot(AveragerProgramV2):
         self.trigger(ros=[0, 1], t=0.6)
 
 
+class ShotT0(Shot):
+    PHASE_REF = 't0'
+
+
 def test_settings_listed():
-    prog = Shot(soccfg(), reps=3, final_delay=1.0, cfg={})
+    prog = ShotT0(soccfg(), reps=3, final_delay=1.0, cfg={})
     d = prog.lab_settings()
     pr = d['phase_ref']
     assert pr['t0'] == 28
-    assert pr['gens'][1] == {'mode': 't0', 'source': 'library default'}
+    assert pr['gens'][1] == {'mode': 't0', 'source': 'PHASE_REF'}
     assert pr['ros'][1]['mode'] == 't0'
     # the library's resets at T0 are listed as such; readout 1 in slot 1, 28 cycles later
     by = {(r.get('gen'), r.get('ro')): (r['cycles'], r['by']) for r in d['phase_resets']}
@@ -66,9 +69,11 @@ def test_settings_listed():
     assert by[(None, 1)] == (56, 'library (phase_ref t0)')
     comp = d['ro_phase_comp']['ro1']
     assert comp['slot'] == 1 and comp['cycles'] == 28 and isinstance(comp['phase_added'], int) and comp['phase_added']
-    # dither plan: gen 1 at half scale needs none, the small flat-top on gen 2 does
-    assert d['dither']['plan'][1]['dither'] is False
-    assert d['dither']['plan'][2]['dither'] is True and 'below 1024' in d['dither']['plan'][2]['why']
+    # the 'auto' plan (opt-in mode): gen 1 at half scale needs none, the small flat-top on gen 2 does;
+    # the register state is unknown without a soc or a load
+    assert d['dither']['auto_plan'][1]['dither'] is False
+    assert d['dither']['auto_plan'][2]['dither'] is True and 'below 1024' in d['dither']['auto_plan'][2]['why']
+    assert d['dither']['state'] is None
     # flat-top words stamped t + 3k on late-flag firmware
     st = [x for x in d['stamps'] if "'ft'" in x['what']]
     assert st and st[0]['offsets'] == [0, 3, 6]
@@ -77,7 +82,7 @@ def test_settings_listed():
     assert dp['final_delay'] == 1.0 and dp['needed'] == asm_v2.LATE_LEAD
     assert dp['min_margin_loop_top'] is not None and dp['min_margin_loop_top'] > 0 and not dp['late']
     text = prog.describe()
-    for s in ("T0 = 28", "library (phase_ref t0)", "readout phase compensation", "dither plan", "word stamps",
+    for s in ("T0 = 28", "library (phase_ref t0)", "readout phase compensation", "dither: not known", "word stamps",
               "smallest margin", "warnings:"):
         assert s in text
     listing = str(prog)
@@ -85,8 +90,8 @@ def test_settings_listed():
     assert "macros added by the library (phase_ref 't0'):" in listing and "phrst_gen1" in listing
 
 
-def test_free_program_lists_nothing_inserted(monkeypatch):
-    monkeypatch.setattr(asm_v2, 'DEFAULT_PHASE_REF', 'free')
+def test_free_program_lists_nothing_inserted():
+    # the library default ('free'): nothing inserted
     prog = Shot(soccfg(late_flags=False), reps=2, final_delay=1.0, cfg={})
     d = prog.lab_settings()
     assert all(r['by'] != 'library (phase_ref t0)' for r in d['phase_resets'])
@@ -123,19 +128,44 @@ def test_module_strict(monkeypatch):
         Shot(soccfg(), reps=3, final_delay=0.0, cfg={'t_ro': 0.0})
 
 
-def test_fallback_and_align_listed():
+def test_early_t0_refused_and_align_listed():
     class Early(Shot):
         def _body(self, cfg):
-            # gen 1 used at t=0, before T0: stays 'free'; reset_phases() on gen 2 makes the shot align to the grid
+            # gen 1 used at t=0, before T0; reset_phases() on gen 2 in the shot needs the grid
             self.pulse(ch=1, name='big', t=0)
             self.reset_phases(gens=[2], ros=[])
             self.pulse(ch=2, name='ft', t=0.1)
-    prog = Early(soccfg(), reps=2, final_delay=0.33, initial_delay=0.0, cfg={})
+    # 't0' asked for gen 1 and used before T0: an error, no fallback
+    class EarlyT0(Early):
+        PHASE_REF = 't0'
+    with pytest.raises(RuntimeError, match="gen 1 has phase_ref 't0'"):
+        EarlyT0(soccfg(), reps=2, final_delay=0.33, initial_delay=0.0, align=True, cfg={})
+    # the shot has a reset: not padded by default (an error), padded and listed with align=True
+    with pytest.raises(RuntimeError, match='align=None pads nothing'):
+        Early(soccfg(), reps=2, final_delay=0.33, initial_delay=0.0, cfg={})
+    prog = Early(soccfg(), reps=2, final_delay=0.33, initial_delay=0.0, align=True, cfg={})
     d = prog.lab_settings()
-    assert d['phase_ref']['gens'][1]['mode'] == 'free'
-    assert d['phase_ref']['gens'][1]['source'].startswith("fallback to 'free'")
+    assert d['phase_ref']['gens'][1] == {'mode': 'free', 'source': 'library default'}
     assert any(r['by'] == 'reset_phases()' for r in d['phase_resets'])
-    assert d['align'] and all('align=None' in a['by'] for a in d['align'])
+    assert d['align'] and all(a['by'] == 'align=True' for a in d['align'])
     assert any(a['cycles'] > a['from_cycles'] for a in d['align'])
-    assert any('stays phase_ref' in w for w in d['warnings'])
     assert 'grid padding' in prog.describe()
+
+
+def test_dither_state_reported():
+    # the state actually in the stage registers, as read from the soc (or recorded at load)
+    class Soc:
+        _dac_dither_mode = 'rf'
+        def dac_dither_state(self):
+            return {1: {'dither_bits': 9, 'dither_shape': 'rpdf', 'dither_gate': True, 'offset': 0}, 2: {'dither_bits': 0}}
+        def __getitem__(self, k):
+            return {'mode': 'rf', 'gens': {}}
+        def program_dac_dither(self, plan):
+            return None
+    prog = Shot(soccfg(), reps=1, final_delay=1.0, cfg={})
+    d = prog.lab_settings(Soc())['dither']
+    assert d['mode'] == 'rf' and d['state'][1] == {'dither_bits': 9, 'dither_shape': 'rpdf', 'dither_gate': True}
+    prog._config_lab(Soc())
+    d = prog.lab_settings()['dither']
+    assert d['mode'] == 'rf' and d['state'][2] == {'dither_bits': 0}
+    assert "gen 1: {'dither_bits': 9" in prog.describe()

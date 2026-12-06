@@ -155,6 +155,7 @@ class FakeSoc(dict):
 
 def make_soc(qq, with_zc=True):
     soc = FakeSoc()
+    soc._cfg = soc
     soc['rf'] = {'dacs': {b: {} for b in ('00', '01', '02', '03', '10')}}
     soc.gens = [Gen(b) for b in ('00', '01', '02', '03', '10')]
     soc['gens'] = [g.cfg for g in soc.gens]
@@ -166,7 +167,8 @@ def make_soc(qq, with_zc=True):
     soc._get_block = lambda k: zc
     for n in ('_map_dac_zc', '_zc', '_dac_blockname', 'set_dac_zc', 'get_dac_zc', 'dac_zc_off', '_gen_index',
               'dac_coupling', 'dac_is_dc_coupled', 'dac_dither_targets', 'set_dac_dither', '_apply_dac_dither',
-              'program_dac_dither'):
+              'program_dac_dither', '_hand', '_set_dac_zc', '_dac_zc_off', '_set_dac_dither', '_dither_skip_reason',
+              'dac_dither_state'):
         setattr(soc, n, types.MethodType(getattr(qq.QickSoc, n), soc))
     soc._map_dac_zc()
     soc.DAC_DITHER_BITS = qq.QickSoc.DAC_DITHER_BITS
@@ -195,7 +197,7 @@ def test_soc_without_stage(qq):
 
 
 def test_dac_dither_switch(qq):
-    """Dither switch: default ('auto') leaves unknown-coupling outputs off; on, gated RPDF k=9 on the stage DACs; never on a DC Out card."""
+    """Dither switch: the default ('rf') leaves unknown-coupling outputs off; on, gated RPDF k=9 on the stage DACs; never on a DC Out card."""
     soc, zc = make_soc(qq)
     soc._dac_dither_req = None
     soc._apply_dac_dither()
@@ -219,13 +221,38 @@ def test_dac_dither_switch(qq):
         soc.set_dac_dither(4)                              # no stage on tile 1
 
 
-def test_dac_dither_default_and_auto(qq):
-    """'auto' (the lab default) touches nothing at init and is decided per program on known RF outputs only."""
+def test_dac_dither_default_rf(qq):
+    """'rf' (the lab default, ideas tracker F13): set once at init on known RF outputs; never DC or unknown; logged
+    and recorded with the reason; programs don't change it; a hand setting wins."""
     soc, zc = make_soc(qq)
     soc.gens[0].rfb_ch = types.SimpleNamespace(card=types.SimpleNamespace(NAME='RF Out'))
     soc.gens[1].rfb_ch = types.SimpleNamespace(card=types.SimpleNamespace(NAME='RF Out'))
     soc.gens[3].rfb_ch = types.SimpleNamespace(card=types.SimpleNamespace(NAME='DC Out'))
     assert soc.dac_coupling(0) == 'rf' and soc.dac_coupling(3) == 'dc' and soc.dac_coupling(2) is None
+    soc._dac_dither_req = None
+    soc._apply_dac_dither()
+    st = soc.get_dac_zc(0)
+    assert (st['dither_bits'], st['dither_shape'], st['dither_gate']) == (9, 'rpdf', True)
+    assert [soc.get_dac_zc(g)['dither_bits'] for g in range(4)] == [9, 9, 0, 0]
+    rec = soc['dac_dither']
+    assert rec['mode'] == 'rf'
+    assert [rec['gens'][g]['dither'] for g in range(4)] == [True, True, False, False]
+    assert 'DC Out' in rec['gens'][3]['why'] and 'unknown' in rec['gens'][2]['why']
+    assert soc.dac_dither_state()[1]['dither_bits'] == 9
+    # programs don't change it
+    assert soc.program_dac_dither({0: (False, 20000), 1: (False, 20000)}) is None
+    assert [soc.get_dac_zc(g)['dither_bits'] for g in range(4)] == [9, 9, 0, 0]
+    # a hand setting is recorded as such
+    soc.set_dac_dither(1, bits=0)
+    assert soc['dac_dither']['gens'][1] == {'dither': None, 'why': 'set by hand'}
+
+
+def test_dac_dither_auto_opt_in(qq):
+    """'auto' (opt-in): nothing at init, decided per program on known RF outputs only; a hand setting is never overwritten."""
+    soc, zc = make_soc(qq)
+    soc.gens[0].rfb_ch = types.SimpleNamespace(card=types.SimpleNamespace(NAME='RF Out'))
+    soc.gens[1].rfb_ch = types.SimpleNamespace(card=types.SimpleNamespace(NAME='RF Out'))
+    soc.gens[3].rfb_ch = types.SimpleNamespace(card=types.SimpleNamespace(NAME='DC Out'))
     assert soc.dac_dither_targets(known_rf=True) == [0, 1]
     soc._dac_dither_req = 'auto'
     soc._apply_dac_dither()
@@ -237,14 +264,27 @@ def test_dac_dither_default_and_auto(qq):
     # the next program plays only on gen 1, small: gen 0 goes back to bypass
     assert soc.program_dac_dither({'1': [True, 100]}) == {'on': [1], 'off': [0]}
     assert [soc.get_dac_zc(g)['dither_bits'] for g in range(4)] == [0, 9, 0, 0]
-    # an explicit mode: applied at init, programs don't change it
+    # gen 0 set by hand: later programs leave it alone
+    soc.set_dac_dither(0, bits=11)
+    assert soc.program_dac_dither(plan) == {'on': [], 'off': [1]}
+    assert soc.get_dac_zc(0)['dither_bits'] == 11
+    # an explicit fixed mode: applied at init, programs don't change it
     soc._dac_dither_req = False
     soc._apply_dac_dither()
-    soc.set_dac_dither(bits=0)
     assert soc.program_dac_dither(plan) is None
-    assert all(soc.get_dac_zc(g)['dither_bits'] == 0 for g in range(4))
 
 
-def test_lab_default_is_auto(qq):
-    """Line 2 (lab library): dither on by default on known RF outputs only."""
-    assert qq.QickSoc.DAC_DITHER_DEFAULT == 'auto'
+def test_hand_setting_survives_init_default(qq):
+    """A stage set by hand before the default is applied keeps its setting."""
+    soc, zc = make_soc(qq)
+    soc.gens[0].rfb_ch = types.SimpleNamespace(card=types.SimpleNamespace(NAME='RF Out'))
+    soc.set_dac_zc(0, offset=-4)
+    soc._dac_dither_req = None
+    soc._apply_dac_dither()
+    assert soc.get_dac_zc(0)['offset'] == -4 and soc.get_dac_zc(0)['dither_bits'] == 0
+    assert soc['dac_dither']['gens'][0]['why'] == 'set by hand'
+
+
+def test_lab_default_is_rf(qq):
+    """Line 2 (lab library): dither on by default on known RF outputs only, set at initialization."""
+    assert qq.QickSoc.DAC_DITHER_DEFAULT == 'rf'

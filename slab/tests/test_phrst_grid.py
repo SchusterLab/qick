@@ -367,8 +367,10 @@ def test_default_averager_rejected_and_aligned_version_accepted():
     # the defaults (initial_delay=1 us, final_delay arbitrary) are not on the grid: refused with align=False
     with pytest.raises(RuntimeError, match='align=False'):
         ShotProg(soccfg, reps=10, final_delay=1.0, cfg=shot_cfg(soccfg), align=False)
-    # with the default align=None they are padded, because the shot has a reset
-    ShotProg(soccfg, reps=10, final_delay=1.0, cfg=shot_cfg(soccfg))
+    # the default align=None pads nothing either (ideas tracker F13): refused, and the message says align=True pads
+    with pytest.raises(RuntimeError, match='align=None pads nothing; with align=True'):
+        ShotProg(soccfg, reps=10, final_delay=1.0, cfg=shot_cfg(soccfg))
+    ShotProg(soccfg, reps=10, final_delay=1.0, cfg=shot_cfg(soccfg), align=True)
     # the same program with its delays rounded to the grid
     class Aligned(ShotProg):
         def _body(self, cfg):
@@ -690,7 +692,9 @@ class BareResetProg(AveragerProgramV2):
 
 def test_bare_reset_phases_in_averager_default():
     soccfg = make_soccfg(P)
-    prog = BareResetProg(soccfg, reps=10, final_delay=0.77)
+    with pytest.raises(RuntimeError, match='align=True'):
+        BareResetProg(soccfg, reps=10, final_delay=0.77)
+    prog = BareResetProg(soccfg, reps=10, final_delay=0.77, align=True)
     r = prog.phase_reset_times()
     assert [x['what'] for x in r] == ["pulse 'phrst_gen0' on gen 0", "readout config 'ro_phrst' on readout 0"]
     assert all(x['on_grid'] for x in r)
@@ -703,7 +707,7 @@ def test_bare_reset_phases_final_delay_none():
     soccfg = make_soccfg(P)
     with pytest.raises(RuntimeError, match=r'final_delay=None.*delay_auto\(\.\.\., align=True\)'):
         BareResetProg(soccfg, reps=10, final_delay=None, cfg={'end_shot': 'plain'})
-    BareResetProg(soccfg, reps=10, final_delay=None, cfg={'end_shot': 'align'})
+    BareResetProg(soccfg, reps=10, final_delay=None, cfg={'end_shot': 'align'}, align=True)
 
 
 def test_averager_align_no_effect_without_period():
@@ -729,7 +733,10 @@ def test_averager_align_modes_without_reset():
         return [m.t_regs['t'] for m in prog.macro_list if type(m).__name__ == 'Delay'][0]
     assert initial(ShotProg(soccfg, reps=3, final_delay=1.0, cfg={'gen_phrst': 0})) == 430
     assert initial(ShotProg(soccfg, reps=3, final_delay=1.0, cfg={'gen_phrst': 0}, align=True)) == 16 * P
-    assert initial(ShotProg(soccfg, reps=3, final_delay=1.0, cfg={'gen_phrst': 1})) == 16 * P
+    # a shot with a reset is no longer padded unless align=True (it is refused instead)
+    with pytest.raises(RuntimeError, match='align=True'):
+        ShotProg(soccfg, reps=3, final_delay=1.0, cfg={'gen_phrst': 1})
+    assert initial(ShotProg(soccfg, reps=3, final_delay=1.0, cfg={'gen_phrst': 1}, align=True)) == 16 * P
 
 if __name__ == '__main__':
     if '--golden' in sys.argv:

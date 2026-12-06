@@ -254,8 +254,19 @@ the floor goes away (see above). T12 part `ditherfix` repeats that check (off, 9
 remaining cost is the dither's noise, about 4 units rms per quadrature in a 1 us window at 9 bits (an
 estimate), spread over the whole Nyquist band; gating keeps idle outputs quiet.
 
-**Line-2 default, per program (2026-12-06).** `dac_dither='auto'` is the lab default. It no longer
-touches the stages at initialization; it is decided per program as the program is loaded.
+**Line-2 default: on for RF outputs (decided 2026-12-06, ideas tracker F13).**
+- `QickSoc(dac_dither='rf')` is the line-2 default. At initialization it turns on gated RPDF dither (9
+  bits) for every output that the RF board shows is AC-coupled RF (RF Out card).
+- It never turns it on for a DC Out card or an output of unknown coupling (a bare board).
+- It does not depend on the program and is not rewritten at each load.
+- The log and `soccfg['dac_dither']` say which outputs got dither and why the others did not.
+- An output set by hand (`set_dac_dither()`, `set_dac_zc()`, `dac_zc_off()`) is never written again by
+  the library.
+- `lab_settings()['dither']` reports the setting read back from the stage registers.
+- Line 1 keeps it opt-in until its board run. The recommendation to the maintainers is default-on for RF.
+
+**Per program, opt-in.** `dac_dither='auto'` stays available as an opt-in mode. The description below
+is of that mode; it was the line-2 default for one day.
 
 - What the program computes: `QickProgramV2.dac_peaks()` is the smallest peak of the pulses the program
   plays on each generator, in DAC units of 32768. It takes the minimum over sweeps, so a swept gain

@@ -758,6 +758,10 @@ class RFQickSocMixin(ABC):
         # high-impedance when no RF board is detected, so this is safe on a bare ZCU216.
         if rfb_gate:
             self._open_rfb_gate()
+        elif 'rfb_gate_gpio' in self.ip_dict:
+            status = self.rfb_gate_gpio.read(0x8)
+            self._cfg['rfb_gate'] = {'status': status, 'state': "left as it was (rfb_gate=False): outputs %s" % ("enabled" if status & 0x8 else "off")}
+            logger.info("RF-board output gate left as it was (rfb_gate=False), status 0x%x" % (status))
         self._rfb_config()
         # lab addition: QickSoc(dac_dither=...) waits until the board's cards are known
         if hasattr(self, '_apply_dac_dither'):
@@ -773,8 +777,15 @@ class RFQickSocMixin(ABC):
         gate.write(0x0, 1)
         status = gate.read(0x8)
         self.rfb_gate_status = status
+        state = "outputs enabled" if status & 0x8 else "outputs off"
+        notes = [n for bit, n in ((0x1, None), (0x2, 'fan failure'), (0x4, 'over temperature')) if n and not status & bit]
+        if not status & 0x1:
+            notes.append('no RF board detected')
+        self._cfg['rfb_gate'] = {'status': status, 'state': state + (" (%s)" % ", ".join(notes) if notes else "")}
         if not status & 0x8:
-            logger.warning("RF-board output gate enabled but outputs stay off (status 0x%x): no RF board detected"%(status))
+            logger.warning("RF-board output gate enabled but outputs stay off (status 0x%x): %s"%(status, ", ".join(notes) or "unknown reason"))
+        else:
+            logger.info("RF-board output gate: software enable set, outputs enabled (status 0x%x)"%(status))
         return status
 
     @abstractmethod

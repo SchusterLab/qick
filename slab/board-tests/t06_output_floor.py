@@ -72,7 +72,7 @@ def program(soccfg, g, ro, f, greg, reps, delay=0.0):
             self.trigger(ros=[ro], t=trig)
     plan = {'kind': 'loopback', 'gen': g, 'ro': ro, 'freq': f, 'gain': gain, 'pulse_t': 0.1, 'trig_t': trig,
             'ro_len': 1.0, 'shape': 'const', 'reset_gen': True, 'segments': [(0.1, plen, gain)], 'greg': greg}
-    return P(soccfg, reps=reps, final_delay=1.0, cfg={'plan': plan})
+    return P(soccfg, reps=reps, final_delay=1.0, align=True, cfg={'plan': plan})
 
 
 def dac_settings(board, blockname):

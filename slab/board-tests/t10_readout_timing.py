@@ -155,7 +155,7 @@ def feedback_program(soccfg, g, ro, f, gain, d_us, addr, delay=0.0):
             self.write_dmem(addr=addr, src='s_port_l')
             self.write_dmem(addr=addr + 1, src='s_port_h')
     plan = {'kind': 'feedback', 'gen': g, 'ro': ro, 'freq': f, 'gain': gain, 'd_us': d_us, 'addr': addr}
-    return P(soccfg, reps=1, final_delay=1.0, cfg={'plan': plan})
+    return P(soccfg, reps=1, final_delay=1.0, align=True, cfg={'plan': plan})
 
 
 def feedback(board, args, res):
