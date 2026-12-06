@@ -3,6 +3,31 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-12-06: integrated-readout fault on standard-zc: a raw-read artefact, not the firmware
+
+- The board run reported the accumulated readout on standard-zc as jagged against frequency: up to half of
+  stock, as if s(1 + e^{i 2 pi f D})/4, while the decimated readout looked flat.
+- RTL reading of `axis_weighted_buffer` v1.3: the accumulated and decimated paths take the same
+  matched-filter stream with the same trigger and valid. Each is one complex product per sample, so
+  accumulated must equal the sum of the decimated samples.
+- The hwh of standard-zc and standard-r31 are identical along readout 0's chain: buffer parameters, widths
+  (avg path 64 bits to the DMA), broadcaster remap and connections.
+- New bench `slab/sim/readout_chain/`: tProc word, `axis_tmux`, fixed-latency `cdcsync` (TGL_GAP 2),
+  `sg_translator`, `axis_dyn_readout_v1` (Xilinx DDS and FIR models), weighted buffer, with a real tone at
+  2457.6 MS/s and the library-compiled timing and weights.
+  - At 6803 MHz the accumulated value over 1843 samples was 243.08+82.00j per sample against decimated
+    samples of 243+82j, for I and Q separately.
+  - There was one configuration beat per word.
+  - The full sweep was stopped once the cause was found.
+- Cause (board side): the measurement script read `get_raw()`, which `acquire()`'s weighted-buffer
+  correction does not touch. The floor offset of -0.5 per sample in I and Q (UPSTREAM-LOG B31) was as large
+  as the signal at small gain. With the constant removed, zc/stock is flat at the weight's gain of 0.5.
+  B31 stands as written.
+- The bench is kept as a regression (`run.sh WORK_DIR [FREQS]`, short window by default): at 6803 MHz,
+  two shots, accumulated/LEN equals the mean of the decimated samples exactly in I and Q, and PASS.
+- Follow-up: `get_raw()`'s docstring, `lab_settings()['weights']` (`raw_uncorrected`), `describe()` and
+  LAB_RELEASE now say that raw reads are uncorrected. No behaviour change.
+
 ## 2026-12-06: F13 defaults decided
 
 - **Dither:** on by default for RF outputs (`dac_dither='rf'`), set once at initialization. DC Out and unknown
