@@ -357,6 +357,13 @@ class Board:
         return board
 
     def verify_uid(self):
+        if self.entry.get('line') == 1:
+            # line 1 (stock plus fixes) has no fw_uid_gpio: the .bit/.hwh sha256 checked against the
+            # manifest before loading identify it (its UID is in USR_ACCESS, readable over JTAG only)
+            t = self.soc.get_cfg()['tprocs'][0]
+            self.res.firmware.update(uid_read=None, identified_by='sha256', tproc_revision=t.get('revision'))
+            print('line-1 image %s identified by its file hashes' % self.entry['name'])
+            return
         uid, valid = self.read_uid()
         self.res.firmware.update(uid_read='0x%08X' % uid, uid_valid=valid)
         want = self.entry.get('uid')
