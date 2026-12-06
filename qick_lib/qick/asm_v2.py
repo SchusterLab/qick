@@ -3404,6 +3404,11 @@ class QickProgramV2(AsmV2, AbsQickProgram):
         lines = []
         lines.append("macros:")
         lines.extend(["\t%s" % (p) for p in self.macro_list])
+        # lab: macros the library added (phase_ref 't0' resets at T0); they are in the expanded ASM too
+        added = [m for m in getattr(self, '_lab_macros', []) if getattr(m, '_phase_ref', False)]
+        if added:
+            lines.append("macros added by the library (phase_ref 't0'):")
+            lines.extend(["\t%s" % (p) for p in added])
         lines.append("registers:")
         lines.extend(["\t%s: %s" % (k,v) for k,v in self.reg_dict.items()])
         lines.append("pulses:")

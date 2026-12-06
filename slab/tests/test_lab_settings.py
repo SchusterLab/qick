@@ -80,7 +80,9 @@ def test_settings_listed():
     for s in ("T0 = 28", "library (phase_ref t0)", "readout phase compensation", "dither plan", "word stamps",
               "smallest margin", "warnings:"):
         assert s in text
-    assert "lab settings:" in str(prog)
+    listing = str(prog)
+    assert "lab settings:" in listing
+    assert "macros added by the library (phase_ref 't0'):" in listing and "phrst_gen1" in listing
 
 
 def test_free_program_lists_nothing_inserted(monkeypatch):
