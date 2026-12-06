@@ -254,6 +254,29 @@ the floor goes away (see above). T12 part `ditherfix` repeats that check (off, 9
 remaining cost is the dither's noise, about 4 units rms per quadrature in a 1 us window at 9 bits (an
 estimate), spread over the whole Nyquist band; gating keeps idle outputs quiet.
 
+**Line-2 default, per program (2026-12-06).** `dac_dither='auto'` is the lab default. It no longer
+touches the stages at initialization; it is decided per program as the program is loaded.
+
+- What the program computes: `QickProgramV2.dac_peaks()` is the smallest peak of the pulses the program
+  plays on each generator, in DAC units of 32768. It takes the minimum over sweeps, so a swept gain
+  that crosses zero counts as 0. Arbitrary-envelope and flat-top pulses count at half scale (B21).
+  A pulse with no known peak (raw waveform) counts as small.
+- What config_all() does: it calls `soc.program_dac_dither(plan)`. That writes every output known to be
+  AC-coupled RF (RF Out card):
+  - dither (gated RPDF, 9 bits) if the program has a pulse on it below `ZC_DITHER_BELOW` = 1024 (a
+    module constant in `asm_v2`, a class attribute to override);
+  - bypass otherwise, including outputs the program doesn't use.
+  Nothing is left on from an earlier program. DC-coupled and unknown outputs are never touched.
+- The rules, as approved:
+  - The register writes happen before the tProc starts.
+  - A sweep is dithered at every point or at none, so the noise never changes mid-sweep.
+  - One small pulse on a generator dithers that whole program on it (the stage gates per pulse but
+    cannot choose per pulse).
+  - True, an int or a dict set the stages once at initialization, and programs leave them alone.
+  - A program started outside the library's run path keeps the last setting.
+- Tests: `slab/tests/test_dither_plan.py` and `test_dac_zc.py`.
+- A later firmware version that chooses per pulse is in `slab/notes/dither-per-pulse.md`.
+
 6. The **`dac_zc` stage** (`firmware/projects/slab_tprocv2_216/hdl/dac_zc.v`).
    - Four channels replace the four 6-stage register slices in front of DACs 00 to 03. Latency stays
      6 clocks.

@@ -36,6 +36,10 @@ LOOP_EXIT_CCLK = 4
 # A program class can override this with the attribute PHASE_REF; a channel with declare_gen/declare_readout(phase_ref=...).
 DEFAULT_PHASE_REF = None
 _PHASE_REF_NOTED = False
+# lab: with QickSoc(dac_dither='auto'), an output gets dither for a program only if that program plays a pulse on it
+# whose peak is below this many units of 32768 (the undithered RF-DAC error is above about 1 % there); a program
+# class can override it with the attribute ZC_DITHER_BELOW.
+ZC_DITHER_BELOW = 1024
 
 # user units, multi-dimension
 class QickParam:
@@ -3008,6 +3012,63 @@ class QickProgramV2(AsmV2, AbsQickProgram):
                 w.phase = (phase + round(int(w.freq.start if isinstance(w.freq, QickRawParam) else w.freq)*m)) % 2**32
             done.add(wname)
 
+    def dac_peaks(self):
+        """Lab: for each generator this program plays a pulse on, the smallest peak of those pulses in DAC units
+        (of 32768), the minimum over sweeps (0 if a swept gain crosses zero); None if a pulse's peak is not known
+        (raw waveforms). Arbitrary-envelope and flat-top pulses reach half of full scale on v6 (B21), which is
+        counted, so the estimate errs toward small."""
+        peaks = {}
+        for m in self.macro_list:
+            if not isinstance(m, Pulse) or m.name not in self.pulses or getattr(m, '_phase_ref', False):
+                continue
+            if m.name.startswith('phrst_gen'):
+                continue
+            pulse = self.pulses[m.name]
+            par = pulse.params or {}
+            gain = par.get('gain')
+            p = None
+            if gain is not None and par.get('style') in ('const', 'arb', 'flat_top'):
+                lo, hi = gain.minval(), gain.maxval()
+                g = 0.0 if lo <= 0 <= hi else min(abs(lo), abs(hi))
+                chcfg = self.soccfg['gens'][m.ch]
+                full = chcfg.get('maxv', 32766) * chcfg.get('maxv_scale', 1)
+                if par['style'] == 'const':
+                    p = g*full
+                elif par['style'] == 'flat_top':
+                    p = g*full/2
+                else:
+                    env = self.envelopes[m.ch]['envs'][par['envelope']]['data']
+                    emax = float(np.max(np.abs(env[:, 0] + 1j*env[:, 1]))) if np.ndim(env) == 2 else float(np.max(np.abs(env)))
+                    p = g*emax/(2 if par.get('outsel', 'product') == 'product' else 1)
+                    if par.get('outsel') == 'dds':
+                        p = g*full
+            if m.ch in peaks and (peaks[m.ch] is None or p is None):
+                peaks[m.ch] = None
+            else:
+                peaks[m.ch] = p if m.ch not in peaks else min(peaks[m.ch], p)
+        return peaks
+
+    def dac_dither_plan(self):
+        """Lab: {generator: (dither wanted, smallest peak)} for QickSoc.program_dac_dither(): wanted if the smallest
+        peak (dac_peaks()) is below ZC_DITHER_BELOW or unknown."""
+        below = getattr(self, 'ZC_DITHER_BELOW', ZC_DITHER_BELOW)
+        return {ch: (p is None or p < below, None if p is None else int(p)) for ch, p in self.dac_peaks().items()}
+
+    def _config_lab(self, soc):
+        # dither 'auto' (lab QickSoc with dac_zc stages) and firmware phase references (sg_b with TZ_FREE)
+        try:
+            f = soc.program_dac_dither
+        except AttributeError:
+            f = None
+        if f is not None:
+            f(self.dac_dither_plan())
+        refs = getattr(self, '_phase_refs', None)
+        if refs:
+            sgb = {g: m for g, m in refs['gens'].items()
+                   if self.soccfg['gens'][g].get('time_zero') and self.soccfg['gens'][g].get('has_tz_free')}
+            if sgb:
+                soc.set_gen_phase_refs(sgb)
+
     def _warn_ro_phase(self, macros, refs):
         # lab: a TIME_ZERO generator's phase is fixed relative to the program's time zero; a 'free' readout's
         # DDS runs from power-up unless reset, so their relative phase then changes from start to start
@@ -3041,6 +3102,7 @@ class QickProgramV2(AsmV2, AbsQickProgram):
                 logger.warning("%s %d stays phase_ref 'free': the program sends it %s, before T0 (%d cycles after time zero) when its "
                         "phase would be reset; start it later (e.g. a delay() first) to give it the 't0' reference"
                         % ('gen' if kind == 'gen' else 'readout', ch, what, refs['t0']))
+        self._phase_refs = refs
         macro_list = self._phase_ref_macros(refs) + self.macro_list
         self._t0_phase_comp(refs)
         self._warn_ro_phase(macro_list, refs)

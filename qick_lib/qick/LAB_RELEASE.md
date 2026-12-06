@@ -25,6 +25,8 @@ repository. The firmware builds that go with each release are listed in
   - 't0' on firmware with a time-sync period: phase resets at T0, readout slot compensation. Phase
     offsets calibrated with free-running phases change once.
   - 'free' elsewhere: programs unchanged.
+- `dac_dither='auto'` (default) is decided per program: dither only on AC-coupled RF outputs where the
+  program plays a pulse below 1024 of 32768 (`ZC_DITHER_BELOW`), bypass elsewhere, written at each load.
 
 ## 0.2.450.1 (2026-11-28)
 

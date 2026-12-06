@@ -234,3 +234,23 @@ def test_averager_timeline_unchanged():
     assert times(a, 1)[0] == P
     assert times(a, 1)[1:] == times(b_free, 1)
     assert a.dump_prog() == b.dump_prog()
+
+
+def test_sgb_tz_free_written_at_load():
+    # an sg_b image with the TZ_FREE bit gets the program's mode when the program is loaded
+    with open(CFG) as f:
+        c = json.load(f)
+    c['gens'][0]['has_tz_free'] = True
+    cfg = QickConfig(c)
+    calls = []
+
+    class Soc:
+        def set_gen_phase_refs(self, refs):
+            calls.append(refs)
+    make(cfg, PHASE_REF='free')._config_lab(Soc())
+    make(cfg)._config_lab(Soc())
+    assert calls == [{0: 'free'}, {0: 't0'}]
+    # images without the bit: nothing written
+    calls.clear()
+    make(soccfg())._config_lab(Soc())
+    assert calls == []

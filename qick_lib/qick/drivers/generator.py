@@ -328,6 +328,26 @@ class AxisSgB(AxisSignalGen):
         self.cfg['compat_half'] = bool(int(params.get('COMPAT_HALF', '1')))
         self.cfg['time_zero'] = bool(int(params.get('TIME_ZERO', '0')))
         self.cfg['latency_vs_v6'] = self.LAT_VS_V6 + int(params.get('EXTRA_LAT', '0'))
+        # TZ_FREE (register 2, bit 0): 1 = ignore the tProc time zero (phase_ref 'free'); images built before
+        # 2026-12-06 don't have it (TIME_ZERO is then fixed at build time)
+        self.cfg['has_tz_free'] = bool(int(params.get('TZ_FREE_BIT', '0')))
+        self.REGISTERS['tz_free_reg'] = 2
+
+    def set_phase_ref(self, mode):
+        """Phase reference of this generator: 't0' (the sample counter is loaded at the tProc's time zero,
+        TIME_ZERO builds) or 'free' (it counts from power-up or the last phase reset only, like v6).
+        Only on images with the TZ_FREE bit (cfg['has_tz_free']); without TIME_ZERO the generator is always 'free'."""
+        if mode not in ('free', 't0'):
+            raise ValueError("phase reference must be 'free' or 't0', not %r" % (mode,))
+        if not self.cfg['time_zero']:
+            if mode == 't0':
+                raise RuntimeError("this sg_b was built without TIME_ZERO; its phase reference is 'free' only")
+            return
+        if not self.cfg['has_tz_free']:
+            if mode == 'free':
+                raise RuntimeError("this sg_b image has no TZ_FREE bit: its phase counts from the tProc's time zero ('t0') until the next sg_b build")
+            return
+        self.tz_free_reg = 1 if mode == 'free' else 0
 
 class AbsIntSignalGen(AbsArbSignalGen, AbsPulsedSignalGen):
     """

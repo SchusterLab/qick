@@ -1142,6 +1142,10 @@ class AbsQickProgram(ABC):
             for name, env in envdict['envs'].items():
                 env['data'] = decode_array(env['data'])
 
+    def _config_lab(self, soc):
+        """Lab: per-program settings of lab firmware, written before the program is loaded (QickProgramV2)."""
+        pass
+
     def config_all(self, soc, load_envelopes=True, reset=False, load_mem=True):
         """
         Load the waveform memory, gens, ROs, and program memory as specified for this program.
@@ -1174,6 +1178,9 @@ class AbsQickProgram(ABC):
 
         # Configure the readout down converters
         self.config_readouts(soc)
+
+        # lab: per-program settings of the lab firmware (dither 'auto', generator phase references)
+        self._config_lab(soc)
 
         # Load the program into the tProc
         soc.load_bin_program(self.binprog, load_mem=load_mem)
