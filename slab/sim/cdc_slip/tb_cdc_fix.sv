@@ -18,7 +18,7 @@ module tb_cdc_fix;
    localparam integer PR = 39;
    localparam integer DD = `DD;
 `endif
-   integer phase_fs;
+   integer phase_fs, dummy;
    reg wr_clk = 0, rd_clk = 0, wr_rstn = 0, rd_rstn = 0;
    reg v0 = 0, v1 = 0, rdy = 1; reg [7:0] d0 = 0, d1 = 0;
    wire ov0, ov1, nv0, nv1; wire [7:0] od0, od1, nd0, nd1; wire late, aligned;
@@ -43,6 +43,7 @@ module tb_cdc_fix;
       .m2_axis_tready(1'b1), .m3_axis_tready(1'b1), .late_o(late), .aligned_o(aligned));
    initial begin
       if (!$value$plusargs("phase=%d", phase_fs)) phase_fs = 0;
+      dummy = $test$plusargs("dummy");
       forever #(TW/2) wr_clk = ~wr_clk;
    end
    initial begin #(phase_fs); forever #(TR/2) rd_clk = ~rd_clk; end
@@ -62,7 +63,17 @@ module tb_cdc_fix;
       wr_rstn = 1; rd_rstn = 1;
       repeat (600) @(posedge wr_clk);
       // block 1: 40 writes 112 ticks apart (one slot)
-      for (i = 0; i < 40; i = i + 1) begin repeat (110) @(posedge wr_clk); wr0(i); end
+      // (+dummy: the stock-image workaround, a write to port 1 halfway between, so that every port-0
+      // write finds the pointer at the same parity)
+      for (i = 0; i < 40; i = i + 1) begin
+         if (dummy) begin
+            repeat (54) @(posedge wr_clk);
+            @(posedge wr_clk); #1; v1 = 1; d1 = 200 + i; tw1[200 + i] = $realtime - 1; kw1[200 + i] = tick;
+            @(posedge wr_clk); #1; v1 = 0;
+            repeat (54) @(posedge wr_clk);
+         end else repeat (110) @(posedge wr_clk);
+         wr0(i);
+      end
       // block 2: 56 writes 113 ticks apart (every slot twice)
       for (i = 40; i < 96; i = i + 1) begin repeat (111) @(posedge wr_clk); wr0(i); end
       // block 3: 20 pairs: port 0 then port 1 on the next tick

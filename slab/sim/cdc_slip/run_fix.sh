@@ -5,12 +5,13 @@
 #          skew  fifo_skew_model.sv: same FIFO behaviour, Gray bit 0 reaches its synchroniser after DLY0 fs,
 #                the other bits after DLYN fs (defaults 200000 and 700000: 0.5 ns of skew)
 #   RO     read clock 307.2 MHz (readout configuration path) instead of 599.04 MHz (generators)
+#   (EXTRA="-testplusarg dummy" in the environment: block 1 with the stock-image workaround)
 #   D      axis_cdcsync_det release delay in read clocks (make_bd.py uses 9 for generators, 6 for readouts)
 # Then: python3 slab/sim/cdc_slip/check.py WORKDIR/out.txt [--ro]
 # 28 phases of the read clock against the write clock, one simulation each.
 set -e
 W=$1; M=$2; RO=$3; DD=${4:-9}
-[ -n "$5" ] && EXTRA="-testplusarg dly0=$5 -testplusarg dlyn=$6"
+[ -n "$5" ] && EXTRA="$EXTRA -testplusarg dly0=$5 -testplusarg dlyn=$6"
 S=$(cd "$(dirname "$0")/../../.." && pwd)
 mkdir -p $W; cd $W; rm -f out.txt
 DEF="--define DD=$DD"; [ "$RO" = "RO" ] && DEF="$DEF --define RO"
