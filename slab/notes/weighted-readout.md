@@ -41,6 +41,11 @@ value") is therefore multiplication by **-j** * 32766/65536: the decimated and
 accumulated I is +0.49997 x input Q and Q is -0.49997 x input I, a -90 degree
 rotation. A real gain of 0.49997 is `(0, 32766)`.
 
+Lab library (2026-12-06): the default is now `(0, 32766)`, and processed data from
+such windows (`acquire`, `acquire_decimated`, thresholds) are divided by the gain
+and corrected for the floor below, so they read as an averaging buffer would.
+Raw buffers are unchanged.
+
 The accumulated buffer stores the 32-bit sum of the `y` of the window
 (`get_accumulated`: lower 32 bits I, upper Q); the decimated buffer stores `y`
 itself (`get_decimated`: lower 16 bits I, upper Q). The sum of a window's

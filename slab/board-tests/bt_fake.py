@@ -707,11 +707,22 @@ class FakeSoc(QickConfig):
     def _shots(self):
         return int(np.prod(self._prog.loop_dims)) if self._prog is not None else 1
 
+    def _wgt(self, ch):
+        """Gain of a weighted buffer running the library's default weights (the firmware returns
+        floor(gain * x)), or None (plain buffer or declared weights: data as is)."""
+        if not self['readouts'][ch].get('has_weights') or self._prog.ro_chs[ch].get('weights') is not None:
+            return None
+        return (2**15 - 2) / 2**16
+
     def get_decimated(self, ch, address=0, length=None):
         rocfg = self._prog.ro_chs[ch]
         n = rocfg['length']
         nshots = length // n
         z = np.concatenate([self._window(ch, n, s) for s in range(nshots)])
+        g = self._wgt(ch)
+        if g is not None:
+            z = g * z
+            return np.stack([np.floor(z.real), np.floor(z.imag)], -1).astype(np.int32)
         return np.stack([z.real, z.imag], -1).round().astype(np.int32)
 
     def _acc(self, ch, nshots):
@@ -720,6 +731,9 @@ class FakeSoc(QickConfig):
         sig = self._window(ch, n, 0, with_noise=False).sum() if self._plan.get('kind') == 'loopback' else 0
         sd = NOISE * math.sqrt(n)
         z = sig + self.rng.normal(0, sd, nshots) + 1j * self.rng.normal(0, sd, nshots)
+        g = self._wgt(ch)
+        if g is not None:
+            z = g * z - (1 - 2 / 2**16) / 2 * n * (1 + 1j)      # sum of n floors
         return np.stack([z.real, z.imag], -1).round().astype(np.int64)
 
     def get_accumulated(self, ch, address=0, length=None):

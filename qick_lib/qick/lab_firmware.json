@@ -166,6 +166,19 @@
       "uid": "0x3C0EDC33",
       "summary": "As 2026-11-29_standard-sgb (candidate-B generator axis_sg_b_v1 on generator channel 0) with the generator's timing fix: envelope in UltraRAM, registered RAM addresses and outputs; generator latency +2 clocks against the 2026-11-29 core (driver AxisSgB latency_vs_v6 2).",
       "status": "not run on a board"
+    },
+    {
+      "name": "slab_tprocv2_216rfb_2026-12-05_standard-sgb-zc",
+      "board": "ZCU216 (QICK box RF board v2, or bare)",
+      "release": "unreleased",
+      "source": "branch lab/dac-zero-crossing, commit e53d0786, make_bd.py --variant standard-sgb --zc",
+      "vivado": "2024.1",
+      "timing": "met after one polish round: WNS 0.000 ns, WHS +0.007 ns, 0 failing endpoints",
+      "bit_sha256": "701842ed17609a60b75e7381a0f8a006e895216f1916c92a82669d7b6c5d913f",
+      "hwh_sha256": "54ebd2990e0fe58ad65171d42f1a01e023a2f986c3f94441c99e019a6114cc5d",
+      "uid": "0x216136BA",
+      "summary": "As 2026-11-30_standard-sgb with the zero-crossing stage dac_zc on DAC tile 0 (offset, gated dither, raw codes, sign mode; off at reset, identical to the register slices). Stock tProc crossing (without the B29 fix).",
+      "status": "not run on a board"
     }
   ]
 }
