@@ -28,6 +28,15 @@ class spi(SocIP):
     #SPI_TXFIFO_OR = 0x74  # 0x74 - RW - SPI Transmit FIFO Occupancy Register
     #SPI_RXFIFO_OR = 0x78  # 0x78 - RO - SPI Receive FIFO Occupancy Register
 
+    # Lab change: send_m waits for each transfer to finish on the wire (IPISR.DTR_Empty, set
+    # when the last bit has left and the TX FIFO is empty, PG153) before it changes the slave
+    # select, so a frame is never cut short however fast the caller is. Upstream raises the
+    # select without waiting. Set wait_done = False (on the class or an instance) to restore
+    # upstream behaviour.
+    wait_done = True
+    DTR_EMPTY = 1 << 2          # IPISR bit 2
+    WAIT_TIMEOUT = 0.1          # s; a 32-bit frame at 6.25 MHz takes 5.12 us
+
     def __init__(self, description, **kwargs):
         super().__init__(description)
         # Data width.
@@ -155,6 +164,17 @@ class spi(SocIP):
 
         return ch_en
 
+    def _clear_done(self):
+        # IPISR bits toggle on write: clear DTR_Empty if it is set
+        if self.IPISR.DTR_Empty:
+            self.IPISR = self.DTR_EMPTY
+
+    def _wait_done(self):
+        t0 = time.monotonic()
+        while not self.IPISR.DTR_Empty:
+            if time.monotonic() - t0 > self.WAIT_TIMEOUT:
+                raise RuntimeError("%s: SPI transfer did not finish within %g s" % (self.__class__.__name__, self.WAIT_TIMEOUT))
+
     # Send function.
     def send_m(self, data, ch_en, cs_t="pulse"):
         """
@@ -173,15 +193,21 @@ class spi(SocIP):
 
         # Standard CS at the beginning of transaction.
         if cs_t != "pulse":
+            if self.wait_done:
+                self._clear_done()
             self.SPI_SSR = ch_en
 
         # Send data.
         for word in data:
             # Send data.
+            if self.wait_done and cs_t == "pulse":
+                self._clear_done()
             self.SPI_DTR = word
 
             # LE pulse at the end.
             if cs_t == "pulse":
+                if self.wait_done:
+                    self._wait_done()
                 # Write SSR to enable channels.
                 self.SPI_SSR = ch_en
 
@@ -190,6 +216,8 @@ class spi(SocIP):
 
         # Bring CS to default value.
         if cs_t != "pulse":
+            if self.wait_done:
+                self._wait_done()
             self.SPI_SSR = ch_en_temp
 
     # Receive function.
