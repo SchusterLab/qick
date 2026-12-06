@@ -145,7 +145,13 @@ at codes 256-512 and the large-amplitude stock points together: the extra quadra
 at amplitudes 256-1024 (relative to the reference tone) is not a linear per-bit effect. It stays open
 below.
 
-**Open item: a wider-range term.** Between registers 256 and about 3300 the arriving amplitude is flat
+**Closed (2026-12-06): not the DAC.** On a board, the same DAC codes with 10 dB less power between
+RF Out and RF In (ADC-side attenuation moved the other way, same level at the ADC) remove the extra
+angle at 256-512, while the small-amplitude part (64, 128) stays as a DAC effect should. The tone sits on
+a readout resonator, so the angle is the sample's own power dependence. The text below is kept as
+written before.
+
+~~Open item~~ (closed above): a wider-range term. Between registers 256 and about 3300 the arriving amplitude is flat
 to 1 %, but its angle moves by about 1.5 degrees, mostly below about 768. The table model does not
 produce this (it has no error that far out), and receive-chain compression does not either: that
 starts at the top of the range, not at the bottom. It may be a second, wider DAC term, such as a slow
