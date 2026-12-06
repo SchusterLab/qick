@@ -73,6 +73,9 @@ set files [list \
   [file normalize "${origin_dir}/top/top.srcs/sources_1/bd/d_1/hdl/d_1_wrapper.v" ]\
 ]
 add_files -fileset $obj $files
+# With module-reference sources in the fileset (dac_zc), name the top explicitly.
+set_property top d_1_wrapper $obj
+update_compile_order -fileset sources_1
 
 set_property strategy "Flow_PerfOptimized_high" [get_runs synth_1]
 #set_property strategy "Flow_AlternateRoutability" [get_runs synth_1]
