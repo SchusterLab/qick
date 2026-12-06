@@ -8,6 +8,17 @@ The full list of differences from upstream is `slab/CHANGES.md` in the
 repository. The firmware builds that go with each release are listed in
 `lab_firmware.json` next to this file (`qick.lab_release.firmware()`).
 
+## Unreleased library changes
+
+- Weighted readout buffers with no weights declared: the default weights are a real gain, and processed
+  data (`acquire`, `acquire_decimated`, thresholds) come back at an averaging buffer's scale and offset.
+  Before, they were rotated by -90 degrees, halved, and offset by about -0.5 per sample.
+- `RFQickSoc216V1` opens the lab firmware's RF-board output gate (`rfb_gate=False` to skip).
+- On firmware with the late flag, multi-word pulses (flat-top) no longer set it; compile-time warnings for
+  entries that will certainly be dispatched late; `reset_phases()` staggers readouts sharing a port.
+- With a TIME_ZERO generator (sg_b), a warning when a readout's phase is never reset, and an opt-in
+  automatic reset (`RO_PHASE_AT_ZERO`).
+
 ## 0.2.450.1 (2026-11-28)
 
 Base: upstream 0.2.450. Same library code as the earlier tag `slab-0.2.450-1`.

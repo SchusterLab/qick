@@ -668,6 +668,20 @@ every word, as today.
   pinc × t mod 2^32 only needs t mod 2^32.
 - The tProc's time_init and time_updt offsets are not followed.
 
+**Readout phase with TIME_ZERO (2026-12-06).** A dynamic readout's DDS keeps v6's rule: its phase counts
+from power-up or its last phase reset. With TIME_ZERO the generator's phase counts from the program's
+start, so without a readout phase reset the generator-readout phase changes from one program start to
+the next (seen on a board). This is the design, not a fault; the user must reset the readout's phase at a
+fixed program time: `reset_phases()` (generator and readouts together, on a legal tick), or a readout
+config with `phrst` on a legal tick. The library warns at compile time when a TIME_ZERO generator is
+declared and a tProc-configured readout is never reset. `RO_PHASE_AT_ZERO = True` on the program class,
+or `qick.asm_v2.AUTO_RO_PHASE_AT_ZERO = True` for every program, adds that reset automatically at the
+first legal tick at least 20 t_clk after time zero, without moving the program's reference time (off by
+default; making it the default is Dave's decision). v6 generators keep counting from power-up, so a
+program that mixes them with a readout reset this way should use `reset_phases()` on all of them.
+On images with the stock readout-configuration crossing (B29) the reset itself can land one readout
+clock late in some power-ups; the fixed crossing removes that.
+
 **Clock crossing.**
 - The tProc time base runs on `t_clk`, which here is clk_dac2, 430.08 MHz. The generator
   runs on clk_dac0, 599.04 MHz. The two clocks are asynchronous groups in `timing.xdc`.

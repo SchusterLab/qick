@@ -294,3 +294,22 @@ instruction-timing model of the core.
 - **Whether it is worth it.** With the real-RTL bench at about 16 s per
   program, a model pays off only for many programs or long ones (sweeps, CI
   over every user program), or as a static bound inside the compiler.
+
+## Library rules (2026-12-06)
+
+Found on a board: a readout configuration at t = 0 sets the flag (rule 1: the program had just started).
+Found in xsim (`slab/verify/tproc-queue/sim/run_disp.sh` with a three-word vector): the words of one
+multi-word pulse (flat-top: ramp, plateau, ramp) carry the same time stamp, the port pops them 3 t_clk
+apart, and the second and third set the wave flag. Their dispatch was never wrong; the stamps were.
+
+The library (`asm_v2.py`) now:
+- On firmware with `late_flags`, stamps word k of a pulse or readout configuration t + 3k. The pops
+  happen at the same cycles as before (checked in xsim: stamps 40, 40, 40 and 40, 43, 46 pop at 43, 46,
+  49), and no flag is set. Upstream firmware keeps upstream's equal stamps.
+- Warns at compile time, for every timed entry whose time is known (first loop iteration only), when it
+  is less than `LATE_LEAD` = 10 t_clk after time zero, or less than `PORT_GAP` = 3 t_clk after the last
+  word of the previous entry on its port. Both are certainly late; rules 4-7 depend on run time and stay
+  with the flag. Note that all dynamic readouts are configured through one wave port.
+- `reset_phases()` on several readouts that share a port issues them one period (or 3 t_clk without a
+  period) apart, instead of at one time, which made all but the first late.
+
