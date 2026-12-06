@@ -8,6 +8,17 @@ The full list of differences from upstream is `slab/CHANGES.md` in the
 repository. The firmware builds that go with each release are listed in
 `lab_firmware.json` next to this file (`qick.lab_release.firmware()`).
 
+## Unreleased firmware (branch `lab/zc-cdcsync`)
+
+- B29 fix in the tProc crossings (`axis_cdcsync_v1` with `fifo_dc_fixlat`):
+  on images built from this branch a tile-0 generator no longer plays every
+  other pulse one fabric clock late in some program starts. **Timing change:
+  tile-0 generator pulses (gens 0-3) and dynamic readout configurations take
+  effect about 2 ns earlier than on stock images (simulation: 1.3 generator
+  clocks, 0.7 readout clocks); re-measure time of flight / trigger offsets
+  after switching.** Tiles 1-3 and the readout triggers are unchanged. No
+  library change. Details: `slab/notes/cdcsync-latency.md` in the repository.
+
 ## 0.2.450.1 (2026-11-28)
 
 Base: upstream 0.2.450. Same library code as the earlier tag `slab-0.2.450-1`.

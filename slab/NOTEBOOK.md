@@ -3,6 +3,31 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-12-06: B29, the one-clock pulse slip in the tProc-to-generator crossing (branches `feat/cdcsync-fixed-latency`, `lab/zc-cdcsync`)
+
+Full account: `slab/notes/cdcsync-latency.md`.
+
+- Mechanism (board finding by the measurement side, reproduced here independently): `axis_cdcsync_v1`
+  crosses with `xpm_fifo_async`; the read side sees a write when its Gray pointer bit arrives, each
+  write changes a different bit, and with skew between bit routes a read edge between them makes
+  alternate words one read clock late. Bench with a per-bit-delay FIFO model, exact 28:39, 28 phases:
+  stock alternates in 9 of 28 phases at 0.5 ns skew, 27 of 28 at 1.6 ns; the real XPM without route
+  delays never does (RTL has no skew). A dummy write to another tile-0 port between pulses removes it
+  (stock workaround).
+- Fix: `fifo_dc_fixlat` (toggle wire for timing, Gray pointer for count), cherry-picked from
+  `lab/cdcsync-latency` c5a9f9a9 onto `upstream/main` as `feat/cdcsync-fixed-latency`, with review
+  fixes: `TGL_GAP` (the readout crossing at 307.2 MHz otherwise sent adjacent-tick pairs, first word
+  included, to the catch-up path in 24 of 28 phases), IP metadata, constraint requirement documented.
+  Lab: bus-skew constraints (`cdcsync_fixlat.tcl`); merged into `lab/zc-cdcsync`.
+- Own checks: phase sweeps with delays on each crossing wire (clean within the bound; pointer 3.3 ns
+  late alternates everywhere, so the bus-skew bound is required), randomised two-clock scoreboard
+  over clock ratios, `TGL_GAP` 1-3 and skews (nothing lost, duplicated or reordered).
+- Latency (simulation, no route delays): tile-0 pulses 1.28 generator clocks (2.1 ns) earlier than
+  stock, readout configuration 0.67 readout clocks (2.2 ns) earlier. Not padded (reasons in the note).
+- Open: the toggle synchroniser's own aperture can still make one tick residue mod 28 ambiguous on
+  some power-ups; `axis_cdcsync_det` (tick-count release, `--cdc-det`, simulation only) would remove it
+  at 3-5 clocks of extra latency.
+
 ## 2026-12-05: DAC zero crossing and the small-gain floor on the stock firmware (branch `lab/dac-zero-crossing`)
 
 F7/B9, aimed at the stock tProc v2 firmware and library first. Full account, hypotheses, fixes and run
