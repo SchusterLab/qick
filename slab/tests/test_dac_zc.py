@@ -165,7 +165,8 @@ def make_soc(qq, with_zc=True):
     soc.ip_dict['other'] = {'driver': type('X', (), {})}
     soc._get_block = lambda k: zc
     for n in ('_map_dac_zc', '_zc', '_dac_blockname', 'set_dac_zc', 'get_dac_zc', 'dac_zc_off', '_gen_index',
-              'dac_coupling', 'dac_is_dc_coupled', 'dac_dither_targets', 'set_dac_dither', '_apply_dac_dither'):
+              'dac_coupling', 'dac_is_dc_coupled', 'dac_dither_targets', 'set_dac_dither', '_apply_dac_dither',
+              'program_dac_dither'):
         setattr(soc, n, types.MethodType(getattr(qq.QickSoc, n), soc))
     soc._map_dac_zc()
     soc.DAC_DITHER_BITS = qq.QickSoc.DAC_DITHER_BITS
@@ -219,21 +220,29 @@ def test_dac_dither_switch(qq):
 
 
 def test_dac_dither_default_and_auto(qq):
-    """Default (None) follows DAC_DITHER_DEFAULT; 'auto' only on known RF outputs; bypass after False."""
+    """'auto' (the lab default) touches nothing at init and is decided per program on known RF outputs only."""
     soc, zc = make_soc(qq)
     soc.gens[0].rfb_ch = types.SimpleNamespace(card=types.SimpleNamespace(NAME='RF Out'))
+    soc.gens[1].rfb_ch = types.SimpleNamespace(card=types.SimpleNamespace(NAME='RF Out'))
     soc.gens[3].rfb_ch = types.SimpleNamespace(card=types.SimpleNamespace(NAME='DC Out'))
-    assert soc.dac_coupling(0) == 'rf' and soc.dac_coupling(3) == 'dc' and soc.dac_coupling(1) is None
-    assert soc.dac_dither_targets(known_rf=True) == [0]
-    soc._dac_dither_req = None
-    soc._apply_dac_dither()
-    on = [g for g in range(4) if soc.get_dac_zc(g)['dither_bits']]
-    assert on == ([] if soc.DAC_DITHER_DEFAULT is None else [0])
+    assert soc.dac_coupling(0) == 'rf' and soc.dac_coupling(3) == 'dc' and soc.dac_coupling(2) is None
+    assert soc.dac_dither_targets(known_rf=True) == [0, 1]
     soc._dac_dither_req = 'auto'
     soc._apply_dac_dither()
-    assert [g for g in range(4) if soc.get_dac_zc(g)['dither_bits']] == [0]
+    assert all(soc.get_dac_zc(g)['dither_bits'] == 0 for g in range(4))
+    # a program with a small pulse on gen 0 and a large one on gen 1 (and something on unknown gen 2, DC gen 3)
+    plan = {0: (True, 300), 1: (False, 16000), 2: (True, 10), 3: (True, 10)}
+    assert soc.program_dac_dither(plan) == {'on': [0], 'off': [1]}
+    assert [soc.get_dac_zc(g)['dither_bits'] for g in range(4)] == [9, 0, 0, 0]
+    # the next program plays only on gen 1, small: gen 0 goes back to bypass
+    assert soc.program_dac_dither({'1': [True, 100]}) == {'on': [1], 'off': [0]}
+    assert [soc.get_dac_zc(g)['dither_bits'] for g in range(4)] == [0, 9, 0, 0]
+    # an explicit mode: applied at init, programs don't change it
+    soc._dac_dither_req = False
+    soc._apply_dac_dither()
     soc.set_dac_dither(bits=0)
-    assert all(soc.get_dac_zc(g)['dither_bits'] == 0 and soc.get_dac_zc(g)['offset'] == 0 for g in range(4))
+    assert soc.program_dac_dither(plan) is None
+    assert all(soc.get_dac_zc(g)['dither_bits'] == 0 for g in range(4))
 
 
 def test_lab_default_is_auto(qq):

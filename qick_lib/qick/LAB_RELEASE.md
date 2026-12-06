@@ -39,8 +39,17 @@ trigger/data read enable (B2), reset before arming the buffers (B5), SPI transfe
   `QickSoc(dac_dither=False)` turns it off, and the stage then passes samples through bit for bit.
 - On firmware with the late flag, multi-word pulses (flat-top) no longer set it; compile-time warnings for
   entries that will certainly be dispatched late; `reset_phases()` staggers readouts sharing a port.
-- With a TIME_ZERO generator (sg_b), a warning when a readout's phase is never reset, and an opt-in
-  automatic reset (`RO_PHASE_AT_ZERO`).
+- With a TIME_ZERO generator (sg_b), a warning when a 'free' readout's phase is never reset.
+- Compile-time warning for entries the core reaches too late after a wait. The common case is a config or
+  pulse near t=0 of the shot with a `final_delay` below about 0.15 us: in every shot after the first, the
+  entry goes out up to about 0.1 us late (stock tProc too, silently).
+- Phase reference per channel (`declare_gen/declare_readout(phase_ref='free'|'t0')`, `PHASE_REF`,
+  `phase_refs()`), with these defaults:
+  - 't0' on firmware with a time-sync period: phase resets at T0, readout slot compensation. Phase
+    offsets calibrated with free-running phases change once.
+  - 'free' elsewhere: programs unchanged.
+- `dac_dither='auto'` (default) is decided per program: dither only on AC-coupled RF outputs where the
+  program plays a pulse below 1024 of 32768 (`ZC_DITHER_BELOW`), bypass elsewhere, written at each load.
 
 ## 0.2.450.1 (2026-11-28)
 

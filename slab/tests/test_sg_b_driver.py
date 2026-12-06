@@ -118,3 +118,27 @@ def test_program_same_as_v6():
     for k in ea:
         assert ea[k]['addr'] == eb[k]['addr']
         assert np.array_equal(ea[k]['data'], eb[k]['data'])
+
+
+def test_tz_free_bit(gen_module):
+    """TZ_FREE (register 2, bit 0) selects 'free' on images that have it (TZ_FREE_BIT parameter)."""
+    gen = gen_module.AxisSgB(_description(TZ_FREE_BIT=1))
+    assert gen['has_tz_free'] is True
+    assert gen.mmio.array[2] & 1 == 0          # after init: time-zero load on ('t0')
+    gen.set_phase_ref('free')
+    assert gen.mmio.array[2] == 1
+    gen.set_phase_ref('t0')
+    assert gen.mmio.array[2] == 0
+    with pytest.raises(ValueError):
+        gen.set_phase_ref('zero')
+    # older images: no bit, so 't0' is all there is
+    old = gen_module.AxisSgB(_description())
+    assert old['has_tz_free'] is False
+    old.set_phase_ref('t0')
+    with pytest.raises(RuntimeError, match='no TZ_FREE bit'):
+        old.set_phase_ref('free')
+    # built without TIME_ZERO: 'free' only
+    nz = gen_module.AxisSgB(_description(TIME_ZERO=0, TZ_FREE_BIT=1))
+    nz.set_phase_ref('free')
+    with pytest.raises(RuntimeError, match='without TIME_ZERO'):
+        nz.set_phase_ref('t0')

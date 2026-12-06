@@ -13,7 +13,8 @@
 // The crossing adds a fixed delay of 2-3 generator cycles; with the tProc's TIME_SYNC_PERIOD
 // aligned to the common period of the two clocks the delay is the same at every reset, and
 // TZ_LOAD (in samples) absorbs it. Time offsets/updates of the tProc (time_init, time_updt)
-// are not followed: only phrst and time zero move this counter.
+// are not followed: only phrst and time zero move this counter. TZ_FREE_REG = 1 (AXI register 2,
+// bit 0) turns the time-zero load off at run time, for the library's phase_ref 'free'.
 `timescale 1ns/1ps
 module sg_b_top #(
    parameter N           = 12,   // envelope words: 2^N, each 16 samples
@@ -37,6 +38,7 @@ module sg_b_top #(
    output wire [255:0]       m_axis_tdata_o,
    input  wire [31:0]        START_ADDR_REG,
    input  wire               WE_REG,
+   input  wire               TZ_FREE_REG,   // s_axi domain, quasi-static: 1 = ignore time zero
    input  wire               t_clk,
    input  wire [47:0]        t_time_abs_i
 );
@@ -121,7 +123,9 @@ end
 (* ASYNC_REG = "TRUE" *) reg tz_s1 = 1'b0, tz_s2 = 1'b0;
 reg tz_s3 = 1'b0;
 always @(posedge aclk) begin tz_s1 <= tz_tog; tz_s2 <= tz_s1; tz_s3 <= tz_s2; end
-wire tzero = (TIME_ZERO != 0) && (tz_s2 != tz_s3);
+(* ASYNC_REG = "TRUE" *) reg tzf_s1 = 1'b0, tzf_s2 = 1'b0;
+always @(posedge aclk) begin tzf_s1 <= TZ_FREE_REG; tzf_s2 <= tzf_s1; end
+wire tzero = (TIME_ZERO != 0) && !tzf_s2 && (tz_s2 != tz_s3);
 
 // ------------------------------------------------------------------ issue stage (v6 rules)
 // wave word fields (ctrl_sg_v6.sv:1-15)

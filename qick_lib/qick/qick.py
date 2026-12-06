@@ -1079,9 +1079,12 @@ class QickSoc(Overlay, QickConfig):
         dac_dither : None, bool, 'auto', int or dict
             On firmware with the DAC output stage (dac_zc), pulse-gated RPDF dither in front of the outputs
             that have it, against the RF-DAC's small-amplitude error (see set_dac_dither()). None: the class
-            default DAC_DITHER_DEFAULT ('auto' in the lab library). 'auto': only outputs known to be
-            AC-coupled RF (an RF Out card); never DC-coupled outputs or outputs of unknown coupling (bare board). True: every stage
-            output that is not DC-coupled, width dither_bits 9 (about 1024 DAC-word units); an int: that
+            default DAC_DITHER_DEFAULT ('auto' in the lab library). 'auto': decided per program, only on
+            outputs known to be AC-coupled RF (an RF Out card), never on DC-coupled outputs or outputs of unknown
+            coupling (bare board): when a program is loaded, such an output gets dither if that program plays a
+            pulse on it whose peak is below qick.asm_v2.ZC_DITHER_BELOW (1024 of 32768), and bypass otherwise
+            (program_dac_dither()). The stages are not touched at initialization. True: every stage output that
+            is not DC-coupled, width dither_bits 9 (about 1024 DAC-word units), for every program; an int: that
             many bits; a dict: generator index or DAC blockname -> bits. False: off (the stage passes the
             samples through bit for bit).
         """
@@ -1935,17 +1938,42 @@ class QickSoc(Overlay, QickConfig):
         req = getattr(self, '_dac_dither_req', None)
         if req is None:
             req = self.DAC_DITHER_DEFAULT
-        if req is None or req is False:
+        # 'auto' is applied by each program as it is loaded (program_dac_dither()); the rest here, once
+        self._dac_dither_mode = 'auto' if req == 'auto' else ('off' if req is None or req is False else 'fixed')
+        if req is None or req is False or req == 'auto':
             return
-        if req == 'auto':
-            # outputs known to be AC-coupled RF only; DC-coupled and unknown outputs stay as they are
-            for g in self.dac_dither_targets(known_rf=True):
-                self.set_dac_dither(g)
-        elif isinstance(req, dict):
+        if isinstance(req, dict):
             for ch, bits in req.items():
                 self.set_dac_dither(ch, bits=bits)
         else:
             self.set_dac_dither(None, bits=None if req is True else int(req))
+
+    def program_dac_dither(self, plan):
+        """Per-program dither for dac_dither='auto' (called by the program library when a program is loaded,
+        before the tProc starts; does nothing in other modes). plan: {generator: [want, smallest peak or None]}
+        from the program (QickProgramV2.dac_dither_plan()). Every output in dac_dither_targets(known_rf=True)
+        is written: dither if the plan wants it, bypass otherwise, so nothing is left from an earlier program.
+        Settings made by hand with set_dac_dither() are overwritten by the next program in this mode.
+        Returns {'on': [...], 'off': [...]} or None."""
+        if getattr(self, '_dac_dither_mode', None) != 'auto':
+            return None
+        plan = {int(k): v for k, v in (plan or {}).items()}
+        on, off = [], []
+        for g in self.dac_dither_targets(known_rf=True):
+            want = plan.get(g, (False, None))[0]
+            self.set_dac_dither(g, bits=None if want else 0)
+            (on if want else off).append(g)
+        peaks = [plan[g][1] for g in on if plan[g][1] is not None]
+        logger.info("dac dither (auto): on gens %s%s, bypass on %s" % (on, " (smallest peak %d of 32768)" % min(peaks) if peaks else "", off))
+        return {'on': on, 'off': off}
+
+    def set_gen_phase_refs(self, refs):
+        """Phase reference of generators that can choose it in firmware (axis_sg_b_v1 with the TZ_FREE bit):
+        {generator: 'free' or 't0'}. Called by the program library when a program is loaded."""
+        for g, mode in refs.items():
+            gen = self.gens[int(g)]
+            if hasattr(gen, 'set_phase_ref'):
+                gen.set_phase_ref(mode)
 
     def set_mixer_freq(self, ch, f, ro_ch=None, phase_reset=True, fullscale=False):
         """

@@ -8,7 +8,8 @@ module axis_sg_b_v1 #(
    parameter COMPAT_HALF = 1,
    parameter TIME_ZERO   = 0,
    parameter TZ_LOAD     = 0,
-   parameter EXTRA_LAT   = 0
+   parameter EXTRA_LAT   = 0,
+   parameter TZ_FREE_BIT = 1     // marks images with the TZ_FREE register bit (read by the driver; no logic)
 )(
    (* X_INTERFACE_INFO = "xilinx.com:signal:clock:1.0 s_axi_aclk CLK" *)
    (* X_INTERFACE_PARAMETER = "ASSOCIATED_BUSIF s_axi, ASSOCIATED_RESET s_axi_aresetn" *)
@@ -71,13 +72,23 @@ axi_slv_sg_v6 axi_slv_i (
    .rdata(s_axi_rdata), .rresp(s_axi_rresp), .rvalid(s_axi_rvalid), .rready(s_axi_rready),
    .START_ADDR_REG(START_ADDR_REG), .WE_REG(WE_REG));
 
+// TZ_FREE (register 2, bit 0; 0 after reset): 1 = ignore tProc time zero, so the phase counts from
+// power-up or the last phrst only ('free'); 0 = load TZ_LOAD at time zero (TIME_ZERO builds).
+// The v6 register file stores register 2 (and reads it back); this latches the same write here.
+reg tz_free = 1'b0;
+always @(posedge s_axi_aclk) begin
+   if (!s_axi_aresetn) tz_free <= 1'b0;
+   else if (s_axi_awvalid && s_axi_awready && s_axi_wvalid && s_axi_wready && s_axi_awaddr[5:2] == 4'd2 && s_axi_wstrb[0])
+      tz_free <= s_axi_wdata[0];
+end
+
 sg_b_top #(.N(N), .COMPAT_HALF(COMPAT_HALF), .TIME_ZERO(TIME_ZERO), .TZ_LOAD(TZ_LOAD), .EXTRA_LAT(EXTRA_LAT)) sg_b_top_i (
    .aresetn(aresetn), .aclk(aclk),
    .s0_axis_aresetn(s0_axis_aresetn), .s0_axis_aclk(s0_axis_aclk),
    .s0_axis_tdata_i(s0_axis_tdata), .s0_axis_tvalid_i(s0_axis_tvalid), .s0_axis_tready_o(s0_axis_tready),
    .s1_axis_tdata_i(s1_axis_tdata), .s1_axis_tvalid_i(s1_axis_tvalid), .s1_axis_tready_o(s1_axis_tready),
    .m_axis_tready_i(m_axis_tready), .m_axis_tvalid_o(m_axis_tvalid), .m_axis_tdata_o(m_axis_tdata),
-   .START_ADDR_REG(START_ADDR_REG), .WE_REG(WE_REG),
+   .START_ADDR_REG(START_ADDR_REG), .WE_REG(WE_REG), .TZ_FREE_REG(tz_free),
    .t_clk(t_clk), .t_time_abs_i(t_time_abs));
 
 endmodule
