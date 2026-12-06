@@ -164,7 +164,7 @@ def tone_prog(soccfg, g, ro, f, reg, phase, reps, ro_f=None, nqz=None, final_del
     plan = {'kind': 'loopback', 'gen': g, 'ro': ro, 'freq': ro_f, 'trig_t': TRIG, 'ro_len': RO_LEN,
             'shape': 'const', 'reset_gen': True, 'segments': [] if no_pulse else [(pulse_t, PLEN, 1.0)],
             'sig': sig, 'gain': gain}
-    return P(soccfg, reps=reps, final_delay=final_delay, cfg={'plan': plan})
+    return P(soccfg, reps=reps, final_delay=final_delay, align=True, cfg={'plan': plan})
 
 
 def point(board, args, prog):
@@ -669,7 +669,7 @@ def wave_prog(soccfg, g, ro, t_us, x_units, reps, mixer=0.0):
     plan = {'kind': 'loopback', 'gen': g, 'ro': ro, 'freq': 0.0, 'trig_t': 0.1, 'ro_len': length,
             'shape': 'const', 'reset_gen': True, 'segments': [(0.3, n / rate, 1.0)],
             'sig': {'kind': 'wave', 't0': 0.3, 't': list(tt), 'x': list(idata)}}
-    return P(soccfg, reps=reps, final_delay=2.0, cfg={'plan': plan}), tt, idata
+    return P(soccfg, reps=reps, final_delay=2.0, align=True, cfg={'plan': plan}), tt, idata
 
 
 def dec_reps(board, args, length_us):

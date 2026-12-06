@@ -695,7 +695,7 @@ def tone_program(soccfg, g, ro, f, gain, pulse_t, pulse_len, trig_t, ro_len, rep
             self.reset_phases()
             self.pulse(ch=g, name='p', t=pulse_t)
             self.trigger(ros=[ro], t=trig_t)
-    return P(soccfg, reps=reps, final_delay=1.0, cfg={'plan': plan})
+    return P(soccfg, reps=reps, final_delay=1.0, align=True, cfg={'plan': plan})
 
 
 def tone(board, g, ro, f, gain, reps, delay_us=None, ro_len=0.5):

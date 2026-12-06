@@ -4,12 +4,13 @@ Configuration: the mock zc image (slab/board-tests/mock/soccfg_zc.json): time-sy
 (TIME_ZERO), gens 1-3 axis_signal_gen_v6, three dynamic readouts on tProc wave port 4 (DDS at 2457.6 MHz, tProc
 time at 430.08 MHz, so one period is 160 DDS samples).
 
-- 't0' (default with a period): a phase reset at T0 = 28 cycles on every declared generator and tProc-configured
-  readout the program doesn't reset itself; readouts sharing port 4 in slots 28 cycles apart; the rest of the
-  program unchanged.
+- 'free' is the library default on every firmware (ideas tracker F13): no resets, no compensation, the program
+  byte-identical to PHASE_REF='free'. 't0' only where written: declare_gen/declare_readout(phase_ref='t0'), PHASE_REF
+  on the class, or qick.asm_v2.DEFAULT_PHASE_REF set by the user (these tests set it).
+- 't0': a phase reset at T0 = 28 cycles on every such generator and tProc-configured readout the program doesn't
+  reset itself; readouts sharing port 4 in slots 28 cycles apart; the rest of the program unchanged.
 - The k-th readout on the port gets +freqreg * 160k on the phase of every one of its configs (swept frequencies too).
-- 'free' (default without a period, and PHASE_REF='free'): byte-identical to the program without phase references.
-- A default-'t0' channel used before T0 stays 'free' with a warning; an explicit 't0' one is an error.
+- A 't0' channel used before T0 is an error (no fallback to 'free').
 """
 import json
 import logging
@@ -36,8 +37,8 @@ def soccfg(period=P):
 
 @pytest.fixture(autouse=True)
 def fresh(monkeypatch):
-    monkeypatch.setattr(asm_v2, 'DEFAULT_PHASE_REF', None)
-    monkeypatch.setattr(asm_v2, '_PHASE_REF_NOTED', True)
+    # these tests are about 't0', so they ask for it as a user would, through the module default
+    monkeypatch.setattr(asm_v2, 'DEFAULT_PHASE_REF', 't0')
 
 
 def words(prog, port):
@@ -134,13 +135,20 @@ def test_swept_frequency_compensation():
     assert (w.phase.start - M*w.freq.start) % 2**32 == prog.deg2reg(10, gen_ch=None, ro_ch=1) % 2**32
 
 
-def test_stock_default_is_unchanged():
-    # no period: default 'free', the program is the same as with PHASE_REF='free' word for word
-    cfg = soccfg(period=0)
-    a = make(cfg)
-    b = make(cfg, PHASE_REF='free')
-    assert a.phase_refs()['gens'] == {0: 'free', 1: 'free'}
-    assert a.dump_prog() == b.dump_prog()
+def test_library_default_is_free(monkeypatch):
+    # the library's own default is 'free' on every firmware (ideas tracker F13): no resets, no compensation,
+    # the program word for word the same as with PHASE_REF='free', with or without a period
+    monkeypatch.setattr(asm_v2, 'DEFAULT_PHASE_REF', 'free')
+    for period in (0, P):
+        cfg = soccfg(period=period)
+        a = make(cfg)
+        b = make(cfg, PHASE_REF='free')
+        assert a.phase_refs()['gens'] == {0: 'free', 1: 'free'} and a.phase_refs()['ros'] == {0: 'free', 1: 'free'}
+        assert not a._time_grid.resets and not a.lab_settings()['ro_phase_comp']
+        assert a.dump_prog() == b.dump_prog()
+    # a channel or the class can still ask for 't0'
+    assert make(cfg, gen_ref={1: 't0'}).phase_refs()['gens'] == {0: 'free', 1: 't0'}
+    assert make(cfg, PHASE_REF='t0').phase_refs()['gens'] == {0: 't0', 1: 't0'}
 
 
 def test_t0_without_period_warns(caplog):
@@ -159,17 +167,13 @@ def test_channel_used_before_T0(caplog):
         p.pulse(ch=1, name='p1', t=0)
         p.delay(0.5)
         p.send_readoutconfig(ch=0, name='ro0', t=0)
-    with caplog.at_level(logging.WARNING):
-        prog = make(cfg, body=body)
-    assert prog is not None
-    msgs = [r.getMessage() for r in caplog.records if "stays phase_ref 'free'" in r.getMessage()]
-    assert len(msgs) == 1 and msgs[0].startswith('gen 1')
-    # gen 1 gets no reset; gen 0 does
+    # 't0' (here from the module default) on a channel used before T0: refused, no fallback to 'free'
+    with pytest.raises(RuntimeError, match="gen 1 has phase_ref 't0', but the program sends it"):
+        make(cfg, body=body)
+    # the same with the channel declared 'free': compiles, gen 1 gets no reset, gen 0 does
+    prog = make(cfg, body=body, gen_ref={1: 'free'})
     assert times(prog, 1) == [0]
     assert times(prog, 0) == [P]
-    # explicit 't0': refused
-    with pytest.raises(RuntimeError, match="before its phase reset at T0"):
-        make(cfg, body=body, gen_ref={1: 't0'})
 
 
 def test_program_resets_itself():
@@ -197,13 +201,12 @@ def test_explicit_refusals():
         make(cfg, gen_ref={1: 'zero'})
 
 
-def test_one_time_note(monkeypatch, caplog):
-    monkeypatch.setattr(asm_v2, '_PHASE_REF_NOTED', False)
+def test_no_session_note(caplog):
+    # 't0' is only ever explicit now, so there is no once-per-session note
     cfg = soccfg()
     with caplog.at_level(logging.WARNING):
         make(cfg)
-        make(cfg)
-    assert len([r for r in caplog.records if 'shown once' in r.getMessage()]) == 1
+    assert not [r for r in caplog.records if 'shown once' in r.getMessage()]
 
 
 def test_ro_phase_at_zero_alias():
@@ -213,7 +216,7 @@ def test_ro_phase_at_zero_alias():
     try:
         b = make(cfg, RO_PHASE_AT_ZERO=True)
     finally:
-        asm_v2.DEFAULT_PHASE_REF = None
+        asm_v2.DEFAULT_PHASE_REF = 't0'
     assert a.dump_prog() == b.dump_prog()
 
 

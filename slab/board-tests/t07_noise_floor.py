@@ -66,7 +66,7 @@ def tone_program(soccfg, g, ro, f, gain, reps, with_readout=True, length=1.6):
     plan = {'kind': 'loopback', 'gen': g, 'ro': ro, 'freq': f, 'gain': gain, 'pulse_t': 0.1, 'trig_t': 0.5,
             'ro_len': 1.0, 'shape': 'const', 'reset_gen': True, 'segments': [(0.1, length, gain)],
             'pad_db': None}
-    return P(soccfg, reps=reps, final_delay=None if not with_readout else 1.0, cfg={'plan': plan})
+    return P(soccfg, reps=reps, final_delay=None if not with_readout else 1.0, align=with_readout, cfg={'plan': plan})
 
 
 def noise_program(soccfg, ro, f, length_us):

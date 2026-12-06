@@ -17,7 +17,12 @@ simulation only until the next sg_b build.
 ### Setting the mode
 - Per channel: `declare_gen(..., phase_ref=)` and `declare_readout(..., phase_ref=)`.
 - None takes the program default, in this order: the class attribute `PHASE_REF`, then
-  `qick.asm_v2.DEFAULT_PHASE_REF`, then 't0' on firmware with a time-sync period and 'free' otherwise.
+  `qick.asm_v2.DEFAULT_PHASE_REF`.
+- The library default is 'free' on every line and every firmware (decided 2026-12-06, ideas tracker F13).
+  - 't0' is used only where it is written: on a channel, as `PHASE_REF` on the class, or as
+    `DEFAULT_PHASE_REF` set by the user.
+  - With no 't0' written, the library adds no phase reset and no readout compensation, so the program
+    compiles as on stock in this respect.
 - `phase_refs()` returns the resolved modes and T0.
 
 ### What 't0' adds
@@ -37,17 +42,22 @@ simulation only until the next sg_b build.
   re-referenced from their own reset.
 
 ### When a channel can't take 't0'
-- If the program uses a channel before its reset (estimated from the macro list): a default channel
-  stays 'free' with a warning; an explicit 't0' is a compile error.
-- Channels that can't be reset (muxed generators, readouts not configured by the tProc, readouts with no
-  config) are 'free' by default; an explicit 't0' on them is an error.
-- A one-time warning tells users that calibrated phase offsets change once.
+- If the program uses a 't0' channel before its reset (estimated from the macro list), that is a
+  compile error. There is no fallback to 'free'.
+- Some channels can't be reset: muxed generators, readouts not configured by the tProc, readouts with
+  no config.
+  - A program default of 't0' (`PHASE_REF` or `DEFAULT_PHASE_REF`) leaves them 'free', and
+    `lab_settings()` says why.
+  - A 't0' declared on the channel itself is an error.
 - 't0' without a period warns that the reset lands on a start-dependent sample (B6).
+- `lab_settings()['phase_ref']` gives each channel's mode and its source, and `print(prog)` lists the
+  resets the library added.
 
 ### Compatibility
-- Stock and line 1 (no period): default 'free', so compiled programs are unchanged.
-- Line 2: programs gain the resets at T0. Programs that already call `reset_phases()` are unchanged
-  on those channels.
+- Every line: default 'free', so compiled programs are unchanged.
+- A program that asks for 't0' gains the resets at T0. Channels the program resets itself
+  (`reset_phases()`) are unchanged.
+- When switching a program to 't0', calibrated phase offsets change once.
 - The 2026-12-06 interim `RO_PHASE_AT_ZERO = True` is an alias for `PHASE_REF = 't0'`.
 - Tests: `slab/tests/test_phase_ref.py`.
 

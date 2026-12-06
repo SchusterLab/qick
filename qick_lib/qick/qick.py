@@ -1076,17 +1076,19 @@ class QickSoc(Overlay, QickConfig):
             None (default) leaves every DAC as the firmware configured it; 'snr' or 'linearity'
             sets every DAC; a dict sets some: keys are DAC blocknames ('00') or generator indices.
             The modes read back are in soccfg['rf']['dacs'][blockname]['decoder_mode'].
-        dac_dither : None, bool, 'auto', int or dict
+        dac_dither : None, 'rf', 'auto', bool, int or dict
             On firmware with the DAC output stage (dac_zc), pulse-gated RPDF dither in front of the outputs
             that have it, against the RF-DAC's small-amplitude error (see set_dac_dither()). None: the class
-            default DAC_DITHER_DEFAULT ('auto' in the lab library). 'auto': decided per program, only on
-            outputs known to be AC-coupled RF (an RF Out card), never on DC-coupled outputs or outputs of unknown
-            coupling (bare board): when a program is loaded, such an output gets dither if that program plays a
-            pulse on it whose peak is below qick.asm_v2.ZC_DITHER_BELOW (1024 of 32768), and bypass otherwise
-            (program_dac_dither()). The stages are not touched at initialization. True: every stage output that
-            is not DC-coupled, width dither_bits 9 (about 1024 DAC-word units), for every program; an int: that
-            many bits; a dict: generator index or DAC blockname -> bits. False: off (the stage passes the
-            samples through bit for bit).
+            default DAC_DITHER_DEFAULT ('rf' in the lab library). 'rf': set once here, width dither_bits 9 (about
+            1024 DAC-word units), on every output the RF board shows is AC-coupled RF (an RF Out card); never on
+            a DC Out card or an output of unknown coupling (bare board). Programs don't change it. True: every
+            stage output that is not DC-coupled; an int: that many bits; a dict: generator index or DAC
+            blockname -> bits. False: off (the stage passes the samples through bit for bit). 'auto' (opt-in):
+            decided per program on the known-RF outputs, written when each program is loaded: dither if the
+            program plays a pulse there whose peak is below qick.asm_v2.ZC_DITHER_BELOW (1024 of 32768), bypass
+            otherwise (program_dac_dither()). In every mode, an output set by hand (set_dac_dither(),
+            set_dac_zc(), dac_zc_off()) keeps that setting: the library never writes it again. What was set
+            and what was skipped, and why, is logged and kept in soccfg['dac_dither'].
         """
         if bitfile is None:
             bitfile = bitfile_path()
@@ -1848,6 +1850,20 @@ class QickSoc(Overlay, QickConfig):
                                "with make_bd.py --zc; stage DACs: %s)" % (b, sorted(zc)))
         return zc[b]
 
+    def _hand(self, ch):
+        # lab: an output the user set by hand; the library's dither modes never write it again
+        if ch is None:
+            gens = [i for i, gen in enumerate(self.gens) if 'zc' in gen.cfg]
+        else:
+            gens = [self._gen_index(c) for c in (ch if isinstance(ch, (list, tuple)) else [ch])]
+        if not hasattr(self, '_dac_dither_hand'):
+            self._dac_dither_hand = set()
+        self._dac_dither_hand.update(gens)
+        rec = self._cfg.get('dac_dither')
+        if rec is not None:
+            for g in gens:
+                rec['gens'][g] = {'dither': None, 'why': 'set by hand'}
+
     def set_dac_zc(self, ch, **kw):
         """Program the zero-crossing stage in front of a generator's DAC (lab images built with --zc).
 
@@ -1858,6 +1874,10 @@ class QickSoc(Overlay, QickConfig):
         per fabric clock), seed. Every call sets all of them: what is not given goes to its default.
         The settings take effect together. Returns the settings read back.
         """
+        self._hand(ch)
+        return self._set_dac_zc(ch, **kw)
+
+    def _set_dac_zc(self, ch, **kw):
         blk, c = self._zc(ch)
         return blk.set(c, **kw)
 
@@ -1868,6 +1888,10 @@ class QickSoc(Overlay, QickConfig):
 
     def dac_zc_off(self, ch=None):
         """Turn a stage channel (or, with ch=None, every one) back to the plain register slice."""
+        self._hand(ch)
+        self._dac_zc_off(ch)
+
+    def _dac_zc_off(self, ch=None):
         if ch is None:
             for blk, c in getattr(self, 'dac_zc', {}).values():
                 blk.off(c)
@@ -1876,9 +1900,9 @@ class QickSoc(Overlay, QickConfig):
             blk.off(c)
 
     DAC_DITHER_BITS = 9      # full width about 1024 DAC-word units: covers the RF-DAC's binary low segment
-    # what QickSoc(dac_dither=None) does: None leaves the stages off (bit-exact pass-through); 'auto' turns
-    # on gated RPDF dither on outputs known to be AC-coupled RF (RF Out cards), never on DC or unknown ones
-    DAC_DITHER_DEFAULT = 'auto'
+    # what QickSoc(dac_dither=None) does: 'rf' turns on gated RPDF dither once, at initialization, on outputs
+    # known to be AC-coupled RF (RF Out cards), never on DC or unknown ones; None would leave the stages off
+    DAC_DITHER_DEFAULT = 'rf'
 
     def _gen_index(self, ch):
         if isinstance(ch, str):
@@ -1915,8 +1939,14 @@ class QickSoc(Overlay, QickConfig):
         gated: dither only while the generator plays a pulse, so idle outputs stay quiet.
         allow_dc: also on a DC-coupled output (refused otherwise: there the dither is in the band).
         The stage's other settings (offset, raw modes) go back to off. Returns {generator: settings
-        read back}.
+        read back}. The outputs set here are the user's from then on: no dither mode of the library
+        writes them again.
         """
+        out = self._set_dac_dither(ch, bits, shape, gated, allow_dc)
+        self._hand(list(out))
+        return out
+
+    def _set_dac_dither(self, ch=None, bits=None, shape='rpdf', gated=True, allow_dc=False):
         bits = self.DAC_DITHER_BITS if bits is None else int(bits)
         if ch is None:
             todo = self.dac_dither_targets()
@@ -1928,40 +1958,90 @@ class QickSoc(Overlay, QickConfig):
                 raise RuntimeError('generator %d drives a DC-coupled output; dither there is in the signal '
                                    'band (pass allow_dc=True to do it anyway)' % g)
             if bits:
-                out[g] = self.set_dac_zc(g, dither_bits=bits, dither_shape=shape, dither_gate=gated)
+                out[g] = self._set_dac_zc(g, dither_bits=bits, dither_shape=shape, dither_gate=gated)
             else:
-                self.dac_zc_off(g)
+                self._dac_zc_off(g)
                 out[g] = self.get_dac_zc(g)
         return out
 
+    def _dither_skip_reason(self, g):
+        c = self.dac_coupling(g)
+        if c == 'dc':
+            return 'DC Out card: dither would be in the signal band'
+        if c is None:
+            return 'coupling unknown (no RF Out card seen)'
+        return None
+
     def _apply_dac_dither(self):
+        """Apply QickSoc(dac_dither=...) once, at initialization (after the RF board's cards are known), and
+        record what was set and skipped in soccfg['dac_dither']."""
         req = getattr(self, '_dac_dither_req', None)
         if req is None:
             req = self.DAC_DITHER_DEFAULT
-        # 'auto' is applied by each program as it is loaded (program_dac_dither()); the rest here, once
-        self._dac_dither_mode = 'auto' if req == 'auto' else ('off' if req is None or req is False else 'fixed')
-        if req is None or req is False or req == 'auto':
-            return
-        if isinstance(req, dict):
-            for ch, bits in req.items():
-                self.set_dac_dither(ch, bits=bits)
+        stages = [i for i, gen in enumerate(self.gens) if 'zc' in gen.cfg]
+        if req is None or req is False:
+            self._dac_dither_mode = 'off'
+        elif isinstance(req, str) and req in ('rf', 'auto'):
+            self._dac_dither_mode = req
         else:
-            self.set_dac_dither(None, bits=None if req is True else int(req))
+            self._dac_dither_mode = 'fixed'
+        rec = {'mode': self._dac_dither_mode, 'request': req if not isinstance(req, dict) else dict(req),
+               'bits': self.DAC_DITHER_BITS, 'gens': {}}
+        self._cfg['dac_dither'] = rec
+        if not stages:
+            return
+        hand = getattr(self, '_dac_dither_hand', set())
+        if req in ('rf', 'auto'):
+            for g in stages:
+                why = self._dither_skip_reason(g)
+                if g in hand:
+                    rec['gens'][g] = {'dither': None, 'why': 'set by hand'}
+                elif why is not None:
+                    rec['gens'][g] = {'dither': False, 'why': why}
+                elif req == 'rf':
+                    self._set_dac_dither(g)
+                    rec['gens'][g] = {'dither': True, 'why': "RF Out card (dac_dither='rf')"}
+                else:
+                    rec['gens'][g] = {'dither': None, 'why': "RF Out card: set by each program (dac_dither='auto')"}
+        elif req is None or req is False:
+            for g in stages:
+                rec['gens'][g] = {'dither': False, 'why': 'dac_dither off'}
+        else:
+            if isinstance(req, dict):
+                done = {}
+                for ch, bits in req.items():
+                    done.update(self._set_dac_dither(ch, bits=bits))
+            else:
+                done = self._set_dac_dither(None, bits=None if req is True else int(req))
+            for g in stages:
+                if g in done:
+                    rec['gens'][g] = {'dither': bool(done[g].get('dither_bits', 0)), 'why': 'dac_dither=%r' % (req,)}
+                else:
+                    rec['gens'][g] = {'dither': False, 'why': self._dither_skip_reason(g) or 'not requested'}
+        on = [g for g, v in rec['gens'].items() if v['dither']]
+        rest = ["gen %d (%s)" % (g, v['why']) for g, v in rec['gens'].items() if not v['dither']]
+        logger.info("dac dither (%s): on gens %s; not on %s" % (self._dac_dither_mode, on, ", ".join(rest) or "none"))
+
+    def dac_dither_state(self):
+        """Lab: the dither setting actually in each zero-crossing stage register: {generator: settings read back}."""
+        return {i: self.get_dac_zc(i) for i, gen in enumerate(self.gens) if 'zc' in gen.cfg}
 
     def program_dac_dither(self, plan):
-        """Per-program dither for dac_dither='auto' (called by the program library when a program is loaded,
-        before the tProc starts; does nothing in other modes). plan: {generator: [want, smallest peak or None]}
-        from the program (QickProgramV2.dac_dither_plan()). Every output in dac_dither_targets(known_rf=True)
-        is written: dither if the plan wants it, bypass otherwise, so nothing is left from an earlier program.
-        Settings made by hand with set_dac_dither() are overwritten by the next program in this mode.
-        Returns {'on': [...], 'off': [...]} or None."""
+        """Per-program dither, only with dac_dither='auto' (an opt-in; called by the program library when a program
+        is loaded, before the tProc starts; does nothing in other modes). plan: {generator: [want, smallest peak
+        or None]} from the program (QickProgramV2.dac_dither_plan()). Every output in
+        dac_dither_targets(known_rf=True) that was not set by hand is written: dither if the plan wants it,
+        bypass otherwise, so nothing is left from an earlier program. Returns {'on': [...], 'off': [...]} or None."""
         if getattr(self, '_dac_dither_mode', None) != 'auto':
             return None
         plan = {int(k): v for k, v in (plan or {}).items()}
+        hand = getattr(self, '_dac_dither_hand', set())
         on, off = [], []
         for g in self.dac_dither_targets(known_rf=True):
+            if g in hand:
+                continue
             want = plan.get(g, (False, None))[0]
-            self.set_dac_dither(g, bits=None if want else 0)
+            self._set_dac_dither(g, bits=None if want else 0)
             (on if want else off).append(g)
         peaks = [plan[g][1] for g in on if plan[g][1] is not None]
         logger.info("dac dither (auto): on gens %s%s, bypass on %s" % (on, " (smallest peak %d of 32768)" % min(peaks) if peaks else "", off))

@@ -52,7 +52,13 @@ Same method as the original finding (UPSTREAM-LOG B29):
 - Noise cost, on a quiet path (DAC to ADC through a pad, not the fridge line, where the chain's noise
   hid it): single-shot sigma with dither on and off for a gain-0 pulse and a small tone. Model: 295 LSB16
   rms over the whole Nyquist band (about -41 dBFS, -138 dBFS/Hz at 9584.64 MS/s), about 4.3 units rms
-  per quadrature in a 1 us window. This number decides whether default-on is recommended upstream.
+  per quadrature in a 1 us window.
+- Recommendation to the maintainers (decided for line 2 on 2026-12-06, ideas tracker F13): dither on by
+  default for outputs the configuration shows are AC-coupled RF (RF Out cards). Never for DC Out or
+  unknown outputs. It is set once at initialization, and a hand setting always wins. Line 2 already does
+  this (`dac_dither='rf'`).
+- Line 1 stays opt-in until this board run. The noise number above is what the recommendation has to
+  stand on.
 
 ## 4. The tProc and library fixes
 

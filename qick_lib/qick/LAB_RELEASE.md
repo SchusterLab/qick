@@ -33,10 +33,8 @@ trigger/data read enable (B2), reset before arming the buffers (B5), SPI transfe
 - Weighted readout buffers with no weights declared: the default weights are a real gain, and processed
   data (`acquire`, `acquire_decimated`, thresholds) come back at an averaging buffer's scale and offset.
   Before, they were rotated by -90 degrees, halved, and offset by about -0.5 per sample.
-- `RFQickSoc216V1` opens the lab firmware's RF-board output gate (`rfb_gate=False` to skip).
-- DAC dither (images with the dac_zc stage) is on by default on outputs the library knows to be AC-coupled
-  RF (RF Out cards): gated RPDF, 9 bits. Never on DC Out or unknown outputs (a bare board stays off);
-  `QickSoc(dac_dither=False)` turns it off, and the stage then passes samples through bit for bit.
+- `RFQickSoc216V1` opens the lab firmware's RF-board output gate (`rfb_gate=False` to skip). The gate
+  status is logged and shown in the soccfg description.
 - On firmware with the late flag, multi-word pulses (flat-top) no longer set it; compile-time warnings for
   entries that will certainly be dispatched late; `reset_phases()` staggers readouts sharing a port.
 - With a TIME_ZERO generator (sg_b), a warning when a 'free' readout's phase is never reset.
@@ -44,12 +42,20 @@ trigger/data read enable (B2), reset before arming the buffers (B5), SPI transfe
   pulse near t=0 of the shot with a `final_delay` below about 0.15 us: in every shot after the first, the
   entry goes out up to about 0.1 us late (stock tProc too, silently).
 - Phase reference per channel (`declare_gen/declare_readout(phase_ref='free'|'t0')`, `PHASE_REF`,
-  `phase_refs()`), with these defaults:
-  - 't0' on firmware with a time-sync period: phase resets at T0, readout slot compensation. Phase
-    offsets calibrated with free-running phases change once.
-  - 'free' elsewhere: programs unchanged.
-- `dac_dither='auto'` (default) is decided per program: dither only on AC-coupled RF outputs where the
-  program plays a pulse below 1024 of 32768 (`ZC_DITHER_BELOW`), bypass elsewhere, written at each load.
+  `DEFAULT_PHASE_REF`, `phase_refs()`).
+  - The default is 'free' everywhere, so programs are unchanged.
+  - 't0' (phase resets at T0, readout slot compensation) is used only where it is written.
+  - A 't0' channel used before T0 is an error.
+- `QickSoc(dac_dither='rf')` is the default. At initialization, gated RPDF dither (9 bits) is turned on for
+  every output that the RF board shows is AC-coupled RF (an RF Out card). DC Out and unknown outputs are
+  never dithered. Programs don't change it.
+  - What was set and what was skipped, and why, is logged and kept in `soccfg['dac_dither']`.
+  - An output set by hand keeps its setting.
+  - `'auto'` (per program, written at each load) is an opt-in.
+- `AveragerProgramV2(align=None)` (the default) pads nothing. A shot with a phase reset off the grid is
+  refused, with a message that `align=True` pads `initial_delay` and `final_delay`.
+- `prog.lab_settings()` and `prog.describe()` list what the library decided for a program, and
+  `print(prog)` includes it. `STRICT_DISPATCH = True` makes the late-dispatch warning an error.
 
 ## 0.2.450.1 (2026-11-28)
 
