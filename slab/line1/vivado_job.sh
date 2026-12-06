@@ -37,7 +37,8 @@ mine() {
     return 1
 }
 
-# true if $1 or one of its ancestors is another job's launcher (vivado_job.sh, or its private
+# true if $1 or one of its ancestors is another container's Apptainer runtime parent (not in this
+# job's session), or another job's launcher (vivado_job.sh, or its private
 # copy, started for a different JOBDIR), or a descendant of another job's launcher still
 # waiting for the lock. Launchers are recognised by their command line: "... vivado_job.sh LOCK
 # JOBDIR CMD": the third word after the script is the JOBDIR.
@@ -45,6 +46,11 @@ other_job() {
     local q=$1 a d
     while [ -n "$q" ] && [ "$q" -gt 1 ]; do
         a=$(tr '\0' '\n' < /proc/$q/cmdline 2>/dev/null)
+        # another container's runtime (Apptainer parent, its squashfuse/fuse-overlayfs daemons and
+        # everything inside): never ours unless it is in this job's session
+        case $a in "Apptainer runtime parent"*)
+            [ "$(ps -o sid= -p $q 2>/dev/null | tr -d ' ')" != "$SID" ] && return 0 ;;
+        esac
         d=$(echo "$a" | awk 'f==1{n++; if(n==2){print; exit}} /vivado_job\.sh$/{f=1}')
         if [ -n "$d" ]; then
             [ "$(realpath "$d" 2>/dev/null)" != "$DIR" ] && return 0
