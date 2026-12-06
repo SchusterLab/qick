@@ -466,3 +466,12 @@ written, setup timing missed slightly, hold timing met.
   configurations for each board and compare with known-good output. This would
   let changes be checked on any machine and in ordinary CI.
 - Refresh or regenerate the stale testbench configuration above.
+
+## 2026-12-06: first board run of the line-2 candidate image (standard-zc)
+
+- Start-slip fix (upstream log B29) and DAC dither stage (B9) both pass on a board in the candidate next line-2 default: no slipped start in 112, floor gone with 9-bit dither, noise unchanged, an ordinary resonator sweep equal in shape to stock.
+- A reported "integrated readout fault" was a false alarm: the test read raw accumulated values, which skip the library's correction of the weighted buffer's constant offset (B31); at small signal the offset is as large as the signal. Lesson: say in the library that raw reads of a weighted buffer are uncorrected.
+- Latency did not move with the crossing fix (0.15 ns), against a simulated 2 ns. Open. The lab images share about 15 ns of extra latency against stock that is not in the generator, the stage or the crossing.
+- Not yet run: the library defaults decided today (dither on for RF, free-running phase reference, explicit grid padding), the explicit time-zero phase reference, and the line-1 image.
+- Build tooling: a failed build left processes holding the build lock, so the line-1 rebuild sat queued for nine hours while reported as running. New launcher and waiter on the build branches.
+
