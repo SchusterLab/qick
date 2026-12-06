@@ -40,6 +40,10 @@ _PHASE_REF_NOTED = False
 # whose peak is below this many units of 32768 (the undithered RF-DAC error is above about 1 % there); a program
 # class can override it with the attribute ZC_DITHER_BELOW.
 ZC_DITHER_BELOW = 1024
+# lab: what to do when the compiler finds a timed instruction the tProc will dispatch late (the dispatch rules above,
+# e.g. the first entry of a shot after a short final_delay). False: a warning (the program is not changed).
+# True: an error. A program class can override it with the attribute STRICT_DISPATCH.
+STRICT_DISPATCH = False
 
 # user units, multi-dimension
 class QickParam:
@@ -904,12 +908,17 @@ class Delay(TimedMacro):
                 logger.warning("delay with align=True would be swept (%s), so using its max value of %f us" % (delay, delay.maxval()))
                 delay = QickParam(delay.maxval())
             cycles = int(np.ceil(np.round(prog.us2cycles(float(delay), as_float=True), 6)))
+            before = cycles
             if grid.ref is not None:
                 # round up so that the reference time after the delay is on the grid
                 cycles = grid.next_tick(cycles)
             else:
                 # absolute time unknown: at least keep the delay a multiple of the period
                 cycles = -(-cycles//grid.period)*grid.period
+            # lab: recorded for lab_settings(): the delay was lengthened to keep the shot on the grid
+            prog._lab_log['align'].append({'what': ("delay_auto(%s)" if self.auto else "delay(%s)") % (self.t),
+                    'by': getattr(self, '_align_by', 'align=True'), 'from_cycles': before, 'cycles': cycles,
+                    'added_us': prog.cycles2us(cycles - before)})
             delay = QickParam(prog.cycles2us(cycles))
         delay_rounded = self.convert_time(prog, delay, "t")
         prog.decrement_timestamps(delay_rounded)
@@ -1237,6 +1246,17 @@ class ResetPhases(TimedMacro):
     def expand(self, prog):
         return self.macros
 
+class _ListHandler(logging.Handler):
+    # lab: keeps the text of warnings logged while a program compiles
+    def __init__(self):
+        super().__init__(logging.WARNING)
+        self.records = []
+    def emit(self, record):
+        try:
+            self.records.append(record.getMessage())
+        except Exception:
+            pass
+
 class TimeGrid:
     """Follows the absolute tProc time of every phase reset, and checks that each one is issued on a legal tick.
 
@@ -1276,6 +1296,9 @@ class TimeGrid:
         self.late_risks = []
         # lab: the last wait the core passes: {'t': absolute time it releases, 'cost': core clocks since then, 'what'}
         self.since_wait = None
+        # lab: every lead the dispatch check computed (QickProgramV2.lab_settings()): dicts with 'kind', 'what',
+        # 'lead' and 'needed' (t_clk), and 'loop' for entries at the top of a loop
+        self.leads = []
         try:
             self.ratio = prog.tproccfg['f_time']/prog.tproccfg['f_core']
         except (KeyError, TypeError, ZeroDivisionError):
@@ -1386,6 +1409,7 @@ class TimeGrid:
         if loop['count'] > 1 and loop['has_wait'] and body is not None:
             for t_abs, cost, what in loop['head']:
                 lead = self._lead(t_abs + body, sw['cost'] + LOOP_JUMP_CCLK + cost)
+                self.leads.append({'kind': 'loop_top', 'loop': loop['name'], 'what': what, 'lead': lead, 'needed': LATE_LEAD})
                 if lead < LATE_LEAD:
                     self.late_risks.append("%s is at the top of loop '%s', after the wait at the end of the previous iteration; in every iteration after the first "
                             "the core pushes it about %s. "
@@ -1430,6 +1454,7 @@ class TimeGrid:
         self.resets.append({'what': what, chname: ch, 't': t0, 'swept': swept,
                             'cycles': t_abs, 'us': None if t_abs is None else self.prog.cycles2us(t_abs),
                             'loops': [l['name'] for l in self.loops],
+                            'by': 'library (phase_ref t0)' if auto else getattr(self, '_by', 'program'),
                             'on_grid': None if not self.strict else (t_abs is not None and t_abs % self.period == 0 and (not swept or self._bad_step(t) is None))})
         if t_abs is None:
             self._raise("%s has a phase reset, but its absolute tProc time is not known at compile time: %s." % (what, self.why))
@@ -1484,6 +1509,7 @@ class TimeGrid:
             ctx = tuple(id(l) for l in self.loops)
             if self.since_wait is not None:
                 lead = self._lead(t_abs, self.since_wait['cost'])
+                self.leads.append({'kind': 'after_wait', 'what': what, 'lead': lead, 'needed': LATE_LEAD})
                 if lead < LATE_LEAD:
                     self.late_risks.append("%s is at tProc time %d cycles, %d cycles after a wait releases the core; the core pushes it about %s. "
                             "Put it at least %.3f us later."
@@ -1492,6 +1518,7 @@ class TimeGrid:
                 if not l['has_wait']:
                     l['head'].append((t_abs, l['cost'], what))
             if t_abs < LATE_LEAD:
+                self.leads.append({'kind': 'time_zero', 'what': what, 'lead': t_abs, 'needed': LATE_LEAD})
                 self.late_risks.append("%s is at tProc time %d cycles after time zero; an entry must be pushed at least %d cycles before its time, "
                         "so it will be dispatched late. Start it later (initial_delay, or a delay() before it)." % (what, t_abs, LATE_LEAD))
             prev = self.port_last.get(port)
@@ -1529,8 +1556,12 @@ class TimeGrid:
     def _observe1(self, macro):
         prog = self.prog
         if isinstance(macro, ResetPhases):
-            for m in macro.macros:
-                self._observe(m)
+            self._by = 'reset_phases()'
+            try:
+                for m in macro.macros:
+                    self._observe(m)
+            finally:
+                self._by = 'program'
         elif isinstance(macro, OpenLoop):
             self.open_loop(macro.name, macro.n)
         elif isinstance(macro, CloseLoop):
@@ -2705,6 +2736,8 @@ class QickProgramV2(AsmV2, AbsQickProgram):
         period = self.tproccfg.get('time_sync_period', 0)
         # without a period it only records the times of the phase resets, for phase_reset_times()
         self._time_grid = TimeGrid(self, period)
+        # lab: what the library decided for this program, for lab_settings() and describe()
+        self._lab_log = {'align': [], 'fallback': {}, 'ro_phase_comp': {}, 'warnings': [], 'strict': None}
 
         # low-level ASM management
 
@@ -2948,12 +2981,17 @@ class QickProgramV2(AsmV2, AbsQickProgram):
             macros.append(m)
             self._t0_guard[('ro', ch)] = (t + 1, "its phase reset at T0 + %d cycles" % (t - t0))
         explicit = any(self.gen_chs[ch].get('phase_ref') for ch in gens) or any(self.ro_chs[ch].get('phase_ref') for ch in ros)
-        if (gens or ros) and not explicit and not _PHASE_REF_NOTED:
-            _PHASE_REF_NOTED = True
-            logger.warning("note (shown once): on this firmware generators and readouts count their phase from T0, %d cycles after the "
+        if (gens or ros) and not explicit:
+            note = ("note (shown once): on this firmware generators and readouts count their phase from T0, %d cycles after the "
                     "program's time zero (phase_ref 't0', see QickProgramV2.phase_refs()), so generator-readout phases are the same on every "
                     "start and power-up. Phase offsets calibrated with free-running phases change once. "
                     "PHASE_REF = 'free' on the program class, or phase_ref='free' on a channel, keeps the old behaviour." % (t0))
+            if not _PHASE_REF_NOTED:
+                _PHASE_REF_NOTED = True
+                logger.warning(note)
+            else:
+                # logged once per session, but always listed in this program's lab_settings()
+                self._lab_log['warnings'].append(note)
         if self.tproccfg.get('time_sync_period', 0) <= 1 and (gens or ros):
             logger.warning("phase_ref 't0' on firmware without a time-sync period: a phase reset lands on a sample that depends on the "
                     "start, so the phase reference has a start-to-start jitter of up to one DAC/ADC clock")
@@ -2989,6 +3027,8 @@ class QickProgramV2(AsmV2, AbsQickProgram):
             m = comps.pop() if comps else None
             if m is None:
                 continue
+            self._lab_log['ro_phase_comp'][name] = {'readouts': chs, 'slot': self._ro_slot(chs[0]), 'cycles': self._ro_slot(chs[0])*step,
+                    'phase_per_freq': float(m)}
             for wname in pulse.get_wavenames():
                 if wname in done:
                     continue
@@ -3010,6 +3050,13 @@ class QickProgramV2(AsmV2, AbsQickProgram):
                 w.phase = p
             else:
                 w.phase = (phase + round(int(w.freq.start if isinstance(w.freq, QickRawParam) else w.freq)*m)) % 2**32
+            comp = self._lab_log['ro_phase_comp'].get(name)
+            if comp is not None:
+                if isinstance(w.phase, QickRawParam):
+                    comp['phase_added'] = 'swept with the frequency'
+                else:
+                    comp['phase_added'] = (w.phase - phase) % 2**32
+                comp['phase_added_deg'] = None if isinstance(w.phase, QickRawParam) else comp['phase_added']*360/2**32
             done.add(wname)
 
     def dac_peaks(self):
@@ -3054,6 +3101,158 @@ class QickProgramV2(AsmV2, AbsQickProgram):
         below = getattr(self, 'ZC_DITHER_BELOW', ZC_DITHER_BELOW)
         return {ch: (p is None or p < below, None if p is None else int(p)) for ch, p in self.dac_peaks().items()}
 
+    def lab_settings(self, soc=None):
+        """Lab: everything the library decided for this program that the program did not write itself, as a dict.
+        Nothing here changes the program; describe() prints the same as text, and print(prog) includes it.
+
+        Keys:
+        "phase_ref": T0 (cycles) and, per generator and readout, the mode and where it came from
+            ('declared', 'PHASE_REF', 'library default', or 'fallback: ...' for a default channel used before T0).
+        "phase_resets": every phase reset with its absolute time and who added it ('program', 'reset_phases()',
+            or 'library (phase_ref t0)'); see phase_reset_times().
+        "ro_phase_comp": per readout config, the phase the library added for a 't0' readout reset k slots after T0.
+        "dither": the per-program dither plan (used only with QickSoc(dac_dither='auto')), per generator.
+        "stamps": multi-word pulses whose words are stamped t + k*gap (firmware with the late flag).
+        "align": delays the library lengthened to keep the shot on the time-sync grid.
+        "dispatch": final_delay, the lead of every entry the dispatch check followed, the smallest margin over the
+            needed lead (LATE_LEAD), the late entries, and whether STRICT_DISPATCH makes them an error.
+        "weights": readouts with default weights, and the gain and floor the processed data are corrected for.
+        "warnings": every warning logged while compiling (and notes shown only once per session).
+
+        Parameters
+        ----------
+        soc : QickSoc, optional
+            If given, the dither entry also says the QickSoc's dither mode and which outputs it would write.
+        """
+        if self.binprog is None:
+            self.compile()
+        log = self._lab_log
+        out = {}
+        # phase references
+        refs = getattr(self, '_phase_refs', None) or {'gens': {}, 'ros': {}, 't0': None}
+        cls_ref = getattr(self, 'PHASE_REF', None)
+        def src(kind, ch, cfg):
+            if (kind, ch) in log['fallback']:
+                return "fallback to 'free': " + log['fallback'][(kind, ch)]
+            if cfg.get('phase_ref') is not None:
+                return 'declared'
+            if cls_ref is not None:
+                return 'PHASE_REF'
+            return 'library default'
+        out['phase_ref'] = {'t0': refs.get('t0'),
+                'gens': {ch: {'mode': m, 'source': src('gen', ch, self.gen_chs[ch])} for ch, m in refs['gens'].items()},
+                'ros': {ch: {'mode': m, 'source': src('ro', ch, self.ro_chs[ch])} for ch, m in refs['ros'].items()}}
+        out['phase_resets'] = [dict(r) for r in self._time_grid.resets]
+        out['ro_phase_comp'] = {k: dict(v) for k, v in log['ro_phase_comp'].items()}
+        # dither
+        below = getattr(self, 'ZC_DITHER_BELOW', ZC_DITHER_BELOW)
+        plan = {}
+        try:
+            for ch, (want, peak) in self.dac_dither_plan().items():
+                why = ("peak unknown (raw waveform)" if peak is None else
+                       "smallest peak %d of 32768 is %s %d" % (peak, "below" if want else "not below", below))
+                plan[ch] = {'dither': want, 'peak': peak, 'why': why}
+        except Exception as e:
+            plan = {'error': repr(e)}
+        dither = {'below': below, 'plan': plan,
+                  'applies': "only with QickSoc(dac_dither='auto'), on outputs with a dac_zc stage known to be AC-coupled RF; "
+                             "written when the program is loaded (config_all)"}
+        if soc is not None:
+            dither['soc_mode'] = getattr(soc, '_dac_dither_mode', None)
+            try:
+                dither['soc_targets'] = list(soc.dac_dither_targets(known_rf=True))
+            except Exception:
+                dither['soc_targets'] = None
+        out['dither'] = dither
+        # word stamps
+        gap = self._word_gap()
+        stamps = []
+        if gap:
+            seen = set()
+            for m in getattr(self, '_lab_macros', []):
+                if isinstance(m, (Pulse, ConfigReadout)) and m.name in self.pulses and (m.ch, m.name) not in seen:
+                    n = len(self.pulses[m.name].get_wavenames())
+                    if n > 1:
+                        seen.add((m.ch, m.name))
+                        stamps.append({'what': "%s '%s' on %s %d" % ('pulse' if isinstance(m, Pulse) else 'readout config', m.name,
+                                       'gen' if isinstance(m, Pulse) else 'readout', m.ch), 'words': n, 'gap': gap,
+                                       'offsets': [k*gap for k in range(n)]})
+        out['stamps'] = stamps
+        out['align'] = [dict(a) for a in log['align']]
+        # dispatch
+        leads = [dict(l) for l in self._time_grid.leads]
+        for l in leads:
+            l['margin'] = l['lead'] - l['needed']
+            l['margin_us'] = self.cycles2us(l['margin'])
+            # predicted lateness (xsim of the tProc v2 RTL: an entry pushed `lead` t_clk before its time leaves
+            # about 6 - lead t_clk late); 0 where the entry is on time, None where it is a risk but not predictable
+            l['late_est'] = max(0, 6 - l['lead']) if l['lead'] < 6 else (None if l['margin'] < 0 else 0)
+        top = [l for l in leads if l['kind'] == 'loop_top']
+        out['dispatch'] = {'final_delay': getattr(self, 'final_delay', None), 'needed': LATE_LEAD, 'leads': leads,
+                'min_margin': min([l['margin'] for l in leads]) if leads else None,
+                'min_margin_loop_top': min([l['margin'] for l in top]) if top else None,
+                'late': list(self._time_grid.late_risks), 'strict': log['strict']}
+        # weights
+        weights = {}
+        f = getattr(self, '_wgt_correction', None)
+        if f is not None:
+            for ch, ro in self.ro_chs.items():
+                try:
+                    wc = f(ch, ro)
+                except Exception:
+                    wc = None
+                if wc is not None:
+                    weights[ch] = {'default_weights': True, 'gain': wc[0], 'floor': wc[1]}
+        out['weights'] = weights
+        out['warnings'] = list(log['warnings'])
+        return out
+
+    def describe(self, soc=None):
+        """Lab: lab_settings() as text: what the library decided for this program (phase references and the resets
+        and phase compensation it adds, dither plan, word stamps, grid padding, dispatch margins, weight correction,
+        compile-time warnings)."""
+        d = self.lab_settings(soc)
+        L = []
+        pr = d['phase_ref']
+        L.append("phase reference: T0 = %s cycles" % (pr['t0']))
+        for kind, name in (('gens', 'gen'), ('ros', 'readout')):
+            for ch, v in pr[kind].items():
+                L.append("\t%s %d: %s (%s)" % (name, ch, v['mode'], v['source']))
+        L.append("phase resets:" + ("" if d['phase_resets'] else " none"))
+        for r in d['phase_resets']:
+            L.append("\t%s at %s cycles%s, added by %s" % (r['what'], r['cycles'],
+                     (" (first iteration of %s)" % r['loops']) if r['loops'] else "", r['by']))
+        if d['ro_phase_comp']:
+            L.append("readout phase compensation:")
+            for k, v in d['ro_phase_comp'].items():
+                added = v.get('phase_added')
+                L.append("\t'%s' (readout %s, slot %d, reset %d cycles after T0): phase + %s" % (k, v['readouts'], v['slot'], v['cycles'],
+                         ("%d (%.3f deg)" % (added, v['phase_added_deg'])) if isinstance(added, Integral) else added))
+        dt = d['dither']
+        L.append("dither plan (below %d; %s)%s:" % (dt['below'], dt['applies'],
+                 (", QickSoc mode %s, targets %s" % (dt['soc_mode'], dt['soc_targets'])) if 'soc_mode' in dt else ""))
+        for ch, v in dt['plan'].items():
+            L.append("\tgen %s: %s" % (ch, v) if ch == 'error' else "\tgen %d: %s (%s)" % (ch, 'dither' if v['dither'] else 'no dither', v['why']))
+        for v in d['stamps']:
+            L.append("word stamps: %s, %d words at t + %s cycles" % (v['what'], v['words'], v['offsets']))
+        for v in d['align']:
+            L.append("grid padding: %s lengthened from %d to %d cycles (%s)" % (v['what'], v['from_cycles'], v['cycles'], v['by']))
+        dp = d['dispatch']
+        L.append("dispatch: final_delay %s, an entry needs a lead of %d cycles; smallest margin %s cycles%s; %s"
+                 % (dp['final_delay'], dp['needed'], dp['min_margin'],
+                    "" if dp['min_margin_loop_top'] is None else " (top of a loop: %d, %.3f us)" % (dp['min_margin_loop_top'], self.cycles2us(dp['min_margin_loop_top'])),
+                    "late entries are an error (STRICT_DISPATCH)" if dp['strict'] else "late entries are a warning"))
+        for l in dp['leads']:
+            if l['margin'] < 0:
+                L.append("\t%s: lead %d cycles, predicted %s" % (l['what'] + (" (top of loop '%s')" % l['loop'] if l.get('loop') else ""), l['lead'],
+                         "late by about %d cycles (%.3f us)" % (l['late_est'], self.cycles2us(l['late_est'])) if l['late_est'] else "on time, but within the margin"))
+        for ch, v in d['weights'].items():
+            L.append("readout %d: default weights, processed data divided by %.6f after adding %.6f" % (ch, v['gain'], v['floor']))
+        L.append("warnings:" + ("" if d['warnings'] else " none"))
+        for w in d['warnings']:
+            L.append("\t" + w.replace("\n", "\n\t"))
+        return "\n".join(L)
+
     def _config_lab(self, soc):
         # dither 'auto' (lab QickSoc with dac_zc stages) and firmware phase references (sg_b with TZ_FREE)
         try:
@@ -3083,10 +3282,21 @@ class QickProgramV2(AsmV2, AbsQickProgram):
                     "phase_ref='t0' (the default on firmware with a time-sync period), or call reset_phases() at a fixed time." % (tz, free))
 
     def _make_asm(self):
+        # lab: every warning the library logs while compiling is also kept for lab_settings()
+        handler = _ListHandler()
+        qlog = logging.getLogger(__name__.rsplit('.', 1)[0])
+        qlog.addHandler(handler)
+        try:
+            self._make_asm1(handler)
+        finally:
+            qlog.removeHandler(handler)
+
+    def _make_asm1(self, handler):
         # convert the high-level program definition (macros and pulses) to low-level (ASM and waveform list)
 
         # reset the low-level program objects
         self._init_instructions()
+        handler.records = self._lab_log['warnings']
 
         # lab: phase references (phase_refs()): resets at T0 for 't0' channels, and the readout phase compensation;
         # the resets don't move the reference time
@@ -3099,11 +3309,13 @@ class QickProgramV2(AsmV2, AbsQickProgram):
             cfg = self.gen_chs[ch] if kind == 'gen' else self.ro_chs[ch]
             if cfg.get('phase_ref') is None:
                 refs['gens' if kind == 'gen' else 'ros'][ch] = 'free'
+                self._lab_log['fallback'][(kind, ch)] = "used before T0: %s" % (what)
                 logger.warning("%s %d stays phase_ref 'free': the program sends it %s, before T0 (%d cycles after time zero) when its "
                         "phase would be reset; start it later (e.g. a delay() first) to give it the 't0' reference"
                         % ('gen' if kind == 'gen' else 'readout', ch, what, refs['t0']))
         self._phase_refs = refs
         macro_list = self._phase_ref_macros(refs) + self.macro_list
+        self._lab_macros = macro_list
         self._t0_phase_comp(refs)
         self._warn_ro_phase(macro_list, refs)
 
@@ -3138,11 +3350,16 @@ class QickProgramV2(AsmV2, AbsQickProgram):
         self._time_grid.finish()
         # lab: entries that the tProc will dispatch late (flagged on firmware with LATE_FLAG)
         risks = self._time_grid.late_risks
+        strict = getattr(self, 'STRICT_DISPATCH', STRICT_DISPATCH)
+        self._lab_log['strict'] = bool(strict)
         if risks:
             more = "" if len(risks) <= 5 else " (and %d more)" % (len(risks) - 5)
-            logger.warning("%d timed instruction(s) will be dispatched late%s%s:\n  " % (len(risks), more,
+            msg = ("%d timed instruction(s) will be dispatched late%s%s:\n  " % (len(risks), more,
                     ", and this firmware's late flag will report it" if self.tproccfg.get('late_flags', False) else "")
                     + "\n  ".join(risks[:5]))
+            if strict:
+                raise RuntimeError(msg + "\n(an error because STRICT_DISPATCH is set; the library never moves an instruction to avoid this)")
+            logger.warning(msg)
         # initialize sweep registers
         for k,v in self.reg_dict.items():
             if v.init is not None:
@@ -3196,6 +3413,9 @@ class QickProgramV2(AsmV2, AbsQickProgram):
 
         lines.append("expanded ASM:")
         lines.extend(textwrap.indent(self.asm(), "\t").splitlines())
+        # lab: what the library decided for the program (lab_settings())
+        lines.append("lab settings:")
+        lines.extend(textwrap.indent(self.describe(), "\t").splitlines())
         return "\n".join(lines)
 
     # waves+pulses
@@ -3829,7 +4049,9 @@ class AveragerProgramV2(AcquireProgramV2):
         if self.align is None and self.tproccfg.get('time_sync_period', 0) > 1:
             shot = self.macro_list[shot_start:] + [m for asm in self.subroutines.values() for m in asm.macro_list]
             if self._has_reset(shot):
-                for m in padded: m.align = True
+                for m in padded:
+                    m.align = True
+                    m._align_by = "AveragerProgramV2 align=None: the shot has a phase reset"
 
         self._cleanup(self.cfg)
 
