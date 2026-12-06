@@ -1073,15 +1073,17 @@ class QickSoc(Overlay, QickConfig):
         """
         dac_decoder_mode : None, str or dict
             RF-DAC decoder mode to set after loading (lab addition, see set_dac_decoder_mode()).
-        dac_dither : None, bool, int or dict
-            Lab addition, off by default. On images with the zero-crossing stage (make_bd.py --zc), turn on
-            pulse-gated RPDF dither in front of the RF outputs that have the stage, never on DC-coupled
-            outputs (see set_dac_dither()). True: the default width (dither_bits 9, full width about
-            1024 DAC-word units); an int: that many dither bits; a dict: generator index or DAC
-            blockname -> bits. None or False: the stage is left as the firmware starts (off).
             None (default) leaves every DAC as the firmware configured it; 'snr' or 'linearity'
             sets every DAC; a dict sets some: keys are DAC blocknames ('00') or generator indices.
             The modes read back are in soccfg['rf']['dacs'][blockname]['decoder_mode'].
+        dac_dither : None, bool, 'auto', int or dict
+            On firmware with the DAC output stage (dac_zc), pulse-gated RPDF dither in front of the outputs
+            that have it, against the RF-DAC's small-amplitude error (see set_dac_dither()). None: the class
+            default DAC_DITHER_DEFAULT ('auto' in the lab library). 'auto': only outputs known to be
+            AC-coupled RF (an RF Out card); never DC-coupled outputs or outputs of unknown coupling (bare board). True: every stage
+            output that is not DC-coupled, width dither_bits 9 (about 1024 DAC-word units); an int: that
+            many bits; a dict: generator index or DAC blockname -> bits. False: off (the stage passes the
+            samples through bit for bit).
         """
         if bitfile is None:
             bitfile = bitfile_path()
@@ -1870,7 +1872,10 @@ class QickSoc(Overlay, QickConfig):
             blk, c = self._zc(ch)
             blk.off(c)
 
-    DAC_DITHER_BITS = 9      # full width about 1024 DAC-word units: covers the binary low segment (F7 note)
+    DAC_DITHER_BITS = 9      # full width about 1024 DAC-word units: covers the RF-DAC's binary low segment
+    # what QickSoc(dac_dither=None) does: None leaves the stages off (bit-exact pass-through); 'auto' turns
+    # on gated RPDF dither on outputs known to be AC-coupled RF (RF Out cards), never on DC or unknown ones
+    DAC_DITHER_DEFAULT = 'auto'
 
     def _gen_index(self, ch):
         if isinstance(ch, str):
@@ -1880,17 +1885,22 @@ class QickSoc(Overlay, QickConfig):
             raise RuntimeError('no generator drives DAC %s' % ch)
         return int(ch)
 
-    def dac_is_dc_coupled(self, ch):
-        """True if a generator's output is DC-coupled: a DC Out card on the RF board (lab addition)."""
+    def dac_coupling(self, ch):
+        """How a generator's output is coupled, from the RF board's card in front of it: 'dc' (DC Out),
+        'rf' (RF Out, AC-coupled), or None when the library doesn't know (no RF board, other cards)."""
         chain = getattr(self.gens[self._gen_index(ch)], 'rfb_ch', None)
-        card = getattr(chain, 'card', None)
-        return card is not None and getattr(card, 'NAME', '') == 'DC Out'
+        name = getattr(getattr(chain, 'card', None), 'NAME', None)
+        return {'DC Out': 'dc', 'RF Out': 'rf'}.get(name)
 
-    def dac_dither_targets(self):
-        """Generators that set_dac_dither() acts on by default: those with a zero-crossing stage in
-        front of their DAC whose output is not DC-coupled."""
-        return [i for i, gen in enumerate(self.gens)
-                if 'zc' in gen.cfg and not self.dac_is_dc_coupled(i)]
+    def dac_is_dc_coupled(self, ch):
+        """True if a generator's output is DC-coupled: a DC Out card on the RF board."""
+        return self.dac_coupling(ch) == 'dc'
+
+    def dac_dither_targets(self, known_rf=False):
+        """Generators that set_dac_dither() acts on by default: those with a dither stage in front of their
+        DAC whose output is not DC-coupled; with known_rf, only those known to be AC-coupled RF outputs."""
+        return [i for i, gen in enumerate(self.gens) if 'zc' in gen.cfg and
+                (self.dac_coupling(i) == 'rf' if known_rf else not self.dac_is_dc_coupled(i))]
 
     def set_dac_dither(self, ch=None, bits=None, shape='rpdf', gated=True, allow_dc=False):
         """Turn on dither in the zero-crossing stage (lab images built with make_bd.py --zc) to remove
@@ -1923,9 +1933,15 @@ class QickSoc(Overlay, QickConfig):
 
     def _apply_dac_dither(self):
         req = getattr(self, '_dac_dither_req', None)
+        if req is None:
+            req = self.DAC_DITHER_DEFAULT
         if req is None or req is False:
             return
-        if isinstance(req, dict):
+        if req == 'auto':
+            # outputs known to be AC-coupled RF only; DC-coupled and unknown outputs stay as they are
+            for g in self.dac_dither_targets(known_rf=True):
+                self.set_dac_dither(g)
+        elif isinstance(req, dict):
             for ch, bits in req.items():
                 self.set_dac_dither(ch, bits=bits)
         else:

@@ -165,10 +165,11 @@ def make_soc(qq, with_zc=True):
     soc.ip_dict['other'] = {'driver': type('X', (), {})}
     soc._get_block = lambda k: zc
     for n in ('_map_dac_zc', '_zc', '_dac_blockname', 'set_dac_zc', 'get_dac_zc', 'dac_zc_off', '_gen_index',
-              'dac_is_dc_coupled', 'dac_dither_targets', 'set_dac_dither', '_apply_dac_dither'):
+              'dac_coupling', 'dac_is_dc_coupled', 'dac_dither_targets', 'set_dac_dither', '_apply_dac_dither'):
         setattr(soc, n, types.MethodType(getattr(qq.QickSoc, n), soc))
     soc._map_dac_zc()
     soc.DAC_DITHER_BITS = qq.QickSoc.DAC_DITHER_BITS
+    soc.DAC_DITHER_DEFAULT = qq.QickSoc.DAC_DITHER_DEFAULT
     return soc, zc
 
 
@@ -193,7 +194,7 @@ def test_soc_without_stage(qq):
 
 
 def test_dac_dither_switch(qq):
-    """Opt-in dither: default off; on, gated RPDF k=9 on the stage DACs; never on a DC Out card."""
+    """Dither switch: default ('auto') leaves unknown-coupling outputs off; on, gated RPDF k=9 on the stage DACs; never on a DC Out card."""
     soc, zc = make_soc(qq)
     soc._dac_dither_req = None
     soc._apply_dac_dither()
@@ -215,3 +216,26 @@ def test_dac_dither_switch(qq):
     assert all(soc.get_dac_zc(g)['dither_bits'] == 0 for g in (0, 1, 2))
     with pytest.raises(RuntimeError):
         soc.set_dac_dither(4)                              # no stage on tile 1
+
+
+def test_dac_dither_default_and_auto(qq):
+    """Default (None) follows DAC_DITHER_DEFAULT; 'auto' only on known RF outputs; bypass after False."""
+    soc, zc = make_soc(qq)
+    soc.gens[0].rfb_ch = types.SimpleNamespace(card=types.SimpleNamespace(NAME='RF Out'))
+    soc.gens[3].rfb_ch = types.SimpleNamespace(card=types.SimpleNamespace(NAME='DC Out'))
+    assert soc.dac_coupling(0) == 'rf' and soc.dac_coupling(3) == 'dc' and soc.dac_coupling(1) is None
+    assert soc.dac_dither_targets(known_rf=True) == [0]
+    soc._dac_dither_req = None
+    soc._apply_dac_dither()
+    on = [g for g in range(4) if soc.get_dac_zc(g)['dither_bits']]
+    assert on == ([] if soc.DAC_DITHER_DEFAULT is None else [0])
+    soc._dac_dither_req = 'auto'
+    soc._apply_dac_dither()
+    assert [g for g in range(4) if soc.get_dac_zc(g)['dither_bits']] == [0]
+    soc.set_dac_dither(bits=0)
+    assert all(soc.get_dac_zc(g)['dither_bits'] == 0 and soc.get_dac_zc(g)['offset'] == 0 for g in range(4))
+
+
+def test_lab_default_is_auto(qq):
+    """Line 2 (lab library): dither on by default on known RF outputs only."""
+    assert qq.QickSoc.DAC_DITHER_DEFAULT == 'auto'

@@ -535,8 +535,14 @@ class Board:
 
 
 def load_soc(bitfile, cls=None, **kwargs):
+    """Board tests measure the hardware as configured by each test: the lab library's default dither
+    ('auto' on known RF outputs) is turned off here unless the caller passes dac_dither."""
     if cls is None:
         from qick import QickSoc as cls
+    import inspect
+    from qick import QickSoc
+    if issubclass(cls, QickSoc) and 'dac_dither' in inspect.signature(QickSoc.__init__).parameters:
+        kwargs.setdefault('dac_dither', False)
     return cls(bitfile=bitfile, **kwargs)
 
 
