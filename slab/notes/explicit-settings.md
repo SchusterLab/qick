@@ -67,9 +67,20 @@ See `tproc-late-flag.md`, "Testing a program off-board", for what exists.
 - `slab/sim/dac_zero_crossing` checks the dither stage bit for bit against a model. Nothing emulates the RF-DAC
   after it, so dither state is shown only by `lab_settings()['dither']` and `QickSoc.get_dac_zc()`.
 - Upstream's QickEmu (`emulator/` on `qick_emu_v1.1.0`) builds the stock tProc and generator RTL with
-  Verilator:
-  - it should show the late entry as a shifted onset in its DAC output files;
-  - it models phase resets in the generator and readout control logic, but with a 256-entry
-    lookup-table DDS (1.4 degree resolution);
-  - it has no RF-DAC model, so no dither;
-  - its harness clocks are 430.29 MHz and 200 MHz, unrelated, rather than 2:1.
+  Verilator 5.042. Programs compiled by this library export to it byte-identically, as the branch's own library
+  would.
+  - Run on 2026-12-06: AveragerProgramV2, reps 4, readout config and pulse at t = 0.
+    - final_delay 0: the onset of shots 1-3 in `dac_out_ch0.csv` was 47, 50 and 47 t_clk late with the shipped
+      clocks (c_clk 200 MHz, unrelated to t_clk 430.29 MHz).
+    - With c_clk at exactly t_clk/2, it was 44, 41 and 44 t_clk late.
+    - final_delay 0.2 us: on time (within 0.05 t_clk).
+    - A monitor on the dispatcher port agrees with the DAC onsets.
+    - Over pre-run delays of 0 to 91 ns: 42-52 t_clk with the shipped clocks, 38-47 with 2:1. The xsim and
+      library estimate is 43-47.
+  - So the emulator shows the late entry, as a shifted pulse.
+  - It has no late flag: it builds the stock tProc, and its register reads are not modelled.
+  - Its `acquire()` path (`_run_emu_acquire`) is not in this library.
+  - It models phase resets in the generator and readout control logic, but with a 256-entry lookup-table DDS
+    (1.4 degree resolution).
+  - It has no RF-DAC model, so no dither. Putting `dac_zc.v` between the generator and its DAC model looks
+    feasible (not tried), but showing the dither's effect also needs a 14-bit quantiser model.
