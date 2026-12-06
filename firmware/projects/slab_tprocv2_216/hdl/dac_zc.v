@@ -219,31 +219,38 @@ module dac_zc_ch #(
    // ---------------------------------------------------------------- raw generator
    // Timing at 599 MHz: the square counts down to 0 (a zero detect, not a compare with P-1), the
    // triangle works in 33 bits (no wrap to guard against) with the candidate and the commit on
-   // alternate clocks, and the constants derived from the configuration are registered.
+   // alternate clocks, and the constants derived from the configuration are registered. The turn
+   // test is made on the candidate clock against precomputed limits (cand >= hi  <=>  acc >= hi - step,
+   // cand <= lo  <=>  acc <= lo + step, exact in 34 bits), so the commit clock is a registered flag and a
+   // mux; the output is the same, clock for clock, as testing the candidate itself.
    (* max_fanout = 64 *) reg [15:0] raw_val;
    reg         sq_lvl; reg [23:0] sq_cnt, per_m1_r;
    reg  signed [32:0] tri_acc, tri_cand; reg tri_dir, tri_ph;
    reg  signed [32:0] lo_r, hi_r; reg tri_ok_r;
+   reg  signed [33:0] hms_r, lps_r; reg tri_turn;   // hi - step, lo + step; turn at the next commit
    wire signed [32:0] lo = {cfg_c0[15], cfg_c0, 16'd0}, hi = {cfg_c1[15], cfg_c1, 16'd0};
    wire signed [32:0] stp = {2'b00, cfg_step[30:0]};
    wire [23:0] per_m1 = (cfg_per == 24'd0) ? 24'd0 : cfg_per - 24'd1;
    always @(posedge clk) begin
       per_m1_r <= per_m1; lo_r <= lo; hi_r <= hi; tri_ok_r <= (cfg_c0 < cfg_c1);
+      hms_r <= {hi[32], hi} - {1'b0, stp}; lps_r <= {lo[32], lo} + {1'b0, stp};
       if (!rstn || load_d) begin
          sq_lvl <= 1'b0; sq_cnt <= per_m1; tri_acc <= lo; tri_cand <= lo; tri_dir <= 1'b0; tri_ph <= 1'b0;
-         raw_val <= cfg_c0;
+         tri_turn <= 1'b0; raw_val <= cfg_c0;
       end else begin
          // square: P clocks per level
          if (sq_cnt == 24'd0) begin sq_cnt <= per_m1_r; sq_lvl <= ~sq_lvl; end
          else sq_cnt <= sq_cnt - 24'd1;
          // triangle, one step every 2 clocks
          tri_ph <= ~tri_ph;
-         if (!tri_ph) tri_cand <= tri_dir ? tri_acc - stp : tri_acc + stp;
-         else if (!tri_dir) begin
-            if (tri_cand >= hi_r) begin tri_acc <= hi_r; tri_dir <= 1'b1; end
+         if (!tri_ph) begin
+            tri_cand <= tri_dir ? tri_acc - stp : tri_acc + stp;
+            tri_turn <= tri_dir ? ($signed({tri_acc[32], tri_acc}) <= lps_r) : ($signed({tri_acc[32], tri_acc}) >= hms_r);
+         end else if (!tri_dir) begin
+            if (tri_turn) begin tri_acc <= hi_r; tri_dir <= 1'b1; end
             else tri_acc <= tri_cand;
          end else begin
-            if (tri_cand <= lo_r) begin tri_acc <= lo_r; tri_dir <= 1'b0; end
+            if (tri_turn) begin tri_acc <= lo_r; tri_dir <= 1'b0; end
             else tri_acc <= tri_cand;
          end
          case (cfg_raw)

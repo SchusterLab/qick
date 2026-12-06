@@ -3,6 +3,16 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-12-06: dac_zc triangle path retimed (line-1 timing)
+
+- Line 1's worst path was the triangle generator's turn test in `dac_zc`: a 33-bit compare and a mux
+  on the commit clock. The test now runs on the candidate clock against precomputed limits, since
+  cand >= hi is acc >= hi - step and cand <= lo is acc <= lo + step, exact in 34 bits.
+- Stage bench (`slab/sim/dac_zero_crossing/run_dac_zc.py`), old and new RTL: both PASS, 0 of 78384
+  samples per channel differ from the model, and the two output dumps are byte-identical.
+- On `feat/dac-zc-stage` (ce10034e), merged into `lab/line1`, and applied here. standard-zc is not
+  rebuilt for it; the next line-2 build picks it up.
+
 ## 2026-12-06: generator-to-window latency: B29 prediction not seen; lab against stock from the RTL
 
 - B29: the crossing bench was re-run (`slab/sim/cdc_slip/run_fix.sh`, xpm and fixlat, 28 phases).

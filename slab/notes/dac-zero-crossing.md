@@ -304,6 +304,10 @@ is of that mode; it was the line-2 default for one day.
        gate it acts only during pulses, so the phase-0/180 readout method works unchanged. It reads the
        level difference of any two codes at the RF frequency (T12 parts `pairs` and `square`).
    - All settings take effect together on a write to UPDATE.
+   - 2026-12-06 (timing, line-1 build): the triangle's turn test moved to the candidate clock against
+     precomputed limits (hi - step, lo + step), so the commit clock is a registered flag and a mux. The
+     output is unchanged clock for clock: the stage bench dump is identical to the previous RTL's in
+     every mode, with the 6-clock latency. The same change is on `feat/dac-zc-stage` and `lab/line1`.
    - Library: `soc.set_dac_zc(ch, offset=..., dither_bits=..., dither_shape=..., raw=..., c0=..., c1=...,
      period=..., step=..., seed=..., raw_gate=...)` with `raw='sign'` for the sign mode, `soc.get_dac_zc(ch)`, `soc.dac_zc_off()`.
      `soccfg['gens'][g]['zc']` names the stage channel. Images without the stage are unchanged and the
