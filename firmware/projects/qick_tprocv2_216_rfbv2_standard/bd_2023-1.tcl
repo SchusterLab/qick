@@ -626,6 +626,7 @@ proc create_root_design { parentCell } {
   set_property -dict [list \
     CONFIG.B {168} \
     CONFIG.N {3} \
+    CONFIG.TGL_GAP {2} \
   ] $axis_cdcsync_v1_2
 
 
