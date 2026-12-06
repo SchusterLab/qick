@@ -219,6 +219,34 @@ class LineRequestOutput(Handle):
         ioc = _IOC(_IOC_READ | _IOC_WRITE, 0xB4, 0x09, sizeof(gpiohandle_data))
         fcntl.ioctl(self._fd, ioc, data)
 
+def gpiochip_label(path):
+    """The label of a GPIO chip (for an I2C port expander: '<bus>-<address>', e.g. '0-0020')."""
+    with GpioChip(path) as chip:
+        info = gpiochip_info()
+        ioc = _IOC(_IOC_READ, 0xB4, 0x01, sizeof(gpiochip_info))
+        fcntl.ioctl(chip._fd, ioc, info)
+        return info.label.decode()
+
+def find_gpiochip(label, devdir='/dev'):
+    """Path of the GPIO chip with this label. Chip numbers depend on the kernel and on probe
+    order (the ZCU216's TCA6416, label '0-0020', is /dev/gpiochip2 on some images and
+    /dev/gpiochip1 on PYNQ 2.7 / kernel 5.4), so look the chip up by label, never by number.
+    Raises FileNotFoundError naming the chips found."""
+    seen = []
+    for name in sorted(os.listdir(devdir)):
+        if not name.startswith('gpiochip'):
+            continue
+        path = os.path.join(devdir, name)
+        try:
+            lab = gpiochip_label(path)
+        except OSError as e:
+            seen.append('%s (%s)' % (name, e.strerror))
+            continue
+        if lab == label:
+            return path
+        seen.append('%s [%s]' % (name, lab))
+    raise FileNotFoundError('no GPIO chip labelled %r; found: %s' % (label, ', '.join(seen) or 'none'))
+
 def read_gpio(path, lines):
     """Read the current state of a list of lines.
     Note that this switches the lines to input mode.

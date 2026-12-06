@@ -1,7 +1,7 @@
 import os
 from .pmbus import pmbus_set_vout
 from .sensors import read_dac_avtt, print_sensors, read_sensor
-from .gpio import read_gpio, write_gpio
+from .gpio import read_gpio, write_gpio, find_gpiochip
 
 def irps_busnum():
     """The physical I2C bus connectivity to the IRPS5401 chips is the same for the ZCU111 and ZCU216:
@@ -30,6 +30,23 @@ def read_dac_avtt():
     else:
         raise RuntimeError("board %s is not recognized" % (board))
 
+# I2C port expander (TCA6416) on the ZCU208 / ZCU216 that drives DAC_AVTT select and fan speed:
+# found by its label, not by a /dev/gpiochipN number (which differs between kernels)
+EXPANDER_LABEL = '0-0020'
+
+def expander_gpiochip():
+    """Path of the ZCU208/ZCU216 port expander's GPIO chip; FileNotFoundError if absent."""
+    return find_gpiochip(EXPANDER_LABEL)
+
+def check_dac_avtt_control():
+    """Raise before anything is changed if set_dac_avtt() could not work on this board (call it
+    before loading a bitstream that needs DAC_AVTT raised afterwards)."""
+    board = os.environ['BOARD']
+    if board in ['ZCU208', 'ZCU216']:
+        expander_gpiochip()
+    elif board == 'ZCU111':
+        irps_busnum()
+
 def control_fan(mode):
     """'auto' or 'max'
     """
@@ -49,7 +66,7 @@ def control_fan(mode):
         raise RuntimeError("RFSoC4x2/2x4 does not support fan control (it's always on auto)")
     else:
         raise RuntimeError("board %s is not recognized" % (board))
-    write_gpio('/dev/gpiochip2', [ch], [gpio_vals[mode]])
+    write_gpio(expander_gpiochip(), [ch], [gpio_vals[mode]])
         
 def set_dac_avtt(val):
     board = os.environ['BOARD']
@@ -63,7 +80,7 @@ def set_dac_avtt(val):
             2.5: 0,
             3.0: 1,
         }
-        write_gpio('/dev/gpiochip2', [3], [gpio_vals[val]])
+        write_gpio(expander_gpiochip(), [3], [gpio_vals[val]])
     elif board in ['RFSoC4x2', 'RFSoC2x4']:
         raise RuntimeError("RFSoC4x2/2x4 does not support DAC_AVTT control (it's always on 2.5 V)")
     else:
