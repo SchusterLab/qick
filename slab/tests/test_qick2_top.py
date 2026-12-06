@@ -184,7 +184,7 @@ GCC = os.path.join(os.environ.get("GCC_BIN", os.path.expanduser("~/.local/opt/xp
 
 
 @pytest.mark.parametrize("script", ["q2t00_identify", "q2t01_tone", "q2t02_overlap", "q2t03_conductor", "q2t04_feedback",
-                                    "q2t05_avg", "q2t06_sweep", "q2t07_floor"])
+                                    "q2t05_avg", "q2t06_sweep", "q2t07_floor", "q2t08_startslip"])
 def test_board_test_dry_runs(script, tmp_path):
     cfg = {"q2t05_avg": "s3-bf1-chip-n35-avg.toml", "q2t06_sweep": "s3-bf1-chip-n35-avg.toml",
            "q2t07_floor": "s3-bf1-chip-n35-mtbl6-avg-opt.toml"}.get(script, "s3-bf1-chip.toml")
@@ -217,6 +217,11 @@ def test_board_test_dry_runs(script, tmp_path):
                             "--reps", "2", "--batches", "2", "--held", "2"],
                            capture_output=True, text=True, env=env, timeout=300)
         assert r.returncode == 0 and "VERDICT step per option" in r.stdout, r.stdout + r.stderr
+    if script == "q2t08_startslip":
+        r = subprocess.run([sys.executable, os.path.join(REPO, "slab", "board-tests", "qick2", script + ".py"),
+                            "--image", str(img), "--dry-run", "--out", str(tmp_path / "out"), "--starts", "8",
+                            "--dry-slip"], capture_output=True, text=True, env=env, timeout=300)
+        assert r.returncode != 0 and "at the slip step" in r.stdout, r.stdout + r.stderr
     if script == "q2t04_feedback":
         r = subprocess.run([sys.executable, os.path.join(REPO, "slab", "board-tests", "qick2", script + ".py"),
                             "--image", str(img), "--dry-run", "--out", str(tmp_path / "out"), "--thr", "0"],

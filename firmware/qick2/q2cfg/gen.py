@@ -954,7 +954,7 @@ def floorplan(c, P):
     UltraRAM); larger builds are left to the placer."""
     if c.get("floorplan", "tone-rows") == "pairs":
         return floorplan_pairs(c, P)
-    tones = [t for t in P["tones"] if board.env_memory(t["env_words"]) == "ultra"]   # only UltraRAM tones
+    tones = [t for t in P["tones"] if board.tone_env_memory(t, t["env_words"]) == "ultra"]   # only UltraRAM tones
     if not tones or len(tones) > 5 or c.get("floorplan", "tone-rows") == "none":
         return []
     out = ["# placement: one clock-region row per tone, X0 (UltraRAM) to X3 (q2cfg/gen.py floorplan)"]
@@ -985,7 +985,7 @@ def pairs_plan(c, P):
     order = sorted(P["tones"], key=lambda t: (int(c["channels"][t["channel"]]["dac"][0]), t["index"]))
     for t in order:
         want = board.dac_row(int(c["channels"][t["channel"]]["dac"][0]))
-        ultra = board.env_memory(t["env_words"]) == "ultra"
+        ultra = board.tone_env_memory(t, t["env_words"]) == "ultra"
         ok = [b for b in free if has_uram(b) or not ultra]
         if not ok:
             return None, (f"floorplan pairs: no free two-row band{' with UltraRAM' if ultra else ''} for tone "
@@ -1321,7 +1321,8 @@ def generator_memory_option():
 def generate(c, outdir, uid=None, src_at=None):
     """src_at: {source path under firmware/: git commit} for sources taken at a named commit instead
     of the working tree (recorded in build.json and in the UID)."""
-    small = [tn["name"] for ch in c["channels"] for tn in ch["tones"] if board.env_memory(tn["envelope_words"]) != "ultra"]
+    small = [tn["name"] for ch in c["channels"] for tn in ch["tones"]
+             if board.tone_env_memory(tn, tn["envelope_words"]) != "ultra" and not board.band_limited(tn)]
     if small and not generator_memory_option():
         raise schema.ConfigErrors([f"tones {', '.join(small)}: envelopes below 1024 words need the generator's "
                                    "memory-type option (block RAM, LUT RAM), which this generator does not have "

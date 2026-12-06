@@ -64,7 +64,7 @@ Fields (`q2.py schema` prints this list with defaults):
 | `clocks.N` | tile PLL divider of the integer plan (35..40); B = 7.68 N MHz, DAC 32 B, ADC 8 B, G = 2 B, R = B. 39 is the measured point |
 | `rf_board.present`, `dac_slots`, `adc_slots` | the QICK box and the card in each slot |
 | `channels[]`: `name`, `dac`, `kind`, `tones[]` | a DAC; `kind` full-band (built) or band-limited / multi-tone (designed, refused with a hint) |
-| `tones[]`: `name`, `envelope_words`, `kind`, `count`, `sets`, `band` | one tone player + one full-band generator; 4096-word envelope (8 UltraRAM). `kind = "multi"`: one player and `count` tones (2..16) from a table of `sets` (see "Multi-tone block"); `band = "limited"`: the tones summed at baseband, within ±430 MHz of the set's centre (see "Band-limited multi-tone block") |
+| `tones[]`: `name`, `envelope_words`, `kind`, `count`, `sets`, `band` | one tone player + one full-band generator; 4096-word envelope (8 UltraRAM). `kind = "multi"`: one player and `count` tones (2..16) from a table of `sets` (see "Multi-tone block"); `band = "limited"`: the tones summed at baseband, within ±430 MHz of the set's centre (see "Band-limited multi-tone block"); its envelope keeps two lanes per word in block RAM at any depth (4096 words: 8 RAMB36, no UltraRAM) |
 | `captures[]`: `name`, `adc`, `words` | a raw ADC snapshot of up to 4096 words of 8 samples |
 | `readouts[]`: `name`, `adc`, `kind`, `weight_clocks`, `templates`, `results` | a QICK II readout (full band built; `ddc` refused with a hint). Several on one ADC are allowed (a warning each: every one is its own q2_ro) |
 | `conductor`: `core`, `memory_kb`, `helper` | the RISC-Q conductor (one per build: A26) |

@@ -61,10 +61,14 @@ always_ff @(posedge clk) begin
          dout[16*j +: 16] <= raw_wr[16*j +: 16];
          c_r[j] <= 1'b0;
       end else if (OPT && r14_r) begin
-         logic signed [SW-1:0] q;
-         q = (s_r[j] >>> 2) - ((s_r[j][1:0] == 2'b00 && s_r[j][2]) ? 1 : 0);
-         dout[16*j +: 16] <= (q > 8191) ? 16'sh7FFC : (q < -8191) ? 16'sh8004 : 16'({q[13:0], 2'b00});
-         c_r[j] <= (q > 8191) || (q < -8191);
+         // q = floor(s / 4) - tie (tie: s mod 4 = 0 and q odd) only clears q's odd bit, so
+         // 4 q = {s[15:3], s[2] & |s[1:0], 00}; q > 8191 is s >= 32768, q < -8191 is s <= -32764
+         // (no subtraction or compare after one: timing at 537.6 MHz)
+         logic hi, lo;
+         hi = (s_r[j] > 32767);
+         lo = (s_r[j] <= -32764);
+         dout[16*j +: 16] <= hi ? 16'sh7FFC : lo ? 16'sh8004 : {s_r[j][15:3], s_r[j][2] & |s_r[j][1:0], 2'b00};
+         c_r[j] <= hi || lo;
       end else begin
          dout[16*j +: 16] <= (s_r[j] > 32767) ? 16'sh7FFF : (s_r[j] < -32768) ? 16'sh8000 : s_r[j][15:0];
          c_r[j] <= (s_r[j] > 32767) || (s_r[j] < -32768);

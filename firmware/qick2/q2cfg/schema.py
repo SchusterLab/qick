@@ -56,7 +56,7 @@ SCHEMA = {
     "channels[].tones[].count": dict(type="int", default=6, doc="multi: tones of the block, 2..16"),
     "channels[].tones[].sets": dict(type="int", default=16, doc="multi: tone sets (frequency, phase, gain of every tone), a power of two 1..256; a pulse picks one with the low bits of its frequency word"),
     "channels[].tones[].band": dict(type="str", default="full", choices=("full", "limited"), doc="multi: full (q2_mtone: every tone its own generator core at the DAC rate) or limited (q2_mtbl: the tones made and summed at complex baseband, 1075.2 MS/s at N = 35, interpolated by 8 and mixed by one core at the set's centre frequency; tones within +-0.4 x 1075.2 MHz = +-430 MHz of the centre, image rejection 78.7 dB; slab/notes/qick2-top.md). Left out when full"),
-    "channels[].tones[].envelope_words": dict(type="int", default=4096, doc="envelope memory, words of 16 samples: 32-64 LUT RAM, 128-512 block RAM (8 RAMB36), 1024-4096 UltraRAM (8 URAM; 4096 = 6.8 us at 9.58 GS/s); below 1024 needs the generator's memory-type option (not yet: estimate only); 8192 and 16384 designed, not built"),
+    "channels[].tones[].envelope_words": dict(type="int", default=4096, doc="envelope memory, words of 16 samples: 32-64 LUT RAM, 128-512 block RAM (8 RAMB36), 1024-4096 UltraRAM (8 URAM; 4096 = 6.8 us at 9.58 GS/s); below 1024 needs the generator's memory-type option (not yet: estimate only); 8192 and 16384 designed, not built. A band-limited block (band = "limited") keeps only two of the 16 lanes of each word, in block RAM at any depth: 4096 words = 8 RAMB36 and no UltraRAM (7.6 us at N = 35)"),
     "captures": dict(type="list", default=[], doc="raw ADC captures (array of tables [[captures]])"),
     "captures[].name": dict(type="str", doc="capture name (default cap<i>)"),
     "captures[].adc": dict(type="str", required=True, doc="converter: tile and block, e.g. \"20\""),
@@ -356,7 +356,7 @@ def normalize(raw):
             elif ew > 4096:
                 p.append(f"{tw}.envelope_words = {ew}: only up to 4096 is built and measured so far (generator N = 12); "
                          "longer envelopes need a generator build that has not been timed.")
-            elif board.env_memory(ew) != "ultra":
+            elif board.tone_env_memory(tn, ew) != "ultra" and not board.band_limited(tn):
                 w.append(f"{tw}.envelope_words = {ew}: the envelope would go to {board.env_memory(ew).replace('lutram', 'LUT RAM').replace('block', 'block RAM')} "
                          "(no UltraRAM, so the tone is not tied to the UltraRAM column); the generator picks it by depth "
                          "(ENV_MEM auto, lab/qick2-generator 494ba58f); not yet timed in a full build. A flat-top readout pulse needs only its edges in the envelope (the flat part "
@@ -371,7 +371,7 @@ def normalize(raw):
                                             for tn in (ch.get("tones") if isinstance(ch.get("tones"), list) else [])):
         w.append(f"floorplan = {c.get('floorplan')!r}: the plan places a multi-tone block like one generator (its "
                  "region is not sized for several cores); floorplan = \"none\" leaves it to Vivado.")
-    nuram = sum(board.env_cost(tn["envelope_words"])[2] for ch in chans if isinstance(ch, dict)
+    nuram = sum(board.tone_env_cost(tn, tn["envelope_words"])[2] for ch in chans if isinstance(ch, dict)
                 for tn in ch.get("tones", []) if isinstance(tn, dict) and tn.get("envelope_words") in board.ENV_SIZES)
     if nuram > board.DEVICE["uram"]:
         p.append(f"channels: {ntone} full-band tones need {nuram} UltraRAMs for their envelopes; the device has "

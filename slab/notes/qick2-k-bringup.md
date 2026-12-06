@@ -216,5 +216,11 @@ WHS +0.010 ns. Resources: 133.5k LUT (31 %), 192k FF, 199 BRAM tiles, 529 DSP, *
   `--dur-r-ns` / `--read-us`, `--woff-ns`, `--window-ns` within 0.95 us to avoid the note.
 - Sixteen starts can wait in a player and sixteen windows in a readout without loss (bench
   checked); with 8 / 4 (P, S) a deeper burst sets the lost-command or dropped flag.
-- No DAC output options in T (q2t07 parts options, raw, dc are skipped); they are in build U.
+- No DAC output options in T (q2t07 parts options, raw, dc are skipped); they are in build U2.
+- The 0.95 us limit goes in U2: the readout block's envelope at 4096 words (7.6 us). The block
+  keeps lanes 5 and 13 of each word only (two 32-bit block RAMs, `q2_mtbl_top` em5 / em13), so
+  4096 words cost 8 RAMB36 against about 1 at 512 words, and no UltraRAM (the configurator had
+  counted it as UltraRAM like a full-band generator's envelope, which made it look impossible
+  next to the averagers). The block's bench is bit-exact at N = 12 (`MTBL_N=12 check_mtbl.py`,
+  t6s16).
 

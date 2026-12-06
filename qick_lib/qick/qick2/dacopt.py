@@ -39,7 +39,7 @@ def encode(mode="tones", dither=None, shape="white", offset=0, codes=(0, 0), hal
            step=1, clocks=1, bounce=False, round14=False):
     """Register values {name: word} (APPLY not included). dither: None/False (off) or K (amplitude
     2^K LSB, 0..10); offset, codes: signed 16-bit DAC codes. Ramp (mode "ramp"): from codes[0]
-    toward codes[1], `step` codes every `clocks` G clocks, then hold (or bounce between them).
+    toward codes[1], `step` codes every `clocks` (>= 2) G clocks, then hold (or bounce between them).
     round14: the tone sum (with offset and dither) rounded to a multiple of 4 codes in the fabric,
     ties to even, within +-32764 (the RF-DAC's 14 bits; not for raw codes)."""
     if mode not in MODES:
@@ -54,8 +54,8 @@ def encode(mode="tones", dither=None, shape="white", offset=0, codes=(0, 0), hal
     if den and not 0 <= k <= K_MAX:
         raise ValueError("dither K %r: 0..%d (amplitude 2^K LSB)" % (dither, K_MAX))
     if mode == "ramp":
-        if not (1 <= int(step) <= 0xFFFF and 1 <= int(clocks) < (1 << 24)):
-            raise ValueError("ramp: step 1..65535 codes, clocks 1..2^24-1 G clocks per step")
+        if not (1 <= int(step) <= 0xFFFF and 2 <= int(clocks) < (1 << 24)):
+            raise ValueError("ramp: step 1..65535 codes, clocks 2..2^24-1 G clocks per step")
         half = int(clocks)
     else:
         half = check_half(half) if mode == "square" else int(half) & 0xFFFFFF
@@ -149,7 +149,7 @@ class Model:
         raw = [s["codes"][v] for v in lv]
         if s["mode"] == "ramp":
             raw = [self.v] * L
-            per = s["half"] or 1
+            per = max(2, s["half"])          # at least two G clocks per step (0 and 1 mean 2)
             if self.cnt == per - 1:
                 self.cnt = 0
                 b = self.tgb

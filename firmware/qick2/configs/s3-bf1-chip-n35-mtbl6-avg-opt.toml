@@ -1,12 +1,14 @@
-# Build U (prepared): build T's configuration with the DAC output options (q2_dacopt) on both
-# channels, the drive/readout channel on the RF Out card and the bias on the DC Out card
-# (slab/notes/qick2-dac-floor.md). Build T: build S's configuration (one BF1 chip, band-limited six-tone readout block, player
+# Build U2: build T's configuration with the DAC output options (q2_dacopt) on both channels,
+# the drive/readout channel on the RF Out card and the bias on the DC Out card
+# (slab/notes/qick2-dac-floor.md), and the readout block's envelope at 4096 words (7.6 us at
+# N = 35; block RAM, not UltraRAM: the block keeps two of the 16 lanes). Build U (512 words)
+# missed timing in the output stage; U2 has the restructured stage. Build T: build S's configuration (one BF1 chip, band-limited six-tone readout block, player
 # lead) with an averager on each of the six readouts and the UltraRAM raw burst of build P, start
 # queues of 16 per player and window queues of 16 per readout. UltraRAM: the drive and bias
 # envelopes 16, the raw burst 16, six averagers of 2^14 entries 8 each = 80 of 80 (aw = 15 on all
 # six would need 96).
 name = "s3-bf1-chip-n35-mtbl6-avg-opt"
-description = "one BF1 chip: DAC 00 drive tone + six readout tones (band-limited multi-tone block), DAC 10 bias, six readouts each with an averager and the UltraRAM raw burst on ADC 20, conductor; start and window queues 16; DAC output options on both channels; N = 35 (build U)"
+description = "one BF1 chip: DAC 00 drive tone + six readout tones (band-limited multi-tone block), DAC 10 bias, six readouts each with an averager and the UltraRAM raw burst on ADC 20, conductor; start and window queues 16; DAC output options on both channels; readout envelope 4096 words; N = 35 (build U2)"
 floorplan = "none"
 place_directive = "ExtraTimingOpt"
 
@@ -39,7 +41,7 @@ output_options = true
   count = 6
   sets = 16
   band = "limited"
-  envelope_words = 512
+  envelope_words = 4096
 
 [[channels]]
 name = "q0flux"

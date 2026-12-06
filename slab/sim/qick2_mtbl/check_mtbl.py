@@ -23,7 +23,7 @@ import mtbl_model as bm  # noqa: E402
 FW = os.path.normpath(os.path.join(HERE, "..", "..", "..", "firmware"))
 CONFIGS = {"t3s4": dict(NT=3, NS=4, PI=0, PP=0), "t6s16": dict(NT=6, NS=16, PI=1, PP=1),
            "t1s1": dict(NT=1, NS=1, PI=0, PP=0)}
-N = 8
+N = int(os.environ.get("MTBL_N", "8"))   # envelope words 2^N (12: 4096, the long readout envelope)
 SOURCES_V = ["ip/axis_signal_gen_v6/src/synchronizer_n.vhd", "ip/axis_signal_gen_v6/src/data_writer.vhd"]
 SOURCES_SV = ["ip/axis_sg_b_v1/src/cand_gen_pkg.sv", "ip/axis_sg_b_v1/src/cand_gen_core.sv",
               "qick2/hdl/q2_mtbl_coef.svh", "qick2/hdl/q2_hb2x.sv", "qick2/hdl/q2_mtbl_top.sv",

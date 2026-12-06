@@ -3,6 +3,31 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-12-05 (evening): build U missed timing; U2 restructured and queued; long readout envelope; start-slip check
+
+Branch `lab/qick2-top`. Notes: `slab/notes/qick2-dac-floor.md` section 6, `slab/notes/qick2-k-bringup.md`
+(image T), `slab/board-tests/qick2/README.md`.
+
+- Build U (T plus the DAC output options) missed timing: G WNS -0.070 ns over 120 endpoints after
+  the implementation run, -0.007 ns over 22 after the polish rounds. The failing endpoints, all
+  listed from the checkpoints: 78 in the sum stages' round14 output stage, 23 in q2_dacopt
+  (ramp step, dither add), 16 in players (their known near-critical paths), 3 other.
+- Fixed structurally, bit-exact and with the same DAC latency: round14 as a bit operation (q's
+  odd bit cleared on a tie, saturation compares on the sum itself); the dither term registered a
+  clock ahead; the ramp's next values registered every clock. The last one needs two clocks per
+  ramp step: the shortest ramp step is now 2 G (HALF 0 and 1 play as 2), the only behaviour
+  change. Bench 39 segments bit-exact; mutants rerun (two survived the first rerun, round14's
+  -32764 edge and the two-clock minimum; segments added for both, then killed).
+- The readout block's envelope (band-limited block) at 4096 words: 8 RAMB36, no UltraRAM. The
+  configurator counted it as UltraRAM like a full-band envelope; now `board.tone_env_cost`.
+  Block bench bit-exact at N = 12. In U2 (readout pulses up to 7.6 us).
+- U2 queued behind the two stock-firmware builds (the job waits for every lock job queued
+  before it), with the options' out-of-context check first under the same lock.
+- `q2t08_startslip.py`: the B29 start-slip check (carrier inside the envelope, single-shot phase
+  of every pulse over many starts, 1 to 4 pulses per shot). Dry run passes; with `--dry-slip` (a
+  modelled B29 slip) it fails as it should. QICK II has no asynchronous FIFO between a timed
+  command and a pulse's start (details in the script's docstring).
+
 ## 2026-12-05: QICK II build T (averagers on six readouts, deeper queues); DAC output options, small-gain floor script
 
 Branch `lab/qick2-top`. Notes: `slab/notes/qick2-dac-floor.md`, `slab/notes/qick2-top.md`.

@@ -18,7 +18,7 @@
 //   (c) raw codes: MODE 1 plays code A on every sample; MODE 2 a square wave between A (first)
 //       and B, half period HALF samples: 1, 2, 4 or 8 (a fixed lane pattern) or a multiple of 16
 //       (HALF / 16 G clocks per half, from APPLY); MODE 3 a slow ramp: every sample the value v,
-//       v = A at APPLY, and every HALF G clocks (0 = 1) v moves STEP codes (0 = 1) toward the
+//       v = A at APPLY, and every HALF G clocks (at least 2; 0 and 1 mean 2) v moves STEP codes (0 = 1) toward the
 //       target (B first), stopping on it; on the target it holds (BOUNCE 0) or, BOUNCE 1, the
 //       target changes to the other end and v moves on (a triangle between A and B). A constant
 //       (MODE 1) or a ramp's end holds as long as the settings stay. Tones, offset and dither are
@@ -134,7 +134,6 @@ reg [3:0]  k = 4'd0;
 reg [15:0] ca = '0, cb = '0;
 reg [23:0] half = '0;
 reg [31:0] x [L];
-reg [10:0] rp = '0;                 // r of lane L-1, the clock before
 reg [23:0] cnt = '0;
 reg [15:0] stp = '0;
 reg        bounce = 1'b0;
@@ -150,10 +149,9 @@ wire signed [17:0] ea_n = $signed({{2{a_raw[15]}}, a_raw[15:0]}), eb_n = $signed
 reg signed [17:0] am = '0, ap = '0, bm = '0, bp = '0;
 // cnt counts down from rl (the clocks per ramp step or square half, minus 1) to 0: the event
 reg [23:0] rl = '0;
-wire [23:0] rl_n = (a_ctrl[1:0] == 2'd3) ? ((a_half == 24'd0) ? 24'd0 : a_half - 24'd1)
+wire [23:0] rl_n = (a_ctrl[1:0] == 2'd3) ? ((a_half < 24'd2) ? 24'd1 : a_half - 24'd1)
                                          : 24'(a_half[23:4]) - 24'd1;
 reg        ph = 1'b0;
-reg        first = 1'b0;
 
 function automatic [31:0] xs32(input [31:0] v);
    reg [31:0] t;
@@ -174,6 +172,16 @@ wire [1:0] shn = (a_ctrl[4:3] == 2'd3) ? 2'd0 : a_ctrl[4:3];
 // od = cst + (r[j] -/+ r[j-1] or r[j]) with dither, cst0 without; both from the settings
 reg signed [17:0] cst = '0, cst0 = '0;
 reg sh_hp = 1'b0, sh_lp = 1'b0;
+// the dither term of each lane, registered a clock ahead from the next r (timing at 537.6 MHz)
+reg signed [12:0] dq [L];
+function automatic signed [12:0] dterm(input [10:0] rj, input [10:0] rq, input hp, input lp);
+   dterm = hp ? $signed({2'b00, rj}) - $signed({2'b00, rq}) : lp ? $signed({2'b00, rj}) + $signed({2'b00, rq})
+             : $signed({2'b00, rj});
+endfunction
+// ramp: the next value toward either end, registered every clock from v; a step (at least two
+// clocks apart) takes the one toward the target (timing at 537.6 MHz)
+reg signed [17:0] na_r = '0, nb_r = '0;
+reg eqa_r = 1'b0, eqb_r = 1'b0;
 
 always @(posedge gclk) begin      // (not always_ff: the initial block below gives power-up values)
    tog_s <= {tog_s[1:0], a_tog};
@@ -189,41 +197,45 @@ always @(posedge gclk) begin      // (not always_ff: the initial block below giv
       den <= a_ctrl[2];
       k <= a_ctrl[11:8];
       ca <= a_raw[15:0]; cb <= a_raw[31:16]; half <= a_half;
-      for (int j = 0; j < L; j++) begin
-         logic [31:0] s0;
-         s0 = a_seed ^ (32'h9E3779B9 * 32'(j + 1));
-         s0 = (s0 == 32'd0) ? 32'h9E3779B9 * 32'(j + 1) : s0;
-         x[j] <= s0;
-         r[j] <= 11'(s0[11:0] & Mn);
+      begin
+         logic [10:0] rn [L];
+         for (int j = 0; j < L; j++) begin
+            logic [31:0] s0;
+            s0 = a_seed ^ (32'h9E3779B9 * 32'(j + 1));
+            s0 = (s0 == 32'd0) ? 32'h9E3779B9 * 32'(j + 1) : s0;
+            x[j] <= s0;
+            rn[j] = 11'(s0[11:0] & Mn);
+            r[j] <= rn[j];
+         end
+         for (int j = 0; j < L; j++)       // lane 0: r[n - 1] = 0 at the first clock
+            dq[j] <= dterm(rn[j], (j == 0) ? 11'd0 : rn[j - 1], shn == 2'd1, shn == 2'd2);
       end
       cst0 <= 18'($signed(a_off)) + (a_ctrl[6] ? 18'sd2 : 18'sd0);
       cst <= 18'($signed(a_off)) + (a_ctrl[6] ? 18'sd2 : 18'sd0)
              - ((shn == 2'd2) ? 18'($signed({1'b0, Mn})) : (shn == 2'd1) ? 18'sd0 : 18'($signed({1'b0, An})));
       sh_hp <= (shn == 2'd1); sh_lp <= (shn == 2'd2);
-      cnt <= rl_n; rl <= rl_n; ph <= 1'b0; first <= 1'b1;
+      cnt <= rl_n; rl <= rl_n; ph <= 1'b0;
    end else begin
-      for (int j = 0; j < L; j++) begin
-         logic [31:0] xn;
-         xn = xs32(x[j]);
-         x[j] <= xn;
-         r[j] <= 11'(xn[11:0] & M);
+      begin
+         logic [10:0] rn [L];
+         for (int j = 0; j < L; j++) begin
+            logic [31:0] xn;
+            xn = xs32(x[j]);
+            x[j] <= xn;
+            rn[j] = 11'(xn[11:0] & M);
+            r[j] <= rn[j];
+         end
+         for (int j = 0; j < L; j++)       // lane 0: r[n - 1] is lane 15 of this clock
+            dq[j] <= dterm(rn[j], (j == 0) ? r[L-1] : rn[j - 1], sh_hp, sh_lp);
       end
-      rp <= r[L-1];
-      first <= 1'b0;
       if (mode == 2'd3) begin
          if (cnt == 24'd0) begin
             // one step toward the target, clamped at it; at the target with bounce, toward the
-            // other end (both computed in parallel, chosen by v == tg)
-            logic signed [17:0] up, dn, vx, na, nb;
+            // other end (both prepared the clock before, chosen by v == target)
             logic flip;
             cnt <= rl;
-            vx = 18'(v);
-            up = vx + st;
-            dn = vx - st;
-            na = (vx < ea) ? ((vx > am) ? ea : up) : (vx > ea) ? ((vx < ap) ? ea : dn) : vx;   // toward A
-            nb = (vx < eb) ? ((vx > bm) ? eb : up) : (vx > eb) ? ((vx < bp) ? eb : dn) : vx;   // toward B
-            flip = (tgb ? (vx == eb) : (vx == ea)) && bounce;
-            v <= 17'((tgb ^ flip) ? nb : na);
+            flip = (tgb ? eqb_r : eqa_r) && bounce;
+            v <= 17'((tgb ^ flip) ? nb_r : na_r);
             if (flip) tgb <= ~tgb;
          end else cnt <= cnt - 24'd1;
       end else if (half[23:4] != 20'd0) begin
@@ -231,15 +243,21 @@ always @(posedge gclk) begin      // (not always_ff: the initial block below giv
          else cnt <= cnt - 24'd1;
       end
    end
-   // offset + dither, one register (from this clock's r): white r - A, high-pass r - r_prev,
-   // low-pass r + r_prev - M; the constants (offset, -A or -M, round14's 2) are in cst
-   for (int j = 0; j < L; j++) begin
-      logic signed [12:0] d, rj, rq;
-      rj = $signed({2'b00, r[j]});
-      rq = (j == 0) ? (first ? 13'sd0 : $signed({2'b00, rp})) : $signed({2'b00, r[(j + L - 1) % L]});
-      d = sh_hp ? rj - rq : sh_lp ? rj + rq : rj;
-      od[18*j +: 18] <= (!den || take) ? cst0 : cst + 18'(d);
+   begin
+      logic signed [17:0] vx, up, dn;
+      vx = 18'(v);
+      up = vx + st;
+      dn = vx - st;
+      na_r <= (vx < ea) ? ((vx > am) ? ea : up) : (vx > ea) ? ((vx < ap) ? ea : dn) : vx;   // toward A
+      nb_r <= (vx < eb) ? ((vx > bm) ? eb : up) : (vx > eb) ? ((vx < bp) ? eb : dn) : vx;   // toward B
+      eqa_r <= (vx == ea);
+      eqb_r <= (vx == eb);
    end
+   // offset + dither, one register (from this clock's r): white r - A, high-pass r - r_prev,
+   // low-pass r + r_prev - M; the r terms are in dq, the constants (offset, -A or -M,
+   // round14's 2) in cst
+   for (int j = 0; j < L; j++)
+      od[18*j +: 18] <= (!den || take) ? cst0 : cst + 18'(dq[j]);
    raw_en <= (mode != 2'd0);
    rnd14 <= r14 && (mode == 2'd0);
    for (int j = 0; j < L; j++) begin
@@ -259,6 +277,7 @@ initial begin
    for (int j = 0; j < L; j++) begin
       x[j] = 32'h9E3779B9 * 32'(j + 1);
       r[j] = 11'(x[j][11:0] & 12'd1);
+      dq[j] = $signed({2'b00, r[j]});
    end
    od = '0; raw_en = 1'b0; raw_w = '0; rnd14 = 1'b0;
 end

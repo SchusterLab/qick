@@ -89,7 +89,7 @@ The options:
 - **Raw codes**, played in place of the tones (no offset, dither or rounding):
   - a constant;
   - a square wave between codes A and B, half period 1, 2, 4, 8 samples or any multiple of 16;
-  - a slow ramp: from A toward B, STEP codes every N G clocks (N up to 2^24, about 31 ms), holding
+  - a slow ramp: from A toward B, STEP codes every N G clocks (N from 2 to 2^24, about 3.7 ns to 31 ms), holding
     at the end or bouncing between A and B.
   - A constant or a ramp's end holds as long as the settings stay: long holds.
 - **round14**, as in section 1.
@@ -98,16 +98,16 @@ The pieces:
 - RTL: `firmware/qick2/hdl/q2_dacopt.sv` and `q2_sum.sv` (OPT).
 - Model: `qick.qick2.dacopt`.
 - Bench: `slab/sim/qick2_dacopt/check.py`. All passed (RESULT ok), including:
-  - 36 segments: offset with saturation at both ends, an offset plus dither beyond 16 bits, every
+  - 39 segments: offset with saturation at both ends, an offset plus dither beyond 16 bits, every
     dither shape and amplitude edge;
   - square waves of every half-period kind, three ramps and a hold, round14 near zero and at both
     clip ends;
   - writes without APPLY, register read-back;
   - dither statistics over 67k samples (mean, variance, lag-1 correlation -0.5 / 0 / +0.5).
-- Mutants: `mutants.py`, 18 of 18 killed (lane order, first-sample reset, dither bias, 16-bit od,
-  ramp overshoot, down clamp, square and ramp periods, mask of the next r, r a clock late, zero
-  seed, clip in raw mode, low-pass constant, round14 tie, saturation and constant with and
-  without dither, bounce).
+- Mutants: `mutants.py`, 19 (lane order, first-sample reset, dither bias, 16-bit od, ramp
+  overshoot, down clamp, square and ramp periods, the ramp's two-clock minimum, mask of the next
+  r, r a clock late, zero seed, clip in raw mode, low-pass constant, round14 tie, saturation and
+  constant with and without dither, bounce).
 - Library:
   - `Qick2Core.dac_options(ch, mode=..., dither=K, shape=..., offset=..., codes=(A, B), half=...,
     step=..., clocks=..., bounce=..., round14=...)` applies the settings and reads them back;
@@ -238,17 +238,42 @@ What a fix there would be:
 ## 6. Cost and the next build
 
 - **Cost** (`slab/sim/qick2_dacopt/run_ooc.sh`: one two-tone channel's sum stage, out of context,
-  1.860 ns): 451 LUT / 1569 FF without the options, 4290 LUT / 3524 FF with them, so **about
-  3.8k LUT and 2.0k FF per channel** (16 xorshift32 generators of 32 bits, 16 lanes of 18-bit
-  offset and dither adders, the round14 stage and the raw-code multiplexers). Timing: met by
-  +0.006 ns at 537.6 MHz. The first version failed by 0.32 ns, so two changes went in:
-  - the dither mask is registered one clock ahead, and the constant part (offset, -A or -M,
-    round14's 2) is precomputed at APPLY;
-  - the ramp compares v against end -/+ step registers set at APPLY, and its period counter
-    counts down to 0.
-  Behaviour is unchanged: the bench is bit-exact, with new segments (both clip edges of
-  round14; ramp clamps at both ends, going up and down; 36 segments). Mutants: 18 of 18 killed.
-  Two channels add about 7.7k LUT to image T's 133.5k (31 % of the device).
-- **Build U** (`configs/s3-bf1-chip-n35-mtbl6-avg-opt.toml`, UID 0x2D766A84, queued) is build T's configuration plus
-  `output_options = true` on both channels. Its core bench passes (options off, bit-exact).
+  1.860 ns): 451 LUT / 1569 FF without the options, 4290 LUT / 3524 FF with them (first
+  restructured version), so **about 3.8k LUT and 2.0k FF per channel** (16 xorshift32
+  generators, 16 lanes of offset and dither adders, the round14 stage, the raw-code
+  multiplexers). Two channels: about 7.7k LUT on image T's 133.5k (31 % of the device).
+- **Build U missed timing** (UID 0x2D766A84; 2026-12-05). After the implementation run the G
+  clock had WNS -0.070 ns over 120 endpoints, and the post-route polish rounds left -0.007 ns
+  over 22. R +0.073 ns, AXI +0.251 ns. Not delivered. All failing endpoints, from the
+  checkpoints (`get_timing_paths -slack_lesser_than 0`):
+
+  | where | endpoints after implementation | after polish | path |
+  |---|---|---|---|
+  | channel sum stages (`u_sum0`, `u_sum1`) | 78 | 8 | `s_r` to `dout`: the round14 output stage (a subtraction, then compares on its result) |
+  | output options (`u_dopt0`, `u_dopt1`) | 23 | 4 | ramp step `stp`/`v` to `v`; dither `r` to `od` |
+  | players (`u_player0..2`) | 16 | 10 | `pr.endp` to `busy` CE; `chX` to `xs` (86 % route) |
+  | generator 2, system | 3 | 0 | |
+
+  So it was the option path, as expected, but mostly the sum stage's round14 rather than
+  `q2_dacopt` itself. The player paths are the lab player's known near-critical ones (+0.053 ns
+  out of context, T met with them): they got worse with 7.7k more LUT nearby, and nothing in
+  them was changed.
+- **The structural fix (U2)** keeps behaviour bit for bit and the DAC latency unchanged; no lead
+  had to move:
+  - round14 without arithmetic. q = floor(s / 4) - tie only clears q's odd bit, so the output is
+    {s[15:3], s[2] & |s[1:0], 00}, saturated when s >= 32768 or s <= -32764: two compares on
+    s and a multiplexer, the same depth as the plain saturation;
+  - the dither term of each lane is registered a clock ahead from the next xorshift state
+    (lane 0's neighbour is lane 15 of the current clock), so `od` = constant + one register: one
+    adder;
+  - the ramp's next value toward either end, and v = end, are registered every clock, and a
+    step takes the right one. That needs at least two G clocks between steps, so **a ramp step
+    now takes at least 2 G clocks** (HALF 0 and 1 play as 2; `encode` refuses clocks < 2). This
+    is the only behaviour change: 3.7 ns per step is still far faster than any slow ramp needs.
+  - Bench bit-exact (39 segments, three new: the -32764 clip edge, HALF 0 and 1 written
+    directly); the mutants include the two-clock minimum. Out-of-context timing of the new stage
+    runs first in the U2 job, under the lock.
+- **Build U2** (`configs/s3-bf1-chip-n35-mtbl6-avg-opt.toml`) is T plus the options on both
+  channels plus the readout block's envelope at 4096 words. It is queued behind the stock
+  builds.
 - `cfg_hash` of T is unchanged by the new field (left out at false).

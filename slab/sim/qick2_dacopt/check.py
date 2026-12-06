@@ -57,13 +57,17 @@ SEGMENTS = [
      dict(mode="square", codes=(-32768, 32767), half=48, dither=4, offset=9), 300),
     ("raw square half 4096 (256 G)", 1000, dict(mode="square", codes=(100, -100), half=4096), 1200),
     ("raw ramp -40 -> +42, 4 codes per 3 G, hold", 1000, dict(mode="ramp", codes=(-40, 42), step=4, clocks=3), 300),
-    ("raw ramp +12 <-> -12, 1 code per G, bounce", 1000, dict(mode="ramp", codes=(12, -12), step=1, clocks=1, bounce=True), 300),
+    ("raw ramp +12 <-> -12, 1 code per 2 G (the shortest), bounce", 1000, dict(mode="ramp", codes=(12, -12), step=1, clocks=2, bounce=True), 300),
     ("raw ramp full scale, 65535 codes per 5 G, bounce", 1000,
      dict(mode="ramp", codes=(-32768, 32767), step=65535, clocks=5, bounce=True), 300),
     ("raw ramp -41 <-> 40, 4 codes per 2 G, bounce (clamped at both ends)", 1000,
      dict(mode="ramp", codes=(-41, 40), step=4, clocks=2, bounce=True), 300),
-    ("raw ramp 40 -> -42, 4 codes per G, hold (clamped going down)", 1000,
-     dict(mode="ramp", codes=(40, -42), step=4, clocks=1), 100),
+    ("raw ramp 40 -> -42, 4 codes per 2 G, hold (clamped going down)", 1000,
+     dict(mode="ramp", codes=(40, -42), step=4, clocks=2), 100),
+    ("raw ramp, HALF 0 written directly (plays as 2 G per step), bounce", 1000,
+     dict(mode="ramp", codes=(-5, 5), step=1, clocks=2, bounce=True, _regs=dict(HALF=0)), 100),
+    ("raw ramp, HALF 1 written directly (plays as 2 G per step)", 1000,
+     dict(mode="ramp", codes=(5, -5), step=1, clocks=2, _regs=dict(HALF=1)), 60),
     ("raw ramp A = B (hold)", 1000, dict(mode="ramp", codes=(-4, -4), step=8, clocks=2, bounce=True), 100),
     ("round14, tones near zero", 8, dict(round14=True), 400),
     ("round14 + offset -2 + dither K2, tones +-20000 (both clip ends)", 20000,
@@ -72,11 +76,25 @@ SEGMENTS = [
      dict(round14=True, offset=-32768), 100),
     ("round14 at the clip edges: offset +32767, tones -2..0 (q = 8192 saturates)", 1,
      dict(round14=True, offset=32767), 100),
+    ("round14 at the clip edges: offset -32766, tones -2..0 (s = -32764 saturates)", 1,
+     dict(round14=True, offset=-32766), 100),
     ("round14 with raw square (round not applied)", 1000, dict(round14=True, mode="square", codes=(-1, 2), half=1), 100),
     ("all zero applied", 1000, "zero", 300),
     ("offset +3 again", 4, dict(offset=3), 300),
     ("all zero applied again", 1000, "zero", 300),
 ]
+
+
+def enc(st):
+    """Registers of a segment's settings; "_regs" overrides words after encoding (values the
+    library refuses, e.g. a ramp's HALF 0 or 1, which the RTL plays as 2)."""
+    if st == "zero":
+        return DO.encode()
+    st = dict(st)
+    over = st.pop("_regs", {})
+    r = DO.encode(**st)
+    r.update(over)
+    return r
 
 
 def vectors():
@@ -90,7 +108,7 @@ def vectors():
             out += [f"w {R['CTRL']:02x} {r['CTRL']:08x}", f"w {R['OFFSET']:02x} {r['OFFSET']:08x}",
                     f"r {R['CTRL']:02x}", f"r {R['OFFSET']:02x}", f"r {R['STATUS']:02x}"]
         else:
-            r = DO.encode() if st == "zero" else DO.encode(**st)
+            r = enc(st)
             for k_ in ("CTRL", "OFFSET", "RAW", "HALF", "SEED", "STEP"):
                 out.append(f"w {R[k_]:02x} {r[k_]:08x}")
             out += [f"r {R[k_]:02x}" for k_ in ("ID", "CTRL", "OFFSET", "RAW", "HALF", "SEED", "STEP")]
@@ -164,7 +182,7 @@ def check(work):
     stats = {}
     for i, seg in enumerate(seg_applied):
         name, amp, st, n = seg
-        regs = DO.encode() if st == "zero" else DO.encode(**st)
+        regs = enc(st)
         a0, a1 = starts[i], starts[i + 1]
         found = None
         for dly in range(0, 24):
@@ -222,7 +240,7 @@ def check(work):
             r = DO.encode(dither=7, offset=-1234)
             exp += [(R["CTRL"], r["CTRL"]), (R["OFFSET"], r["OFFSET"]), (R["STATUS"], None)]
             continue
-        r = DO.encode() if st == "zero" else DO.encode(**st)
+        r = enc(st)
         exp += [(R["ID"], DO.ID)] + [(R[k_], r[k_]) for k_ in ("CTRL", "OFFSET", "RAW", "HALF", "SEED", "STEP")]
         exp.append((R["STATUS"], None))
     okr = len(exp) == len(reads) and all(a == b and (w is None or w == v) for (a, w), (b, v) in zip(exp, reads))

@@ -65,6 +65,31 @@ def env_cost(words):
     return (0, 0, 8 * max(1, words // 4096))
 
 
+def band_limited(tn):
+    """A band-limited multi-tone block (configuration tone: kind multi, band limited; plan or
+    description tone: multi.band limited)."""
+    m = tn.get("multi")
+    if isinstance(m, dict):
+        return m.get("band") == "limited"
+    return tn.get("kind") == "multi" and tn.get("band", "full") == "limited"
+
+
+def tone_env_memory(tn, words=None):
+    """env_memory for a tone: a band-limited block keeps only lanes 5 and 13 of each word (two
+    32-bit block RAMs of `words` entries, q2_mtbl_top em5 / em13), whatever the depth."""
+    words = words if words is not None else tn.get("envelope_words", tn.get("env_words"))
+    return "block" if band_limited(tn) else env_memory(words)
+
+
+def tone_env_cost(tn, words=None):
+    """env_cost for a tone; a band-limited block: two RAMB36 columns of words x 32 bits
+    (RAMB36 as 1024 x 36 or 4096 x 9: ceil(words / 1024) each), nothing else."""
+    words = words if words is not None else tn.get("envelope_words", tn.get("env_words"))
+    if band_limited(tn):
+        return (0, 2 * max(1, -(-words // 1024)), 0)
+    return env_cost(words)
+
+
 def rawcap_uram(words):
     """UltraRAM of a q2_rawcap of `words` words of 128 bit: two URAM288 (4096 x 72) across, one
     pair per 4096 words."""
