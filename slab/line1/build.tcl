@@ -8,7 +8,8 @@ if { ![regexp {^0x[0-9A-Fa-f]{8}$} $uid] } { puts "BUILD usage: -tclargs 0x<8 he
 set argv [list]
 set argc 0
 if {[catch {source ./proj_2024.tcl} err]} { puts "CREATE_RESULT FAIL: $err"; exit 1 }
-puts "CREATE_RESULT ok line 1 tProc [get_property VLNV [get_bd_cells qick_processor_0]] stage [get_property VLNV [get_bd_cells -quiet dac_zc_0]]"
+set stage [get_bd_cells -quiet dac_zc_0]
+puts "CREATE_RESULT ok line 1 tProc [get_property VLNV [get_bd_cells qick_processor_0]] stage [expr {$stage eq "" ? "none" : [get_property VLNV $stage]}]"
 set fp [open usr_access.tcl w]
 puts $fp "set_property BITSTREAM.CONFIG.USR_ACCESS $uid \[current_design\]"
 close $fp
