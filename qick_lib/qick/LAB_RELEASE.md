@@ -8,6 +8,15 @@ The full list of differences from upstream is `slab/CHANGES.md` in the
 repository. The firmware builds that go with each release are listed in
 `lab_firmware.json` next to this file (`qick.lab_release.firmware()`).
 
+## Line 1: stock plus fixes (branch `lab/line1`, not released)
+
+Upstream's RF-board ZCU216 standard design and library with only these fixes, each its own `feat/`
+branch (a pull-request candidate): the fixed-latency tProc crossings with their constraints (B29), the
+DAC output stage with dither (B9; opt-in: `QickSoc(dac_dither=True)` or `'auto'`; default-on is what we
+expect to recommend to the maintainers after the line-1 board run), the tProc held-push clear (B1) and
+trigger/data read enable (B2), reset before arming the buffers (B5), SPI transfer wait (B23),
+`BiasAD5781.set_volt` (B28). Install the library from the same branch as the image.
+
 ## Unreleased firmware (branch `lab/zc-cdcsync`)
 
 - B29 fix in the tProc crossings (`axis_cdcsync_v1` with `fifo_dc_fixlat`):
@@ -25,6 +34,9 @@ repository. The firmware builds that go with each release are listed in
   data (`acquire`, `acquire_decimated`, thresholds) come back at an averaging buffer's scale and offset.
   Before, they were rotated by -90 degrees, halved, and offset by about -0.5 per sample.
 - `RFQickSoc216V1` opens the lab firmware's RF-board output gate (`rfb_gate=False` to skip).
+- DAC dither (images with the dac_zc stage) is on by default on outputs the library knows to be AC-coupled
+  RF (RF Out cards): gated RPDF, 9 bits. Never on DC Out or unknown outputs (a bare board stays off);
+  `QickSoc(dac_dither=False)` turns it off, and the stage then passes samples through bit for bit.
 - On firmware with the late flag, multi-word pulses (flat-top) no longer set it; compile-time warnings for
   entries that will certainly be dispatched late; `reset_phases()` staggers readouts sharing a port.
 - With a TIME_ZERO generator (sg_b), a warning when a readout's phase is never reset, and an opt-in

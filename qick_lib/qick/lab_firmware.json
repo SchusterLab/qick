@@ -1,5 +1,5 @@
 {
-  "comment": "Lab firmware builds and the lab library release they were made for. Identify a bitfile with qick.lab_release.identify(path).",
+  "comment": "Lab firmware builds and the lab library release they were made for. Identify a bitfile with qick.lab_release.identify(path). \"line\": 1 stock plus fixes, 2 the lab line (the default; entries without the field are line 2), 3 QICK II (slab/README.md).",
   "builds": [
     {
       "name": "slab_tprocv2_216_2026-11-25_overflow-fix",
@@ -11,7 +11,8 @@
       "bit_sha256": "e20611d4cedcc8e47f51be4f33f9bd15d95472d5fe92ef967d66fd11434855a7",
       "hwh_sha256": "b5afbb834918ec96e5369361e5db6055dd4b6e9373dd8bedff341ce7d0a3c7c3",
       "summary": "Stock tProc v2 standard design with weighted readout buffers (N_WGT 13), weight-loading DMA, FIFO_GUARD 8 with lost-push flags (tProc revision 29), TIME_SYNC_PERIOD 28.",
-      "status": "ran on a lab board"
+      "status": "ran on a lab board",
+      "line": 2
     },
     {
       "name": "slab_tprocv2_216_2026-11-26_weighted-large",
@@ -23,7 +24,8 @@
       "bit_sha256": "9f3cec7501f51989924c0fdf30894967e6ec09649be2953b0f910940770408ed",
       "hwh_sha256": "d9fe92f5fa86f882b68b651885e1dd29a7e1c482fdba98b63cf1163da485be85",
       "summary": "As overflow-fix, plus tProc PMEM_AW 14 (16384 program words); weighted buffers 0 and 1 N_BUF 14, N_WGT 14; buffers 2-9 N_WGT 13.",
-      "status": "ran on a lab board"
+      "status": "ran on a lab board",
+      "line": 2
     },
     {
       "name": "slab_tprocv2_216_2026-11-27_plain-large",
@@ -35,7 +37,8 @@
       "bit_sha256": "a004d9c44946b914bbccecf7e1f9270df5a163a965df156bd1d1ed144e0b751c",
       "hwh_sha256": "76de82c6e439709aa41820e9b72a449160049fe9059f7152330b27eedfbefaf7",
       "summary": "Stock tProc v2 standard design (axis_avg_buffer 1.2, no weights), TIME_SYNC_PERIOD 28, PMEM_AW 14, N_BUF 15 on avg buffers 0 and 1.",
-      "status": "not run on a board"
+      "status": "not run on a board",
+      "line": 2
     },
     {
       "name": "slab_tprocv2_216rfb_2026-11-28_standard",
@@ -48,7 +51,8 @@
       "hwh_sha256": "1fd8865524ede2f8343e0c945700a554eb5ac8b220dd22bf39bc4aadc49b711e",
       "uid": "0x7D86A1B2",
       "summary": "The lab ZCU216 image. RF-board design (qick_tprocv2_216_rfbv2_standard) with the lab changes: weighted buffers 1.3 on all 11 readouts with weight DMA, TIME_SYNC_PERIOD 28, FIFO_GUARD 8. PMEM_AW 13; buffers 0 and 1 N_BUF 14; N_WGT 13 everywhere. RF-board outputs behind rfb_gate (hi-Z at power-up); firmware UID in USR_ACCESS, read at fw_uid_gpio.",
-      "status": "superseded by slab_tprocv2_216rfb_2026-11-28b_standard (PMOD0 triggers); not run on a board"
+      "status": "superseded by slab_tprocv2_216rfb_2026-11-28b_standard (PMOD0 triggers); not run on a board",
+      "line": 2
     },
     {
       "name": "slab_tprocv2_216rfb_2026-11-28_compact",
@@ -61,7 +65,8 @@
       "hwh_sha256": "bec0c7ae22365c669f39d8d7dabf5bf9b4820a285ca563d76596508bb3415870",
       "uid": "0x131DF35A",
       "summary": "Fallback for the standard image, built in parallel: as standard but N_BUF 13 on buffers 0 and 1.",
-      "status": "superseded by slab_tprocv2_216rfb_2026-11-28b_compact (PMOD0 triggers); not run on a board"
+      "status": "superseded by slab_tprocv2_216rfb_2026-11-28b_compact (PMOD0 triggers); not run on a board",
+      "line": 2
     },
     {
       "name": "slab_tprocv2_216rfb_2026-11-28b_standard",
@@ -74,7 +79,8 @@
       "hwh_sha256": "0f68934dfa778ec746d36673452c98b26cc42109c48e9a0837305ba09e7caeff",
       "uid": "0x275C051E",
       "summary": "As 2026-11-28_standard, plus tProc triggers 0-4 on PMOD0 pins 0-4 (G15, G16, H14, H15, G13), OR-ed with pmod_led_gpio bits 1, 3, 5, 7, 0; PMOD0 pins 5-7 stay GPIO. tProc revision 29.",
-      "status": "superseded by slab_tprocv2_216rfb_2026-11-29_standard-r30 (held-push fix); not run on a board"
+      "status": "superseded by slab_tprocv2_216rfb_2026-11-29_standard-r30 (held-push fix); not run on a board",
+      "line": 2
     },
     {
       "name": "slab_tprocv2_216rfb_2026-11-28b_compact",
@@ -87,7 +93,8 @@
       "hwh_sha256": "eb1f3454e935aee08446bbb0596169fbd1e5a5fd3fd5b409b571e4a62cdc427e",
       "uid": "0x166A882B",
       "summary": "As 2026-11-28b_standard but N_BUF 13 on buffers 0 and 1 (fallback, built in parallel).",
-      "status": "superseded by slab_tprocv2_216rfb_2026-11-29_standard-r31 (no compact rebuild; standard met timing); not run on a board"
+      "status": "superseded by slab_tprocv2_216rfb_2026-11-29_standard-r31 (no compact rebuild; standard met timing); not run on a board",
+      "line": 2
     },
     {
       "name": "slab_tprocv2_216rfb_2026-11-28_standard-intclk",
@@ -100,7 +107,8 @@
       "hwh_sha256": "7f8099ddd521419eb2e2ab524185d2b05a61f6572898ae0ea826bb34e47d5b82",
       "uid": "0x04060244",
       "summary": "Integer clock plan (N = 39, B = 299.52 MHz): DAC tile 0 9584.64 MS/s, tiles 1-3 4792.32 MS/s, ADC 2396.16 MS/s; generators 599.04 / 299.52, readouts 299.52, tProc time 449.28, core 149.76 MHz from ADC tile 2 with MMCM relock; TIME_SYNC_PERIOD 3. As 2026-11-28b_standard otherwise (PMOD0 triggers), with the held-push fix (tProc revision 30), no late-dispatch flags.",
-      "status": "superseded by slab_tprocv2_216rfb_2026-11-29_standard-intclk-r31 (late-dispatch flags); not run on a board; experimental clocks"
+      "status": "superseded by slab_tprocv2_216rfb_2026-11-29_standard-intclk-r31 (late-dispatch flags); not run on a board; experimental clocks",
+      "line": 2
     },
     {
       "name": "slab_tprocv2_216rfb_2026-11-29_standard-r30",
@@ -113,7 +121,8 @@
       "hwh_sha256": "fcdabb26e3c818ce143e2e87abc496242839c8d7813adf168a0d55cda8ea0950",
       "uid": "0x3A82C78D",
       "summary": "As 2026-11-28b_standard (PMOD0 triggers) with the held-push fix: dispatcher pushes held while the core is stopped are cleared on a core reset (tProc revision 30). No late-dispatch flags.",
-      "status": "superseded by slab_tprocv2_216rfb_2026-11-29_standard-r31 (late-dispatch flags); not run on a board"
+      "status": "superseded by slab_tprocv2_216rfb_2026-11-29_standard-r31 (late-dispatch flags); not run on a board",
+      "line": 2
     },
     {
       "name": "slab_tprocv2_216rfb_2026-11-29_standard-r31",
@@ -126,7 +135,8 @@
       "hwh_sha256": "632cf2697594310c5776e026b4efe954e67d9486ee230722b02751de1e308073",
       "uid": "0x22DB0931",
       "summary": "The lab image candidate: as 2026-11-28b_standard (PMOD0 triggers) with tProc revision 31: lost-push flags (FIFO_GUARD 8), held-push fix (pushes held while the core is stopped are cleared on a core reset), sticky late-dispatch flags (LATE_FLAG 1) and the double-dispatch fix.",
-      "status": "not run on a board"
+      "status": "not run on a board",
+      "line": 2
     },
     {
       "name": "slab_tprocv2_216rfb_2026-11-29_standard-intclk-r31",
@@ -139,7 +149,8 @@
       "hwh_sha256": "a3040f6e800e14b3563ea195935975386f635d3740df97462ee5ada827cb4506",
       "uid": "0x81B0CE30",
       "summary": "As 2026-11-28_standard-intclk (integer clock plan, N = 39, B = 299.52 MHz, TIME_SYNC_PERIOD 3, PMOD0 triggers) with tProc revision 31: lost-push flags, held-push fix, late-dispatch flags and the double-dispatch fix.",
-      "status": "not run on a board; experimental clocks"
+      "status": "not run on a board; experimental clocks",
+      "line": 2
     },
     {
       "name": "slab_tprocv2_216rfb_2026-11-29_standard-sgb",
@@ -152,7 +163,8 @@
       "hwh_sha256": "05eb3ed09d24258c4d5ab4bd9e95c2a256609ea02da4ac9be6be56aabd21c4e7",
       "uid": "0xDDD62A3B",
       "summary": "As 2026-11-29_standard-r31 with the candidate-B generator axis_sg_b_v1 on generator channel 0 (make_bd.py option sg_b, lab/qick2-generator).",
-      "status": "timing not met; record only, do not load on a board"
+      "status": "timing not met; record only, do not load on a board",
+      "line": 2
     },
     {
       "name": "slab_tprocv2_216rfb_2026-11-30_standard-sgb",
@@ -165,7 +177,8 @@
       "hwh_sha256": "8273a1cf09344146a1357d18e1d756555d733552f523f06f9c8f0b2807615d16",
       "uid": "0x3C0EDC33",
       "summary": "As 2026-11-29_standard-sgb (candidate-B generator axis_sg_b_v1 on generator channel 0) with the generator's timing fix: envelope in UltraRAM, registered RAM addresses and outputs; generator latency +2 clocks against the 2026-11-29 core (driver AxisSgB latency_vs_v6 2).",
-      "status": "not run on a board"
+      "status": "not run on a board",
+      "line": 2
     },
     {
       "name": "slab_tprocv2_216rfb_2026-12-05_standard-sgb-zc",
@@ -178,7 +191,8 @@
       "hwh_sha256": "54ebd2990e0fe58ad65171d42f1a01e023a2f986c3f94441c99e019a6114cc5d",
       "uid": "0x216136BA",
       "summary": "As 2026-11-30_standard-sgb with the zero-crossing stage dac_zc on DAC tile 0 (offset, gated dither, raw codes, sign mode; off at reset, identical to the register slices). Stock tProc crossing (without the B29 fix).",
-      "status": "not run on a board"
+      "status": "ran on a lab board (12-06, measurement side)",
+      "line": 2
     }
   ]
 }

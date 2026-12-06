@@ -42,6 +42,36 @@ To make a release:
 The library on the board and the library on the PC have to match. If you
 install this fork on a PC, install the same commit on the board.
 
+## Three firmware lines
+
+Each line is a firmware family with its own matching library (decided 12-06, `IDEAS.md` F11). In the lab
+head's words: "We should make sure we verify everything makes sense with 1. before submitting things to
+maintainers, we should use 2 as our default until we are ready to try out 3."
+
+| | Line 1: stock + fixes | Line 2: lab (default) | Line 3: QICK II |
+|---|---|---|---|
+| What | Upstream's design and library plus only the bug fixes on the upstream list (`UPSTREAM-LOG.md`) | Stock plus fixes plus lab improvements (weighted buffers, late flag, time-sync grid, RF-board gate, firmware UID, library checks); no architectural overhaul | The experimental new design |
+| Source branch | `lab/line1`: `upstream/main` with the `feat/` fix branches merged, one merge per branch, plus build tooling in `slab/line1/` | `main` (and `lab/` branches on their way to it) | `lab/qick2-*` |
+| Firmware | `qick_tprocv2_216_rfbv2_standard` as committed, Vivado 2024.1 (`slab/line1/prep.py`) | `firmware/projects/slab_tprocv2_216`, `make_bd.py --variant <v>` | `lab/qick2-top` configurator |
+| Library | the `lab/line1` checkout | `main` (`0.2.450.N`) | `lab/qick2-top` |
+| Image directory | `line1_tprocv2_216rfb_<date>[-<n>]` | `slab_tprocv2_216rfb_<date>_<variant>` (as before) | `qick2_<date>_<config>` |
+| Manifest | `lab_firmware.json`, `"line": 1` | `"line": 2` (entries without the field are line 2) | `"line": 3` |
+| Release notes | `LAB_RELEASE.md`, section "Line 1" | the numbered releases | QICK II notes on its branch |
+| Defaults | upstream's; every new feature off (the dither stage is opt-in) | lab defaults, e.g. DAC dither on for known RF outputs | its own |
+
+Current images: line 1 has none yet (the first, `lab/line1`, is being built). Line 2's default is
+`slab_tprocv2_216rfb_2026-11-29_standard-r31` (v6 generators, weighted buffers, the three tProc fixes,
+late flag); the next line-2 default is `standard` with `--zc` from `lab/zc-cdcsync`: the crossing fix (B29),
+the dither stage, and the 12-06 library (dither on for known RF outputs, weighted-buffer scale, dispatch
+checks). The `-sgb` images are line 2 with a line-3 generator, for comparison only.
+
+Rules:
+- A fix enters line 1 only as a `feat/` branch from `upstream/main`, so each one maps to one possible pull
+  request; `lab/line1` is rebuilt by merging them, never by editing it directly (except `slab/line1/`).
+- A fix is offered upstream only after a board run on a line-1 image that contains it.
+- Line 2 takes the same `feat/` branches (by merge into `main`) plus lab changes; QICK II pieces stay in line 3
+  (an sg_b image is a line-2 image with a line-3 part, built for comparison, not a default).
+
 ## Branches
 
 | Branch | What it is | Rule |
