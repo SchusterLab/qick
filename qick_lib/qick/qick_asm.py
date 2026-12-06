@@ -146,7 +146,7 @@ class QickConfig():
                                 (gen['b_dds'], gen['f_dds']))
                 lines.append("\t\t" + self._describe_dac(dacname))
                 if 'zc' in gen:
-                    lines.append("\t\tzero-crossing stage %s channel %d (offset, dither, raw codes)" %
+                    lines.append("\t\tDAC output stage %s channel %d (dither, offset, test codes)" %
                                  (gen['zc']['block'], gen['zc']['ch']))
 
         if 'iqs' in self._cfg and self['iqs']: # if there are no IQ generators, don't print this section
