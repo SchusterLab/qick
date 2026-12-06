@@ -131,9 +131,37 @@ From write edge to the read edge that presents the word, in simulation without r
 | tile-0 generators (599.04 MHz) | 8.80-9.77 clocks (14.7-16.3 ns) | 7.52-8.48 clocks (12.6-14.2 ns) | 1.28 clocks, 2.1 ns earlier |
 | readout configuration (307.2 MHz) | 7.46-8.43 clocks | 6.79-7.75 clocks | 0.67 clocks, 2.2 ns earlier |
 
-The range in each row is the tick-to-clock rounding over phases. Real routes add a fixed amount to
-both columns. Tile-0 pulses therefore move about 2 ns earlier relative to triggers, to tiles 1-3
-and to readout windows. Measured time-of-flight and trigger offsets shift by that much.
+The range in each row is the tick-to-clock rounding over phases. Averaged over the 28 phases the
+generator path is 9.29 clocks stock and 8.00 fixed (bench re-run 2026-12-06, same result).
+
+**Not seen on a board.** The prediction was that tile-0 pulses would move about 2 ns earlier
+relative to triggers, to tiles 1-3 and to readout windows. On a board, the lab image with the stock
+crossing and the lab image with the fix were measured with the same script, one load each: DDS
+pulse middle minus readout window start, averaged over the 28 tick phases. The difference was a small fraction of
+the prediction. What was checked:
+- The two images differ only in this crossing and in the DAC stage (`dac_zc`). The stage replaces a
+  6-register slice with 6 registers, which the stage bench checks (output = input 6 clocks later).
+  The hwh files show no other parameter or connection difference.
+- The readout trigger goes from the tProc straight to the buffer and never passes through the
+  crossing. The readout configuration does pass through `cdcsync_v1_2`, but it only sets the
+  frequency and is sent microseconds earlier. The measurement therefore does not cancel the
+  change by construction.
+- Routes: the bus-skew reports of the two routed designs give the toggle of the fixed FIFO a
+  relative delay of 0.76-1.92 ns (min-max, slow corner). The stock Gray write pointer gets
+  0.24-1.65 ns. Averaged over phases, a route delay adds to the latency directly. So the fixed
+  crossing is later by an estimated 0.3-0.9 ns, not by 2 ns.
+
+At least about 1.2 ns of the predicted change is not explained. A single load per image cannot
+separate a 2 ns change from terms that are set once per load and lie outside the fabric logic:
+- the RF-DAC and RF-ADC datapath latency (multi-tile sync is off);
+- where the window start rounds at the trigger synchroniser (up to one readout clock, 3.26 ns),
+  which depends on the phase of the readout clock against the tProc clock.
+
+Against this explanation, the few lab loads measured so far (two images and a third with a
+different generator, corrected for its 2 clocks) agree to well under a generator clock. This would need several
+loads of each image, or a same-load reference: a tile-1..3 generator (no crossing) on the same
+readout and trigger. Until then, quote no latency change for users. Re-measure time of flight and
+trigger offsets after any change of image, as always.
 
 Decision for the lab image: take the shift and do not pad.
 - Stock latency already moves by up to one generator clock with the clock phase from one power-up
@@ -177,7 +205,9 @@ count of words to ports 0-3 must be even, and that includes pulses on generators
    - Expected on the fixed image: one phase cluster in every start, no alternation, no fixed
      offset between segments.
    - On the stock image: some starts alternate (lag-1 correlation -1).
-2. DDS pulse against a trigger, on stock and on the fixed image: the tile-0 pulse arrives about
-   2 ns (one to two generator clocks) earlier on the fixed image.
+2. DDS pulse against a trigger, on stock and on the fixed image: the simulation predicts the tile-0
+   pulse about 2 ns earlier on the fixed image. The first board comparison (one load each) did not
+   show it. See "Latency change users see": repeat over several loads, with a tile-1..3
+   generator as a same-load reference.
 3. Readout configuration: two readout configurations on adjacent ticks followed by a readout with
    phase reset. The demodulated phase should be the same in every start.

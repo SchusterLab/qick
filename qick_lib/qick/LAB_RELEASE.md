@@ -21,12 +21,13 @@ trigger/data read enable (B2), reset before arming the buffers (B5), SPI transfe
 
 - B29 fix in the tProc crossings (`axis_cdcsync_v1` with `fifo_dc_fixlat`):
   on images built from this branch a tile-0 generator no longer plays every
-  other pulse one fabric clock late in some program starts. **Timing change:
-  tile-0 generator pulses (gens 0-3) and dynamic readout configurations take
-  effect about 2 ns earlier than on stock images (simulation: 1.3 generator
-  clocks, 0.7 readout clocks); re-measure time of flight / trigger offsets
-  after switching.** Tiles 1-3 and the readout triggers are unchanged. No
-  library change. Details: `slab/notes/cdcsync-latency.md` in the repository.
+  other pulse one fabric clock late in some program starts. Timing: simulation
+  predicts tile-0 pulses (gens 0-3) about 2 ns earlier than with the stock
+  crossing. The first board comparison did not show this: the lab image with
+  the stock crossing and with the fix had nearly the same latency. Re-measure time of
+  flight and trigger offsets after switching images, as after any image change.
+  No library change. Details: `slab/notes/cdcsync-latency.md` in the
+  repository.
 
 ## Unreleased library changes
 

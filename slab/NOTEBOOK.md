@@ -3,6 +3,32 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-12-06: generator-to-window latency: B29 prediction not seen; lab against stock from the RTL
+
+- B29: the crossing bench was re-run (`slab/sim/cdc_slip/run_fix.sh`, xpm and fixlat, 28 phases).
+  Averaged over phases the generator path is 9.29 read clocks stock and 8.00 fixed: 2.1 ns, as
+  before. A board comparison of the lab image with the stock crossing against the fixed image did
+  not show it.
+  - From the hwh, the two images differ only in the crossing and in the DAC stage, and the stage has
+    equal latency.
+  - The trigger does not pass through the crossing.
+  - The routed designs' bus-skew reports put the fixed toggle route later than the stock Gray
+    pointer by an estimated 0.3-0.9 ns.
+  - Open. The candidates are per-load terms outside the fabric logic. `slab/notes/cdcsync-latency.md`
+    is corrected.
+- Lab images against upstream's stock image (built with upstream's fusesoc flow from its rewritten
+  `rtl_lib`, not from the classic IP sources): block-by-block register counts along both paths.
+  - tProc dispatch of the wave port and the trigger: equal.
+  - Crossing, translator, generator, register slice and dynamic readout (FIR 67): equal.
+  - The only difference is the buffer. The weighted buffer delays data 9 clocks and trigger 7, so
+    window sample 0 is the sample 1 clock after the trigger reaches the IP. In the plain buffer it is
+    3 clocks after. The window therefore opens 2 readout clocks (6.51 ns) earlier in the ADC stream,
+    and the pulse appears 6.51 ns later in the window. This is a window shift.
+  - The RF data converter settings for DAC tile 0 and ADC 20 are equal. Lab image ADC tile 2
+    distributes its clock to tile 1 (stock: no). Multi-tile sync is off in both.
+  - The rest of the measured difference has no source in the RTL. Candidates are per-load converter
+    latency and where the trigger rounds against the readout clock.
+
 ## 2026-12-06: integrated-readout fault on standard-zc: a raw-read artefact, not the firmware
 
 - The board run reported the accumulated readout on standard-zc as jagged against frequency: up to half of
