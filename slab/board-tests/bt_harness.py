@@ -45,6 +45,7 @@ IMAGES = {
     'intclk': 'slab_tprocv2_216rfb_2026-11-29_standard-intclk-r31',
     'sgb': 'slab_tprocv2_216rfb_2026-11-30_standard-sgb',
     'zc': 'slab_tprocv2_216rfb_2026-12-05_standard-sgb-zc',
+    'zc-b29': 'slab_tprocv2_216rfb_2026-12-05_standard-sgb-zc-b29',
 }
 
 EXIT_CODES = {'PASS': 0, 'FAIL': 1, 'ERROR': 2, 'ABORT': 3, 'SKIP': 4}

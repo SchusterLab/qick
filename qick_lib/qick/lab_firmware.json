@@ -193,6 +193,20 @@
       "summary": "As 2026-11-30_standard-sgb with the zero-crossing stage dac_zc on DAC tile 0 (offset, gated dither, raw codes, sign mode; off at reset, identical to the register slices). Stock tProc crossing (without the B29 fix).",
       "status": "ran on a lab board (12-06, measurement side)",
       "line": 2
+    },
+    {
+      "name": "slab_tprocv2_216rfb_2026-12-05_standard-sgb-zc-b29",
+      "board": "ZCU216 (QICK box RF board v2, or bare)",
+      "release": "unreleased",
+      "source": "branch lab/zc-cdcsync, commit 252486e7, make_bd.py --variant standard-sgb --zc",
+      "vivado": "2024.1",
+      "timing": "met after two polish rounds: WNS 0.000 ns, WHS +0.007 ns, 0 failing endpoints; crossing bus skew met (worst +0.171 ns)",
+      "bit_sha256": "6fdca8d076aea02c997386694ba24c465ba43effb42265b3166a7840f0771019",
+      "hwh_sha256": "db7d68bc405fa469dd7fb1456108029b6d7e8e9484bb98e52adc471d762bd901",
+      "uid": "0x07760222",
+      "summary": "As 2026-12-05_standard-sgb-zc with the B29 fix: fixed-latency tProc-to-generator and tProc-to-readout-config crossings (fifo_dc_fixlat, bus-skew constrained). Tile-0 pulses and readout configs about 2 ns earlier than stock (simulation). Comparison image; the line-2 default with the fix is standard-zc.",
+      "status": "not run on a board",
+      "line": 2
     }
   ]
 }
