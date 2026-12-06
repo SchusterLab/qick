@@ -22,6 +22,13 @@ logger = logging.getLogger(__name__)
 # less than PORT_GAP t_clk (a port pops at most once per PORT_GAP t_clk). Firmware with LATE_FLAG flags both.
 LATE_LEAD = 10
 PORT_GAP = 3
+# lab: how long the core takes to reach an instruction after a WAIT releases, in core clocks (c_clk), measured in
+# simulation of the tProc v2 (slab/notes/tproc-late-flag.md, "Entries after a wait"): about 9 to release and reach
+# the next instruction, then one per instruction; closing a loop costs about 10 when its jump is taken (back to the
+# top of the loop) and about 4 when it falls through. Rounded up; used only for the compile-time warning.
+WAIT_RELEASE_CCLK = 10
+LOOP_JUMP_CCLK = 10
+LOOP_EXIT_CCLK = 4
 # lab: with a generator whose phase counts from the tProc's time zero (TIME_ZERO, e.g. axis_sg_b_v1), add a phase
 # reset of every tProc-configured readout at the program's start, so that the generator-readout phase is the same
 # on every start. Off by default; a program class can override it with the attribute RO_PHASE_AT_ZERO.
@@ -1261,6 +1268,12 @@ class TimeGrid:
         self.port_last = {}
         # lab: entries that will be dispatched late (strings), reported by finish()
         self.late_risks = []
+        # lab: the last wait the core passes: {'t': absolute time it releases, 'cost': core clocks since then, 'what'}
+        self.since_wait = None
+        try:
+            self.ratio = prog.tproccfg['f_time']/prog.tproccfg['f_core']
+        except (KeyError, TypeError, ZeroDivisionError):
+            self.ratio = None
 
     def _fmt(self, cycles):
         return "%d cycles (%.4f us)" % (cycles, self.prog.cycles2us(cycles))
@@ -1323,13 +1336,70 @@ class TimeGrid:
             self.ref += cycles
 
     def open_loop(self, name, count):
-        self.loops.append({'name': name, 'count': count, 'ref0': self.ref, 'phrst': None})
+        self._cost(1)
+        # lab: 'head' = entries before the first wait in the loop body, with the core clocks from the top of the body
+        self.loops.append({'name': name, 'count': count, 'ref0': self.ref, 'phrst': None,
+                           'head': [], 'has_wait': False, 'cost': 0})
+
+    def _cost(self, cclk):
+        # lab: the core spends about cclk core clocks on the macro just observed
+        if self.since_wait is not None:
+            self.since_wait['cost'] += cclk
+        for l in self.loops:
+            l['cost'] += cclk
+
+    def _lead(self, t_abs, cost):
+        # lab: t_clk between the moment the core pushes an entry and its time, if the core was held by the last wait
+        return t_abs - self.since_wait['t'] - int(np.ceil(self.ratio*(WAIT_RELEASE_CCLK + cost)))
+
+    def _late_text(self, lead):
+        # in simulation an entry pushed `lead` t_clk before its time leaves about 6 - lead t_clk late (lead < 6)
+        when = ("%d cycles before its time" % lead) if lead >= 0 else ("%d cycles after its time" % -lead)
+        late = 6 - lead
+        if late > 0:
+            return "%s, where %d are needed, so it will be dispatched about %d cycles (%.3f us) late" % (when, LATE_LEAD, late, self.prog.cycles2us(late))
+        return "%s, where %d are needed, so it may be dispatched late" % (when, LATE_LEAD)
+
+    def wait(self, t):
+        """Lab: a wait releases the core at reference + t (cycles; int or QickRawParam; None if unknown)."""
+        for l in self.loops:
+            l['has_wait'] = True
+        if isinstance(t, QickRawParam):
+            t = t.maxval()
+        if self.ref is None or self.ratio is None or not isinstance(t, Integral):
+            self.since_wait = None
+        else:
+            self.since_wait = {'t': self.ref + int(t), 'cost': 0}
+
+    def _close_loop_lead(self, loop, body):
+        # lab: in every iteration after the first, the entries at the top of the body are pushed only after the
+        # wait in the previous iteration releases the core, plus the rest of the body and the jump back
+        sw = self.since_wait
+        if sw is None:
+            return
+        if loop['count'] > 1 and loop['has_wait'] and body is not None:
+            for t_abs, cost, what in loop['head']:
+                lead = self._lead(t_abs + body, sw['cost'] + LOOP_JUMP_CCLK + cost)
+                if lead < LATE_LEAD:
+                    self.late_risks.append("%s is at the top of loop '%s', after the wait at the end of the previous iteration; in every iteration after the first "
+                            "the core pushes it about %s. "
+                            "Give it at least %.3f us more between that wait and its time (e.g. a larger final_delay, or a later time in the shot)."
+                            % (what, loop['name'], self._late_text(lead), self.prog.cycles2us(LATE_LEAD - lead)))
+        sw['cost'] += LOOP_EXIT_CCLK
+        if body is not None:
+            sw['t'] += (loop['count'] - 1)*body
+        else:
+            self.since_wait = None
 
     def close_loop(self):
         loop = self.loops.pop()
         body = None
         if self.ref is not None and loop['ref0'] is not None:
             body = self.ref - loop['ref0']
+        try:
+            self._close_loop_lead(loop, body)
+        except Exception:
+            self.since_wait = None
         if loop['count'] > 1 and loop['phrst'] is not None:
             if body is None:
                 self._raise("%s has a phase reset inside loop '%s', and the time taken by one iteration of that loop is not known at compile time (%s), so the reset would not be on a legal tick in later iterations."
@@ -1391,6 +1461,15 @@ class TimeGrid:
                 return
             t_abs = self.ref + int(t)
             ctx = tuple(id(l) for l in self.loops)
+            if self.since_wait is not None:
+                lead = self._lead(t_abs, self.since_wait['cost'])
+                if lead < LATE_LEAD:
+                    self.late_risks.append("%s is at tProc time %d cycles, %d cycles after a wait releases the core; the core pushes it about %s. "
+                            "Put it at least %.3f us later."
+                            % (what, t_abs, t_abs - self.since_wait['t'], self._late_text(lead), self.prog.cycles2us(LATE_LEAD - lead)))
+            for l in self.loops:
+                if not l['has_wait']:
+                    l['head'].append((t_abs, l['cost'], what))
             if t_abs < LATE_LEAD:
                 self.late_risks.append("%s is at tProc time %d cycles after time zero; an entry must be pushed at least %d cycles before its time, "
                         "so it will be dispatched late. Start it later (initial_delay, or a delay() before it)." % (what, t_abs, LATE_LEAD))
@@ -1414,6 +1493,19 @@ class TimeGrid:
                 self.failed = "%s while processing %s" % (repr(e), macro)
 
     def _observe(self, macro):
+        self._observe1(macro)
+        # lab: the core time the macro takes (estimate; see WAIT_RELEASE_CCLK)
+        if isinstance(macro, (Pulse, ConfigReadout)):
+            try:
+                self._cost(len(self.prog.pulses[macro.name].get_wavenames()))
+            except Exception:
+                self._cost(1)
+        elif isinstance(macro, Trigger):
+            self._cost(2)
+        elif not isinstance(macro, (ResetPhases, OpenLoop, CloseLoop, Wait, Label)):
+            self._cost(1)
+
+    def _observe1(self, macro):
         prog = self.prog
         if isinstance(macro, ResetPhases):
             for m in macro.macros:
@@ -1429,6 +1521,8 @@ class TimeGrid:
                 self.shift(self._raw(macro.t_regs['t']), what)
         elif isinstance(macro, Resync):
             self.set_unknown("resync() adds a delay that is computed at run time")
+        elif isinstance(macro, Wait):
+            self.wait(None if macro.t_regs.get('t') is None else self._raw(macro.t_regs['t']))
         elif isinstance(macro, Pulse):
             if self.has_phrst(prog.pulses[macro.name], gen_ch=macro.ch):
                 self.check("pulse '%s' on gen %d" % (macro.name, macro.ch), self._raw(macro.t_regs['t']), 'gen', macro.ch)

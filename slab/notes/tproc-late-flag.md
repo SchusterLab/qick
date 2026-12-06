@@ -313,3 +313,52 @@ The library (`asm_v2.py`) now:
 - `reset_phases()` on several readouts that share a port issues them one period (or 3 t_clk without a
   period) apart, instead of at one time, which made all but the first late.
 
+
+## Entries after a wait, and at the top of a loop (2026-12-06)
+
+A board run raised the late flag with `acquire()` over many shots and never with one shot per run, for a
+program whose only port-4 entry is a readout config at t=0 of the body. The cause is the 10-clock lead in
+every shot after the first, not the 3-clock spacing.
+
+`AveragerProgramV2` ends each shot with `wait_auto(final_wait)` and `delay_auto(final_delay)`. The WAIT holds
+the core until the end of the last readout window. The next shot's t=0 lies `final_delay - final_wait` after
+that, and the core needs time to get there after the wait releases: the TIME, the counter increment, the loop
+test and jump, then the push.
+
+xsim of the whole `qick_processor` (`slab/sim/loop_lead/`, ZCU216 clocks t_clk 430.08 MHz and c_clk at half
+that, a 1 us readout window, entry at t=0) gave these results:
+
+| final_delay | push lead, shot 1 | push lead, shots 2+ (t_clk) | dispatch, shots 2+ |
+|---|---|---|---|
+| 0 | 363 | -41, -37, -38 | 43-47 t_clk (100-110 ns) late |
+| 0.05 us | 363 | -20, -13, -17 | 26-30 t_clk late |
+| 0.1 us | 363 | 2, 7, 13 | 4 t_clk late in shot 2, then on time |
+| 1 us | 363 | 389-397 | on time |
+| 0 (entry at 0.5 us) | 578 | 174-178 | on time |
+
+On time means the port puts the entry out 4 t_clk after its stamp. An entry pushed L < 6 t_clk ahead leaves
+about 6 - L late.
+
+Upstream's tProc (`upstream/main`) dispatches identically, with no flag. Any program with an entry near t=0
+of a loop body and a short `final_delay` therefore gets that entry up to about 0.1 us late today, in every
+shot after the first. The pulses later in the shot keep their times because the reference time does not move.
+
+Measured core cost after a release (c_clk; at 215 MHz one c_clk = 2 t_clk):
+- about 8.5 to reach the next instruction;
+- 1 per instruction (`wait()` and then 0, 3 or 8 register writes: pushed 17, 23 or 33 t_clk after the release);
+- a loop close whose jump is taken (back to the top) about 10 in all;
+- a close that falls through to an outer loop about 4.
+
+With two inner loops, the wrap of each level is pushed 39-41, 48-53 and 62-63 t_clk after the entry's time.
+
+The library follows this at compile time (`TimeGrid`, constants `WAIT_RELEASE_CCLK = 10`, `LOOP_JUMP_CCLK =
+10`, `LOOP_EXIT_CCLK = 4`, rounded up). After a wait with a known time, every entry gets the estimate `lead =
+t_entry - t_release - (f_time/f_core) x (10 + core clocks of the macros in between)`.
+
+At the close of a loop that contains a wait, each entry at the top of the body (before its first wait) is
+checked as it will be in the next iteration. The check counts the rest of the body, the jump, and the
+macros before the entry. Lead below LATE_LEAD gives the compile-time warning with the estimated lateness and
+the extra time needed.
+
+The model is within 3 t_clk of xsim on the cases above, always on the late side. The fix for users is a
+`final_delay` of at least about 0.15 us on this clock plan, or the first entry later in the shot.

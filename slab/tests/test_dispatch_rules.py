@@ -162,3 +162,62 @@ def test_auto_reset_opt_in(caplog):
         assert wport_words(ro_prog(cfg, body), 4) == wport_words(on, 4)
     finally:
         asm_v2.AUTO_RO_PHASE_AT_ZERO = False
+
+
+class EndOfShot(AveragerProgramV2):
+    """The shape a lab board reported: a readout config at t=0 of the body, the usual end of shot
+    (wait_auto, delay_auto(final_delay)), optional inner loops."""
+    RO_PHASE_AT_ZERO = False
+
+    def _initialize(self, cfg):
+        self.declare_gen(ch=0, nqz=1)
+        self.declare_readout(ch=0, length=1.0)
+        self.add_readoutconfig(ch=0, name='ro', freq=100, gen_ch=0)
+        self.add_pulse(ch=0, name='p', style='const', freq=100, phase=0, gain=0.5, length=0.1)
+        for i in range(cfg.get('loops', 0)):
+            self.add_loop('l%d' % i, 2)
+
+    def _body(self, cfg):
+        self.send_readoutconfig(ch=0, name='ro', t=cfg.get('t_ro', 0))
+        self.pulse(ch=0, name='p', t=0.6)
+        self.trigger(ros=[0], t=0.6)
+        if 'after_wait' in cfg:
+            self.wait(1.0)
+            self.send_readoutconfig(ch=0, name='ro', t=1.0 + cfg['after_wait'])
+
+
+def end_of_shot_risks(caplog, reps=3, final_delay=0.0, **cfg):
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger='qick.asm_v2'):
+        EndOfShot(soccfg(True), reps=reps, final_delay=final_delay, cfg=cfg)
+    return [r.getMessage() for r in caplog.records if 'dispatched late' in r.getMessage() or 'may be dispatched' in r.getMessage()]
+
+
+def test_loop_top_after_wait(caplog):
+    # xsim (stock and lab tProc, 430.08/215.04 MHz): with final_delay=0 the t=0 entry of iterations 2+ is pushed
+    # 37-41 t_clk after its time and leaves 43-47 t_clk late; the first iteration is 363 t_clk early
+    msgs = end_of_shot_risks(caplog, final_delay=0.0)
+    assert len(msgs) == 1 and "top of loop 'reps'" in msgs[0] and 'after its time' in msgs[0]
+    # 0.1 us (43 t_clk): pushed 2-13 t_clk early in xsim, the first of them late; still flagged here
+    assert end_of_shot_risks(caplog, final_delay=0.1)
+    # enough room: no warning
+    assert not end_of_shot_risks(caplog, final_delay=0.15)
+    assert not end_of_shot_risks(caplog, final_delay=1.0)
+    # the entry later in the shot instead (the reported workaround)
+    assert not end_of_shot_risks(caplog, final_delay=0.0, t_ro=0.5)
+    # one shot: no later iteration
+    assert not end_of_shot_risks(caplog, reps=1, final_delay=0.0)
+
+
+def test_nested_loop_tops(caplog):
+    # every loop level whose wrap follows the wait is reported (xsim: 39-41, 48-53, 62-63 t_clk after the time)
+    msgs = end_of_shot_risks(caplog, final_delay=0.0, loops=2)
+    assert any("loop 'l1'" in m for m in msgs[0].split('\n'))
+    text = msgs[0]
+    assert "loop 'l1'" in text and "loop 'l0'" in text and "loop 'reps'" in text
+
+
+def test_entry_after_wait(caplog):
+    # straight after a wait (xsim: pushed 17 t_clk after the release, +2 per instruction)
+    assert end_of_shot_risks(caplog, final_delay=0.5, after_wait=0.02)
+    assert not end_of_shot_risks(caplog, final_delay=0.5, after_wait=0.1)
