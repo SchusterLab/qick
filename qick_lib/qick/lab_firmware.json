@@ -207,6 +207,20 @@
       "summary": "As 2026-12-05_standard-sgb-zc with the B29 fix: fixed-latency tProc-to-generator and tProc-to-readout-config crossings (fifo_dc_fixlat, bus-skew constrained). Tile-0 pulses and readout configs about 2 ns earlier than stock (simulation). Comparison image; the line-2 default with the fix is standard-zc.",
       "status": "not run on a board",
       "line": 2
+    },
+    {
+      "name": "slab_tprocv2_216rfb_2026-12-05_standard-zc",
+      "board": "ZCU216 (QICK box RF board v2, or bare)",
+      "release": "unreleased",
+      "source": "branch lab/zc-cdcsync, commit af005ac9, make_bd.py --variant standard --zc",
+      "vivado": "2024.1",
+      "timing": "met after the CASC-31 repair and one polish round: WNS +0.007 ns, WHS +0.007 ns, 0 failing endpoints; crossing bus skew met (worst +0.126 ns)",
+      "bit_sha256": "16cd3b99566138f068cc8ffe0b2813456d152d8c1c571cdf2c264b38441ff158",
+      "hwh_sha256": "a2cd7d57d57800b95dbdc035de8f47eef1845d6047df8b1fbb72a832705a839a",
+      "uid": "0xC3197B8E",
+      "summary": "Next line-2 default: as 2026-11-29_standard-r31 with the zero-crossing stage dac_zc on DAC tile 0 and the B29 fix (fixed-latency tProc-to-generator and tProc-to-readout-config crossings, bus-skew constrained). Tile-0 pulses and readout configs about 2 ns earlier than r31 (simulation).",
+      "status": "not run on a board",
+      "line": 2
     }
   ]
 }

@@ -135,9 +135,9 @@
    }
   }
  ],
- "image": "slab_tprocv2_216rfb_2026-12-05_standard-sgb-zc",
+ "image": "slab_tprocv2_216rfb_2026-12-05_standard-sgb-zc-b29",
  "iqs": [],
- "mock": "Offline stand-in for image slab_tprocv2_216rfb_2026-12-05_standard-sgb-zc, for the dry runs and tests in slab/board-tests. Built from a real ZCU216 tProc v2 standard config (library 0.2.367) with the image's parameters from its .hwh (generators 0-3, readouts 0-2, tProc revision 31 flags). Not the board's own config: replace with the soccfg dumped by t00_identify.py.",
+ "mock": "Offline stand-in for image slab_tprocv2_216rfb_2026-12-05_standard-sgb-zc-b29, for the dry runs and tests in slab/board-tests. Built from a real ZCU216 tProc v2 standard config (library 0.2.367) with the image's parameters from its .hwh (generators 0-3, readouts 0-2, tProc revision 31 flags). Not the board's own config: replace with the soccfg dumped by t00_identify.py.",
  "mr_buf": {
   "fullpath": "mr_buffer_et_0",
   "junk_len": 0,
