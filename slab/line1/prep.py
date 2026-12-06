@@ -24,7 +24,7 @@ out = Path(sys.argv[1]).resolve()
 git = lambda *a: subprocess.run(["git", "-C", str(repo)] + list(a), check=True, capture_output=True, text=True).stdout.strip()
 commit = git("rev-parse", "HEAD")
 dirty = bool(git("status", "--porcelain", "--", "firmware", "slab/line1", "qick_lib"))
-branches = [l.split()[1] for l in git("log", "--merges", "--format=%s", "upstream/main..HEAD").splitlines()
+branches = [l.split()[3] for l in git("log", "--merges", "--format=%s", "upstream/main..HEAD").splitlines()
             if l.startswith("Line 1: merge ")]
 out.mkdir(parents=True, exist_ok=True)
 subprocess.run("git -C %s archive HEAD firmware | tar -x -C %s" % (repo, out), shell=True, check=True)
