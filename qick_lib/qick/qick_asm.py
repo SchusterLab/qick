@@ -18,6 +18,10 @@ from .helpers import to_int, cosine, gauss, triang, DRAG, decode_array, nqz, nyq
 
 logger = logging.getLogger(__name__)
 
+
+# lab: the library's default weight for weighted readout buffers (real gain WGT_DEFAULT / 2**16)
+WGT_DEFAULT = 2**15-2
+
 class QickConfig():
     """Uses the QICK configuration to convert frequencies and clock delays.
     If running on the QICK, you don't need to use this class - the QickSoc class has all of the same methods.
@@ -1675,8 +1679,11 @@ class AbsQickProgram(ABC):
             ro_cfg = self.soccfg['readouts'][ch]
             if ro_cfg['has_weights']:
                 if cfg['weights'] is None:
+                    # lab fix: the firmware computes y = floor(x * (wQ - j*wI) / 2**16), so the upstream
+                    # default (wI = 32766) multiplied by -j/2; (0, 32766) is the real gain 32766/65536.
+                    # _wgt_correction() undoes the gain and the floor for these default weights.
                     weights = np.zeros((min(cfg['length'], ro_cfg['wgt_maxlen']),2), dtype=np.int16)
-                    weights[:, 0] = 2**15-2
+                    weights[:, 1] = WGT_DEFAULT
                 else:
                     weights = cfg['weights']
                 assert weights.dtype==np.int16
@@ -2058,6 +2065,18 @@ class AcquireMixin:
     def _summarize_accumulated(self, rounds_buf):
         return [np.mean([round_d[i] for round_d in self.rounds_buf], axis=0) for i in range(len(self.ro_chs))]
 
+    def _wgt_correction(self, ch, ro):
+        """Lab: for a weighted buffer running the library's default weights (no weights declared),
+        (gain, bias): the firmware returns floor(gain * x) per decimated sample, with
+        gain = WGT_DEFAULT / 2**16 and a floor bias of -bias on I and Q for noise-like input
+        (slab/notes/weighted-readout.md). Processed data are mapped back with (y + bias) / gain, so they
+        match an averaging buffer's scale and offset. None for plain buffers and declared weights.
+        """
+        if not self.soccfg['readouts'][ch].get('has_weights') or ro.get('weights') is not None:
+            return None
+        # WGT_DEFAULT = 2 * 16383: the floor of a product with one factor of 2 is biased by (1 - 2/65536)/2
+        return WGT_DEFAULT / 2**16, (1 - 2/2**16) / 2
+
     def _ro_offset(self, ch, chcfg):
         """Computes the IQ offset expected from this readout.
 
@@ -2103,6 +2122,9 @@ class AcquireMixin:
             avg = d_reps[i_ch].mean(axis=self.avg_level)
             if length_norm and not ro['edge_counting']:
                 avg /= ro['length']
+                wc = self._wgt_correction(ch, ro)
+                if wc is not None:
+                    avg = ((avg + wc[1]) if remove_offset else avg) / wc[0]
                 if remove_offset:
                     avg -= self._ro_offset(ch, ro.get('ro_config'))
             # the reads_per_shot axis should be the first one
@@ -2152,6 +2174,9 @@ class AcquireMixin:
         shots = []
         for i_ch, (ro_ch, ro) in enumerate(self.ro_chs.items()):
             avg = acc_buf[i_ch]/ro['length']
+            wc = self._wgt_correction(ro_ch, ro)
+            if wc is not None:
+                avg = ((avg + wc[1]) if remove_offset else avg) / wc[0]
             if remove_offset:
                 offset = self.soccfg['readouts'][ro_ch]['iq_offset']
                 avg -= offset
@@ -2292,6 +2317,9 @@ class AcquireMixin:
         result = []
         for ii, (ch, ro) in enumerate(self.ro_chs.items()):
             d = dec_buf[ii].astype(float)
+            wc = self._wgt_correction(ch, ro)
+            if wc is not None:
+                d = ((d + wc[1]) if self.acquire_params['remove_offset'] else d) / wc[0]
             if self.acquire_params['remove_offset']:
                 d -= self._ro_offset(ch, ro.get('ro_config'))
             if total_count == 1 and onetrig:
