@@ -305,8 +305,8 @@ generate
 	end
 endgenerate
 
-// Fifo.
-fifo_dc_axi_xpm
+// Fifo.  Latency independent of the pointer value: see fifo_dc_fixlat.sv.
+fifo_dc_fixlat
     #(
         // Data width.
         .B(BT),
