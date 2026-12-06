@@ -169,3 +169,14 @@ def test_dither_state_reported():
     d = prog.lab_settings()['dither']
     assert d['mode'] == 'rf' and d['state'][2] == {'dither_bits': 0}
     assert "gen 1: {'dither_bits': 9" in prog.describe()
+
+
+def test_weights_say_raw_is_uncorrected():
+    # default weights: acquire() corrects, get_raw() does not; lab_settings and describe() say so
+    prog = Shot(soccfg(late_flags=False), reps=2, final_delay=1.0, cfg={})
+    w = prog.lab_settings()['weights']
+    assert set(w) == {0, 1}
+    for v in w.values():
+        assert v['default_weights'] and v['raw_uncorrected']
+        assert v['gain'] == pytest.approx(0.5, abs=1e-4)
+    assert "get_raw() and get_decimated() of the soc are uncorrected" in prog.describe()

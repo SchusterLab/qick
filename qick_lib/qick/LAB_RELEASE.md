@@ -33,6 +33,9 @@ trigger/data read enable (B2), reset before arming the buffers (B5), SPI transfe
 - Weighted readout buffers with no weights declared: the default weights are a real gain, and processed
   data (`acquire`, `acquire_decimated`, thresholds) come back at an averaging buffer's scale and offset.
   Before, they were rotated by -90 degrees, halved, and offset by about -0.5 per sample.
+  Raw reads (`get_raw()`, `soc.get_accumulated()`, `soc.get_decimated()`) are not corrected: they are
+  still halved and offset by about -0.5 per sample in I and Q, which at small signals is as large as the
+  signal. `prog.lab_settings()['weights']` gives the gain and offset to apply.
 - `RFQickSoc216V1` opens the lab firmware's RF-board output gate (`rfb_gate=False` to skip). The gate
   status is logged and shown in the soccfg description.
 - On firmware with the late flag, multi-word pulses (flat-top) no longer set it; compile-time warnings for
