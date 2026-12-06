@@ -3,6 +3,25 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-12-06: a failed build held the Vivado lock for nine hours
+
+The first line-1 build failed in synthesis, but its out-of-context run tree stayed alive. That was
+Vivado's run manager and a hung DDR4 synthesis, reparented to init. The tree had inherited the lock
+descriptor, so the rebuild queued behind it from late evening until the processes were killed by hand.
+The waiter only checked that a vivado process existed, so the stuck tree looked like a running build.
+
+New: `firmware/projects/slab_tprocv2_216/vivado_job.sh` and `wait_job.sh`, with copies in `slab/line1/`
+on `lab/line1`.
+- The launcher runs Vivado with the lock descriptor closed and runs a private copy of itself.
+- It writes QUEUED, STARTED, ENDED and CLEANED to `job.state`.
+- When the job ends, it stops what is left before releasing the lock: the job's session, Vivado
+  processes working in the job directory, and any process holding the lock file.
+- The waiter exits 3 when a job has waited more than 30 minutes for the lock, and lists the lock's
+  holders. It exits 2 when no file under the job directory has changed for 45 minutes.
+- Tested with a stub job that leaves three processes: one in its session, one escaped with a Vivado
+  name, one escaped holding the lock. All three were stopped and the lock was free afterwards.
+  Arguments pass through the container shell unchanged.
+
 ## 2026-12-06: late entries after a wait; phase reference; dither per program; line 1 build fix
 
 - **Late flag in later shots.** A board raised the late flag with `acquire()` over many shots, never

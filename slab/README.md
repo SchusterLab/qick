@@ -166,6 +166,17 @@ see `/home/projects`, so copy `firmware/` (without the other projects) to a
 directory under `/tmp` or `/home/slab` and run
 `/opt/xilinx/vivado-shell vivado ...` there.
 
+Run long builds through `vivado_job.sh`, one job per lock file, and watch them with `wait_job.sh`:
+
+    setsid nohup vivado_job.sh <lock> <jobdir> ./run_build.sh > <jobdir>/outer.log 2>&1 < /dev/null &
+    wait_job.sh <jobdir>    # exit 0 ended, 2 no file changed for 45 min, 3 still waiting for the lock
+
+`<jobdir>/job.state` records when the job was queued, started and ended. A job waiting for the
+lock therefore cannot pass for a running one; a running vivado process proves nothing. The
+launcher keeps the lock descriptor away from Vivado. When the job ends, it stops every process
+the job left behind before releasing the lock. Leftover run-manager trees from a failed
+synthesis once held the lock for nine hours (NOTEBOOK 2026-12-06).
+
 The licence covers the ZCU216 part only, not the ZCU111 or RFSoC4x2.
 
 [NOTEBOOK.md](NOTEBOOK.md) is the running log of what was tried and found.
