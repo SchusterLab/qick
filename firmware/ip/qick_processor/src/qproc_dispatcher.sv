@@ -217,7 +217,7 @@ generate
          .flush_i    ( core_rst     ),
          .rd_clk_i   ( t_clk_i      ) ,
          .rd_rst_ni  ( t_rst_ni     ) ,
-         .rd_en_i    ( time_en_r    ) ,
+         .rd_en_i    ( 1'b1         ) , // was time_en_r: a pop followed by a time stop was dispatched twice
          .pop_i      ( trig_pop_r        [ind_tfifo] ) ,
          .data_o     ( {t_fifo_trig_dt[ind_tfifo], t_fifo_trig_time[ind_tfifo]} ) ,
          .async_empty_o ( t_fifo_trig_empty [ind_tfifo] ) , // SYNC with RD_CLK
@@ -298,7 +298,7 @@ generate
          .flush_i    ( core_rst     ),
          .rd_clk_i   ( t_clk_i      ) ,
          .rd_rst_ni  ( t_rst_ni     ) ,
-         .rd_en_i    ( time_en_r    ) ,
+         .rd_en_i    ( 1'b1         ) , // was time_en_r (see the trigger FIFO)
          .pop_i      ( data_pop_r        [ind_dfifo] ) ,
          .data_o     ( {t_fifo_data_dt[ind_dfifo], t_fifo_data_time[ind_dfifo]} ) ,
          .async_empty_o ( t_fifo_data_empty [ind_dfifo] ) , // SYNC with RD_CLK
