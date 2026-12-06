@@ -158,6 +158,12 @@ always_ff @ (posedge c_clk_i, negedge c_rst_ni) begin
       c_fifo_trig_push_r     <= '{default:'0} ;
       c_fifo_data_push_r     <= '{default:'0} ;
       c_fifo_wave_push_r     <= '{default:'0} ;
+   end else if (core_rst) begin
+      // A push held while the core was stopped or paused belongs to the old
+      // program: drop it with the queues it was meant for (flush_i = core_rst).
+      c_fifo_trig_push_r     <= '{default:'0} ;
+      c_fifo_data_push_r     <= '{default:'0} ;
+      c_fifo_wave_push_r     <= '{default:'0} ;
    end else if (core_en) begin
       c_fifo_trig_push_r     <= c_fifo_trig_push ;
       c_fifo_data_push_r     <= c_fifo_data_push ;
