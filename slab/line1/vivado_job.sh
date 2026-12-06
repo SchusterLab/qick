@@ -11,7 +11,9 @@
 # failed build. Those processes inherited the lock descriptor and held the lock for hours
 # while doing nothing. Here CMD never gets the lock descriptor, and when CMD ends every
 # leftover process of the job is stopped before the lock is released: the job's session,
-# Vivado processes working in JOBDIR, and anything else holding the lock file.
+# Vivado processes working in JOBDIR, and anything else holding the lock file, except other
+# jobs' launchers: a job queued behind this one has the lock file open (its launcher and the
+# flock child waiting in it) but does not hold the lock, and is not this job's to stop.
 set -u
 [ $# -ge 3 ] || { echo "usage: $0 LOCK JOBDIR CMD [ARGS...]" >&2; exit 64; }
 LOCK=$(realpath "$1"); DIR=$(realpath "$2"); shift 2
@@ -35,7 +37,30 @@ mine() {
     return 1
 }
 
+# true if $1 or one of its ancestors is another job's launcher (vivado_job.sh, or its private
+# copy, started for a different JOBDIR), or a descendant of another job's launcher still
+# waiting for the lock. Launchers are recognised by their command line: "... vivado_job.sh LOCK
+# JOBDIR CMD": the third word after the script is the JOBDIR.
+other_job() {
+    local q=$1 a d
+    while [ -n "$q" ] && [ "$q" -gt 1 ]; do
+        a=$(tr '\0' '\n' < /proc/$q/cmdline 2>/dev/null)
+        d=$(echo "$a" | awk 'f==1{n++; if(n==2){print; exit}} /vivado_job\.sh$/{f=1}')
+        if [ -n "$d" ]; then
+            [ "$(realpath "$d" 2>/dev/null)" != "$DIR" ] && return 0
+            return 1
+        fi
+        q=$(awk '/^PPid:/{print $2}' /proc/$q/status 2>/dev/null)
+    done
+    return 1
+}
+
 leftovers() {
+    local p
+    for p in $(candidates); do other_job $p || echo $p; done
+}
+
+candidates() {
     local p cwd cmd
     for p in /proc/[0-9]*; do
         p=${p#/proc/}
@@ -62,7 +87,12 @@ cleanup() {
         n=$(echo $pids | wc -w)
         log LEFTOVER "$n:$(ps -o pid=,etime=,args= -p $(echo $pids | tr ' ' ,) | cut -c1-120 | tr -s ' ' | paste -sd ';')"
         kill -TERM $pids 2>/dev/null; sleep 10
-        pids=$(leftovers | sort -un); [ -n "$pids" ] && kill -KILL $pids 2>/dev/null; sleep 2
+        pids=$(leftovers | sort -un)
+        if [ -n "$pids" ]; then
+            log LEFTOVER_KILL "$(ps -o pid=,etime=,args= -p $(echo $pids | tr ' ' ,) | cut -c1-120 | tr -s ' ' | paste -sd ';')"
+            kill -KILL $pids 2>/dev/null
+        fi
+        sleep 2
     fi
     log CLEANED "$n"
 }
