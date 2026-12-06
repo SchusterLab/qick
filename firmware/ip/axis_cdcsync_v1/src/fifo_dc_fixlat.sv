@@ -21,9 +21,26 @@
 // read clock could not see (two writes inside one read clock period cancel).
 // Such words are released CATCHUP+1 read clocks later.
 //
-// Requirements: N a power of two, N >= 4.  The route delays of wtgl and of the
-// wgray bits must differ by less than one read clock period.  Both resets must
-// be asserted together.
+// When the read clock is slower than the write clock (the readout
+// configuration crossing, 430.08 -> 307.2 MHz), two writes on adjacent write
+// clocks would toggle twice inside one read period and cancel, and both words
+// would go to the catch-up path at a time that depends on the clock phase.
+// TGL_GAP sets the minimum number of write clocks between two toggles: words
+// written closer together are announced TGL_GAP write clocks apart, a fixed
+// delay set by the write times alone.  Choose TGL_GAP * T_wr > T_rd (1 for a
+// faster read clock, 2 for 430.08 -> 307.2 MHz) and CATCHUP > TGL_GAP * T_wr /
+// T_rd + 1.
+//
+// Timing constraints: with the two clocks declared asynchronous nothing bounds
+// the routes of wtgl and wgray to the read side.  Their skew must stay below
+// one read clock period, or words go to the catch-up path (a late pointer
+// bit) and the latency depends on the pointer value again.  Constrain it with
+// set_bus_skew on {wgray, wtgl} -> {wgray_r1, wtgl_r1} (set_bus_skew is kept
+// under set_clock_groups -asynchronous; set_max_delay -datapath_only is not).
+//
+// Requirements: N a power of two, N >= 4; 1 <= TGL_GAP <= 256.  The route
+// delays of wtgl and of the wgray bits must differ by less than one read clock
+// period (see the constraint above).  Both resets must be asserted together.
 //------------------------------------------------------------------------------
 
 module fifo_dc_fixlat
@@ -36,7 +53,10 @@ module fifo_dc_fixlat
 
       // Read clocks without a toggle after which words that are in the
       // pointer but were not announced by a toggle are released.
-      parameter CATCHUP = 3
+      parameter CATCHUP = 3,
+
+      // Minimum write clocks between two toggles (see above).
+      parameter TGL_GAP = 1
    ) (
       input  wire          wr_rstn,
       input  wire          wr_clk,
@@ -83,6 +103,13 @@ reg         wtgl;
 wire [AW:0] wptr_nx = wptr + 1'b1;
 wire        wr_do   = wr_en & ~full;
 
+// Words written but not yet announced by a toggle, and write clocks until the
+// next toggle may happen.  With TGL_GAP = 1 owed stays 0 and wtgl toggles with
+// every write.
+reg  [AW:0] owed;
+reg  [7:0]  gapc;
+wire        tgl_fire = (wr_do | (owed != 0)) & (gapc == 0);
+
 // Read pointer in the write domain.
 reg  [AW:0] rgray;
 (* ASYNC_REG = "TRUE" *) reg [AW:0] rgray_w1, rgray_w2;
@@ -95,6 +122,8 @@ always @(posedge wr_clk) begin
       wptr     <= 0;
       wgray    <= 0;
       wtgl     <= 0;
+      owed     <= 0;
+      gapc     <= 0;
       rgray_w1 <= 0;
       rgray_w2 <= 0;
    end
@@ -104,8 +133,15 @@ always @(posedge wr_clk) begin
       if (wr_do) begin
          wptr  <= wptr_nx;
          wgray <= bin2gray(wptr_nx);
-         wtgl  <= ~wtgl;
       end
+      // One toggle per word, at most one every TGL_GAP write clocks.
+      owed <= owed + wr_do - tgl_fire;
+      if (tgl_fire) begin
+         wtgl <= ~wtgl;
+         gapc <= TGL_GAP - 1;
+      end
+      else if (gapc != 0)
+         gapc <= gapc - 1'b1;
    end
 end
 

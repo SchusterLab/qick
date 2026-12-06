@@ -4,7 +4,11 @@ module axis_cdcsync_v1
 		parameter N = 2	,
 
 		// Number of data bits.
-		parameter B = 8
+		parameter B = 8	,
+
+		// Minimum write clocks between two FIFO toggles: 1 if the read
+		// clock is faster than the write clock, else > T_rd / T_wr.
+		parameter TGL_GAP = 1
 	)
 	(
 		// S_AXIS for input data.
@@ -153,7 +157,10 @@ cdcsync
 		.N(N),
 
 		// Number of data bits.
-		.B(B)
+		.B(B),
+
+		// Write clocks between toggles.
+		.TGL_GAP(TGL_GAP)
 	)
 	cdcsync_i
 	(
