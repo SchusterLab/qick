@@ -462,7 +462,7 @@ CDC_DET = {"axis_cdcsync_v1_0": dict(N=4, PR=39, D=9),     # -> clk_dac0, 599.04
 def add_cdc_det(s):
     for cell, p in CDC_DET.items():
         s = once(r"  set %s \[ create_bd_cell -type ip -vlnv QICK:QICK:axis_cdcsync_v1:1\.0 %s \]\n"
-                 r"  set_property -dict \[list \\\n    CONFIG\.B \{168\} \\\n    CONFIG\.N \{%d\} \\\n  \] \$%s\n" % (cell, cell, p["N"], cell),
+                 r"  set_property -dict \[list \\\n    CONFIG\.B \{168\} \\\n    CONFIG\.N \{%d\} \\\n(?:    CONFIG\.TGL_GAP \{\d+\} \\\n)?  \] \$%s\n" % (cell, cell, p["N"], cell),
                  "  set %s [ create_bd_cell -type module -reference axis_cdcsync_det %s ]\n"
                  "  set_property -dict [list CONFIG.N {%d} CONFIG.B {168} CONFIG.PW {28} CONFIG.PR {%d} CONFIG.D {%d}] $%s\n"
                  % (cell, cell, p["N"], p["PR"], p["D"], cell), s)

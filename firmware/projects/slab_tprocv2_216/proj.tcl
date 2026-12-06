@@ -69,6 +69,11 @@ set files [list \
 # variant-specific timing constraints written by make_bd.py (integer clock plan)
 if {[file exists "$origin_dir/timing_${variant}.xdc"]} { lappend files [file normalize "$origin_dir/timing_${variant}.xdc"] }
 add_files -fileset $obj $files
+# fixed-latency tProc crossings (axis_cdcsync_v1 / fifo_dc_fixlat): bus skew on the toggle and pointer
+# routes, implementation only
+add_files -fileset $obj [file normalize "$origin_dir/cdcsync_fixlat.tcl"]
+set_property USED_IN_SYNTHESIS false [get_files [file normalize "$origin_dir/cdcsync_fixlat.tcl"]]
+set_property PROCESSING_ORDER LATE [get_files [file normalize "$origin_dir/cdcsync_fixlat.tcl"]]
 
 # Source Block Design.
 set file "[file normalize "$origin_dir/bd_2024-1_${variant}.tcl"]"
