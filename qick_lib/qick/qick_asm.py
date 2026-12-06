@@ -1913,6 +1913,11 @@ class AcquireMixin:
         list of numpy.ndarray
             Array of I/Q values for each readout channel.
             The array dimensions correspond to the loop dimensions, data is in time order.
+
+        Lab: on a weighted buffer running the library's default weights these are the firmware's
+        uncorrected sums: each decimated sample is floor(0.5 * x), so the values are about half of a plain
+        averaging buffer's, with an offset of about -0.5 per sample in I and Q (UPSTREAM-LOG B31). acquire()
+        corrects for both; raw reads do not. The correction used is in lab_settings()['weights'].
         """
         return self.acc_buf
 

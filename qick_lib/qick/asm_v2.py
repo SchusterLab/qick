@@ -3211,7 +3211,7 @@ class QickProgramV2(AsmV2, AbsQickProgram):
                 except Exception:
                     wc = None
                 if wc is not None:
-                    weights[ch] = {'default_weights': True, 'gain': wc[0], 'floor': wc[1]}
+                    weights[ch] = {'default_weights': True, 'gain': wc[0], 'floor': wc[1], 'raw_uncorrected': True}
         out['weights'] = weights
         out['warnings'] = list(log['warnings'])
         return out
@@ -3262,7 +3262,8 @@ class QickProgramV2(AsmV2, AbsQickProgram):
                 L.append("\t%s: lead %d cycles, predicted %s" % (l['what'] + (" (top of loop '%s')" % l['loop'] if l.get('loop') else ""), l['lead'],
                          "late by about %d cycles (%.3f us)" % (l['late_est'], self.cycles2us(l['late_est'])) if l['late_est'] else "on time, but within the margin"))
         for ch, v in d['weights'].items():
-            L.append("readout %d: default weights, processed data divided by %.6f after adding %.6f" % (ch, v['gain'], v['floor']))
+            L.append("readout %d: default weights, processed data divided by %.6f after adding %.6f; get_raw() and"
+                     " get_decimated() of the soc are uncorrected" % (ch, v['gain'], v['floor']))
         L.append("warnings:" + ("" if d['warnings'] else " none"))
         for w in d['warnings']:
             L.append("\t" + w.replace("\n", "\n\t"))
