@@ -36,6 +36,9 @@ Options (defaults in DEFAULTS):
                     --sg-b sets it on any variant and adds "-sgb" to the variant name.
   zc                zero-crossing test stage on DAC tile 0 (offset, dither, raw codes), step 9 below.
                     --zc sets it on any variant and adds "-zc" to the variant name.
+  cdc_det           tProc -> generator/readout crossings release each word at a clock fixed by its
+                    write tick (hdl/axis_cdcsync_det.v), step 10 below; fixes the alternating one-clock
+                    slip (UPSTREAM-LOG B29). --cdc-det sets it and adds "-cdc" to the variant name.
 
 Changes relative to stock, for every variant:
 1. Vivado 2024.1 (the version the lab can run).
@@ -69,6 +72,14 @@ Changes relative to stock, for every variant:
    channel a DC offset, dither (four shapes) and raw-code modes (constant, square, triangle).
    With its registers at their reset values the stage is the register slice: same latency,
    same output bit for bit. See slab/notes/dac-zero-crossing.md.
+10. cdc_det (off by default; stock clocks only): the two tProc-side crossings, axis_cdcsync_v1_0
+   (tProc ports 0-3 -> tile-0 generators, 430.08 -> 599.04 MHz) and axis_cdcsync_v1_2 (readout
+   configuration, 430.08 -> 307.2 MHz), become module references axis_cdcsync_det (same ports).
+   The asynchronous FIFO still carries the words, but each word leaves on a read clock computed
+   from its write tick and the clocks' common period (28 tProc clocks = 39 generator clocks =
+   20 readout clocks), aligned once by a single marker bit, so the latency no longer depends on
+   which Gray-pointer bit the write changed. Adds pipeline (D in CDC_DET below; about 3 to 5
+   generator clocks more than the stock FIFO, see slab/notes/dac-zero-crossing.md, section B29).
 """
 import argparse
 import datetime
@@ -84,7 +95,7 @@ N_BUFFERS = 11
 VIVADO = "2024.1"
 
 DEFAULTS = dict(buffers="weighted", n_buf={}, n_wgt={}, pmem_aw=12, time_sync_period=28, rfb_gate=True,
-                clocks="stock", int_n=39, int_dac_mult={1: 16, 2: 16, 3: 16}, sg_b=False, zc=False)
+                clocks="stock", int_n=39, int_dac_mult={1: 16, 2: 16, 3: 16}, sg_b=False, zc=False, cdc_det=False)
 VARIANTS = {
     # the lab image (NOTEBOOK 2026-11-28): 8192 program words, 16384-sample decimated buffers on readouts 0 and 1,
     # 8192 weights everywhere. The full weighted-large sizes need 99 % of the Block RAM on the RF-board design.
@@ -119,6 +130,7 @@ ap.add_argument("--list", action="store_true", help="print the variants and thei
 ap.add_argument("--info", metavar="FILE", help="also write the build description (JSON) to FILE")
 ap.add_argument("--sg-b", action="store_true", help="generator channel 0 becomes axis_sg_b_v1 (adds -sgb to the variant name)")
 ap.add_argument("--zc", action="store_true", help="zero-crossing test stage on DAC tile 0 (adds -zc to the variant name)")
+ap.add_argument("--cdc-det", action="store_true", help="deterministic tProc crossings, B29 fix (adds -cdc to the variant name)")
 args = ap.parse_args()
 if args.list:
     for name in VARIANTS:
@@ -132,6 +144,10 @@ if args.sg_b and not opt["sg_b"]:
 if args.zc and not opt["zc"]:
     variant += "-zc"
     opt["zc"] = True
+if args.cdc_det and not opt["cdc_det"]:
+    variant += "-cdc"
+    opt["cdc_det"] = True
+assert not opt["cdc_det"] or opt["clocks"] == "stock", "cdc_det: periods are set for the stock clocks only"
 weighted = opt["buffers"] == "weighted"
 assert opt["buffers"] in ("weighted", "plain")
 assert weighted or not opt["n_wgt"]
@@ -437,6 +453,31 @@ if opt["zc"]:
 
 """)
     axi_slaves.append(("dac_zc_0/s_axi", "dac_zc_0/s_axi_aclk", "dac_zc_0/s_axi_aresetn", "dac_zc_0/s_axi/reg0"))
+
+# 10. deterministic tProc crossings (B29) in place of the two axis_cdcsync_v1 cells
+CDC_DET = {"axis_cdcsync_v1_0": dict(N=4, PR=39, D=9),     # -> clk_dac0, 599.04 MHz
+           "axis_cdcsync_v1_2": dict(N=3, PR=20, D=6)}     # -> clk_adc2, 307.2 MHz
+
+
+def add_cdc_det(s):
+    for cell, p in CDC_DET.items():
+        s = once(r"  set %s \[ create_bd_cell -type ip -vlnv QICK:QICK:axis_cdcsync_v1:1\.0 %s \]\n"
+                 r"  set_property -dict \[list \\\n    CONFIG\.B \{168\} \\\n    CONFIG\.N \{%d\} \\\n  \] \$%s\n" % (cell, cell, p["N"], cell),
+                 "  set %s [ create_bd_cell -type module -reference axis_cdcsync_det %s ]\n"
+                 "  set_property -dict [list CONFIG.N {%d} CONFIG.B {168} CONFIG.PW {28} CONFIG.PR {%d} CONFIG.D {%d}] $%s\n"
+                 % (cell, cell, p["N"], p["PR"], p["D"], cell), s)
+    s = once(r"(proc create_root_design \{ parentCell \} \{\n)", lambda m: (
+        "# axis_cdcsync_det source (module reference)\n"
+        "set cdc_fw [file normalize [file join [file dirname [info script]] ../..]]\n"
+        "add_files -norecurse -fileset sources_1 [list [file normalize \"$cdc_fw/projects/slab_tprocv2_216/hdl/axis_cdcsync_det.v\"]]\n"
+        "if {[llength [get_files -quiet -of_objects [get_filesets sources_1] */hdl/fifo_dc_axi_xpm.sv]] == 0} {\n"
+        "  add_files -norecurse -fileset sources_1 [list [file normalize \"$cdc_fw/hdl/fifo_dc_axi_xpm.sv\"]]\n}\n"
+        "update_compile_order -fileset sources_1\n\n") + m.group(1), s)
+    return s
+
+
+if opt["cdc_det"]:
+    s = add_cdc_det(s)
 
 # 6. wire up: cells, ports, AXI-Lite slaves on new interconnect ports, addresses
 s = once(r"(  # Create instance: axi_dma_mr, and set properties\n)", lambda m: "\n".join(new_cells) + "\n" + m.group(1), s)
