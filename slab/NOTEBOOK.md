@@ -3,6 +3,17 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-12-06: explicit settings (F13)
+
+Rule: nothing silently changes a program; defaults must be explicit and the emulator must show them.
+- `lab_settings()` and `describe()` list what the library decided for a program, and `print(prog)` ends with
+  them. Compiled output is unchanged: 24 test programs are byte-identical before and after.
+- Late dispatch (B30) stays a warning. `STRICT_DISPATCH = True` makes it an error.
+- Audit of the 14 behaviours, with classes and recommendations: `slab/notes/explicit-settings.md`. No default
+  was changed; the default questions go to the lab head.
+- Emulation: the library's dispatch prediction is in `lab_settings()['dispatch']`. Upstream's QickEmu runs the
+  stock tProc RTL and should show the late entry; it has no RF-DAC model, so it cannot show dither.
+
 ## 2026-12-06: late entries after a wait; phase reference; dither per program; line 1 build fix
 
 - **Late flag in later shots.** A board raised the late flag with `acquire()` over many shots, never
