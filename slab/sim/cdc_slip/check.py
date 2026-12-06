@@ -3,7 +3,8 @@
 For each crossing ("old" = axis_cdcsync_v1, "new" = axis_cdcsync_det) and each of the 28 clock phases:
   block 1  40 writes at the same slot of the 28-tick common period: one latency, or two (the slip)
   block 2  56 writes over all slots: one latency per slot
-  block 3  writes on adjacent ticks to two ports: both arrive, in order
+  block 3  writes on adjacent ticks to two ports: both arrive, in order, and the first word leaves within
+           the latency range of single words (a pair must not delay its first word)
   block 4  four writes while the outputs are not ready: all arrive, in order
   late     new only: a word left after its release clock (D too small for the FIFO latency)
 A crossing passes if no phase shows two latencies at one slot, nothing is lost or reordered and
@@ -25,7 +26,7 @@ for line in open(sys.argv[1]):
 phases = sorted(set(ph for _, ph in rows))
 ok = {}
 for m in ("old", "new"):
-    alt = bad_slot = lost = n_late = 0; lo, hi = 1e9, -1e9
+    alt = bad_slot = lost = n_late = pair_bad = 0; lo, hi = 1e9, -1e9
     for ph in phases:
         r = rows[(m, ph)]
         lat = lambda key: (r[key][2] - r[key][1]) / TR
@@ -42,9 +43,12 @@ for m in ("old", "new"):
         pair_order = all(r[(1, i)][2] > r[(0, i)][2] for i in range(96, 116) if (0, i) in r and (1, i) in r)
         t4 = [r[(0, i)][2] for i in range(116, 120) if (0, i) in r]
         lost += bool(miss) or not pair_order or t4 != sorted(t4)
+        singles = [lat((0, i)) for i in range(40, 96) if (0, i) in r]
+        firsts = [lat((0, i)) for i in range(96, 116) if (0, i) in r]
+        pair_bad += bool(singles and firsts) and (max(firsts) > max(singles) + 0.01 or min(firsts) < min(singles) - 0.01)
         n_late += m == "new" and late.get(ph, False)
-    ok[m] = not (alt or bad_slot or lost or n_late)
-    print("%s: %d/%d phases alternate (block 1), %d with two latencies at one slot, %d lose or reorder words%s; "
-          "latency %.2f..%.2f read clocks -> %s" % (m, alt, len(phases), bad_slot, lost,
+    ok[m] = not (alt or bad_slot or lost or n_late or pair_bad)
+    print("%s: %d/%d phases alternate (block 1), %d with two latencies at one slot, %d lose or reorder words, %d delay the first word of a pair%s; "
+          "latency %.2f..%.2f read clocks -> %s" % (m, alt, len(phases), bad_slot, lost, pair_bad,
           ", %d late" % n_late if m == "new" else "", lo, hi, "PASS" if ok[m] else "FAIL"))
 sys.exit(0 if ok["new"] else 1)

@@ -1,5 +1,6 @@
-// B29 before/after bench: the tProc -> generator crossing (axis_cdcsync_v1, "old") and the lab fix
-// (axis_cdcsync_det, "new") fed with the same writes, real clock ratio, swept phase.
+// B29 bench: the tProc -> generator crossing axis_cdcsync_v1 ("old" column: stock FIFO, or with +define+FIXED
+// the fixed-latency FIFO fifo_dc_fixlat) and the alternative axis_cdcsync_det ("new" column), fed with the
+// same writes, real clock ratio, swept phase.
 // Block 1: 40 writes at one slot of the common period (a pulse grid of whole periods, as BF1's
 // programs): the old crossing alternates for some phases when the Gray-bit routes differ; the new
 // one must give one latency. Block 2: 56 writes stepping through every slot: the new crossing's
@@ -22,7 +23,11 @@ module tb_cdc_fix;
    reg wr_clk = 0, rd_clk = 0, wr_rstn = 0, rd_rstn = 0;
    reg v0 = 0, v1 = 0, rdy = 1; reg [7:0] d0 = 0, d1 = 0;
    wire ov0, ov1, nv0, nv1; wire [7:0] od0, od1, nd0, nd1; wire late, aligned;
+`ifdef FIXED
+   cdcsync_fixed #(.N(4), .B(8)`ifdef RO , .TGL_GAP(2)`endif ) old_i (
+`else
    cdcsync #(.N(4), .B(8)) old_i (
+`endif
       .s_axis_aresetn(wr_rstn), .s_axis_aclk(wr_clk),
       .s0_axis_tvalid(v0), .s0_axis_tdata(d0), .s1_axis_tvalid(v1), .s1_axis_tdata(d1),
       .s2_axis_tvalid(1'b0), .s2_axis_tdata(8'd0), .s3_axis_tvalid(1'b0), .s3_axis_tdata(8'd0),
