@@ -16,8 +16,15 @@ repository. The firmware builds that go with each release are listed in
 - `RFQickSoc216V1` opens the lab firmware's RF-board output gate (`rfb_gate=False` to skip).
 - On firmware with the late flag, multi-word pulses (flat-top) no longer set it; compile-time warnings for
   entries that will certainly be dispatched late; `reset_phases()` staggers readouts sharing a port.
-- With a TIME_ZERO generator (sg_b), a warning when a readout's phase is never reset, and an opt-in
-  automatic reset (`RO_PHASE_AT_ZERO`).
+- With a TIME_ZERO generator (sg_b), a warning when a 'free' readout's phase is never reset.
+- Compile-time warning for entries the core reaches too late after a wait. The common case is a config or
+  pulse near t=0 of the shot with a `final_delay` below about 0.15 us: in every shot after the first, the
+  entry goes out up to about 0.1 us late (stock tProc too, silently).
+- Phase reference per channel (`declare_gen/declare_readout(phase_ref='free'|'t0')`, `PHASE_REF`,
+  `phase_refs()`), with these defaults:
+  - 't0' on firmware with a time-sync period: phase resets at T0, readout slot compensation. Phase
+    offsets calibrated with free-running phases change once.
+  - 'free' elsewhere: programs unchanged.
 
 ## 0.2.450.1 (2026-11-28)
 

@@ -1206,7 +1206,7 @@ class AbsQickProgram(ABC):
     def declare_readout(
         self, ch, length, freq=None, phase=0, sel='product', gen_ch=None,
         edge_counting=False, high_threshold=0, low_threshold=0,
-        weights=None):
+        weights=None, phase_ref=None):
         """Add a channel to the program's list of readouts.
         Duration units depend on the program type: tProc v1 programs use integer number of samples, tProc v2 programs use float us.
 
@@ -1235,6 +1235,9 @@ class AbsQickProgram(ABC):
             Can only be used if this readout channel has a weighted buffer.
             If left as None, the weights will be set to [2**15-2, 0] (the maximum positive real value).
             If used, N must equal the number of decimated samples in the readout window.
+        phase_ref : None, 'free' or 't0'
+            lab, tProc v2, tProc-configured readouts: the phase reference (see declare_gen and
+            QickProgramV2.phase_refs()).
         """
         ro_cfg = self.soccfg['readouts'][ch]
         # the number of triggers per shot will be filled in later, by trigger() or set_read_per_shot()
@@ -1252,6 +1255,8 @@ class AbsQickProgram(ABC):
 
         # Edge counting mode
         cfg['edge_counting'] = edge_counting
+        # lab (tProc v2): phase reference, see QickProgramV2.phase_refs()
+        cfg['phase_ref'] = phase_ref
         cfg['high_threshold'] = high_threshold
         cfg['low_threshold'] = low_threshold
         if edge_counting:
@@ -1345,7 +1350,7 @@ class AbsQickProgram(ABC):
                 soc.config_buf(ch, length=cfg['length'])
             soc.enable_buf(ch, enable_avg=enable_avg, enable_buf=enable_buf)
 
-    def declare_gen(self, ch, nqz=1, mixer_freq=None, mixer_fullscale=False, mux_freqs=None, mux_gains=None, mux_phases=None, ro_ch=None):
+    def declare_gen(self, ch, nqz=1, mixer_freq=None, mixer_fullscale=False, mux_freqs=None, mux_gains=None, mux_phases=None, ro_ch=None, phase_ref=None):
         """Add a channel to the program's list of signal generators.
 
         If this is a generator with a mixer (interpolated or muxed generator), you may define a mixer frequency.
@@ -1377,6 +1382,10 @@ class AbsQickProgram(ABC):
             Phases for the muxed generator (in degrees).
         ro_ch : int, optional
             readout channel for frequency-matching mixer and mux freqs
+        phase_ref : None, 'free' or 't0'
+            lab, tProc v2: the phase reference of this generator (see QickProgramV2.phase_refs()).
+            'free': phase counts from power-up or the last phase reset (stock). 't0': from the time T0 just after
+            the program's time zero, the same for every channel. None: the program's default.
         """
         cfg = {
                 'nqz': nqz,
@@ -1411,6 +1420,8 @@ class AbsQickProgram(ABC):
         if ro_ch is not None and not gencfg['has_mixer'] and 'n_tones' not in gencfg:
             logger.warning("ro_ch was defined for generator %d, but it's not multiplexed and doesn't have a mixer, so it will do nothing" % (ch))
 
+        # lab (tProc v2): phase reference, see QickProgramV2.phase_refs()
+        cfg['phase_ref'] = phase_ref
         self.gen_chs[ch] = cfg
 
     def config_gens(self, soc):

@@ -19,6 +19,7 @@ import numpy as np
 import pytest
 
 from qick import QickConfig
+from qick import asm_v2
 from qick.asm_v2 import AsmV2, QickProgramV2, AveragerProgramV2, QickSweep1D
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -146,7 +147,9 @@ def test_no_period_identical_to_before(period):
         assert dump(prog) == golden[name], name
 
 
-def test_period_without_resets_identical_to_before():
+def test_period_without_resets_identical_to_before(monkeypatch):
+    # stock phase reference: no automatic resets at T0 (test_phase_ref.py)
+    monkeypatch.setattr(asm_v2, 'DEFAULT_PHASE_REF', 'free')
     # default align=None must not pad anything when there is no phase reset
     with open(GOLDEN_PERIOD_PATH) as f:
         golden = json.load(f)
@@ -485,7 +488,9 @@ def test_reset_phases_next_tick_after_busy_generator():
     assert t_abs - P < 13 + soccfg.us2cycles(0.1, as_float=True)
 
 
-def test_reset_phases_leaves_reference_on_grid():
+def test_reset_phases_leaves_reference_on_grid(monkeypatch):
+    # stock phase reference: no automatic resets at T0 (test_phase_ref.py)
+    monkeypatch.setattr(asm_v2, 'DEFAULT_PHASE_REF', 'free')
     soccfg = make_soccfg(P)
     prog = QickProgramV2(soccfg)
     declare(prog, gen_phrst=1)
@@ -543,7 +548,9 @@ def test_reset_phases_unsupported_generator_same_error():
     assert str(e1.value) == str(e2.value) and 'phrst not supported' in str(e2.value)
 
 
-def test_reset_phases_named_config_without_phrst_is_copied():
+def test_reset_phases_named_config_without_phrst_is_copied(monkeypatch):
+    # stock phase reference: no automatic resets at T0 (test_phase_ref.py)
+    monkeypatch.setattr(asm_v2, 'DEFAULT_PHASE_REF', 'free')
     soccfg = make_soccfg(P)
     prog = QickProgramV2(soccfg)
     declare_rst(prog)

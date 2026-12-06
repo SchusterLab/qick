@@ -14,7 +14,7 @@ CFG = os.path.join(HERE, '..', '..', 'board-tests', 'mock', 'soccfg_zc.json')
 
 
 class Shot(AveragerProgramV2):
-    RO_PHASE_AT_ZERO = False
+    PHASE_REF = 'free'
 
     def _initialize(self, cfg):
         self.declare_gen(ch=0, nqz=1)

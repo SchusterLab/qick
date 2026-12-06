@@ -29,10 +29,13 @@ PORT_GAP = 3
 WAIT_RELEASE_CCLK = 10
 LOOP_JUMP_CCLK = 10
 LOOP_EXIT_CCLK = 4
-# lab: with a generator whose phase counts from the tProc's time zero (TIME_ZERO, e.g. axis_sg_b_v1), add a phase
-# reset of every tProc-configured readout at the program's start, so that the generator-readout phase is the same
-# on every start. Off by default; a program class can override it with the attribute RO_PHASE_AT_ZERO.
-AUTO_RO_PHASE_AT_ZERO = False
+# lab: the phase reference of generators and tProc-configured readouts (QickProgramV2.phase_refs()).
+# 'free': a channel's phase counts from power-up or its last phase reset (stock behaviour).
+# 't0': it counts from T0, a fixed legal tick just after the program's time zero, the same for every channel.
+# None: 't0' on firmware with a time-sync period (time_sync_period > 1), 'free' otherwise.
+# A program class can override this with the attribute PHASE_REF; a channel with declare_gen/declare_readout(phase_ref=...).
+DEFAULT_PHASE_REF = None
+_PHASE_REF_NOTED = False
 
 # user units, multi-dimension
 class QickParam:
@@ -1211,12 +1214,11 @@ class ResetPhases(TimedMacro):
         # lab: readouts configured through one tProc port (all dynamic readouts share one) can't all be
         # dispatched at one time: the k-th on a port goes k steps later, a step being the period (so it stays
         # on a legal tick) or PORT_GAP t_clk without one. Each readout's phase is still fixed by its own reset time.
-        step = grid.period if grid.strict else PORT_GAP
-        on_port = defaultdict(int)
+        # The slot is the readout's rank on its port (QickProgramV2._ro_slot()), so a readout always gets the same
+        # offset, which its 't0' phase compensation (_t0_phase_comp()) assumes.
+        step = prog._ro_slot_step()
         for ch, name in self.ros.items():
-            port = prog.soccfg['readouts'][ch]['tproc_ctrl']
-            k = on_port[port]
-            on_port[port] += 1
+            k = prog._ro_slot(ch)
             self.macros.append(ConfigReadout(ch=ch, name=name, t=prog.cycles2us(cycles + k*step), tag=None))
             lengths.append(prog.pulses[name].get_length().maxval() + prog.cycles2us(k*step))
         # move the reference time to the end of the resets, rounded up to the grid
@@ -1411,11 +1413,13 @@ class TimeGrid:
         if body is not None:
             self.ref = loop['ref0'] + loop['count']*body
 
-    def check(self, what, t, chname, ch):
+    def check(self, what, t, chname, ch, auto=False):
         # what: description of the instruction; t: its time relative to the reference, int or QickRawParam (cycles)
-        for loop in self.loops:
-            if loop['phrst'] is None: loop['phrst'] = what
-        if self.first_phrst is None: self.first_phrst = what
+        # auto: a phase_ref reset added by the library at T0 (on a legal tick, before any branch or loop): recorded only
+        if not auto:
+            for loop in self.loops:
+                if loop['phrst'] is None: loop['phrst'] = what
+            if self.first_phrst is None: self.first_phrst = what
         swept = isinstance(t, QickRawParam)
         t0 = t.start if swept else t
         t_abs = None if self.ref is None else self.ref + t0
@@ -1442,6 +1446,19 @@ class TimeGrid:
                     % (what, self._fmt(t_abs), loopnote, self._period_str(),
                        self.prog.cycles2us(lo), self.prog.cycles2us(hi),
                        self.prog.cycles2us(t0-off), self.prog.cycles2us(t0-off+self.period), self._fmt(self.ref)))
+
+    def _t0_check(self, macro, kind, what):
+        # lab: nothing may be sent to a 't0' channel before its automatic phase reset has been issued
+        guard = getattr(self.prog, '_t0_guard', {}).get((kind, macro.ch))
+        if guard is None or getattr(macro, '_phase_ref', False) or self.ref is None:
+            return
+        t = self._raw(macro.t_regs['t'])
+        if isinstance(t, QickRawParam):
+            t = t.start
+        if isinstance(t, Integral) and self.ref + t < guard[0]:
+            raise RuntimeError("%s is at tProc time %d cycles, before %s (phase_ref 't0', T0 = %d cycles); start it at %d cycles or later "
+                    "(e.g. a delay() before it), or declare the channel with phase_ref='free'"
+                    % (what, self.ref + t, guard[1], self.prog.phase_ref_t0(), guard[0]))
 
     def _raw(self, t_reg):
         # the time of a timed macro, as an int or a stepped QickRawParam
@@ -1524,13 +1541,17 @@ class TimeGrid:
         elif isinstance(macro, Wait):
             self.wait(None if macro.t_regs.get('t') is None else self._raw(macro.t_regs['t']))
         elif isinstance(macro, Pulse):
+            self._t0_check(macro, 'gen', "pulse '%s' on gen %d" % (macro.name, macro.ch))
             if self.has_phrst(prog.pulses[macro.name], gen_ch=macro.ch):
-                self.check("pulse '%s' on gen %d" % (macro.name, macro.ch), self._raw(macro.t_regs['t']), 'gen', macro.ch)
+                self.check("pulse '%s' on gen %d" % (macro.name, macro.ch), self._raw(macro.t_regs['t']), 'gen', macro.ch,
+                        auto=getattr(macro, '_phase_ref', False))
             self.port_entry(('wave port', prog.soccfg['gens'][macro.ch]['tproc_ch']), self._raw(macro.t_regs['t']),
                     "pulse '%s' on gen %d" % (macro.name, macro.ch), len(prog.pulses[macro.name].get_wavenames()))
         elif isinstance(macro, ConfigReadout):
+            self._t0_check(macro, 'ro', "readout config '%s' on readout %d" % (macro.name, macro.ch))
             if self.has_phrst(prog.pulses[macro.name]):
-                self.check("readout config '%s' on readout %d" % (macro.name, macro.ch), self._raw(macro.t_regs['t']), 'ro', macro.ch)
+                self.check("readout config '%s' on readout %d" % (macro.name, macro.ch), self._raw(macro.t_regs['t']), 'ro', macro.ch,
+                        auto=getattr(macro, '_phase_ref', False))
             self.port_entry(('wave port', prog.soccfg['readouts'][macro.ch]['tproc_ctrl']), self._raw(macro.t_regs['t']),
                     "readout config '%s' on readout %d" % (macro.name, macro.ch), len(prog.pulses[macro.name].get_wavenames()))
         elif type(macro) in self.BRANCHES:
@@ -2764,51 +2785,241 @@ class QickProgramV2(AsmV2, AbsQickProgram):
                 ros.add(m.ch)
         return ros
 
-    def _auto_ro_phase_macros(self):
-        """Lab: the phase-reset macros added at the start of the program when RO_PHASE_AT_ZERO is on
-        (see AUTO_RO_PHASE_AT_ZERO): with a TIME_ZERO generator declared, every tProc-configured readout with one
-        readout config whose phase the program does not reset itself gets a copy of that config with phrst, at the
-        first legal tick at least 2*LATE_LEAD after time zero; readouts sharing a port are a period (or PORT_GAP) apart.
-        The reference time is not moved, so the rest of the program is unchanged."""
-        on = getattr(self, 'RO_PHASE_AT_ZERO', None)
-        if on is None:
-            on = AUTO_RO_PHASE_AT_ZERO
-        if not on or not self._time_zero_gens():
-            return []
-        done = self._reset_ros(self.macro_list)
-        grid = self._time_grid
-        t0 = grid.next_tick(2*LATE_LEAD)
-        step = grid.period if grid.strict else PORT_GAP
+    def _reset_gens(self, macros):
+        # lab: generators whose phase some macro in the list resets (reset_phases(), or a pulse with phrst)
+        gens = set()
+        for m in macros:
+            if isinstance(m, ResetPhases):
+                gens.update(m.gens)
+            elif isinstance(m, Pulse) and m.name in self.pulses and _has_phrst(self, self.pulses[m.name], gen_ch=m.ch):
+                gens.add(m.ch)
+        return gens
+
+    def _ro_slot(self, ch):
+        """Lab: the rank of a tProc-configured readout among the declared readouts configured through the same tProc
+        port (all dynamic readouts share one), in channel order. Phase resets of readout k on a port are issued
+        k slots after the requested time (a port takes one entry at a time)."""
+        port = self.soccfg['readouts'][ch]['tproc_ctrl']
+        same = sorted(c for c in self.ro_chs if self._ro_mgrs[c] is not None and self.soccfg['readouts'][c]['tproc_ctrl'] == port)
+        return same.index(ch) if ch in same else 0
+
+    def _ro_slot_step(self):
+        # lab: t_clk between slots: the time-sync period (stays on legal ticks), or PORT_GAP without one
+        period = self.tproccfg.get('time_sync_period', 0)
+        return period if period > 1 else PORT_GAP
+
+    def _default_phase_ref(self):
+        mode = getattr(self, 'PHASE_REF', None)
+        if mode is None:
+            mode = DEFAULT_PHASE_REF
+        if mode is None:
+            mode = 't0' if self.tproccfg.get('time_sync_period', 0) > 1 else 'free'
+        return mode
+
+    def phase_refs(self):
+        """Lab: the phase reference of every declared generator and readout, as used by this program.
+
+        'free': the channel's phase counts from power-up or its last phase reset (stock).
+        't0': it counts from T0 (phase_ref_t0()), a legal tick just after the program's time zero, the same for every channel:
+        a pulse at time t with phase p has carrier phase p + 360*f*(t - T0) degrees, on every start and after every power-up.
+        The library gives a 't0' channel a phase reset at T0 (generators: the built-in "phrst" waveform; readouts: a copy of the
+        readout config with phrst, the k-th readout on a shared tProc port k slots later, with its phase compensated),
+        unless the program resets that channel itself (reset_phases(), or phrst=1), which re-references it from that reset.
+        Channels that can't be reset (muxed generators, readouts not configured by the tProc) are always 'free'.
+
+        The mode of a channel is set with declare_gen(..., phase_ref=) / declare_readout(..., phase_ref=); None takes the
+        program default: the class attribute PHASE_REF, else qick.asm_v2.DEFAULT_PHASE_REF, else 't0' on firmware with a
+        time-sync period and 'free' on other firmware (where a reset lands on a start-dependent sample).
+
+        Returns
+        -------
+        dict
+            {'gens': {ch: mode}, 'ros': {ch: mode}, 't0': T0 in tProc cycles}
+        """
+        default = self._default_phase_ref()
+        if default not in ('free', 't0'):
+            raise RuntimeError("phase reference must be 'free' or 't0', not %r" % (default,))
+        gens, ros = {}, {}
+        for ch, cfg in self.gen_chs.items():
+            mode = cfg.get('phase_ref')
+            explicit = mode is not None
+            mode = mode if explicit else default
+            if mode not in ('free', 't0'):
+                raise RuntimeError("gen %d: phase_ref must be None, 'free' or 't0', not %r" % (ch, mode))
+            if mode == 't0':
+                try:
+                    self._gen_mgrs[ch].check_phrst()
+                except RuntimeError as e:
+                    if explicit:
+                        raise RuntimeError("gen %d was declared with phase_ref='t0', but its phase can't be reset: %s" % (ch, e))
+                    mode = 'free'
+            gens[ch] = mode
+        for ch, cfg in self.ro_chs.items():
+            mode = cfg.get('phase_ref')
+            explicit = mode is not None
+            mode = mode if explicit else default
+            if mode not in ('free', 't0'):
+                raise RuntimeError("readout %d: phase_ref must be None, 'free' or 't0', not %r" % (ch, mode))
+            if mode == 't0' and self._ro_mgrs[ch] is None:
+                if explicit:
+                    raise RuntimeError("readout %d was declared with phase_ref='t0', but it is not configured by the tProc, so its phase can't be reset" % (ch))
+                mode = 'free'
+            if mode == 't0' and not self._ro_configs(ch):
+                if explicit:
+                    raise RuntimeError("readout %d was declared with phase_ref='t0', but has no readout config (add_readoutconfig()) to reset it with" % (ch))
+                mode = 'free'
+            ros[ch] = mode
+        return {'gens': gens, 'ros': ros, 't0': self.phase_ref_t0()}
+
+    def phase_ref_t0(self):
+        """Lab: T0 of the 't0' phase reference, in tProc cycles after time zero: the first legal tick at least
+        2*LATE_LEAD after time zero (28 cycles on firmware with a period of 28)."""
+        period = self.tproccfg.get('time_sync_period', 0)
+        t = 2*LATE_LEAD
+        return -(-t//period)*period if period > 1 else t
+
+    def _phrst_cycles(self, ch):
+        # lab: tProc cycles the built-in "phrst" waveform occupies generator ch
+        name = "phrst_gen%d" % (ch)
+        if name not in self.pulses:
+            self.add_raw_pulse(name, ["phrst"], gen_ch=ch)
+        return int(np.ceil(np.round(self.us2cycles(self.pulses[name].get_length().maxval(), as_float=True), 6)))
+
+    def _early_entries(self, refs):
+        """Lab: 't0' channels that the program sends something to before their automatic reset at T0, estimated from
+        the macro list before it is processed (the reference time is taken as the sum of the delays before the entry,
+        a lower bound). Returns {('gen'|'ro', ch): description}."""
+        t0 = refs['t0']
+        step = self._ro_slot_step()
+        limit = {('gen', ch): t0 + self._phrst_cycles(ch) for ch, m in refs['gens'].items() if m == 't0'}
+        limit.update({('ro', ch): t0 + self._ro_slot(ch)*step + 1 for ch, m in refs['ros'].items() if m == 't0'})
+        early = {}
+        ref = 0.0
+        for m in self.macro_list:
+            if isinstance(m, Delay):
+                t = m.t
+                if isinstance(t, QickParam):
+                    t = t.minval()
+                if not isinstance(t, Number):
+                    break
+                ref += float(t)
+            elif isinstance(m, (Pulse, ConfigReadout)):
+                key = ('gen' if isinstance(m, Pulse) else 'ro', m.ch)
+                if key not in limit or key in early:
+                    continue
+                t = m.t
+                if isinstance(t, QickParam):
+                    t = t.minval()
+                if isinstance(t, Number) and self.us2cycles(ref + float(t), as_float=True) < limit[key] - 1e-6:
+                    early[key] = "%s '%s' at %.4f us" % ('pulse' if key[0] == 'gen' else 'readout config', m.name, ref + float(t))
+            elif isinstance(m, (Wait, Resync)) or type(m) in TimeGrid.BRANCHES or isinstance(m, AsmInst):
+                # beyond this the reference time is not followed; later entries are checked during processing
+                if isinstance(m, AsmInst) and m.inst.get('CMD') not in ('TIME', 'JUMP', 'CALL', 'RET'):
+                    continue
+                break
+        return early
+
+    def _phase_ref_macros(self, refs):
+        """Lab: the phase resets added at the start of the program for 't0' channels the program doesn't reset itself.
+        They don't move the reference time, so the rest of the program is unchanged."""
+        global _PHASE_REF_NOTED
+        t0 = refs['t0']
+        gens = [ch for ch, m in refs['gens'].items() if m == 't0' and ch not in self._reset_gens(self.macro_list)]
+        ros = [ch for ch, m in refs['ros'].items() if m == 't0' and ch not in self._reset_ros(self.macro_list)]
         macros = []
-        on_port = defaultdict(int)
-        for ch in self.ro_chs:
-            if ch in done or self._ro_mgrs[ch] is None:
-                continue
+        self._t0_guard = {}
+        for ch in gens:
+            length = self._phrst_cycles(ch)
+            m = Pulse(ch=ch, name="phrst_gen%d" % (ch), t=self.cycles2us(t0), tag=None)
+            m._phase_ref = True
+            macros.append(m)
+            # the reset occupies the generator for its length
+            self._t0_guard[('gen', ch)] = (t0 + length, "its phase reset at T0")
+        step = self._ro_slot_step()
+        for ch in ros:
             names = self._ro_configs(ch)
-            if len(names) != 1:
-                if names:
-                    logger.warning("RO_PHASE_AT_ZERO: readout %d has several readout configs %s, so its phase is not reset automatically; "
-                            "call reset_phases(ros={%d: name}) yourself" % (ch, names, ch))
-                continue
-            port = self.soccfg['readouts'][ch]['tproc_ctrl']
-            k = on_port[port]
-            on_port[port] += 1
-            macros.append(ConfigReadout(ch=ch, name=self._ro_reset_config(ch, names[0]), t=self.cycles2us(t0 + k*step), tag=None))
+            t = t0 + self._ro_slot(ch)*step
+            m = ConfigReadout(ch=ch, name=self._ro_reset_config(ch, names[0]), t=self.cycles2us(t), tag=None)
+            m._phase_ref = True
+            macros.append(m)
+            self._t0_guard[('ro', ch)] = (t + 1, "its phase reset at T0 + %d cycles" % (t - t0))
+        explicit = any(self.gen_chs[ch].get('phase_ref') for ch in gens) or any(self.ro_chs[ch].get('phase_ref') for ch in ros)
+        if (gens or ros) and not explicit and not _PHASE_REF_NOTED:
+            _PHASE_REF_NOTED = True
+            logger.warning("note (shown once): on this firmware generators and readouts count their phase from T0, %d cycles after the "
+                    "program's time zero (phase_ref 't0', see QickProgramV2.phase_refs()), so generator-readout phases are the same on every "
+                    "start and power-up. Phase offsets calibrated with free-running phases change once. "
+                    "PHASE_REF = 'free' on the program class, or phase_ref='free' on a channel, keeps the old behaviour." % (t0))
+        if self.tproccfg.get('time_sync_period', 0) <= 1 and (gens or ros):
+            logger.warning("phase_ref 't0' on firmware without a time-sync period: a phase reset lands on a sample that depends on the "
+                    "start, so the phase reference has a start-to-start jitter of up to one DAC/ADC clock")
         return macros
 
-    def _warn_ro_phase(self, macros):
-        # lab: a TIME_ZERO generator's phase is fixed relative to the program's time zero; a dynamic readout's
+    def _t0_phase_comp(self, refs):
+        """Lab: a 't0' readout in slot k on its port is reset k*step cycles after T0 (or after the time asked of
+        reset_phases()); add the phase its DDS advances in that time to every readout config of that readout,
+        so that its phase counts from T0 like the others. Applied once, before sweep steps are computed."""
+        done = getattr(self, '_t0_comp_done', set())
+        self._t0_comp_done = done
+        step = self._ro_slot_step()
+        f_time = self.tproccfg['f_time']
+        wave_comp = {}
+        for name, pulse in self.pulses.items():
+            if not isinstance(pulse.ch_mgr, ReadoutManager) or not pulse.params:
+                continue
+            chs = [c for x in pulse.ro_chs for c in (x if isinstance(x, list) else [x])]
+            comps = set()
+            for ch in chs:
+                if refs['ros'].get(ch) != 't0':
+                    comps.add(None)
+                    continue
+                k = self._ro_slot(ch)
+                rocfg = self.soccfg['readouts'][ch]
+                # DDS samples in k slots, in units of the phase register per unit of the frequency register
+                m = Fraction(k*step) * Fraction(rocfg['f_dds']).limit_denominator(10**6) / Fraction(f_time).limit_denominator(10**6)
+                m *= Fraction(2**rocfg['b_phase'], 2**rocfg['b_dds'])
+                comps.add(m if k else None)
+            if len(comps) > 1:
+                raise RuntimeError("readout config '%s' is used on readouts %s, which need different 't0' phase compensations; "
+                        "use one readout config per readout" % (name, chs))
+            m = comps.pop() if comps else None
+            if m is None:
+                continue
+            for wname in pulse.get_wavenames():
+                if wname in done:
+                    continue
+                wave_comp[wname] = (m, name)
+        for wname, (m, name) in wave_comp.items():
+            w = self._get_wave(wname)
+            if isinstance(w.phase, QickRawParam) and w.phase.is_sweep():
+                raise RuntimeError("readout config '%s' sweeps its phase on a 't0' readout that needs a phase compensation; "
+                        "declare the readout with phase_ref='free', or don't sweep the phase" % (name))
+            phase = int(w.phase.start if isinstance(w.phase, QickRawParam) else w.phase)
+            if isinstance(w.freq, QickRawParam) and w.freq.is_sweep():
+                if m.denominator != 1:
+                    raise RuntimeError("readout config '%s' sweeps its frequency on a 't0' readout whose reset offset is not a whole "
+                            "number of DDS samples (no time-sync period); declare the readout with phase_ref='free'" % (name))
+                p = copy.copy(w.freq)
+                p.par = 'phase'
+                p *= int(m)
+                p += phase
+                w.phase = p
+            else:
+                w.phase = (phase + round(int(w.freq.start if isinstance(w.freq, QickRawParam) else w.freq)*m)) % 2**32
+            done.add(wname)
+
+    def _warn_ro_phase(self, macros, refs):
+        # lab: a TIME_ZERO generator's phase is fixed relative to the program's time zero; a 'free' readout's
         # DDS runs from power-up unless reset, so their relative phase then changes from start to start
-        tz = self._time_zero_gens()
+        tz = [ch for ch in self._time_zero_gens()]
         if not tz:
             return
         done = self._reset_ros(macros)
-        free = [ch for ch in self.ro_chs if self._ro_mgrs[ch] is not None and ch not in done]
+        free = [ch for ch in self.ro_chs if self._ro_mgrs[ch] is not None and ch not in done and refs['ros'].get(ch) != 't0']
         if free:
-            logger.warning("generator(s) %s count their phase from the program's time zero (TIME_ZERO), but readout(s) %s are never phase-reset, "
-                    "so the phase between them will differ from one program start to the next. Call reset_phases() at a fixed time "
-                    "(e.g. at the start of the body), or set RO_PHASE_AT_ZERO = True on the program class (or qick.asm_v2.AUTO_RO_PHASE_AT_ZERO) "
-                    "to reset them automatically after time zero." % (tz, free))
+            logger.warning("generator(s) %s count their phase from the program's time zero (TIME_ZERO), but readout(s) %s are 'free' and never "
+                    "phase-reset, so the phase between them will differ from one program start to the next. Declare the readouts with "
+                    "phase_ref='t0' (the default on firmware with a time-sync period), or call reset_phases() at a fixed time." % (tz, free))
 
     def _make_asm(self):
         # convert the high-level program definition (macros and pulses) to low-level (ASM and waveform list)
@@ -2816,9 +3027,23 @@ class QickProgramV2(AsmV2, AbsQickProgram):
         # reset the low-level program objects
         self._init_instructions()
 
-        # lab: optional readout phase resets at the start (RO_PHASE_AT_ZERO); they don't move the reference time
-        macro_list = self._auto_ro_phase_macros() + self.macro_list
-        self._warn_ro_phase(macro_list)
+        # lab: phase references (phase_refs()): resets at T0 for 't0' channels, and the readout phase compensation;
+        # the resets don't move the reference time
+        if getattr(self, 'RO_PHASE_AT_ZERO', None) and getattr(self, 'PHASE_REF', None) is None:
+            # the earlier opt-in (2026-12-06), kept as an alias
+            self.PHASE_REF = 't0'
+        refs = self.phase_refs()
+        # a channel left at the default 't0' that the program uses before T0 stays 'free' (an explicit 't0' is an error)
+        for (kind, ch), what in self._early_entries(refs).items():
+            cfg = self.gen_chs[ch] if kind == 'gen' else self.ro_chs[ch]
+            if cfg.get('phase_ref') is None:
+                refs['gens' if kind == 'gen' else 'ros'][ch] = 'free'
+                logger.warning("%s %d stays phase_ref 'free': the program sends it %s, before T0 (%d cycles after time zero) when its "
+                        "phase would be reset; start it later (e.g. a delay() first) to give it the 't0' reference"
+                        % ('gen' if kind == 'gen' else 'readout', ch, what, refs['t0']))
+        macro_list = self._phase_ref_macros(refs) + self.macro_list
+        self._t0_phase_comp(refs)
+        self._warn_ro_phase(macro_list, refs)
 
         for macro in macro_list:
             # get the loop names and counts and fill the loop dict
@@ -2840,7 +3065,13 @@ class QickProgramV2(AsmV2, AbsQickProgram):
         # preprocess macros
         # this means stepping through the timeline (evaluating "auto" times etc.)
         for i, macro in enumerate(macro_list):
-            macro.preprocess(self)
+            if getattr(macro, '_phase_ref', False) and isinstance(macro, Pulse):
+                # lab: the automatic reset at T0 doesn't count for delay_auto()/wait_auto() (the timeline is unchanged)
+                ts = self.get_timestamp(gen_ch=macro.ch)
+                macro.preprocess(self)
+                self.set_timestamp(ts, gen_ch=macro.ch)
+            else:
+                macro.preprocess(self)
             self._time_grid.observe(macro)
         self._time_grid.finish()
         # lab: entries that the tProc will dispatch late (flagged on firmware with LATE_FLAG)
