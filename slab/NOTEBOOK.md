@@ -3,6 +3,30 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-12-06: late entries after a wait; phase reference; dither per program; line 1 build fix
+
+- **Late flag in later shots.** A board raised the late flag with `acquire()` over many shots, never
+  with one shot. Cause: `AveragerProgramV2` ends each shot with a wait until the readout window ends.
+  The next shot's t=0 is only `final_delay` after the core's release, and the core needs about 21 c_clk
+  to reach it.
+  - xsim of the whole tProc, stock and lab sources (`slab/sim/loop_lead/`): with `final_delay` 0 the
+    t=0 entry leaves 43-47 t_clk late in every shot after the first. Stock is silent about it.
+  - The library now warns at compile time (core model within 3 t_clk of xsim).
+  - Upstream-list candidate.
+- **Phase reference per channel** (F12): 'free' or 't0', default 't0' on time-sync firmware.
+  - Readout slot compensation: + freqreg·160 per slot, sign read from `ctrl_dyn_ro_v1`.
+  - First attempt: a channel used before T0 was a compile error, which broke 22 existing tests (plain
+    programs with a pulse at t=0). Default channels now fall back to 'free' with a warning.
+  - `slab/notes/phase-reference.md`.
+- **Dither 'auto' per program:** decided at each program load from the program's smallest pulse peak
+  (threshold 1024 of 32768).
+- **sg_b TZ_FREE bit:** simulated, not built.
+- **Line 1 build:** the first build stopped in synthesis on upstream's PFB v4 FFT (`BOOLEAN_VECTOR`
+  against VHDL-2008, Vivado 2024.1).
+  - Fixed on `feat/pfb-v4-vivado2024` and merged into `lab/line1`; rebuilt.
+  - Several out-of-context runs in the same failed build also reported "Transport endpoint is not
+    connected" (the container's file system under load). They did not recur in the rebuild.
+
 ## 2026-12-06: first board run of the zc image: differences from stock explained
 
 The measurement side ran the 2026-12-05 standard-sgb-zc image against the stock firmware and listed six
