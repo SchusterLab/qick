@@ -7,6 +7,9 @@
 # 2. queued behind a cleaning job: job B is queued on the same lock while job A runs and cleans
 #    up. B's launcher and its waiting flock have the lock file open; A's cleanup must not stop
 #    them, and B must start after A's CLEANED and end normally.
+# 3. another container: a process named like an Apptainer runtime parent, in its own session,
+#    with its cwd in A's job dir and the lock file open, and a child of it (standing in for its
+#    FUSE daemons) also holding the lock: A's cleanup must leave both alone.
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd); VJ=$HERE/vivado_job.sh
 W=${1:-$(mktemp -d)}; mkdir -p "$W"; W=$(realpath "$W")
@@ -26,6 +29,9 @@ printf '#!/bin/bash\necho b ran\nexit 0\n' > "$W/b/run.sh"; chmod +x "$W/a/run.s
 setsid nohup "$VJ" "$L" "$W/a" ./run.sh > "$W/a/outer.log" 2>&1 < /dev/null &
 until grep -q STARTED "$W/a/job.state" 2>/dev/null; do sleep 0.2; done
 setsid nohup "$VJ" "$L" "$W/b" ./run.sh > "$W/b/outer.log" 2>&1 < /dev/null &
+setsid bash -c "cd '$W/a' && exec 9>>'$L' && exec -a 'Apptainer runtime parent: fake.sif' bash -c 'exec -a fake_fuse_overlayfs sleep 1005 & wait'" &
+FAKE=$!
+sleep 1
 for i in $(seq 1200); do grep -q "ENDED\|KILLED" "$W/b/job.state" 2>/dev/null && grep -q CLEANED "$W/b/job.state" && break; sleep 0.5; done
 grep -q "fd_in_cmd 0" "$W/a/outer.log" && ok "CMD does not get the lock descriptor" || bad "CMD has the lock descriptor"
 grep -q "^LEFTOVER .* 3:" "$W/a/job.state" && ok "job A: 3 leftovers stopped" || bad "job A leftovers: $(grep LEFTOVER "$W/a/job.state")"
@@ -36,4 +42,9 @@ grep -q "b ran" "$W/b/outer.log" && ok "job B's command ran" || bad "job B's com
 ta=$(date -d "$(awk '/^CLEANED/{print $2}' "$W/a/job.state")" +%s 2>/dev/null); tb=$(date -d "$(awk '/^STARTED/{print $2}' "$W/b/job.state")" +%s 2>/dev/null)
 [ -n "$ta" ] && [ -n "$tb" ] && [ "$tb" -ge "$ta" ] && ok "job B started after job A's CLEANED" || bad "job B started before A was cleaned ($tb < $ta)"
 grep -q "$W/b" <(grep LEFTOVER "$W/a/job.state") && bad "job A's cleanup listed job B" || ok "job A's cleanup left job B alone"
+alive() { [ -d /proc/$1 ] && ! grep -q '^State:.*Z' /proc/$1/status; }
+FCHILD=$(pgrep -P $FAKE | head -1)
+alive $FAKE && [ -n "$FCHILD" ] && alive $FCHILD && ok "another container's runtime and daemon left alone" || bad "another container's runtime was stopped"
+grep -q "fake.sif\|fake_fuse" "$W/a/job.state" && bad "job A's cleanup listed the other container" || ok "job A's cleanup did not list the other container"
+kill $FCHILD $FAKE 2>/dev/null
 [ $fail = 0 ] && echo PASS || echo FAIL; exit $fail
