@@ -1023,6 +1023,18 @@ class RFDC(SocIP, xrfdc.RFdc):
                 out[name] = 'unreadable: %s' % (e,)
         out['decoder_mode'] = {v: k for k, v in self.DAC_DECODER_MODES.items()}.get(out['DecoderMode'], None)
         out['dac_power'] = self['dac_power']
+        # lab (B38): MixerSettings['Freq'] is the driver's copy of what it was handed, which set_mixer_freq() makes the
+        # in-band frequency of the NCO word plus half a step (so the driver's truncation lands on the word); give the
+        # intended frequency and the word check next to it
+        out['mixer_freq'] = self.settings_cache['dac'][blockname].get('mixer_freq')
+        out['mixer_driver_freq_note'] = ("MixerSettings['Freq'] is the value handed to the xrfdc driver: the in-band "
+                                         "frequency of the NCO word plus half a step (fs/2**48), so the driver's "
+                                         "truncation lands on the word; mixer_freq is the intended frequency")
+        if out['mixer_freq'] is not None:
+            try:
+                out['mixer_word'] = self.check_mixer_word(blockname)
+            except Exception as e:
+                out['mixer_word'] = 'unreadable: %s' % (e,)
         return out
 
     def get_adc_cal(self, blockname):

@@ -3,6 +3,21 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-12-07: mixer NCO word one step off (B38), fix merged into the lab library
+
+- `feat/lib-mixer-freq-word` and `feat/lib-mixer-word-readback` (from `upstream/main` b2abda7b, also merged into
+  `lab/line1-next`) merged on `lab/mixer-freq-word` from `lab/zc-cdcsync`; clean merges, the lab library's
+  `RFDC.set_mixer_freq` is upstream's. Description, how to recognise the drift in data, and the workaround for an
+  unfixed library: `slab/NOTEBOOK.md` on `lab/line1-next`.
+- `RFDC.set_mixer_freq()` hands the xrfdc driver the in-band frequency of the intended NCO word plus half a step
+  (fs/2^48), so the driver neither folds nor negates and its truncation lands on the word. Cache,
+  `get_mixer_freq()`, log and the program's `rounded`/`setval` keep the intended frequency.
+- Lab report: `get_dac_settings()` (the only lab report that lists the mixer; `lab_settings()` does not) now gives
+  `mixer_freq` (intended), a note that `MixerSettings['Freq']` is the value handed to the driver, and
+  `mixer_word` (`check_mixer_word()`: the word in the registers, the intended word, the error in steps).
+- Tests: `slab/tests/test_mixer_freq_word.py` (the line-1 file plus the report test), 33; the lab suite went from
+  241 passed, 7 skipped to 274 passed, 7 skipped. Not run on a board.
+
 ## 2026-12-07: dither-only DAC output stage (reserve for line 1)
 
 - Line 1 is stock plus bug fixes; of the zero-crossing stage it needs only the fix for the RF-DAC's small-amplitude
