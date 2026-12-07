@@ -45,7 +45,13 @@ class spi(SocIP):
         # Soft reset SPI.
         self.rst()
 
-        # De-assert slave select
+        # Idle value of the slave-select register: all bits low.
+        # In PG153 terms SPISSR is active low, so 0 asserts every select; config() enables manual mode,
+        # where the ss outputs follow SPISSR directly. 0 is the idle level only for a bus whose select
+        # line is active high: the RF boards' attenuator buses, where the ss outputs drive the PE43705
+        # latch enables (LE idles low; send_m(cs_t="pulse") pulses it high and back to this value).
+        # Device classes on buses with active-low selects (filters, GPIO expanders, bias DACs, LOs) write
+        # SPI_SSR = 0xff before their first transfer.
         self.SPI_SSR = 0
 
     def __setattr__(self, a, v):
