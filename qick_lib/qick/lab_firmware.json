@@ -236,6 +236,22 @@
       "status": "baseline, not for use: reference for the line-1 board run; not run on a board",
       "line": 1,
       "baseline": true
+    },
+    {
+      "name": "line1_tprocv2_216rfb_2026-12-07_dither",
+      "board": "ZCU216 (QICK box RF board v2, or bare)",
+      "vivado": "2024.1",
+      "release": "unreleased",
+      "source": "branch lab/line1-dither, commit e11707e5 (lab/line1 339d0395 plus feat/dac-dither-stage), qick_tprocv2_216_rfbv2_standard via slab/line1/prep.py",
+      "timing": "all constraints met, re-checked from the reopened checkpoint: WNS +0.000 ns (RFDAC0), WHS +0.006 ns, 0 failing endpoints; bus skew met, worst slack +0.022 ns; thin margins",
+      "bit_sha256": "f6844a6772401c8e50bed19256e1e00bf0c9cc2a3cfd9a348f35571393227979",
+      "hwh_sha256": "76d75dde2cac5850c94a76a935566eae3bf07948fa514bf0bfda303abe493443",
+      "uid": "0x7BF96F7F",
+      "summary": "Line 1: upstream's RF-board standard design plus the line-1 fix branches, with the dither-only DAC output stage (dac_zc: bypass and gated uniform dither; feature mask INFO[31:24] = 0x07, no offset, raw codes or other dither shapes; the library refuses those). Placement AltSpreadLogic_high, no pblocks. UID in USR_ACCESS only.",
+      "status": "candidate line-1 image; not run on a board",
+      "line": 1,
+      "dac_stage": "dither-only",
+      "dac_zc_missing_mask": "0x07"
     }
   ]
 }

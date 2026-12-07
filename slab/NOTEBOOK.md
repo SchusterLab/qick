@@ -25,6 +25,12 @@ results, and say where each number came from.
   The lab library on `lab/zc-cdcsync` now has the same feature-mask code, so it accepts both stages; the register
   model in `slab/tests/test_dac_zc.py` also models the dither-only stage (RF default applies; offset, raw codes and
   other shapes raise).
+- Line-1 image `line1_tprocv2_216rfb_2026-12-07_dither` (UID 0x7BF96F7F, from `lab/line1-dither` e11707e5): place
+  AltSpreadLogic_high, no pblocks; all constraints met, re-checked from the reopened post-route checkpoint (WNS +0.000 ns
+  on RFDAC0, WHS +0.006 ns, bus skew worst slack +0.022 ns on the cdcsync_0 write-pointer crossing). Thin margins.
+  Bitstream from the reopened design, configuration data identical to the run's own. Not run on a board.
+  The full stage did not close in line 1: best attempts WNS -0.035 ns (ExtraNetDelay_high, no floorplan) and
+  -0.018 ns (pblock floorplan, which also broke the cdcsync_0 bus skew by 0.32 ns).
 
 ## 2026-12-07: start-to-start latency term and TIME_SYNC_PERIOD (simulation)
 
