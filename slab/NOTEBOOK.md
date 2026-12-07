@@ -3,6 +3,25 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-12-06: build checks: one checkpoint for reports and bitstream; transient faults on the build host
+
+- Line 1's reports step opened `impl_1/*_routed.dcp`, but `build.tcl` enables post-route phys_opt, so
+  the bitstream is written from `*_postroute_physopt.dcp`. Its timing and bus-skew reports therefore
+  described the design one step before the bitstream. `slab/line1/reports.tcl` (lab/line1,
+  lab/line1-baseline) now opens the post-route-phys_opt checkpoint when it exists and prints which one.
+- The two line-2 images delivered on 2026-12-05 (standard-zc, standard-sgb-zc-b29) are not affected:
+  `polish_b29.tcl` writes `routed.dcp`, runs the timing, route and bus-skew reports and writes the
+  bitstream in one session from the same design, and the delivered `.bit`, `routed.dcp` and reports
+  are byte-identical to that session's outputs (compared here).
+- Before delivering a checkpoint, `verify_dcp.tcl` (scratch tooling) reopens it in a fresh session,
+  re-runs route status, timing and bus skew, and writes the bitstream only if all are met.
+- The build host showed transient faults under load this afternoon: Vivado reported different
+  libraries "corrupt" in different runs, one encrypted device-data file failed to parse once, and
+  there were several segfaults. The files hash the same on every re-read and the container's
+  `/opt/xilinx` is a plain bind mount, so neither the files nor FUSE explain it. A fault that does not
+  crash would not be caught by the timing checks; a memory test of the host would settle it.
+  Synthesis now reruns only the failed out-of-context runs; each is deterministic.
+
 ## 2026-12-06: dac_zc triangle path retimed (line-1 timing)
 
 - Line 1's worst path was the triangle generator's turn test in `dac_zc`: a 33-bit compare and a mux
