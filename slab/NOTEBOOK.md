@@ -3,6 +3,24 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-12-07: dither-only DAC output stage (reserve for line 1)
+
+- Line 1 is stock plus bug fixes; of the zero-crossing stage it needs only the fix for the RF-DAC's small-amplitude
+  error (gated uniform dither). The full stage is about 31k cells in the RFDAC0 domain, which the line-1 build could
+  not fit at timing. `feat/dac-dither-stage` (from `feat/dac-zc-stage`) keeps bypass, dither on, gate, k 0..12,
+  SEED and UPDATE at the same addresses, the same 6-clock latency and the same per-lane xorshift32; offset, raw
+  codes, sign mode and the triangular shapes are removed (fields ignored, read 0). INFO[31:24] lists the missing
+  features (0x07; 0 on the full stage). Estimate: about 4.5-6k LUT and 4.5k FF more than stock, against 13.1k LUT
+  and 8.4k FF for the full stage.
+- `firmware/hdl/tb_dac_zc/`: both stages side by side on the same input, seeds and register writes, 217,184
+  output words compared with 0 mismatches (bypass; k 0..15, gate on and off; dither bit off; reseed on UPDATE;
+  junk in the ignored fields). Negative control: the update one clock earlier in the minimal stage gives 134,866
+  mismatches.
+- Library: the driver reads the feature mask, records it in soccfg (`gens[g]['zc']['features']`, printed by the
+  soccfg description) and refuses offset, raw codes, sign mode and shapes other than 'rpdf' on this stage, writing
+  nothing. Tests on `lab/line1-dither` (`slab/line1/tests/test_dac_zc_features.py`, 16 tests). Not merged into
+  `lab/line1`, not built: it is the fallback if the line-1 floorplan builds fail.
+
 ## 2026-12-07: start-to-start latency term and TIME_SYNC_PERIOD (simulation)
 
 - Bench `slab/sim/start_phase/`: lab tProc RTL -> wave port 0 -> `fifo_dc_axi_xpm` (as `axis_cdcsync_v1`, t_clk
