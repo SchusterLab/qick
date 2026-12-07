@@ -8,8 +8,10 @@ simulation only until the next sg_b build.
 
 - 'free': a channel's phase counts from power-up or its last phase reset. This is stock behaviour for v6
   generators and dynamic readouts.
-- 't0': it counts from T0, the first legal tick at least 2*LATE_LEAD = 20 t_clk after the program's time
-  zero (28 t_clk on firmware with a period of 28). T0 is the same for every channel. A pulse at time t with
+- 't0': it counts from T0, the first legal tick at which the core can push all the library's resets on
+  time after the program start: 84 t_clk for up to two 't0' channels and 112 for three to six on firmware with
+  a period of 28 (before 2026-12-07 it was 28 t_clk, which the core never reaches in time: see "T0 and the
+  program start" below). T0 is the same for every channel. A pulse at time t with
   phase p then has carrier phase p + 360·f·(t − T0) degrees on every start and after every power-up.
 
 ## Library (`qick_lib/qick/asm_v2.py`)
@@ -72,3 +74,21 @@ crossings a reset can land a clock late on some loads. 't0' is reproducible only
 - sg_b `tz_en` (a true 'free' on sg_b): in simulation only, to go into the next sg_b build.
 - Hardware check of the readout compensation sign and size: two readouts on port 4, same frequency, one
   tone. With 't0' their phases should agree to within the readout's own phase noise on every start.
+
+## T0 and the program start (2026-12-07)
+
+A board run with `declare_gen(0, phase_ref='t0')` and 't0' readouts compiled without a warning and stopped with
+the late flag on wave port 0: the library's reset of gen 0 at T0 = 28 t_clk was dispatched late.
+
+- xsim of the whole tProc (`slab/sim/t0_reset/`, lab sources, ZCU216 clocks): after the tProc starts, the core
+  pushes the entry of the first timed instruction 61 t_clk after time zero, and each further `WPORT_WR` from the
+  waveform memory 6 t_clk (3 core clocks) later. The resets at 28 were pushed 33 and 39 t_clk after their time.
+  User entries never met this because `initial_delay` (1 us by default) comes first.
+- The dispatch check knew only "at least 10 t_clk after time zero" for that part of the program, so 28 passed.
+  With three 't0' readouts the library also pushed their resets in declaration order on the shared port 4
+  (112, 140, 168, then 112), so the last was late at any T0; that one was already reported as a warning.
+- Now: the check models the start like a wait that releases at time zero (`START_CCLK` = 31 core clocks,
+  `WPORT_CCLK` = 3 per word) for every entry before the first wait, T0 is chosen from the same model, the resets
+  are pushed in time order, and a late entry the library added itself is a compile error. In xsim with readouts
+  [0], [1, 0] and [1, 2, 0] every entry is pushed at least 17 t_clk ahead and the late flag stays clear.
+

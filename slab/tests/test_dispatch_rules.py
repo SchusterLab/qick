@@ -92,7 +92,10 @@ def test_config_at_time_zero_warns(caplog):
     with caplog.at_level(logging.WARNING):
         ro_prog(soccfg(), body)
     m = late_msgs(caplog)
-    assert len(m) == 1 and 'pushed at least 10 cycles' in m[0] and "readout config 'ro0'" in m[0]
+    # the core reaches the first instruction about 61 t_clk after time zero (slab/sim/t0_reset/): the config at 0 and
+    # the resets at 0.1 us (43 cycles) are all late
+    assert len(m) == 1 and 'after the program start' in m[0] and "readout config 'ro0' on readout 0 is at tProc time 0 cycles" in m[0]
+    assert '4 timed instruction(s)' in m[0]
 
 
 def test_same_port_warns(caplog):

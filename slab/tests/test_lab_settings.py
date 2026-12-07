@@ -60,13 +60,14 @@ def test_settings_listed():
     prog = ShotT0(soccfg(), reps=3, final_delay=1.0, cfg={})
     d = prog.lab_settings()
     pr = d['phase_ref']
-    assert pr['t0'] == 28
+    T0 = pr['t0']
+    assert T0 % 28 == 0 and T0 >= 84      # first period tick the core reaches in time after the start (slab/sim/t0_reset/)
     assert pr['gens'][1] == {'mode': 't0', 'source': 'PHASE_REF'}
     assert pr['ros'][1]['mode'] == 't0'
     # the library's resets at T0 are listed as such; readout 1 in slot 1, 28 cycles later
     by = {(r.get('gen'), r.get('ro')): (r['cycles'], r['by']) for r in d['phase_resets']}
-    assert by[(1, None)] == (28, 'library (phase_ref t0)')
-    assert by[(None, 1)] == (56, 'library (phase_ref t0)')
+    assert by[(1, None)] == (T0, 'library (phase_ref t0)')
+    assert by[(None, 1)] == (T0 + 28, 'library (phase_ref t0)')
     comp = d['ro_phase_comp']['ro1']
     assert comp['slot'] == 1 and comp['cycles'] == 28 and isinstance(comp['phase_added'], int) and comp['phase_added']
     # the 'auto' plan (opt-in mode): gen 1 at half scale needs none, the small flat-top on gen 2 does;
@@ -82,7 +83,7 @@ def test_settings_listed():
     assert dp['final_delay'] == 1.0 and dp['needed'] == asm_v2.LATE_LEAD
     assert dp['min_margin_loop_top'] is not None and dp['min_margin_loop_top'] > 0 and not dp['late']
     text = prog.describe()
-    for s in ("T0 = 28", "library (phase_ref t0)", "readout phase compensation", "dither: not known", "word stamps",
+    for s in ("T0 = %d" % T0, "library (phase_ref t0)", "readout phase compensation", "dither: not known", "word stamps",
               "smallest margin", "warnings:"):
         assert s in text
     listing = str(prog)

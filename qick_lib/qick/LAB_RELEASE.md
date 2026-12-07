@@ -50,6 +50,11 @@ trigger/data read enable (B2), reset before arming the buffers (B5), SPI transfe
   - The default is 'free' everywhere, so programs are unchanged.
   - 't0' (phase resets at T0, readout slot compensation) is used only where it is written.
   - A 't0' channel used before T0 is an error.
+  - Fixed 2026-12-07: the library's resets at T0 (then 28 tProc cycles) went out late on the board, because the
+    core reaches the first instruction about 61 cycles after the start; a program with 't0' stopped with the late
+    flag. T0 is now 84 cycles (112 with three or more 't0' channels), the resets go out in time order, and the
+    dispatch check counts from the program start, so an entry the core can't reach in time is reported at compile
+    time (an error if the library added it).
 - `QickSoc(dac_dither='rf')` is the default. At initialization, gated RPDF dither (9 bits) is turned on for
   every output that the RF board shows is AC-coupled RF (an RF Out card). DC Out and unknown outputs are
   never dithered. Programs don't change it.

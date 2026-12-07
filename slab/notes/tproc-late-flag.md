@@ -307,8 +307,11 @@ The library (`asm_v2.py`) now:
   happen at the same cycles as before (checked in xsim: stamps 40, 40, 40 and 40, 43, 46 pop at 43, 46,
   49), and no flag is set. Upstream firmware keeps upstream's equal stamps.
 - Warns at compile time, for every timed entry whose time is known (first loop iteration only), when it
-  is less than `LATE_LEAD` = 10 t_clk after time zero, or less than `PORT_GAP` = 3 t_clk after the last
-  word of the previous entry on its port. Both are certainly late; rules 4-7 depend on run time and stay
+  is pushed less than `LATE_LEAD` = 10 t_clk before its time, or less than `PORT_GAP` = 3 t_clk after the last
+  word of the previous entry on its port. Both are certainly late (for entries before the first wait, the
+  push time comes from the program start: 61 t_clk to the first timed instruction, measured in
+  `slab/sim/t0_reset/`; until 2026-12-07 the rule there was "at least 10 t_clk after time zero", which missed
+  entries 10-70 t_clk after time zero); rules 4-7 depend on run time and stay
   with the flag. Note that all dynamic readouts are configured through one wave port.
 - `reset_phases()` on several readouts that share a port issues them one period (or 3 t_clk without a
   period) apart, instead of at one time, which made all but the first late.

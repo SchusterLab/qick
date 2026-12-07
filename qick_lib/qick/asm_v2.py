@@ -24,11 +24,16 @@ LATE_LEAD = 10
 PORT_GAP = 3
 # lab: how long the core takes to reach an instruction after a WAIT releases, in core clocks (c_clk), measured in
 # simulation of the tProc v2 (slab/notes/tproc-late-flag.md, "Entries after a wait"): about 9 to release and reach
-# the next instruction, then one per instruction; closing a loop costs about 10 when its jump is taken (back to the
+# the next instruction, then one per instruction (WPORT_WR from the waveform memory: WPORT_CCLK, below); closing a loop costs about 10 when its jump is taken (back to the
 # top of the loop) and about 4 when it falls through. Rounded up; used only for the compile-time warning.
 WAIT_RELEASE_CCLK = 10
 LOOP_JUMP_CCLK = 10
 LOOP_EXIT_CCLK = 4
+# lab: program start, measured the same way (slab/sim/t0_reset/): time zero is when the tProc starts; the core pushes
+# the entry of its first timed instruction about 61 t_clk later (about 30 core clocks, rounded up to 31 here, NOP and
+# start included), and each WPORT_WR from the waveform memory takes about 3 core clocks.
+START_CCLK = 31
+WPORT_CCLK = 3
 # lab: the phase reference of generators and tProc-configured readouts (QickProgramV2.phase_refs()).
 # 'free' (the default, as on stock): a channel's phase counts from power-up or its last phase reset.
 # 't0': it counts from T0, a fixed legal tick just after the program's time zero, the same for every channel.
@@ -1302,6 +1307,12 @@ class TimeGrid:
             self.ratio = prog.tproccfg['f_time']/prog.tproccfg['f_core']
         except (KeyError, TypeError, ZeroDivisionError):
             self.ratio = None
+        # lab: the program start holds the core like a wait that releases at time zero (the sweep registers, initialized
+        # before the first macro, are added when preprocessing starts: start_cost())
+        if self.ratio is not None:
+            self.since_wait = {'t': 0, 'cost': START_CCLK - WAIT_RELEASE_CCLK, 'start': True}
+        # lab: late entries among those the library added itself (an error: the user can't fix them)
+        self.auto_late = []
 
     def _fmt(self, cycles):
         return "%d cycles (%.4f us)" % (cycles, self.prog.cycles2us(cycles))
@@ -1364,6 +1375,11 @@ class TimeGrid:
             self.off_grid = "%s moves the reference time by %d cycles, not a multiple of %d" % (what, cycles, self.period)
         if self.ref is not None:
             self.ref += cycles
+
+    def start_cost(self, cclk):
+        # lab: core clocks spent before the first macro (sweep-register initialization)
+        if self.since_wait is not None and self.since_wait.get('start') and not self.loops:
+            self.since_wait['cost'] += cclk
 
     def open_loop(self, name, count):
         self._cost(1)
@@ -1488,7 +1504,7 @@ class TimeGrid:
         if isinstance(t, Integral) and self.ref + t < guard[0]:
             raise RuntimeError("%s is at tProc time %d cycles, before %s (phase_ref 't0', T0 = %d cycles); start it at %d cycles or later "
                     "(e.g. a delay() before it), or declare the channel with phase_ref='free'"
-                    % (what, self.ref + t, guard[1], self.prog.phase_ref_t0(), guard[0]))
+                    % (what, self.ref + t, guard[1], self.prog._phase_refs['t0'], guard[0]))
 
     def _raw(self, t_reg):
         # the time of a timed macro, as an int or a stepped QickRawParam
@@ -1510,18 +1526,21 @@ class TimeGrid:
             ctx = tuple(id(l) for l in self.loops)
             if self.since_wait is not None:
                 lead = self._lead(t_abs, self.since_wait['cost'])
-                self.leads.append({'kind': 'after_wait', 'what': what, 'lead': lead, 'needed': LATE_LEAD})
+                start = self.since_wait.get('start', False)
+                self.leads.append({'kind': 'start' if start else 'after_wait', 'what': what, 'lead': lead, 'needed': LATE_LEAD})
                 if lead < LATE_LEAD:
-                    self.late_risks.append("%s is at tProc time %d cycles, %d cycles after a wait releases the core; the core pushes it about %s. "
-                            "Put it at least %.3f us later."
-                            % (what, t_abs, t_abs - self.since_wait['t'], self._late_text(lead), self.prog.cycles2us(LATE_LEAD - lead)))
+                    if start:
+                        self.late_risks.append("%s is at tProc time %d cycles after time zero; the core reaches it only after the program "
+                                "start and the instructions before it, and pushes it about %s. Put it at least %.3f us later "
+                                "(initial_delay, or a delay() before it)."
+                                % (what, t_abs, self._late_text(lead), self.prog.cycles2us(LATE_LEAD - lead)))
+                    else:
+                        self.late_risks.append("%s is at tProc time %d cycles, %d cycles after a wait releases the core; the core pushes it about %s. "
+                                "Put it at least %.3f us later."
+                                % (what, t_abs, t_abs - self.since_wait['t'], self._late_text(lead), self.prog.cycles2us(LATE_LEAD - lead)))
             for l in self.loops:
                 if not l['has_wait']:
                     l['head'].append((t_abs, l['cost'], what))
-            if t_abs < LATE_LEAD:
-                self.leads.append({'kind': 'time_zero', 'what': what, 'lead': t_abs, 'needed': LATE_LEAD})
-                self.late_risks.append("%s is at tProc time %d cycles after time zero; an entry must be pushed at least %d cycles before its time, "
-                        "so it will be dispatched late. Start it later (initial_delay, or a delay() before it)." % (what, t_abs, LATE_LEAD))
             prev = self.port_last.get(port)
             if prev is not None and prev[0] == ctx and t_abs - prev[1] < PORT_GAP:
                 self.late_risks.append("%s is at tProc time %d cycles, %d cycles after %s on the same tProc output port (%s %d); a port dispatches "
@@ -1533,6 +1552,14 @@ class TimeGrid:
 
     def observe(self, macro):
         """Update the state after a macro has been preprocessed."""
+        n0 = len(self.late_risks)
+        try:
+            self._observe_checked(macro)
+        finally:
+            if getattr(macro, '_phase_ref', False) and len(self.late_risks) > n0:
+                self.auto_late.extend(self.late_risks[n0:])
+
+    def _observe_checked(self, macro):
         if self.strict:
             self._observe(macro)
         elif self.failed is None:
@@ -1546,9 +1573,9 @@ class TimeGrid:
         # lab: the core time the macro takes (estimate; see WAIT_RELEASE_CCLK)
         if isinstance(macro, (Pulse, ConfigReadout)):
             try:
-                self._cost(len(self.prog.pulses[macro.name].get_wavenames()))
+                self._cost(WPORT_CCLK*len(self.prog.pulses[macro.name].get_wavenames()))
             except Exception:
-                self._cost(1)
+                self._cost(WPORT_CCLK)
         elif isinstance(macro, Trigger):
             self._cost(2)
         elif not isinstance(macro, (ResetPhases, OpenLoop, CloseLoop, Wait, Label)):
@@ -2914,13 +2941,25 @@ class QickProgramV2(AsmV2, AbsQickProgram):
                 mode = 'free'
                 self._phase_ref_skipped[('ro', ch)] = "no readout config to reset it with"
             ros[ch] = mode
-        return {'gens': gens, 'ros': ros, 't0': self.phase_ref_t0()}
+        n = sum(1 for m in gens.values() if m == 't0') + sum(1 for m in ros.values() if m == 't0')
+        return {'gens': gens, 'ros': ros, 't0': self.phase_ref_t0(max(n, 1))}
 
-    def phase_ref_t0(self):
-        """Lab: T0 of the 't0' phase reference, in tProc cycles after time zero: the first legal tick at least
-        2*LATE_LEAD after time zero (28 cycles on firmware with a period of 28)."""
+    def _n_reg_inits(self):
+        # lab: the sweep registers initialized at the start of the program, before the first macro (one instruction each)
+        return sum(1 for v in getattr(self, 'reg_dict', {}).values() if getattr(v, 'init', None) is not None)
+
+    def phase_ref_t0(self, entries=1):
+        """Lab: T0 of the 't0' phase reference, in tProc cycles after time zero: the first legal tick at which the
+        core can push all `entries` phase resets the library adds at the start of the program on time (the program
+        start, START_CCLK, plus WPORT_CCLK per entry before the last, plus LATE_LEAD; the dispatch check uses the same
+        model). On the ZCU216 (period 28): 84 cycles for up to 2 resets, 112 for 3 to 6."""
         period = self.tproccfg.get('time_sync_period', 0)
-        t = 2*LATE_LEAD
+        try:
+            ratio = self.tproccfg['f_time']/self.tproccfg['f_core']
+        except (KeyError, TypeError, ZeroDivisionError):
+            ratio = 2
+        cost = START_CCLK + self._n_reg_inits() + WPORT_CCLK*max(entries - 1, 0)
+        t = int(np.ceil(ratio*cost)) + LATE_LEAD
         return -(-t//period)*period if period > 1 else t
 
     def _phrst_cycles(self, ch):
@@ -2987,6 +3026,8 @@ class QickProgramV2(AsmV2, AbsQickProgram):
             m._phase_ref = True
             macros.append(m)
             self._t0_guard[('ro', ch)] = (t + 1, "its phase reset at T0 + %d cycles" % (t - t0))
+        # a port's queue dispatches in order: push the resets in time order (readouts sharing a port are staggered by slot)
+        macros.sort(key=lambda m: m.t)
         if self.tproccfg.get('time_sync_period', 0) <= 1 and (gens or ros):
             logger.warning("phase_ref 't0' on firmware without a time-sync period: a phase reset lands on a sample that depends on the "
                     "start, so the phase reference has a start-to-start jitter of up to one DAC/ADC clock")
@@ -3357,6 +3398,7 @@ class QickProgramV2(AsmV2, AbsQickProgram):
             w.fill_steps(self.loop_dict)
         # preprocess macros
         # this means stepping through the timeline (evaluating "auto" times etc.)
+        self._time_grid.start_cost(self._n_reg_inits())
         for i, macro in enumerate(macro_list):
             if getattr(macro, '_phase_ref', False) and isinstance(macro, Pulse):
                 # lab: the automatic reset at T0 doesn't count for delay_auto()/wait_auto() (the timeline is unchanged)
@@ -3369,6 +3411,9 @@ class QickProgramV2(AsmV2, AbsQickProgram):
         self._time_grid.finish()
         # lab: entries that the tProc will dispatch late (flagged on firmware with LATE_FLAG)
         risks = self._time_grid.late_risks
+        if self._time_grid.auto_late:
+            raise RuntimeError("the library's own phase resets (phase_ref 't0') would be dispatched late; this is a library error, "
+                    "please report it:\n  " + "\n  ".join(self._time_grid.auto_late))
         strict = getattr(self, 'STRICT_DISPATCH', STRICT_DISPATCH)
         self._lab_log['strict'] = bool(strict)
         if risks:

@@ -7,8 +7,10 @@ time at 430.08 MHz, so one period is 160 DDS samples).
 - 'free' is the library default on every firmware (ideas tracker F13): no resets, no compensation, the program
   byte-identical to PHASE_REF='free'. 't0' only where written: declare_gen/declare_readout(phase_ref='t0'), PHASE_REF
   on the class, or qick.asm_v2.DEFAULT_PHASE_REF set by the user (these tests set it).
-- 't0': a phase reset at T0 = 28 cycles on every such generator and tProc-configured readout the program doesn't
-  reset itself; readouts sharing port 4 in slots 28 cycles apart; the rest of the program unchanged.
+- 't0': a phase reset at T0 on every such generator and tProc-configured readout the program doesn't
+  reset itself; readouts sharing port 4 in slots 28 cycles apart; the rest of the program unchanged. T0 is the first
+  period tick at which the core, after the program start (measured in xsim, slab/sim/t0_reset/), can push all the
+  library's resets on time: 84 cycles for up to 2 't0' channels, 112 for 3 to 6.
 - The k-th readout on the port gets +freqreg * 160k on the phase of every one of its configs (swept frequencies too).
 - A 't0' channel used before T0 is an error (no fallback to 'free').
 """
@@ -25,6 +27,8 @@ from qick.asm_v2 import QickProgramV2, AveragerProgramV2, QickRawParam
 HERE = os.path.dirname(os.path.abspath(__file__))
 CFG = os.path.join(HERE, '..', 'board-tests', 'mock', 'soccfg_zc.json')
 P = 28
+T0_2 = 84    # T0 with up to two 't0' channels
+T0_4 = 112   # T0 with three to six
 M = 160   # DDS samples per period (2457.6 / 430.08 * 28)
 
 
@@ -85,12 +89,12 @@ def test_default_t0_resets_at_T0():
     cfg = soccfg()
     prog = make(cfg)
     refs = prog.phase_refs()
-    assert refs == {'gens': {0: 't0', 1: 't0'}, 'ros': {0: 't0', 1: 't0'}, 't0': P}
+    assert refs == {'gens': {0: 't0', 1: 't0'}, 'ros': {0: 't0', 1: 't0'}, 't0': T0_4}
     # one reset per generator at T0, readouts in slots on port 4
-    assert times(prog, 0)[0] == P and times(prog, 1)[0] == P
-    assert times(prog, 4)[:2] == [P, 2*P]
+    assert times(prog, 0)[0] == T0_4 and times(prog, 1)[0] == T0_4
+    assert times(prog, 4)[:2] == [T0_4, T0_4 + P]
     assert [(r.get('gen', r.get('ro')), r['cycles'], r['on_grid']) for r in prog._time_grid.resets] == \
-        [(0, P, True), (1, P, True), (0, P, True), (1, 2*P, True)]
+        [(0, T0_4, True), (1, T0_4, True), (0, T0_4, True), (1, T0_4 + P, True)]
     # the rest of the program is where it was with 'free'
     free = make(cfg, PHASE_REF='free')
     assert not free._time_grid.resets
@@ -156,8 +160,8 @@ def test_t0_without_period_warns(caplog):
     with caplog.at_level(logging.WARNING):
         prog = make(cfg, PHASE_REF='t0')
     assert any('without a time-sync period' in r.getMessage() for r in caplog.records)
-    # T0 is 2*LATE_LEAD, readout slots PORT_GAP apart
-    assert times(prog, 4)[:2] == [20, 23]
+    # T0 is the start model unrounded (2*(31 + 3*3) + 10 t_clk), readout slots PORT_GAP apart
+    assert times(prog, 4)[:2] == [90, 93]
 
 
 def test_channel_used_before_T0(caplog):
@@ -173,7 +177,7 @@ def test_channel_used_before_T0(caplog):
     # the same with the channel declared 'free': compiles, gen 1 gets no reset, gen 0 does
     prog = make(cfg, body=body, gen_ref={1: 'free'})
     assert times(prog, 1) == [0]
-    assert times(prog, 0) == [P]
+    assert times(prog, 0) == [T0_2]
 
 
 def test_program_resets_itself():
@@ -186,9 +190,9 @@ def test_program_resets_itself():
         p.pulse(ch=1, name='p1', t=0)
     prog = make(cfg, body=body)
     # gen 1 and readout 1 are reset by the program, not at T0; gen 0 and readout 0 at T0
-    assert [t for t in times(prog, 1) if t == P] == []
-    assert times(prog, 0)[0] == P
-    assert times(prog, 4)[0] == P
+    assert [t for t in times(prog, 1) if t == T0_4] == []
+    assert times(prog, 0)[0] == T0_4
+    assert times(prog, 4)[0] == T0_4
     # readout 1 keeps its slot (one period after the requested time) in reset_phases()
     ro1 = [r for r in prog._time_grid.resets if r.get('ro') == 1]
     gen1 = [r for r in prog._time_grid.resets if r.get('gen') == 1]
@@ -234,7 +238,7 @@ def test_averager_timeline_unchanged():
     a = Shot(cfg, reps=2, final_delay=1.0)
     b = Shot(cfg, reps=2, final_delay=1.0)
     b_free = type('F', (Shot,), {'PHASE_REF': 'free'})(cfg, reps=2, final_delay=1.0)
-    assert times(a, 1)[0] == P
+    assert times(a, 1)[0] == T0_2
     assert times(a, 1)[1:] == times(b_free, 1)
     assert a.dump_prog() == b.dump_prog()
 

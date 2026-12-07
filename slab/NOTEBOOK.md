@@ -3,6 +3,20 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-12-07: phase_ref 't0' resets went out late (library bug, fixed)
+
+- Board run: a program with `declare_gen(0, phase_ref='t0')` and 't0' readouts compiled without a warning and
+  stopped with the late flag on wave port 0.
+- Reproduced in xsim of the tProc (`slab/sim/t0_reset/`, the library-compiled program): the library's resets at
+  T0 = 28 cycles are the first instructions after time zero, and the core pushes them at 61 and 67 t_clk, 33 and
+  39 t_clk after their time. The dispatch check only required "10 t_clk after time zero" there. With three 't0'
+  readouts on port 4 the resets were also pushed out of time order.
+- Fix (`asm_v2.py`): the check models the start like a wait releasing at time zero (31 core clocks, then 3 per
+  `WPORT_WR`) for every entry before the first wait; T0 is the first period tick the resets reach in time (84
+  cycles, 112 with three or more 't0' channels); the resets are sorted by time; a late library-added entry is a
+  compile error. xsim with readouts [0], [1, 0], [1, 2, 0]: smallest lead 17 t_clk, no late flag. Tests:
+  `slab/tests/test_t0_start.py` (they fail on the old library), the phase-reference tests updated for the new T0.
+
 ## 2026-12-06: build checks: one checkpoint for reports and bitstream; transient faults on the build host
 
 - Line 1's reports step opened `impl_1/*_routed.dcp`, but `build.tcl` enables post-route phys_opt, so

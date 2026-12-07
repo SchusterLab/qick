@@ -678,7 +678,7 @@ declared and a 'free' tProc-configured readout is never reset.
 
 Superseded the same day by the selectable phase reference (F12, `QickProgramV2.phase_refs()`, see
 `slab/notes/phase-reference.md`). It is 't0' by default on firmware with a time-sync period: every
-generator and readout gets a reset at T0 = 28 t_clk, and v6 generators with them. The interim opt-in
+generator and readout gets a reset at T0 (28 t_clk then, later corrected: `slab/notes/phase-reference.md`), and v6 generators with them. The interim opt-in
 `RO_PHASE_AT_ZERO = True` is kept as an alias for `PHASE_REF = 't0'`.
 On images with the stock readout-configuration crossing (B29) the reset itself can land one readout
 clock late in some power-ups; the fixed crossing removes that.
