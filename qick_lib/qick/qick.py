@@ -26,7 +26,7 @@ from .drivers.peripherals import *
 from .drivers.xcom import *
 from .drivers.dac_zc import DacZc
 from .board_utils import read_dac_avtt, set_dac_avtt
-from .helpers import ADCInterruptError
+from .helpers import ADCInterruptError, nco_driver_freq, nco_folds
 
 logger = logging.getLogger(__name__)
 
@@ -554,9 +554,12 @@ class RFDC(SocIP, xrfdc.RFdc):
         """
         Set the NCO frequency that will be mixed with the generator output (for DAC) or raw ADC data (for ADC).
 
-        Note that the RFdc driver does its own math to round the frequency to the NCO's frequency step.
-        If you want predictable behavior, the frequency you use here should already be rounded.
-        Rounding is normally done for you as part of AbsQickProgram.declare_gen().
+        The NCO gets the word nearest to f (one step is fs/2**48), folded into the first Nyquist band as the
+        RFdc driver does (negated if folded and the converter is in an even zone).
+        The driver converts a frequency to a word by truncation, so it is handed the folded frequency
+        offset by half a step (see helpers.nco_driver_freq); the cache and get_mixer_freq() keep f itself.
+        If you want the frequency to match a readout, it should already be rounded;
+        this is normally done for you as part of AbsQickProgram.declare_gen().
 
         blockname : int
             channel ID (2-digit string)
@@ -593,10 +596,21 @@ class RFDC(SocIP, xrfdc.RFdc):
 
         self.logger.info('%s block %s: setting mixer_freq %f, mixer_scale %s'%(blocktype.upper(), blockname, f, scale))
 
+        # The driver truncates Freq*2**48/fs towards zero; give it a value inside the first Nyquist band,
+        # half a step beyond the word it would compute in exact arithmetic, so it lands on that word.
+        fs = self._nco_fs(blockname, blocktype)
+        cal_mode1 = self._adc_cal_mode1(blk, blocktype)
+        # the driver folds (and, in an even zone, negates) a frequency outside the band; then we need the zone
+        nqz = self.get_nyquist(blockname, blocktype) if nco_folds(f, fs, cal_mode1) else 1
+        f_driver, word, exact = nco_driver_freq(f, fs, nqz, cal_mode1)
+        if not exact:
+            self.logger.warning('%s block %s: mixer_freq %f MHz is at the edge of the NCO band (+-fs/2); the driver may set it one step (fs/2**48) off'%(blocktype.upper(), blockname, f))
+        self.logger.debug('%s block %s: NCO word %d, driver Freq %r'%(blocktype.upper(), blockname, word, f_driver))
+
         # Update the copy
         blk_mixer.update({
             'EventSource': xrfdc.EVNT_SRC_IMMEDIATE,
-            'Freq': f,
+            'Freq': f_driver,
             'PhaseOffset': 0,
             'FineMixerScale': scalecode,
             })
@@ -610,6 +624,21 @@ class RFDC(SocIP, xrfdc.RFdc):
 
         blkcache['mixer_freq'] = f
         blkcache['mixer_scale'] = scalecode
+
+    def _nco_fs(self, blockname, blocktype='dac'):
+        """The sampling rate (MHz) the xrfdc driver uses for this block's NCO word:
+        the converter's, halved for a Gen3 DAC in the half-bandwidth IMR datapath mode."""
+        cfg = self[blocktype+'s'][blockname]
+        fs = cfg['fs']
+        # DataPathMode 2 and 3 (XRFDC_DATAPATH_MODE_DUC_0_FSDIVFOUR, _FSDIVFOUR_FSDIVTWO) are the
+        # half-bandwidth IMR modes, where XRFdc_SetMixerSettings divides the sampling rate by 2
+        if blocktype == 'dac' and cfg.get('datapath') in (2, 3):
+            fs /= 2
+        return fs
+
+    def _adc_cal_mode1(self, blk, blocktype):
+        """Whether the driver shifts this block's mixer frequency by fs/2 (Gen1/2 RF-ADC in calibration mode 1)."""
+        return blocktype == 'adc' and self['ip_type'] < self.XRFDC_GEN3 and blk.CalibrationMode == 1
 
     def get_mixer_freq(self, blockname, blocktype='dac'):
         if blocktype not in ['dac','adc']:

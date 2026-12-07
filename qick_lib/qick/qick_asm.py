@@ -802,10 +802,11 @@ class QickConfig():
 
         Step 2 is not desirable for us, so we must undo it.
 
-        The rounding gives unexpected results sometimes: it's hard to tell if a freq will get rounded up or down.
-        This is important if the demanded frequency was rounded to a valid frequency for frequency matching.
-        The safest way to get consistent behavior is to always round to a valid NCO frequency.
-        We are trusting that the floating-point math is exact and a number we rounded here is still a round number in the RFdc driver.
+        We round to a valid NCO frequency (and to a valid readout frequency, for frequency matching).
+        The driver's floating-point math does not keep such a number exact: the word comes out a hair above or
+        below the integer, and a hair below is truncated one step (fs/2**48) low.
+        RFDC.set_mixer_freq() therefore hands the driver the folded value, offset by half a step (helpers.nco_driver_freq),
+        so the NCO gets exactly the word for 'rounded'; 'rounded' and 'setval' here are not offset.
         """
         cfg = {}
         cfg['userval'] = mixer_freq
