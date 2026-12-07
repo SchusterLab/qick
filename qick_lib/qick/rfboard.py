@@ -5,6 +5,7 @@ from .qick_asm import QickConfig
 from pynq.buffer import allocate
 import numpy as np
 import time
+import threading
 from contextlib import contextmanager, suppress
 from abc import ABC, abstractmethod
 import logging
@@ -694,6 +695,11 @@ class BoardSelection:
 
     def __init__(self, gpio_ip):
         self.gpio = gpio_ip.channel1
+        # The daughter cards share one bus: the card selected here, then the device on it over SPI.
+        # enable_context() holds this lock from selecting the card until it is deselected, so two
+        # threads cannot interleave (one changing the selected card while the other is talking to it).
+        # Re-entrant, because the library nests enable_context() calls within one thread.
+        self.lock = threading.RLock()
 
     def enable(self, board_id = 0):
         # There are 8 boards: 3 bits for selection, 1 bit for active/inactive.
@@ -719,12 +725,14 @@ class BoardSelection:
     @contextmanager
     def enable_context(self, board_id):
         """Use with "with" to temporarily enable a card inside a code block.
+        Other threads wait until the block is left.
         """
-        try:
-            self.enable(board_id)
-            yield None
-        finally:
-            self.disable()
+        with self.lock:
+            try:
+                self.enable(board_id)
+                yield None
+            finally:
+                self.disable()
 
 class RFQickSocMixin(ABC):
     """
