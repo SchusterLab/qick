@@ -68,6 +68,21 @@ results, and say where each number came from.
       baseline image, upstream `b2abda7b`) enables ADC tile 1 with `ADC2_Clock_Dist` 1, as the lab
       images do.
     - To redo against the board's own hwh: the block-by-block comparison of the other blocks.
+  - Redone from source history. The board's stock image matches upstream `main` between `74dd3c1f`
+    (2025-06-16) and `d147d911` (2025-07-24) by its block list (before the vendor rename). Against
+    `b2abda7b` (the lab base and the line-1 baseline), two upstream changes, both merged in `8318920a`
+    (2025-09-12), lengthen the pulse path; nothing moves the window:
+    - `axis_cdcsync_v1`: own `fifo_dc_axi` (rd_en tied high) replaced by `fifo_dc_axi_xpm`: +3 or +4
+      read clocks depending on clock phase, mean +3.39 = +5.66 ns (simulated with the XPM models at
+      the real clock ratio, 28 phases, no route delays).
+    - `axis_signal_gen_v6` input FIFO: own `fifo` replaced by `fifo_xpm` (FWFT): +2 generator clocks,
+      +3.34 ns. The generator datapath was retimed in the same merge but keeps 20 clocks.
+    - Equal: tProc dispatch to wave port and trigger, translator, register slices, dynamic readout,
+      `axis_avg_buffer` window start (S3), and the converter settings of DAC tile 0 and ADC 20.
+    - Predicted, stock to lab base: pulse later in the window by about +9.0 ns (8.35-10.02 ns), plus
+      the weighted buffer's 6.51 ns on lab images.
+    - The stock crossing has the same phase-dependent slip mechanism (Gray pointer, 2 unconstrained
+      synchroniser stages), so B29 is expected on that image; its DAC path has no offset stage (B9).
 
 ## 2026-12-06: integrated-readout fault on standard-zc: a raw-read artefact, not the firmware
 
