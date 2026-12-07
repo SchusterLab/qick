@@ -174,6 +174,71 @@ If read-back turns out not to work, enabling it needs a configuration write, whi
    construction. That holds for the bias DACs, the expanders' direction and outputs, the LMH6401 gains and the
    filters' SPI configuration. For the attenuators see finding 1.
 
+## Start-up: `board_reset` and `reset_board()`
+
+Second commit on the branch, separate from the read side so either can be reverted alone.
+
+`RFQickSoc216V1(bitfile, board_reset=False)` is the new default: creating the object leaves the RF board's
+devices as they are. `board_reset=True` makes upstream's start-up writes unchanged. `soc.reset_board()` makes the
+same writes on demand, under the card, attenuator and bias bus locks, and returns the list of writes it made.
+Any other value of `board_reset` is an error. A plain `QickSoc` has no RF-board devices and does not take the
+argument.
+
+### What the start does in each mode
+
+| Step | `False` (default) | `True` (upstream) | Why |
+|---|---|---|---|
+| Bias DAC (DAC11001) | reads CONFIG1; if it holds a value a library writes (0x004E00 here, 0x000E00 on the line-3 branches) nothing is written and the setpoint is kept | CONFIG1 0x4E00, then 0 V | convenience reset |
+| Bias DAC in its power-on state (CONFIG1 0x004C80) or an unknown one | configured and set to 0 V, WARNING per DAC | same as above | decision: see hazards |
+| Bias switch (SWEN, `bias_gpio`) | not written; read and reported | closed | convenience reset |
+| Card expander (MCP23S08) pin directions | read; written only if they are not 0xF0 | written (also in empty slots) | needed to drive the card, see below |
+| Card power outputs (amplifier enables) | not written, unless the directions were not set (then the defaults: amplifiers off), WARNING | defaults | convenience reset |
+| Step attenuators (PE43705) | not written; `unknown since start` until written | 31.75 dB | convenience reset |
+| Gain amplifiers (LMH6401) | not written (read back live) | -6 dB | convenience reset |
+| Filters (ADMV8818) SPI set-up, CONFIG_A 0x3C | written | written | required: the SPI mode for writes and read-back; does not set a filter band |
+| RF-board gate, SPI controller set-up | written | written | required: FPGA side, reset by a bitstream load |
+| ADC tile restarts | made | made | kept: the code says DC-in ADCs need a restart after initial power-up, and software cannot tell whether the cards were just powered |
+| Interrupt clear | made | made | required for the interrupt checks that follow |
+
+Every write either mode makes is in `init_writes()`. The construction summary line ends with `RF board:` and the
+text in `soc['board_reset']['summary']`, which names what was left as it was (with the held bias setpoints and
+the switch state) and what was written. The same dict is in the config printout (`extra_description`) and in a
+program's `lab_settings()['board_reset']` and `describe()`.
+
+The lab library had no start-up handling of the bias outputs on this branch. The line-3 branches
+(`lab/qick2-bias`, c519dade) add `BiasDAC11001(init=...)` with `CONFIG1_KNOWN` and `code_at_start`; this commit
+uses the same names and values so the two merge, but its `'hold'` writes nothing when CONFIG1 is known, and it
+keeps this branch's CONFIG1 word 0x4E00.
+
+### The unsafe corners
+
+- First start after the RF board powers up. A DAC11001 powers up with CONFIG1 0x004C80 and code 0, which is
+  -10 V on the output once the switch closes. Leaving it would put -10 V on a bias line at the first
+  `rfb_enable_bias()`, so such a DAC is configured and set to 0 V, with a WARNING (explicit decision). An
+  MCP23S08 powers up with every pin an input, so the amplifier enables float; the card gets its directions and
+  default outputs (amplifiers off), with a WARNING. A PE43705's power-up attenuation is not known to the library
+  (it shows `unknown since start`); an LMH6401 starts at its minimum gain (data sheet; read back live).
+- Start after a bitstream reload. The load resets the bias switch register to 0, so the bias outputs are
+  disconnected by the load itself, not by the library. The held setpoints are reported; if any is not 0 V a
+  WARNING says the switch is open and that `rfb_enable_bias()` connects them. Upstream closed the switch at
+  every start, at 0 V; with `False` the user closes it, and the held setpoints appear on the outputs at once.
+  Every other chip keeps its state; only the filters' SPI set-up goes to the chips.
+- Remote reconnect. A client reconnecting to a running server does not construct anything, so nothing is
+  written. A server restarted without a download (FPGA registers kept) finds the switch closed and the
+  setpoints held, writes only the filters' SPI set-up, and logs no warning.
+- The ADC tile restarts are made in every mode. They rerun the ADC calibrations, which a restart without a
+  power-up does not need; whether they can be skipped then needs a board run.
+
+### Tests
+
+`slab/tests/test_board_reset.py` (8), with the fake box of `test_board_state.py`:
+- `board_reset=True` and `reset_board()` send the same bus frames, in the same order, as `_rfb_config` of the
+  read-only commit. Recorded in `slab/tests/data/board_reset_golden.json` (75 frames: card selects, bias
+  switch, every chip write).
+- First power-up, bitstream reload and reconnect without a download, each with `board_reset=False`.
+- `reset_board()` holds the bus locks.
+- `lab_settings()` and `describe()` carry the choice.
+
 ## What only a board run can settle
 
 - Whether the attenuator latch is gated by the card select (finding 1), and the MCP bit order (finding 2).
@@ -184,6 +249,9 @@ If read-back turns out not to work, enabling it needs a configuration write, whi
   shows up as `unknown`.
 - That the filters' 0x3C configuration word keeps SDO enabled, so the reads return data.
 - Clock-chip read-back (above).
+- With `board_reset=False`: that CONFIG1 reads back 0x004E00 after a library start and 0x004C80 after a
+  power-up, that the expander directions read 0xF0 after a start and 0xFF after a power-up, and that a bitstream
+  load leaves the chips as they were.
 - The time a full dump takes: each xrfdc call is about 8 ms (library comment), and there are about 400 items.
 
 ## First calls for a board operator

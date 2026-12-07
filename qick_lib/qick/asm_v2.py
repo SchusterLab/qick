@@ -3148,6 +3148,8 @@ class QickProgramV2(AsmV2, AbsQickProgram):
         "phase_resets": every phase reset with its absolute time and who added it ('program', 'reset_phases()',
             or 'library (phase_ref t0)'); see phase_reset_times().
         "ro_phase_comp": per readout config, the phase the library added for a 't0' readout reset k slots after T0.
+        "board_reset": what creating the RF-board object did to the board's devices (left as they were, or reset),
+            from soccfg['board_reset']; None without an RF board.
         "dither": the dither in the stage registers ("state", read from soc, or as recorded when the program was
             loaded), the QickSoc mode, what QickSoc set at initialization ("init"), and "auto_plan", what the
             opt-in mode dac_dither='auto' writes for this program.
@@ -3254,6 +3256,12 @@ class QickProgramV2(AsmV2, AbsQickProgram):
                 if wc is not None:
                     weights[ch] = {'default_weights': True, 'gain': wc[0], 'floor': wc[1], 'raw_uncorrected': True}
         out['weights'] = weights
+        # what creating the RF-board object did to the board's devices (RFQickSoc216V1(board_reset=...)); None
+        # without an RF board
+        try:
+            out['board_reset'] = (soc if soc is not None else self.soccfg)['board_reset']
+        except Exception:
+            out['board_reset'] = None
         out['warnings'] = list(log['warnings'])
         return out
 
@@ -3278,6 +3286,8 @@ class QickProgramV2(AsmV2, AbsQickProgram):
                 added = v.get('phase_added')
                 L.append("\t'%s' (readout %s, slot %d, reset %d cycles after T0): phase + %s" % (k, v['readouts'], v['slot'], v['cycles'],
                          ("%d (%.3f deg)" % (added, v['phase_added_deg'])) if isinstance(added, Integral) else added))
+        if d.get('board_reset'):
+            L.append("RF board at start: %s" % (d['board_reset'].get('summary'),))
         dt = d['dither']
         if dt['state'] is None:
             L.append("dither: not known (pass soc, or load the program; set by QickSoc(dac_dither=...) at initialization)")

@@ -468,12 +468,14 @@ class DacChain111(AbsDacRfChain, AbsDacDcChain):
         self.attn[1].set_att(31.75)
 
 class Chain216(ABC):
-    def __init__(self, soc, card, global_ch, card_num, card_ch):
+    def __init__(self, soc, card, global_ch, card_num, card_ch, reset=True):
+        # reset (lab): False leaves the chain's attenuators and gain amplifier as they are
         self.soc = soc
         self.card = card
         self.global_ch = global_ch
         self.card_num = card_num
         self.card_ch = card_ch
+        self.reset_at_init = reset
         # TODO: log?
         #logger.debug("{}: ADC Channel = {}, Daughter Card = {}, Daughter Card DAC channel {}.".format(self.__class__.__name__, self.ch, self.rfboard_ch, self.local_ch))
 
@@ -505,8 +507,8 @@ class FilterChain(Chain216):
             return self.filter.read_reg(reg=reg)
 
 class DacRfChain216(AbsDacRfChain, FilterChain):
-    def __init__(self, soc, card, global_ch, card_num, card_ch):
-        super().__init__(soc, card, global_ch, card_num, card_ch)
+    def __init__(self, soc, card, global_ch, card_num, card_ch, reset=True):
+        super().__init__(soc, card, global_ch, card_num, card_ch, reset)
 
         # there are two 5V power supplies for the four channels on this card
         self.powerup = "RFOUT5V0_EN%d"%((card_ch + 1) % 2)
@@ -515,7 +517,7 @@ class DacRfChain216(AbsDacRfChain, FilterChain):
         self.attn = []
         for i in range(2):
             addr = 2*card_ch+i
-            self.attn.append(AttenuatorPE43705(soc.attn_spi, ch=addr, nch=1, le=[0]))
+            self.attn.append(AttenuatorPE43705(soc.attn_spi, ch=addr, nch=1, le=[0], init=reset))
             logger.debug("{}: adding attenuator with address {}.".format(self.__class__.__name__, addr))
 
         # Filters. There is 1 per ADC Channel.
@@ -523,6 +525,12 @@ class DacRfChain216(AbsDacRfChain, FilterChain):
         logger.debug("{}: adding filter with address {}.".format(self.__class__.__name__, card_ch))
 
         # Initialize filter.
+        self.init_filter()
+
+    def reset(self):
+        """The construction-time writes (lab): both attenuators to 31.75 dB, then the filter's SPI set-up."""
+        for a in self.attn:
+            a.reset()
         self.init_filter()
 
     def enable_rf(self, att1, att2):
@@ -541,14 +549,14 @@ class DacRfChain216(AbsDacRfChain, FilterChain):
             self.attn[1].set_att(31.75)
 
 class AdcRfChain216(AbsAdcRfChain, FilterChain):
-    def __init__(self, soc, card, global_ch, card_num, card_ch):
-        super().__init__(soc, card, global_ch, card_num, card_ch)
+    def __init__(self, soc, card, global_ch, card_num, card_ch, reset=True):
+        super().__init__(soc, card, global_ch, card_num, card_ch, reset)
 
         self.powerup = "RFIN5V0CH%d_EN"%(card_ch)
 
         # Attenuators. There is 1 per ADC Channel.
         self.attn = []
-        self.attn.append(AttenuatorPE43705(soc.attn_spi, ch=card_ch, nch=1, le=[0]))
+        self.attn.append(AttenuatorPE43705(soc.attn_spi, ch=card_ch, nch=1, le=[0], init=reset))
         logger.debug("{}: adding attenuator with address {}.".format(self.__class__.__name__, card_ch))
 
         # Filters. There is 1 per ADC Channel.
@@ -556,6 +564,12 @@ class AdcRfChain216(AbsAdcRfChain, FilterChain):
         logger.debug("{}: adding filter with address {}.".format(self.__class__.__name__, card_ch))
 
         # Initialize filter.
+        self.init_filter()
+
+    def reset(self):
+        """The construction-time writes (lab): the attenuator to 31.75 dB, then the filter's SPI set-up."""
+        for a in self.attn:
+            a.reset()
         self.init_filter()
 
     def enable_rf(self, att):
@@ -571,8 +585,8 @@ class AdcRfChain216(AbsAdcRfChain, FilterChain):
             self.attn[0].set_att(31.75)
 
 class DacDcChain216(AbsDacDcChain, Chain216):
-    def __init__(self, soc, card, global_ch, card_num, card_ch):
-        super().__init__(soc, card, global_ch, card_num, card_ch)
+    def __init__(self, soc, card, global_ch, card_num, card_ch, reset=True):
+        super().__init__(soc, card, global_ch, card_num, card_ch, reset)
 
         self.powerdown = "PD%d"%(card_ch)
 
@@ -585,11 +599,15 @@ class DacDcChain216(AbsDacDcChain, Chain216):
             self.card.switch_control[self.powerdown] = 1
 
 class AdcDcChain216(AbsAdcDcChain, Chain216):
-    def __init__(self, soc, card, global_ch, card_num, card_ch):
-        super().__init__(soc, card, global_ch, card_num, card_ch)
+    def __init__(self, soc, card, global_ch, card_num, card_ch, reset=True):
+        super().__init__(soc, card, global_ch, card_num, card_ch, reset)
 
         self.powerdown = "PD%d"%(card_ch)
-        self.gain = GainLMH6401(soc.filter_spi, ch_en=card_ch)
+        self.gain = GainLMH6401(soc.filter_spi, ch_en=card_ch, init=reset)
+
+    def reset(self):
+        """The construction-time write (lab): gain to -6 dB."""
+        self.gain.reset()
 
     def enable_dc(self, gain):
         with self.soc.board_sel.enable_context(self.card_num):
@@ -605,12 +623,12 @@ class AdcDcChain216(AbsAdcDcChain, Chain216):
             return self.gain.get_gain()
 
 class DacBalunChain216(AbsDacBalunChain, Chain216):
-    def __init__(self, soc, card, global_ch, card_num, card_ch):
-        super().__init__(soc, card, global_ch, card_num, card_ch)
+    def __init__(self, soc, card, global_ch, card_num, card_ch, reset=True):
+        super().__init__(soc, card, global_ch, card_num, card_ch, reset)
 
 class AdcBalunChain216(AbsAdcBalunChain, Chain216):
-    def __init__(self, soc, card, global_ch, card_num, card_ch):
-        super().__init__(soc, card, global_ch, card_num, card_ch)
+    def __init__(self, soc, card, global_ch, card_num, card_ch, reset=True):
+        super().__init__(soc, card, global_ch, card_num, card_ch, reset)
 
 class DaughterCard216(ABC):
     NCH = None # channels per daughter card
@@ -618,16 +636,18 @@ class DaughterCard216(ABC):
     CHAIN_CLASS = None # signal chain class to instantiate for each channel
     GPIO_OUTPUTS = [None]*4 # nets controlled by the daughter card's GPIO chip
     NAME = '' # name for this card type
-    def __init__(self, card_num, soc, gpio):
+    def __init__(self, card_num, soc, gpio, reset=True, write_outputs=True):
+        """reset (lab): False leaves the chains' attenuators and gain amplifiers as they are.
+        write_outputs (lab): False leaves the expander's outputs (amplifier power) as they are."""
         self.card_num = card_num
         self.soc = soc
         self.switch_control = SwitchControl(self.soc.filter_spi)
-        self.switch_control.add_MCP(gpio, self.GPIO_OUTPUTS)
+        self.switch_control.add_MCP(gpio, self.GPIO_OUTPUTS, write=write_outputs)
         self.chains = []
         for card_ch in range(self.NCH):
             global_ch = self.NCH*self.card_num + card_ch
             if self.CHAIN_CLASS is not None:
-                self.chains.append(self.CHAIN_CLASS(soc=soc, card=self, global_ch=global_ch, card_num=self.CARDNUM_OFFSET+card_num, card_ch=card_ch))
+                self.chains.append(self.CHAIN_CLASS(soc=soc, card=self, global_ch=global_ch, card_num=self.CARDNUM_OFFSET+card_num, card_ch=card_ch, reset=reset))
             else:
                 # TODO: do something more useful
                 self.chains.append(global_ch)
@@ -635,6 +655,14 @@ class DaughterCard216(ABC):
     def disable_all(self):
         for chain in self.chains:
             chain.disable()
+
+    def reset(self):
+        """The construction-time writes of a card (lab), in construction order: the expander's default outputs,
+        then each chain's. The caller selects the card."""
+        self.switch_control.write_defaults()
+        for chain in self.chains:
+            if hasattr(chain, 'reset'):
+                chain.reset()
 
 class DacRfCard216(DaughterCard216):
     NCH = 4
@@ -1144,6 +1172,30 @@ RFQickSocV2 = RFQickSoc111V2
 class RFQickSoc216V1Mixin(RFQickSocMixin):
     HAS_LO = False
 
+    # daughter-card IDs (upper nibble of the card's expander) -> card class
+    DAC_CARDS = {1: DacDcCard216, 3: DacRfCard216, 6: DacBalunCard216}
+    ADC_CARDS = {0: AdcDcCard216, 2: AdcRfCard216, 5: AdcBalunCard216}
+
+    def __init__(self, bitfile, board_reset=False, **kwargs):
+        """
+        board_reset (lab): what creating the object does to the RF board's devices.
+            False (default): leave them as they are. Bias DACs keep their setpoints (a DAC still in its power-on
+            state is configured and set to 0 V, logged), the bias switch is not written, step attenuators are
+            not written (unknown to the library until written: state_dump() shows them as unknown since start),
+            gain amplifiers are not written, and the amplifier-power outputs of each card are not written (a
+            card whose expander is still in its power-on state gets its pin directions and default outputs,
+            amplifiers off, logged).
+            True: today's (upstream's) start-up writes, unchanged: every bias DAC configured and set to 0 V,
+            the bias switch closed, every attenuator to 31.75 dB, every gain amplifier to -6 dB, every card's
+            power outputs to their defaults. reset_board() makes the same writes on demand.
+            Either way the filters' SPI set-up, the ADC tile restarts and the interrupt clear are made (see
+            slab/notes/board-state.md), and init_writes() lists what was written.
+        """
+        if board_reset not in (False, True):
+            raise ValueError("board_reset must be False (leave the board as it is) or True (reset it), not %r" % (board_reset,))
+        self._board_reset_req = board_reset
+        super().__init__(bitfile, **kwargs)
+
     def _rfb_config(self):
         """
         Configure the GPIO/SPI interfaces to the RF board.
@@ -1176,56 +1228,60 @@ class RFQickSoc216V1Mixin(RFQickSocMixin):
         for bus in ('attn', 'filter', 'bias'):
             self._note_init('rfb.bus.%s' % bus, 'controller', 'reset and configured', 'harmless')
 
+        # lab: board_reset (see __init__). True: the upstream start-up writes, in upstream's order.
+        reset = getattr(self, '_board_reset_req', False)
+        start = {'board_reset': reset, 'biases_held': [], 'biases_configured': [], 'bias_switch': None,
+                 'cards_configured': []}
+
         # Bias channels.
         for ii in range(8):
-            self.biases.append(BiasDAC11001(self.bias_spi, ch_en=ii))
+            b = BiasDAC11001(self.bias_spi, ch_en=ii, init='zero' if reset else 'hold')
+            self.biases.append(b)
+            if not reset:
+                (start['biases_held'] if b.state_at_start == 'held' else start['biases_configured']).append(ii)
 
-        self.rfb_enable_bias()
+        if reset:
+            self.rfb_enable_bias()
+        else:
+            try:
+                start['bias_switch'] = int(self.bias_gpio.read(0x0)) & 1
+            except Exception as e:
+                start['bias_switch'] = 'unreadable: %s' % (e,)
 
-        # DAC daughter cards are the lower 4.
+        # DAC daughter cards are the lower 4, ADC daughter cards the upper 4.
         self.dac_cards = []
-        for card_num in range(4):
-            with self.board_sel.enable_context(board_id=card_num):
-                gpio = GpioMCP23S08(self.filter_spi, ch_en=4, dev_addr=0, iodir=0xf0)
-                card_id = gpio.read_reg("GPIO_REG") >> 4
-                logger.debug("ADC card %d: ID %d"%(card_num, card_id))
-                if card_id == 1:
-                    card = DacDcCard216(card_num, self, gpio)
-                elif card_id == 3:
-                    card = DacRfCard216(card_num, self, gpio)
-                elif card_id == 6:
-                    card = DacBalunCard216(card_num, self, gpio)
-                else:
-                    card = None
-            if card is None:
-                self.dac_chains.extend([None]*4)
-            else:
-                self.dac_chains.extend(card.chains)
-            self.dac_cards.append(card)
-
-        # ADC daughter cards are the upper 4.
         self.adc_cards = []
-        for card_num in range(4):
-            with self.board_sel.enable_context(board_id=card_num+4):
-                gpio = GpioMCP23S08(self.filter_spi, ch_en=2, dev_addr=0, iodir=0xf0)
+        for slot in range(8):
+            card_num = slot % 4
+            classes = self.DAC_CARDS if slot < 4 else self.ADC_CARDS
+            with self.board_sel.enable_context(board_id=slot):
+                gpio = GpioMCP23S08(self.filter_spi, ch_en=4 if slot < 4 else 2, dev_addr=0, iodir=0xf0, init=reset)
+                iodir = None if reset else gpio.read_reg("IODIR_REG")
                 card_id = gpio.read_reg("GPIO_REG") >> 4
-                logger.debug("DAC card %d: ID %d"%(card_num, card_id))
-                # TODO: recognize 15 as empty or balun, raise error on unrecognized
-                if card_id == 0:
-                    # note: first version of DC-in had pinout bug that broke SPI reads
-                    #if card_id == 0 or card_id == 15:
-                    card = AdcDcCard216(card_num, self, gpio)
-                elif card_id == 2:
-                    card = AdcRfCard216(card_num, self, gpio)
-                elif card_id == 5:
-                    card = AdcBalunCard216(card_num, self, gpio)
-                else:
-                    card = None
-            if card is None:
-                self.adc_chains.extend([None]*2)
+                logger.debug("card slot %d: ID %d"%(slot, card_id))
+                # TODO (ADC slots): recognize 15 as empty or balun, raise error on unrecognized
+                # note: first version of DC-in had pinout bug that broke SPI reads
+                cls = classes.get(card_id)
+                card = None
+                if cls is not None:
+                    write_outputs = reset
+                    if not reset and iodir != gpio.iodir:
+                        # an expander in its power-on state (all pins inputs): the card cannot be used until its
+                        # directions are set; set them and the default outputs (amplifiers off), and say so
+                        gpio.configure()
+                        write_outputs = True
+                        start['cards_configured'].append(slot)
+                        logger.warning("card slot %d (%s): expander pin directions read 0x%02x, not 0x%02x (power-on "
+                                       "state?): writing the directions and the default outputs (amplifiers off)"
+                                       % (slot, cls.NAME, iodir, gpio.iodir))
+                    card = cls(card_num, self, gpio, reset=reset, write_outputs=write_outputs)
+            if slot < 4:
+                self.dac_chains.extend([None]*4 if card is None else card.chains)
+                self.dac_cards.append(card)
             else:
-                self.adc_chains.extend(card.chains)
-            self.adc_cards.append(card)
+                self.adc_chains.extend([None]*2 if card is None else card.chains)
+                self.adc_cards.append(card)
+        self._board_start = start
 
         # Link gens/readouts to the corresponding RF board channels.
         # Each DAC tile maps to a daughter card, in order.
@@ -1255,6 +1311,13 @@ class RFQickSoc216V1Mixin(RFQickSocMixin):
         self.clear_interrupts(error_on_interrupt=False, error_on_persist=False, warn=False)
         self._note_init('rfdc', 'interrupts', 'cleared', 'harmless')
 
+        # lab: what the start did to the board devices, in the config and the log (one line, at the end of construction)
+        self._cfg['board_reset'] = self._board_start_summary(start)
+        self['extra_description'].append("\nQICK box devices at start: %s" % (self['board_reset']['summary']))
+        bs = self._board_state() if hasattr(self, '_board_state') else None
+        if bs is not None:
+            bs.start_summary = self['board_reset']['summary']
+
         # add a list of detected cards to the configuration printout
         self['extra_description'].append("\nQICK box daughter cards detected:")
         for slot, card in enumerate(self.adc_cards):
@@ -1270,6 +1333,72 @@ class RFQickSoc216V1Mixin(RFQickSocMixin):
                 channels = [chain.global_ch for chain in card.chains]
                 self['extra_description'].append(f"\tDAC slot {slot}: {card.NAME} card has ports {channels}")
 
+
+    def _board_start_summary(self, start):
+        d = dict(start)
+        if start['board_reset']:
+            d['summary'] = ("board_reset=True: bias DACs configured and set to 0 V, bias switch closed, step attenuators "
+                            "31.75 dB, gain amplifiers -6 dB, card power outputs to their defaults (upstream start-up)")
+            return d
+        held = []
+        for i in start['biases_held']:
+            try:
+                held.append("%d: %.6f V" % (i, self.biases[i]._reg2volt(self.biases[i].code_at_start << 4)))
+            except Exception:
+                held.append(str(i))
+        sw = start['bias_switch']
+        swtxt = {1: 'closed (outputs connected)', 0: 'open (outputs disconnected; rfb_enable_bias() connects them)'}.get(sw, sw)
+        left = ["bias setpoints (%s)" % (", ".join(held) or "none"), "bias switch, %s" % (swtxt,),
+                "step attenuators (unknown to the library until written)", "gain amplifiers",
+                "card power outputs%s" % (" except slots %s" % start['cards_configured'] if start['cards_configured'] else "")]
+        written = []
+        if start['biases_configured']:
+            written.append("bias DACs %s configured and set to 0 V (not configured since power-on)" % start['biases_configured'])
+        if start['cards_configured']:
+            written.append("card slots %s: expander directions and default outputs, amplifiers off (power-on state)"
+                           % start['cards_configured'])
+        written.append("filter SPI set-up, ADC tile restarts, interrupt clear")
+        d['summary'] = "board_reset=False: left as they were: %s; written: %s" % ("; ".join(left), "; ".join(written))
+        nonzero = [h for i, h in zip(start['biases_held'], held)
+                   if abs(self.biases[i]._reg2volt(self.biases[i].code_at_start << 4)) > 1e-6] if held else []
+        if sw == 0 and nonzero:
+            logger.warning("bias switch is open (a bitstream load opens it), so the held bias setpoints (%s) are not on "
+                           "the outputs; rfb_enable_bias() connects them" % ", ".join(nonzero))
+        return d
+
+    def reset_board(self):
+        """Lab: make the RF board's start-up writes now, exactly as QickSoc(board_reset=True) makes them at
+        construction and in the same order: every bias DAC configured and set to 0 V, the bias switch closed,
+        then for each card slot (DAC slots 0-3, then ADC slots 4-7) the expander's pin directions and, on a
+        recognised card, its default outputs (amplifier power), each chain's attenuators to 31.75 dB and filter
+        SPI set-up, and each gain amplifier to -6 dB; then the ADC tile restarts and the interrupt clear.
+        Returns the list of writes it made (as init_writes() lists them).
+
+        This steps every bias output to 0 V and switches the RF amplifiers off."""
+        bs = self._board_state()
+        with self._bus_lock('card_bus', 'attn_bus', 'bias_bus'), bs.capture('reset_board') as rec:
+            for b in self.biases:
+                b.reset()
+            self.rfb_enable_bias()
+            for slot in range(8):
+                card = self.dac_cards[slot] if slot < 4 else self.adc_cards[slot - 4]
+                with self.board_sel.enable_context(board_id=slot):
+                    if card is not None:
+                        gpio = card.switch_control.devs[0]
+                    else:
+                        gpio = GpioMCP23S08(self.filter_spi, ch_en=4 if slot < 4 else 2, dev_addr=0, iodir=0xf0, init=False)
+                    gpio.configure()
+                    if card is not None:
+                        card.reset()
+            for tile in self['rf']['tiles']['adc']:
+                self.rf.restart_adc_tile(tile)
+                bs.note_init('rfdc.adctile.%d' % tile, 'StartUp', 'tile restarted', 'resets_state',
+                             note='reruns the ADC calibrations')
+            self.clear_interrupts(error_on_interrupt=False, error_on_persist=False, warn=False)
+            bs.note_init('rfdc', 'interrupts', 'cleared', 'harmless')
+        logger.info("reset_board(): %d writes (bias DACs 0 V and connected, attenuators 31.75 dB, gain amplifiers "
+                    "-6 dB, card power outputs to defaults)" % len(rec))
+        return list(rec)
 
     def rfb_enable_bias(self):
         """Enable all eight main-board bias outputs (by turning on DAC_BIAS_SWEN).

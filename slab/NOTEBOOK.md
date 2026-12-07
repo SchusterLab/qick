@@ -3,6 +3,19 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-12-07: start-up without a board reset (`board_reset`)
+
+- Second commit on `lab/board-state`. Creating `RFQickSoc216V1` now leaves the RF board's devices as they are by
+  default; `board_reset=True` keeps upstream's start-up, and `reset_board()` makes the same writes on demand.
+  Table of kept and optional steps and the hazards in `slab/notes/board-state.md`, "Start-up".
+- Decisions: a bias DAC in its power-on state (-10 V at code 0) is configured and set to 0 V, and a card whose
+  expander is in its power-on state gets its directions and amplifiers-off outputs, both with a WARNING. The bias
+  switch is never written in the default mode; after a bitstream load it is open and the log says so.
+- The ADC tile restarts stay in both modes (the code says DC-in ADCs need them after power-up).
+- Check against the old sequence: the bus frames of `_rfb_config` from the read-only commit, recorded with that
+  commit's library, are repeated exactly by `board_reset=True` and by `reset_board()` (75 frames, off-board).
+  Full suite: 265 passed, 7 skipped (measured here).
+
 ## 2026-12-07: board state, read side (F15 first step)
 
 - Branch `lab/board-state` from `lab/zc-cdcsync`. Built on the register audit of 12-07 (agent scratch, not in the

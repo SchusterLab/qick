@@ -355,9 +355,24 @@ class BiasDAC11001:
             'STATUS_REG'        : 0x05  ,
             'CONFIG2_REG'       : 0x06  }
 
+    # control word written at configuration
+    CONFIG1 = 0x4e00
+    # lab: CONFIG1 values that show the DAC was configured by a library (this one, or the line-3 library's
+    # 0x000e00) since its last power-on; the power-on value is 0x004C80 (data sheet). As on lab/qick2-bias.
+    CONFIG1_KNOWN = (0x004e00, 0x000e00)
 
     # Constructor.
-    def __init__(self, spi_ip, ch_en, cs_t=""):
+    def __init__(self, spi_ip, ch_en, cs_t="", init="zero"):
+        """
+        init : str
+            "zero" (upstream): write CONFIG1 and 0 V.
+            "hold" (lab, the RF-board SoC's default through board_reset=False): read CONFIG1 first; if it holds a
+            value a library writes, the DAC was configured since power-on: write nothing and keep its present
+            code (code_at_start). A DAC not in that state (power-on: output at code 0, -10 V, while the bias
+            switch is off) is configured and set to 0 V, and that is logged (state_at_start = 'configured').
+        """
+        if init not in ("hold", "zero"):
+            raise ValueError("init must be 'hold' or 'zero', not %r" % (init,))
         # SPI.
         self.ch_en = ch_en
         self.cs_t = cs_t
@@ -366,8 +381,27 @@ class BiasDAC11001:
 
         logger.debug("{}: DAC Channel = {}.".format(self.__class__.__name__, self.ch_en))
 
+        if init == "hold":
+            cfg1 = self.read_reg("CONFIG1_REG")
+            if cfg1 in self.CONFIG1_KNOWN:
+                self.code_at_start = self.read_reg("DAC_DATA_REG") >> 4
+                self.state_at_start = 'held'
+                logger.info("%s %d: left as it was, setpoint %.6f V (CONFIG1 0x%06x)" % (self.__class__.__name__, ch_en,
+                            self._reg2volt(self.code_at_start << 4), cfg1))
+                return
+            self.state_at_start = 'configured'
+            logger.warning("%s %d: CONFIG1 reads 0x%06x, not a configured value (power-on state?): configuring it "
+                           "and setting 0 V, since an unconfigured DAC11001 sits at code 0 (-10 V)"
+                           % (self.__class__.__name__, ch_en, cfg1))
+        else:
+            self.state_at_start = 'reset'
+        self.reset()
+        self.code_at_start = self._volt2reg(0) >> 4
+
+    def reset(self):
+        """Configure the DAC and set 0 V: the writes upstream makes at every start."""
         # Initialize control register.
-        self.write_reg(reg="CONFIG1_REG", val=0x4e00)
+        self.write_reg(reg="CONFIG1_REG", val=self.CONFIG1)
 
         # Initialize to 0 volts.
         self.set_volt(0)
@@ -447,7 +481,8 @@ class AttenuatorPE43705:
     dbMaxAtt = (nSteps-1)*dbStep
 
     # Constructor.
-    def __init__(self, spi_ip, ch=0, nch=3, le=[0], en_l="high", cs_t="pulse"):
+    def __init__(self, spi_ip, ch=0, nch=3, le=[0], en_l="high", cs_t="pulse", init=True):
+        """init (lab): False leaves the attenuator as it is (its value is then unknown to the library)."""
         self.address = ch
 
         # SPI.
@@ -458,6 +493,11 @@ class AttenuatorPE43705:
         self.cs_t = cs_t
 
         # Initialize with max attenuation.
+        if init:
+            self.reset()
+
+    def reset(self):
+        """Maximum attenuation (31.75 dB)."""
         self.set_att(31.75)
 
     def _db2step(self, db):
@@ -662,8 +702,10 @@ class SwitchControl:
         self.spi = spi_ip
         self.devs = []
         self.net2port = {}
+        self.defaults = []      # lab: each expander's default output word, for write_defaults()
 
-    def add_MCP(self, gpio, outputs):
+    def add_MCP(self, gpio, outputs, write=True):
+        """write (lab): False records the nets without writing the default outputs."""
         if len(outputs) != len(gpio.outputs):
             raise RuntimeError("must define all %d outputs from the MCP23S08 (use None for NC pins)"%(len(gpio.outputs)))
         defaults = 0
@@ -677,8 +719,15 @@ class SwitchControl:
                 defaults += defaultval
 
         # Set default output values.
-        gpio.write_reg("GPIO_REG", defaults)
+        if write:
+            gpio.write_reg("GPIO_REG", defaults)
         self.devs.append(gpio)
+        self.defaults.append(defaults)
+
+    def write_defaults(self):
+        """Write every expander's default outputs again, as add_MCP() does."""
+        for gpio, defaults in zip(self.devs, self.defaults):
+            gpio.write_reg("GPIO_REG", defaults)
 
     def __setitem__(self, netname, val):
         iDev, iBit = self.net2port[netname]
@@ -708,10 +757,12 @@ class GpioMCP23S08:
             'OLAT_REG': 0x0A}
 
     # Constructor.
-    def __init__(self, spi_ip, ch_en, dev_addr, iodir=0x00, cs_t=""):
+    def __init__(self, spi_ip, ch_en, dev_addr, iodir=0x00, cs_t="", init=True):
         # by default, all pins are outputs
+        # init (lab): False does not write the pin directions (configure() does)
 
         self.dev_addr = dev_addr
+        self.iodir = iodir
 
         # list of output pins
         self.outputs = [i for i in range(8) if (1<<i)&iodir==0]
@@ -727,7 +778,12 @@ class GpioMCP23S08:
         self.spi.SPI_SSR = 0xff
 
         # Set all bits as outputs.
-        self.write_reg("IODIR_REG", iodir)
+        if init:
+            self.configure()
+
+    def configure(self):
+        """Write the pin directions given to the constructor."""
+        self.write_reg("IODIR_REG", self.iodir)
 
     # Data array: 3 bytes.
     # byte[0] = opcode.
@@ -1136,7 +1192,8 @@ class GainLMH6401:
             'TFREQ_REG': 0x05}
 
     # Constructor.
-    def __init__(self, spi_ip, ch_en, cs_t=""):
+    def __init__(self, spi_ip, ch_en, cs_t="", init=True):
+        """init (lab): False leaves the gain as it is."""
         # SPI.
         self.spi = spi_ip
 
@@ -1145,6 +1202,11 @@ class GainLMH6401:
         self.cs_t = cs_t
 
         # Initalize to min gain.
+        if init:
+            self.reset()
+
+    def reset(self):
+        """Minimum gain (-6 dB)."""
         self.set_gain(-6)
 
     def read_reg(self, reg):

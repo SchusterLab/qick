@@ -115,7 +115,7 @@ class Admv:
 
 class Lmh:
     def __init__(self):
-        self.regs = {0: 0x03, 1: 0x00, 2: 0x00, 4: 0x8C, 5: 0x45}
+        self.regs = {0: 0x03, 1: 0x00, 2: 0x20, 4: 0x8C, 5: 0x45}
 
     def frame(self, world, data):
         if data[0] & 0x80:
@@ -127,7 +127,8 @@ class Lmh:
 
 class Dac11001:
     def __init__(self):
-        self.regs = {1: 0x80000 << 4, 2: 0, 3: 0, 5: 0x1, 6: 0}
+        # power-on state (data sheet): CONFIG1 0x004C80, code 0
+        self.regs = {1: 0, 2: 0x004C80, 3: 0, 5: 0x1, 6: 0}
         self.latched = None
 
     def frame(self, world, data):
@@ -205,6 +206,9 @@ class FakeGpioIp:
         self.data[0] = (self.data[0] & ~mask) | (val & mask)
         if self.name == 'brd_sel':
             self.world.brd_sel = self.data[0]
+            self.world.sent.append(('brd_sel', None, None, bytes([self.data[0]])))
+        else:
+            self.world.sent.append((self.name, None, None, bytes([self.data[0]])))
 
     def read(self, off):
         return self.data.get(off, 0)
@@ -254,7 +258,10 @@ class FakeTile:
         self.started += 1
 
 
-def make_soc(qq, world):
+def make_soc(qq, world, board_reset=True, fpga=None):
+    """A fake RFQickSoc216V1, not yet configured. The chips on the RF board live in the world and survive a
+    new soc (a library restart); the FPGA GPIO blocks are new (their registers reset, as after a bitstream
+    load) unless fpga gives the previous soc's (a reconnect without a download)."""
     from qick import rfboard
     rf = object.__new__(qq.RFDC)
     dblocks = {'00': dac_block(), '01': dac_block(nqz=2)}
@@ -270,25 +277,30 @@ def make_soc(qq, world):
     rf.logger = types.SimpleNamespace(info=lambda *a: None)
 
     # daughter cards: slot 0 RF Out (ID 3), slot 1 DC Out (ID 1), slot 4 RF In (ID 2), slot 5 DC In (ID 0)
-    cards = {0: {4: Mcp(3), 0: Admv(), 1: Admv(), 2: Admv(), 3: Admv()},
-             1: {4: Mcp(1)},
-             4: {2: Mcp(2), 0: Admv(), 1: Admv()},
-             5: {2: Mcp(0), 0: Lmh(), 1: Lmh()}}
-    biases = {i: Dac11001() for i in range(8)}
+    if not hasattr(world, 'cards'):
+        world.cards = {0: {4: Mcp(3), 0: Admv(), 1: Admv(), 2: Admv(), 3: Admv()},
+                       1: {4: Mcp(1)},
+                       4: {2: Mcp(2), 0: Admv(), 1: Admv()},
+                       5: {2: Mcp(0), 0: Lmh(), 1: Lmh()}}
+        world.biases = {i: Dac11001() for i in range(8)}
+    cards, biases = world.cards, world.biases
     attn = Atten()
-    world.cards, world.biases = cards, biases
 
     filter_spi = FakeSpi(world, 'filter', lambda slot, ch, d: cards.get(slot, {}).get(ch), 'card_bus')
     attn_spi = FakeSpi(world, 'attn', lambda slot, ch, d: attn, 'attn_bus')
     bias_spi = FakeSpi(world, 'bias', lambda slot, ch, d: biases.get(ch), 'bias_bus')
-    brd_sel_gpio = FakeGpioIp(world, 'brd_sel', allowed=True)
-    bias_gpio = FakeGpioIp(world, 'bias_gpio')
-    gate = FakeGpioIp(world, 'rfb_gate_gpio')
-    gate.data[0x8] = 0xF
-    uid = FakeGpioIp(world, 'fw_uid_gpio')
-    uid.data = {0x0: 0x12345678, 0x8: 1}
+    if fpga is None:
+        brd_sel_gpio = FakeGpioIp(world, 'brd_sel', allowed=True)
+        bias_gpio = FakeGpioIp(world, 'bias_gpio')
+        gate = FakeGpioIp(world, 'rfb_gate_gpio')
+        gate.data[0x8] = 0xF
+        uid = FakeGpioIp(world, 'fw_uid_gpio')
+        uid.data = {0x0: 0x12345678, 0x8: 1}
+    else:
+        brd_sel_gpio, bias_gpio, gate, uid = fpga
 
     soc = object.__new__(rfboard.RFQickSoc216V1)
+    soc._board_reset_req = board_reset
     soc._cfg = {'board': 'ZCU216', 'sw_version': 'test', 'fw_timestamp': 'test', 'extra_description': []}
     soc['rf'] = rf._cfg
     soc.rf = rf
@@ -302,7 +314,8 @@ def make_soc(qq, world):
     soc.gens, soc.avg_bufs = [], []
     soc.biases, soc.dac_chains, soc.adc_chains = [], [], []
     soc.clear_interrupts = lambda **kw: None
-    soc.fake = types.SimpleNamespace(dblocks=dblocks, ablocks=ablocks, gate=gate, bias_gpio=bias_gpio)
+    soc.fake = types.SimpleNamespace(dblocks=dblocks, ablocks=ablocks, gate=gate, bias_gpio=bias_gpio,
+                                     fpga=(brd_sel_gpio, bias_gpio, gate, uid))
     return soc
 
 
@@ -358,7 +371,7 @@ def test_each_provenance_class(box):
     # hardware: a filter register read through the card bus, card selected for the transfer only
     it = soc.reg_get('rfb.dac0.filter', 'ADI_SPI_CONFIG_A')
     assert it['provenance'] == 'hardware' and it['value'] == 0x3C and it['readback'] == 'live'
-    assert world.sent[-1][:3] == ('filter', 0, 0) and world.slot() is None
+    assert [x for x in world.sent if x[0] == 'filter'][-1][:3] == ('filter', 0, 0) and world.slot() is None
     assert soc.reg_get('rfb.dac0.filter', 0x000)['value'] == 0x3C          # by address
     assert soc.reg_get('rfb.dac0.filter', '0x000')['register'] == 'ADI_SPI_CONFIG_A'
     # shadow: the first attenuator of card 0, written at construction with the card selected

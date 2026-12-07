@@ -750,18 +750,49 @@ class BoardState:
         self.constructing = True
         self.started = time.time()
         self._init = []                 # construction writes, in order
+        self._capture = None            # (label, list) while capture() is active
         self.clock_shadow = {}          # 'clk.lmk' / 'clk.lmx' -> record
+        self.start_summary = None       # what the RF-board start did (RFQickSoc216V1Mixin, board_reset)
 
     # --- recording ---------------------------------------------------------------------------------
 
+    def _sinks(self):
+        out = []
+        if self.constructing:
+            out.append(self._init)
+        if self._capture is not None:
+            out.append(self._capture[1])
+        return out
+
+    def _by(self):
+        if self._capture is not None:
+            return self._capture[0]
+        return 'construction' if self.constructing else 'library call'
+
+    @contextmanager
+    def capture(self, label):
+        """Collect the writes made inside the block (chip writes and note_init entries). Yields a list that is
+        filled, when the block ends, with the writes in init_writes() format."""
+        raw = []
+        prev = self._capture
+        self._capture = (label, raw)
+        out = []
+        try:
+            yield out
+        finally:
+            self._capture = prev
+            out.extend(self._format(raw))
+
     def note_init(self, device, register, value, effect, note=None):
-        """Record a write made while the board object is being constructed (nothing after that)."""
-        if not self.constructing:
+        """Record a write made while the board object is being constructed, or inside capture()."""
+        sinks = self._sinks()
+        if not sinks:
             return
         e = {'device': device, 'register': register, 'value': _plain(value), 'effect': effect, 'when': time.time()}
         if note:
             e['note'] = note
-        self._init.append(e)
+        for sink in sinks:
+            sink.append(e)
 
     def attach_buses(self, *buses):
         """Have the RF-board drivers on these SPI buses report their chip writes here."""
@@ -771,17 +802,16 @@ class BoardState:
     def on_chip_write(self, drv, reg, value):
         """Called by a chip driver after each register write (qick.drivers.hardware._note_write)."""
         sel = getattr(getattr(self.soc, 'board_sel', None), 'selected', None) if 'board_sel' in vars(self.soc) else None
-        rec = {'value': _plain(value), 'when': time.time(), 'selected_slot': sel,
-               'by': 'construction' if self.constructing else 'library call'}
+        rec = {'value': _plain(value), 'when': time.time(), 'selected_slot': sel, 'by': self._by()}
         if type(drv).__name__ == 'AttenuatorPE43705':
             rec['value'] = value * drv.dbStep
             rec['step'] = int(value)
         if not hasattr(drv, '_lab_last'):
             drv._lab_last = {}
         drv._lab_last[reg] = rec
-        if self.constructing:
-            self._init.append({'drv': drv, 'register': reg, 'value': _plain(value), 'when': rec['when'],
-                               'selected_slot': sel})
+        for sink in self._sinks():
+            sink.append({'drv': drv, 'register': reg, 'value': _plain(value), 'when': rec['when'],
+                         'selected_slot': sel})
 
     def clock_snapshot(self, xmod, chips):
         """Copy the register words xrfclk is about to write (after it read its register files, before the
@@ -844,14 +874,18 @@ class BoardState:
         for w in writes:
             by[w['effect']] = by.get(w['effect'], 0) + 1
         desel = sum(1 for w in writes if w.get('card_selected') is False)
-        logger.info("board state: construction wrote %d items (%s)%s; soc.init_writes() lists them"
+        logger.info("board state: construction wrote %d items (%s)%s; soc.init_writes() lists them%s"
                     % (len(writes), ", ".join("%d %s" % (n, k) for k, n in sorted(by.items())) or "none",
-                       "; %d attenuator writes were sent with their card not selected" % desel if desel else ""))
+                       "; %d attenuator writes were sent with their card not selected" % desel if desel else "",
+                       "; RF board: %s" % self.start_summary if self.start_summary else ""))
 
     def init_writes(self):
+        return self._format(self._init)
+
+    def _format(self, entries):
         names = self._names()
         out = []
-        for i, e in enumerate(self._init):
+        for i, e in enumerate(entries):
             if 'drv' not in e:
                 d = {k: v for k, v in e.items()}
             else:
