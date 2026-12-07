@@ -221,6 +221,21 @@
       "summary": "Next line-2 default: as 2026-11-29_standard-r31 with the zero-crossing stage dac_zc on DAC tile 0 and the B29 fix (fixed-latency tProc-to-generator and tProc-to-readout-config crossings, bus-skew constrained). Tile-0 pulses and readout configs about 2 ns earlier than r31 (simulation).",
       "status": "not run on a board",
       "line": 2
+    },
+    {
+      "name": "line1_tprocv2_216rfb_2026-12-06_baseline",
+      "board": "ZCU216 (QICK box RF board v2, or bare)",
+      "release": "unreleased",
+      "source": "branch lab/line1-baseline, commit 30b7f434 (upstream/main b2abda7b plus feat/pfb-v4-vivado2024 only), qick_tprocv2_216_rfbv2_standard via slab/line1/prep.py",
+      "vivado": "2024.1",
+      "timing": "WNS +0.006 ns, WHS +0.010 ns, 0 failing endpoints, re-checked from the reopened checkpoint; bus skew met",
+      "bit_sha256": "8929bbe0904ba0b2236b9d9feb42d48cf1d04caf424c475ab633cc5354d96785",
+      "hwh_sha256": "5e17d74ddb200dc89d432f6a621677bb0ac2baefdea6ddb329770cb084167f58",
+      "uid": "0xD90D4029",
+      "summary": "Line-1 baseline: upstream's RF-board standard design with only the Vivado 2024.1 build fix; none of the line-1 fixes. UID in USR_ACCESS only (no fw_uid_gpio in the stock design).",
+      "status": "baseline, not for use: reference for the line-1 board run; not run on a board",
+      "line": 1,
+      "baseline": true
     }
   ]
 }
