@@ -3,6 +3,27 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-12-07: start-to-start latency term and TIME_SYNC_PERIOD (simulation)
+
+- Bench `slab/sim/start_phase/`: lab tProc RTL -> wave port 0 -> `fifo_dc_axi_xpm` (as `axis_cdcsync_v1`, t_clk
+  430.08 -> gen fabric 599.04 MHz) and trigger port -> 2-FF `synchronizer_n` (as the avg/weighted buffer, adc fabric
+  307.2 MHz); clocks phase-locked and exact in fs (28 t_clk = 39 gen = 20 adc clocks). Four sets of gen/adc clock
+  phases stand for four loads; the reset release (TIME_SYNC 28) or the PROC_START time (TIME_SYNC 0) is stepped over
+  28 t_clk.
+- The pulse-to-window latency depends only on z, the position of time zero in the 28-t_clk pattern, and is the same
+  function of z with TIME_SYNC 28 and 0 (0.000 ns difference at equal z, every load).
+  - Averaged over the 28 pulse tick phases it takes 7 values T/5 = 0.465 ns apart, 2.79 ns peak to peak: the trigger
+    crossing onto the adc grid (7:5).
+  - Per tick phase it has a 1.61 ns peak-to-peak pattern (the gen-clock quantisation of the pulse, 28:39), shifted
+    with z; averaged over all z it is flat.
+- Without TIME_SYNC (upstream), z is re-drawn at every program start (14 of the 28 positions here, START landing on
+  core-clock edges, all 7 values reached). Every acquisition round restarts the tProc, so an average over many rounds
+  hides it; one start sees up to 2.8 ns of start-to-start shift in pulse-to-window timing and a shifted tick pattern.
+  With TIME_SYNC the counter's phase is set by the reset release, so z is drawn once per load and stays.
+- So it is a start-to-start jitter of the stock design that TIME_SYNC turns into a per-load constant, not a defect
+  added by the lab image. The average over z still varies by about 0.25 ns between the four clock-phase sets.
+- Parallel xsim runs that share one snapshot directory mix up their plusargs; the bench copies the snapshot per run.
+
 ## 2026-12-07: phase_ref 't0' resets went out late (library bug, fixed)
 
 - Board run: a program with `declare_gen(0, phase_ref='t0')` and 't0' readouts compiled without a warning and
