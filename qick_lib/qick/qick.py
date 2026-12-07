@@ -1642,7 +1642,7 @@ class QickSoc(Overlay, QickConfig):
         for gen in self.gens:
             if gen['dac'] in self.dac_zc:
                 blk, c = self.dac_zc[gen['dac']]
-                gen.cfg['zc'] = {'block': blk['fullpath'], 'ch': c}
+                gen.cfg['zc'] = {'block': blk['fullpath'], 'ch': c, 'features': dict(blk.features)}
 
     def _zc(self, ch):
         b = self._dac_blockname(ch)
@@ -1717,8 +1717,8 @@ class QickSoc(Overlay, QickConfig):
         1022); 0 turns the dither off. shape: a dither shape of the stage ('rpdf' is uniform).
         gated: dither only while the generator plays a pulse, so idle outputs stay quiet.
         allow_dc: also on a DC-coupled output (refused otherwise: there the dither is in the band).
-        The stage's other settings (offset, raw modes) go back to off. Returns {generator: settings
-        read back}.
+        The stage's other settings (offset, raw modes) go back to off. On the dither-only stage only
+        shape 'rpdf' exists (other shapes raise). Returns {generator: settings read back}.
         """
         bits = self.DAC_DITHER_BITS if bits is None else int(bits)
         if ch is None:
