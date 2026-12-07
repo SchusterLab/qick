@@ -70,3 +70,89 @@ B37 (not fixed, waits for a board check):
   opposite of the declared defaults. Which order matches the board's
   wiring is not in the source; `set_bits` is the one exercised in use. Board check: read OLAT of
   a DC In card's expander after start (0x0C today; 0x03 if the defaults were written as meant).
+
+## 2026-12-07: mixer NCO word one step off (B38; `lab/line1-next`)
+
+Two `feat/` branches from `upstream/main` (b2abda7b), merged here; not run on a board.
+`feat/lib-mixer-freq-word` is the fix; `feat/lib-mixer-word-readback` adds a check for
+operators. Tests: `slab/line1/tests/test_mixer_freq_word.py`, 32 new; the suite is 60 passed.
+
+**What goes wrong.** A generator with a digital mixer (the converter's fine-mixer NCO, a 48-bit
+frequency word, one step = fs/2^48) can get a word one step off the one the library computed.
+`calc_mixer_freq()` rounds the mixer frequency to a multiple of fs/2^48; the xrfdc driver
+(`XRFdc_SetMixerSettings`) folds it into the first Nyquist band, negates it in an even zone, and
+computes `(s64)(Freq * 2^48 / SamplingRate)` in double precision. The cast truncates, so a
+result a hair under the integer loses a step. In an offline model of that arithmetic, with the
+library's own `calc_mixer_freq()` on random frequencies within +-9 GHz, the share of wrong
+words is 15-47 % at 2457.6, 4915.2, 6881.28, 9584.64 and 9830.4 Msps, with the driver's
+sampling rate formed as it is from the HWH file or the PLL dividers, and about half at every
+rate once that double is 1-4 ulp off the library's. At 3072 and 6144 Msps it is 0 when the
+two doubles agree (fs/2^48 is exact in binary there).
+
+**How to recognise it in data.** A frequency-matched readout of that generator shows a phase
+that drifts linearly in time at exactly fs/2^48 Hz, i.e. 360 * fs/2^48 degrees per second:
+2.44e-5 Hz (0.53 deg/min, 32 deg/h) at 6881.28 Msps, 3.41e-5 Hz at 9584.64 Msps, 8.7e-6 Hz at
+2457.6 Msps. The drift appears over wall-clock time while the NCO keeps running (the library
+does not rewrite or reset the mixer when the next program asks for the same frequency). It is
+present at some mixer frequencies and absent at others; for a given mixer frequency, sampling
+rate and Nyquist zone it is the same every time (same sign, same rate), across program loads
+and reboots. It does not depend on temperature, cables or the clock reference: the slope is
+exactly one NCO step, not a drift that varies. A thermal or reference-clock phase drift is
+neither exactly linear nor equal to fs/2^48. Changing the mixer frequency by one readout-matched
+step and back is a quick test: the slope appears or vanishes, or changes sign.
+With the readback branch: `soc.rf.check_mixer_word(soc['gens'][ch]['dac'])` returns the word
+in the converter, the intended one, and `error_steps` (0, or +-1 with the bug).
+
+**The fix.** `RFDC.set_mixer_freq()` computes as an integer the word the driver would set in
+exact arithmetic (folded, negated in an even zone), and hands the driver the in-band value
+(n + sign(n)/2) * fs/2^48, so the driver neither folds nor negates and its truncation lands on
+n with half a step of margin. The cache, `get_mixer_freq()`, the log, and the program's
+`rounded`/`setval` keep the intended frequency. A first version that added the half step to the
+unfolded value failed in the same model at large |f| (about a third wrong at 2457.6 Msps within
++-9 GHz with the rate 4 ulp high): far from the band half a step is a few ulp, and each fold
+adds a rounding. Remaining case: a word of exactly +-2^47 (mixer at exactly +-fs/2 modulo fs)
+is right only if the driver's sampling-rate double equals the library's; a warning is logged.
+Costs: no extra xrfdc call for a mixer frequency inside the first band; one `get_nyquist()`
+(on this line a hardware read, about one xrfdc call) when it is outside, only when the
+frequency changes; a Gen1/2 RF-ADC also reads its calibration mode.
+
+**Workaround on an unfixed library.**
+- Calling `soc.set_mixer_freq(ch, value)` by hand with an offset value does set the right word,
+  but it does not last: the library's cache then holds `value`, and the next program load
+  (`config_all()`, which `acquire()` runs every time) calls `set_mixer_freq(ch, setval)`, finds
+  `setval != value`, and writes `setval` again (the wrong word, with an NCO phase reset). So a
+  hand call is undone by every `acquire()`/`run()` of a program that declares that mixer.
+- What lasts: change the value the program hands over. After the program is built and compiled
+  (`prog.compile()` if `binprog` is still None), replace each mixer's `setval` with the driver
+  value; `rounded`, which the readout matching uses, stays as it is:
+
+  ```python
+  import math
+  def driver_value(setval, fs, nqz):
+      n = round(setval * 2**48 / fs)
+      if n < -2**47 or n > 2**47:          # the driver folds, and negates in an even zone
+          n = (n + 2**47) % 2**48 - 2**47
+          if nqz == 2 and n != 0:
+              n = -n
+      if n == 0:
+          return 0.0
+      if abs(n) == 2**47:                  # exactly +-fs/2: not fixable this way
+          return setval
+      return (n + math.copysign(0.5, n)) * fs / 2**48
+
+  for ch, cfg in prog.gen_chs.items():
+      if cfg.get('mixer_freq') is not None:
+          mf = cfg['mixer_freq']
+          mf['setval'] = driver_value(mf['setval'], soc['gens'][ch]['fs'], cfg['nqz'])
+  ```
+
+  `fs` is the DAC sampling rate in MHz (halve it for a DAC in a half-bandwidth IMR datapath
+  mode). The cache then holds the driver value, so later loads of the same program skip the
+  write; a program built without the patch writes the wrong word again. Do not use this
+  together with the fixed library (it would offset twice).
+
+Board check (to confirm the bug and the fix): on the unfixed library, pick a mixer frequency
+whose word the model says is truncated, run a frequency-matched loopback for an hour, and fit the
+phase slope (expect +-fs/2^48 Hz); then with the fixed library, `check_mixer_word()` gives 0 and
+the slope is gone. Also `check_mixer_word()` on a frequency in the second zone of a DAC set to
+`nqz=2`, to confirm the negation is modelled right on hardware.

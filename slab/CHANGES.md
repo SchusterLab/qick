@@ -22,6 +22,9 @@ This branch line (`lab/line1-*`) is upstream `main` plus bug fixes, each on its 
 | SPI driver: comment on the slave-select idle value corrected; behaviour unchanged (0 is the attenuator latch-enable idle level). | `feat/lib-spi-ssr-comment` | `qick_lib/qick/drivers/hardware.py` | B25 |
 | `BoardSelection.enable_context()` holds a re-entrant lock from card select to deselect; same register writes. | `feat/lib-rfb-card-bus-lock` | `qick_lib/qick/rfboard.py` | (none) |
 | `RFDC.get_nyquist()` and `get_dac_curr()` read the hardware every call; `set_nyquist()`/`set_dac_curr()` still skip from the cache. Mixer frequency and scale getters unchanged. | `feat/lib-rfdc-live-getters` | `qick_lib/qick/qick.py` | (none) |
+| `RFDC.set_mixer_freq()` hands the xrfdc driver the in-band frequency of the intended NCO word plus half a step, so the driver's truncation cannot land one step (fs/2^48) low; cache, getters and program values keep the intended frequency. | `feat/lib-mixer-freq-word` | `qick_lib/qick/qick.py`, `qick_lib/qick/helpers.py`, `qick_lib/qick/qick_asm.py` (docstring) | B38 |
+| `RFDC.get_mixer_word()` reads the NCO word registers; `check_mixer_word()` compares them with the intended word. Not on the program-load path. | `feat/lib-mixer-word-readback` | `qick_lib/qick/qick.py` | B38 |
 
 Tests: `slab/line1/tests/test_lib_fixes.py` (offline stand-ins for pynq, xrfdc, xrfclk, cffi
-and the daughter-card bus).
+and the daughter-card bus); `slab/line1/tests/test_mixer_freq_word.py` (a model of the driver's
+mixer arithmetic).
