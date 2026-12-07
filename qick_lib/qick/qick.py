@@ -657,8 +657,12 @@ class RFDC(SocIP, xrfdc.RFdc):
             raise RuntimeError("Nyquist zone must be 1 or 2")
         if blocktype not in ['dac','adc']:
             raise RuntimeError("Block type must be adc or dac")
-        if not force and self.get_nyquist(blockname, blocktype) == nqz:
-            return
+        if not force:
+            # the cached value, to keep program loading free of xrfdc calls; read the hardware only if there is none
+            blkcache = self.settings_cache[blocktype][blockname]
+            current = blkcache['nqz'] if 'nqz' in blkcache else self.get_nyquist(blockname, blocktype)
+            if current == nqz:
+                return
         self.logger.info('%s block %s: setting nqz=%d'%(blocktype.upper(), blockname, nqz))
         blk = self._get_block(blocktype, blockname)
         blk.NyquistZone = nqz
@@ -667,6 +671,7 @@ class RFDC(SocIP, xrfdc.RFdc):
     def get_nyquist(self, blockname, blocktype='dac'):
         """
         Get the current Nyquist zone setting for a channel.
+        This reads the hardware (and refreshes the library's cached copy).
 
         Parameters
         ----------
@@ -682,13 +687,11 @@ class RFDC(SocIP, xrfdc.RFdc):
         """
         if blocktype not in ['dac','adc']:
             raise RuntimeError("Block type must be adc or dac")
-        blkcache = self.settings_cache[blocktype][blockname]
-        if 'nqz' not in blkcache:
-            blk = self._get_block(blocktype, blockname)
-            nqz = blk.NyquistZone
-            self.logger.info('%s block %s: read nqz=%d'%(blocktype.upper(), blockname, nqz))
-            blkcache['nqz'] = nqz
-        return blkcache['nqz']
+        blk = self._get_block(blocktype, blockname)
+        nqz = blk.NyquistZone
+        self.logger.info('%s block %s: read nqz=%d'%(blocktype.upper(), blockname, nqz))
+        self.settings_cache[blocktype][blockname]['nqz'] = nqz
+        return nqz
 
     def get_adc_attenuator(self, blockname):
         """Read the ADC's built-in step attenuator.
@@ -739,6 +742,7 @@ class RFDC(SocIP, xrfdc.RFdc):
     def get_dac_curr(self, blockname):
         """Get the output current for an RF-DAC.
         The output amplitude scales with the current.
+        This reads the hardware (and refreshes the library's cached copy).
 
         Parameters
         ----------
@@ -751,14 +755,13 @@ class RFDC(SocIP, xrfdc.RFdc):
             Output current (mA)
         """
         blkcache = self.settings_cache['dac'][blockname]
-        if 'output_curr' not in blkcache:
-            iTile, iBlock = self['dacs'][blockname]['index']
-            i = xrfdc._ffi.new('unsigned int [1]')
-            xrfdc._lib.XRFdc_GetOutputCurr(self._instance, iTile, iBlock, i)
-            if self['ip_type'] == self.XRFDC_GEN3:
-                blkcache['output_curr'] = self._round_dac_curr(i[0]) / 1000.0
-            else:
-                blkcache['output_curr'] = float(i[0])
+        iTile, iBlock = self['dacs'][blockname]['index']
+        i = xrfdc._ffi.new('unsigned int [1]')
+        xrfdc._lib.XRFdc_GetOutputCurr(self._instance, iTile, iBlock, i)
+        if self['ip_type'] == self.XRFDC_GEN3:
+            blkcache['output_curr'] = self._round_dac_curr(i[0]) / 1000.0
+        else:
+            blkcache['output_curr'] = float(i[0])
         return blkcache['output_curr']
 
     def set_dac_curr(self, blockname, output_curr, force=False):
@@ -781,8 +784,12 @@ class RFDC(SocIP, xrfdc.RFdc):
         """
         if self['dac_power'] != 'VOP':
             raise RuntimeError('You can only change the DAC output current if your firmware was compiled with the DACs set to variable output power (VOP) mode.')
-        if not force and self.get_dac_curr(blockname) == output_curr:
-            return
+        if not force:
+            # the cached value if there is one, as for set_nyquist()
+            blkcache = self.settings_cache['dac'][blockname]
+            current = blkcache['output_curr'] if 'output_curr' in blkcache else self.get_dac_curr(blockname)
+            if current == output_curr:
+                return
         rounded = self._round_dac_curr(output_curr*1000) # convert to uA and round
         self.logger.info('DAC %s: setting output_curr=%.3f mA (rounded to %.2f uA)'%(blockname, output_curr, rounded))
         iTile, iBlock = self['dacs'][blockname]['index']
