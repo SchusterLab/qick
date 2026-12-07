@@ -10,6 +10,7 @@ import numpy as np
 import time
 import queue
 import logging
+import contextlib
 from collections import OrderedDict, defaultdict
 from fractions import Fraction
 from . import bitfile_path, obtain, get_version
@@ -27,6 +28,7 @@ from .drivers.xcom import *
 from .drivers.dac_zc import DacZc
 from .board_utils import read_dac_avtt, set_dac_avtt
 from .helpers import ADCInterruptError
+from . import board_state
 
 logger = logging.getLogger(__name__)
 
@@ -1097,6 +1099,9 @@ class QickSoc(Overlay, QickConfig):
         self._cfg = {}
         QickConfig.__init__(self)
 
+        # lab: board-state record (bus locks, construction writes, software shadows); slab/notes/board-state.md
+        self._bstate = board_state.BoardState(self)
+
         self['board'] = os.environ["BOARD"]
         self['sw_version'] = get_version()
 
@@ -1156,10 +1161,12 @@ class QickSoc(Overlay, QickConfig):
                 logger.info('lowering DAC_AVTT before loading bitfile')
                 print('setting DAC_AVTT to %.1f V' % (avtt_needed))
                 set_dac_avtt(avtt_needed)
+                self._note_init('board.dac_avtt', 'select_line', avtt_needed, 'outputs', note='lowered before the download')
 
         # If download=True, we program the FPGA.
         if download:
             self.download()
+            self._note_init('fpga', 'bitstream', os.path.basename(bitfile), 'resets_state', note='downloaded')
 
         if not no_rf:
             if avtt_needed > avtt_now + 0.1:
@@ -1169,6 +1176,7 @@ class QickSoc(Overlay, QickConfig):
                 else:
                     print('setting DAC_AVTT to %.1f V' % (avtt_needed))
                     set_dac_avtt(avtt_needed)
+                    self._note_init('board.dac_avtt', 'select_line', avtt_needed, 'outputs', note='raised after the download')
 
             # RF data converter (for configuring ADCs and DACs, and setting NCOs)
             self.rf = self.usp_rf_data_converter_0
@@ -1203,6 +1211,7 @@ class QickSoc(Overlay, QickConfig):
             # Update the ADC sample rate if specified
             if dac_sample_rates or adc_sample_rates:
                 self.rf.configure_sample_rates(dac_sample_rates, adc_sample_rates)
+                self._note_init('rfdc', 'sample_rates', {'dac': dac_sample_rates, 'adc': adc_sample_rates}, 'clocks')
 
         self.map_signal_paths(no_tproc)
 
@@ -1216,6 +1225,9 @@ class QickSoc(Overlay, QickConfig):
             #self.tnet = self.qick_net_0
             self._streamer = DataStreamer(self)
             self.autoproxy.extend([self.streamer, self.tproc])
+        if not hasattr(type(self), '_rfb_config'):
+            # an RF-board SoC ends the record after the board is configured (RFQickSocMixin)
+            self._finish_board_state()
 
     @property
     def tproc(self):
@@ -1403,6 +1415,7 @@ class QickSoc(Overlay, QickConfig):
                 # load the default clock chip configurations from file, so we can then modify them
                 xrfclk.xrfclk._find_devices()
                 xrfclk.xrfclk._read_tics_output()
+                snap = self._clock_snapshot({'lmk04208': lmk_freq, 'lmx2594': lmx_freq})
                 if clk_output:
                     # change the register for the LMK04208 chip's 5th output, which goes to J108
                     # we need this for driving the RF board
@@ -1422,6 +1435,8 @@ class QickSoc(Overlay, QickConfig):
                 else: # restore the default
                     xrfclk._lmk04208Config[lmk_freq][14] = 0x2302886D
             xrfclk.set_all_ref_clks(lmx_freq)
+            if hasattr(xrfclk, "xrfclk"):
+                self._note_clock_write(snap)
         elif self['board'] in ['ZCU208', 'ZCU216']:
             # master clock generator is LMK04828, which is used for DAC/ADC clocks
             # only 245.76 available by default
@@ -1434,6 +1449,7 @@ class QickSoc(Overlay, QickConfig):
             assert hasattr(xrfclk, "xrfclk") # ZCU216 only has a pynq 2.7 image
             xrfclk.xrfclk._find_devices()
             xrfclk.xrfclk._read_tics_output()
+            snap = self._clock_snapshot({'lmk04828': lmk_freq, 'lmx2594': lmx_freq})
             if external_clk:
                 # default value is 0x01471A
                 xrfclk.xrfclk._Config['lmk04828'][lmk_freq][80] = 0x01470A
@@ -1441,6 +1457,7 @@ class QickSoc(Overlay, QickConfig):
                 # default value is 0x012C22
                 xrfclk.xrfclk._Config['lmk04828'][lmk_freq][55] = 0x012C02
             xrfclk.set_ref_clks(lmk_freq=lmk_freq, lmx_freq=lmx_freq)
+            self._note_clock_write(snap)
         elif self['board'] in ['RFSoC4x2', 'RFSoC2x4']:
             # master clock generator is LMK04828, always outputs 245.76
             # DAC/ADC are clocked by LMX2594
@@ -1452,10 +1469,12 @@ class QickSoc(Overlay, QickConfig):
             assert hasattr(xrfclk, "xrfclk") # RFSoC4x2 only has a pynq 3.0 image
             xrfclk.xrfclk._find_devices()
             xrfclk.xrfclk._read_tics_output()
+            snap = self._clock_snapshot({'lmk04828': lmk_freq, 'lmx2594': lmx_freq})
             if external_clk:
                 # default value is 0x01471A
                 xrfclk.xrfclk._Config['lmk04828'][lmk_freq][80] = 0x01470A
             xrfclk.set_ref_clks(lmk_freq=lmk_freq, lmx_freq=lmx_freq)
+            self._note_clock_write(snap)
 
         # wait for the clock chips to lock
         time.sleep(1.0)
@@ -1758,6 +1777,85 @@ class QickSoc(Overlay, QickConfig):
 
         self.gens[ch].set_nyquist(nqz)
 
+    # --- lab: board state, read side (qick.board_state, slab/notes/board-state.md) ----------------------
+
+    def _board_state(self):
+        return self.__dict__.get('_bstate')
+
+    def _bus_lock(self, *buses):
+        """Hold the board-state lock of each named bus (see qick.board_state.BusLocks)."""
+        bs = self._board_state()
+        return bs.locks.hold(*buses) if bs is not None else contextlib.nullcontext()
+
+    def _note_init(self, device, register, value, effect, note=None):
+        bs = vars(self).get('_bstate')
+        if bs is not None:
+            bs.note_init(device, register, value, effect, note)
+
+    def _finish_board_state(self):
+        bs = self._board_state()
+        if bs is not None:
+            bs.finish_construction()
+
+    def _clock_snapshot(self, chips):
+        bs = self._board_state()
+        return bs.clock_snapshot(xrfclk.xrfclk, chips) if bs is not None else None
+
+    def _note_clock_write(self, snap):
+        bs = self._board_state()
+        if bs is not None and snap is not None:
+            bs.note_clock_write(xrfclk.xrfclk, snap)
+
+    def board_devices(self):
+        """Lab: the registry of board devices this library can describe: for each device its part, its bus
+        path in generic terms, whether it is present, and for each register its address, access, read-back
+        class (live / hw_copy / shadow / none) and write-effect class (harmless / outputs / clocks /
+        resets_state). Plain data. Reads nothing from the devices."""
+        return self._bstate.registry()
+
+    def reg_get(self, device, name_or_address):
+        """Lab: read one register of a board device (names from board_devices(); an int or '0x..' string
+        selects by address). Returns a dict with 'value' and 'provenance': 'hardware' (read now), 'shadow'
+        (what this process last wrote to a write-only device; see 'last_write'), 'cache' (a library cache,
+        with 'live' read now and 'agrees'), or 'unknown' (with 'reason'). Never writes a device register;
+        a daughter-card read selects the card on the card-select GPIO for the transfer, as every card
+        access does."""
+        return self._bstate.reg_get(device, name_or_address)
+
+    def state_dump(self, devices=None):
+        """Lab: read every register board_devices() lists (or the devices named, or starting with the given
+        prefixes) into one plain nested dict, each item with its provenance; unreadable items are present
+        and marked 'unknown' with a reason. Includes init_writes(). Read-only, as reg_get()."""
+        return self._bstate.dump(devices)
+
+    def state_diff(self, a, b):
+        """Lab: compare two state_dump() results: {'changed', 'cannot_compare', 'only_in_a', 'only_in_b',
+        'same'}. Shadows and unknown items are never counted as equal (qick.board_state.state_diff, which
+        can also be called on the client without a board)."""
+        return board_state.state_diff(a, b)
+
+    def init_writes(self):
+        """Lab: the writes this object made while it was being constructed, in order: a list of
+        {'device', 'register', 'value', 'effect', ...}. Attenuator writes carry 'card_selected'."""
+        return self._bstate.init_writes()
+
+    def clock_chip_read_ids(self):
+        """Lab bench test, opt-in: try to read the LMK04828 clock chip's constant ID registers (0x003-0x006,
+        0x00C-0x00D) through the clock board's SPI, to find out whether clock-chip read-back works on this
+        board. Nothing calls it; it does nothing unless called.
+
+        What it writes: no chip register. On the SPI wire it sends read frames (R/W bit set, the 13-bit
+        address, a 0x00 dummy byte), which do not change any register of the chip. It does not bind or
+        unbind kernel drivers (if /dev/spidevB.C is absent it returns without doing anything), and it does
+        not change the clk104_gpio mux select; it reports that select as it finds it.
+
+        Whether data comes back depends on what the chip was last programmed with (3-wire SDIO read-back
+        or a pin muxed to 'SPI readback') and on the board's routing, both unverified. Enabling read-back,
+        if it is off, needs a register write (an LMK pin mux, or the clk104_gpio select) and is not done
+        here; see slab/notes/board-state.md. Returns the bytes sent and received per register, the
+        expected values and a verdict."""
+        return self._bstate.clock_chip_read_ids()
+
     def _dac_blockname(self, ch):
         """A DAC blockname ('00') from a blockname or a generator index."""
         if isinstance(ch, str):
@@ -1775,6 +1873,7 @@ class QickSoc(Overlay, QickConfig):
                 todo = {b: dac_decoder_mode for b in self['rf']['dacs']}
             for b, m in todo.items():
                 self.rf.set_dac_decoder_mode(b, m)
+                QickSoc._note_init(self, 'rfdc.dac.%s' % b, 'DecoderMode', m, 'outputs', note='dac_decoder_mode')
         for b, d in self['rf']['dacs'].items():
             try:
                 d['decoder_mode'] = self.rf.get_dac_decoder_mode(b)

@@ -3,6 +3,25 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-12-07: board state, read side (F15 first step)
+
+- Branch `lab/board-state` from `lab/zc-cdcsync`. Built on the register audit of 12-07 (agent scratch, not in the
+  repository). New module `qick.board_state` and six `QickSoc` methods; design, coverage and open questions in
+  `slab/notes/board-state.md`.
+- Nothing new writes a device register. The chip drivers now report each write after sending it, so
+  construction writes and attenuator shadows are recorded. The construction sequence is unchanged.
+- Off-board tests (`slab/tests/test_board_state.py`, 16) use a fake QICK box: two DAC cards, two ADC cards and
+  eight bias DACs, built by running the real `_rfb_config`. After construction its buses fail on any chip write
+  and on any transfer without its lock. Full suite: 257 passed, 7 skipped (measured here).
+- Found while reading the code, both also upstream:
+  - The construction-time 31.75 dB writes to the attenuators of channels 1-3 (RF Out) and 1 (RF In) go out with
+    the card deselected, because the nested `enable_context` in `init_filter()` deselects the card on exit.
+  - `SwitchControl.add_MCP()` writes the default outputs in reverse bit order, so a DC In card's PD0/PD1 start
+    low.
+  - Both are unverified on hardware. Details in the note.
+- Clock-chip hardware read-back not implemented (board wiring unverified). `clock_chip_read_ids()` is an opt-in
+  bench test that sends only read frames.
+
 ## 2026-12-07: dither-only DAC output stage (reserve for line 1)
 
 - Line 1 is stock plus bug fixes; of the zero-crossing stage it needs only the fix for the RF-DAC's small-amplitude

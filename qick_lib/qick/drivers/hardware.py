@@ -8,6 +8,16 @@ import logging
 
 logger = logging.getLogger(__name__)
 
+def _note_write(drv, reg, value):
+    """Lab: report a chip register write to the board-state record (qick.board_state), if the driver's
+    bus has one attached. Record only: nothing about the write changes."""
+    obs = getattr(drv.spi, '_lab_observer', None)
+    if obs is not None:
+        try:
+            obs(drv, reg, value)
+        except Exception as e:
+            logger.warning("board-state record of a %s write failed: %s" % (type(drv).__name__, e))
+
 class spi(SocIP):
 
     bindto = ['xilinx.com:ip:axi_quad_spi:3.2']
@@ -309,6 +319,7 @@ class BiasAD5781:
         logger.debug("{}: writing register {} with values {}.".format(self.__class__.__name__, reg, msg))
 
         self.spi.send_receive_m(msg, self.ch_en, self.cs_t)
+        _note_write(self, reg, val)
 
     def set_volt(self, volt):
         """Set the voltage, return the actual (rounded) value that was set.
@@ -408,6 +419,7 @@ class BiasDAC11001:
         logger.debug("{}: writing register {} with values {}.".format(self.__class__.__name__, reg, msg))
 
         self.spi.send_receive_m(msg, self.ch_en, self.cs_t)
+        _note_write(self, reg, val)
 
     def set_volt(self, volt):
         # Convert volts to register value.
@@ -464,6 +476,7 @@ class AttenuatorPE43705:
 
         # Write value using spi.
         self.spi.send_receive_m(msg, self.ch_en, self.cs_t)
+        _note_write(self, 'ATT', reg)
 
         return reg*self.dbStep
 
@@ -516,6 +529,7 @@ class FilterADMV8818:
 
         # Execute write.
         self.spi.send_receive_m(msg, self.ch_en, self.cs_t)
+        _note_write(self, reg, value)
 
     def read_reg(self, reg):
         logger.debug("{}: reading register {}".format(self.__class__.__name__, reg))
@@ -741,6 +755,7 @@ class GpioMCP23S08:
 
         msg = bytes([cmd, addr, val])
         self.spi.send_receive_m(msg, self.ch_en, self.cs_t)
+        _note_write(self, reg, val)
 
     # Write bits.
     def set_bits(self, bits, val):
@@ -1157,6 +1172,7 @@ class GainLMH6401:
 
         # Write value using spi.
         self.spi.send_receive_m(msg, self.ch_en, self.cs_t)
+        _note_write(self, reg, val)
 
     # Set gain.
     def set_gain(self, db):

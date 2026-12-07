@@ -692,6 +692,8 @@ class BoardSelection:
 
     def __init__(self, gpio_ip):
         self.gpio = gpio_ip.channel1
+        # lab: the card this object last selected (None: none), for the board-state record
+        self.selected = None
 
     def enable(self, board_id = 0):
         # There are 8 boards: 3 bits for selection, 1 bit for active/inactive.
@@ -707,12 +709,14 @@ class BoardSelection:
         # * 1 : enable (selected board).
         val_ = (1 << 3) + board_id
         self.gpio.write(val_, 0xf)
+        self.selected = board_id
 
         logger.debug("{}: setting vaue = 0x{:01X}".format(self.__class__.__name__,val_))
 
     def disable(self):
         # E/D bit to 0.
         self.gpio.write(0, 0xf)
+        self.selected = None
 
     @contextmanager
     def enable_context(self, board_id):
@@ -766,6 +770,9 @@ class RFQickSocMixin(ABC):
         # lab addition: QickSoc(dac_dither=...) waits until the board's cards are known
         if hasattr(self, '_apply_dac_dither'):
             self._apply_dac_dither()
+        # lab: end of the construction record (soc.init_writes()), one summary line in the log
+        if hasattr(self, '_finish_board_state'):
+            self._finish_board_state()
 
     def _open_rfb_gate(self):
         """Lab firmware: set the software enable of the RF-board output gate (rfb_gate_gpio channel 1
@@ -775,6 +782,7 @@ class RFQickSocMixin(ABC):
             return None
         gate = getattr(self, 'rfb_gate_gpio')
         gate.write(0x0, 1)
+        self._note_init('fpga.rfb_gate', 'ch1_data', 1, 'outputs', note='software enable set')
         status = gate.read(0x8)
         self.rfb_gate_status = status
         state = "outputs enabled" if status & 0x8 else "outputs off"
@@ -816,7 +824,8 @@ class RFQickSocMixin(ABC):
         rfb_ch = self.gens[gen_ch].rfb_ch
         if not isinstance(rfb_ch, AbsDacRfChain):
             raise RuntimeError("generator %d is not connected to an RF signal chain" % (gen_ch))
-        return rfb_ch.enable_rf(att1, att2)
+        with self._bus_lock('card_bus', 'attn_bus'):
+            return rfb_ch.enable_rf(att1, att2)
 
     def rfb_set_gen_dc(self, gen_ch):
         """Enable and configure an RF-board output channel for DC output.
@@ -829,7 +838,8 @@ class RFQickSocMixin(ABC):
         rfb_ch = self.gens[gen_ch].rfb_ch
         if not isinstance(rfb_ch, AbsDacDcChain):
             raise RuntimeError("generator %d is not connected to an RF signal chain" % (gen_ch))
-        rfb_ch.enable_dc()
+        with self._bus_lock('card_bus'):
+            rfb_ch.enable_dc()
 
     def rfb_set_dac_rf(self, dac_port, att1, att2):
         """Enable and configure a QICK box or RF board DAC port for RF output.
@@ -853,7 +863,8 @@ class RFQickSocMixin(ABC):
         rfb_ch = self.dac_chains[dac_port]
         if not isinstance(rfb_ch, AbsDacRfChain):
             raise RuntimeError("DAC port %d does not have an RF signal chain" % (dac_port))
-        return rfb_ch.enable_rf(att1, att2)
+        with self._bus_lock('card_bus', 'attn_bus'):
+            return rfb_ch.enable_rf(att1, att2)
 
     def rfb_set_dac_dc(self, dac_port):
         """Enable and configure a QICK box or RF board DAC port for DC output.
@@ -866,7 +877,8 @@ class RFQickSocMixin(ABC):
         rfb_ch = self.dac_chains[dac_port]
         if not isinstance(rfb_ch, AbsDacDcChain):
             raise RuntimeError("DAC port %d does not have a DC signal chain" % (dac_port))
-        rfb_ch.enable_dc()
+        with self._bus_lock('card_bus'):
+            rfb_ch.enable_dc()
 
     def rfb_set_ro_rf(self, ro_ch, att):
         """Enable and configure an RF-board RF input channel.
@@ -887,7 +899,8 @@ class RFQickSocMixin(ABC):
         rfb_ch = self.avg_bufs[ro_ch].rfb_ch
         if not isinstance(rfb_ch, AbsAdcRfChain):
             raise RuntimeError("readout %d is not connected to an RF signal chain" % (ro_ch))
-        return rfb_ch.enable_rf(att)
+        with self._bus_lock('card_bus', 'attn_bus'):
+            return rfb_ch.enable_rf(att)
 
     def rfb_set_ro_dc(self, ro_ch, gain):
         """Enable and configure an RF-board DC input channel.
@@ -908,7 +921,8 @@ class RFQickSocMixin(ABC):
         rfb_ch = self.avg_bufs[ro_ch].rfb_ch
         if not isinstance(rfb_ch, AbsAdcDcChain):
             raise RuntimeError("readout %d is not connected to a DC signal chain" % (ro_ch))
-        return rfb_ch.enable_dc(gain)
+        with self._bus_lock('card_bus'):
+            return rfb_ch.enable_dc(gain)
 
     def rfb_set_adc_rf(self, adc_port, att):
         """Enable and configure an RF-board RF input channel.
@@ -929,7 +943,8 @@ class RFQickSocMixin(ABC):
         rfb_ch = self.adc_chains[adc_port]
         if not isinstance(rfb_ch, AbsAdcRfChain):
             raise RuntimeError("ADC port %d does not have a RF signal chain" % (adc_port))
-        return rfb_ch.enable_rf(att)
+        with self._bus_lock('card_bus', 'attn_bus'):
+            return rfb_ch.enable_rf(att)
 
     def rfb_set_adc_dc(self, adc_port, gain):
         """Enable and configure an RF-board DC input channel.
@@ -950,7 +965,8 @@ class RFQickSocMixin(ABC):
         rfb_ch = self.adc_chains[adc_port]
         if not isinstance(rfb_ch, AbsAdcDcChain):
             raise RuntimeError("ADC port %d does not have a DC signal chain" % (adc_port))
-        return rfb_ch.enable_dc(gain)
+        with self._bus_lock('card_bus'):
+            return rfb_ch.enable_dc(gain)
 
     def rfb_set_bias(self, bias_ch, v):
         """Set a voltage on an RF-board bias output.
@@ -967,7 +983,8 @@ class RFQickSocMixin(ABC):
         float
             actual (rounded) value that was set
         """
-        return self.biases[bias_ch].set_volt(v)
+        with self._bus_lock('bias_bus'):
+            return self.biases[bias_ch].set_volt(v)
 
     def rfb_get_bias(self, bias_ch):
         """Read the voltage setpoint on an RF-board bias output.
@@ -982,7 +999,8 @@ class RFQickSocMixin(ABC):
         float
             setpoint, in volts
         """
-        return self.biases[bias_ch].get_volt()
+        with self._bus_lock('bias_bus'):
+            return self.biases[bias_ch].get_volt()
 
 class RFQickSoc111V1(RFQickSocMixin, QickSoc):
     def _init_switches(self, spi):
@@ -1141,6 +1159,12 @@ class RFQickSoc216V1Mixin(RFQickSocMixin):
         else:
             self.board_sel = BoardSelection(self.brd_sel_gpio)
 
+        # lab: the chip drivers on these buses report their writes to the board-state record
+        if hasattr(self, '_board_state'):
+            bs = self._board_state()
+            if bs is not None:
+                bs.attach_buses(self.attn_spi, self.filter_spi, self.bias_spi)
+
         # SPI used for Attenuators.
         self.attn_spi.config(lsb="lsb")
 
@@ -1149,6 +1173,8 @@ class RFQickSoc216V1Mixin(RFQickSocMixin):
 
         # SPI used for Bias.
         self.bias_spi.config(lsb="msb", cpha="invert")
+        for bus in ('attn', 'filter', 'bias'):
+            self._note_init('rfb.bus.%s' % bus, 'controller', 'reset and configured', 'harmless')
 
         # Bias channels.
         for ii in range(8):
@@ -1223,8 +1249,11 @@ class RFQickSoc216V1Mixin(RFQickSocMixin):
         # DC-in ADCs need to be restarted after initial power-up
         for tile in self['rf']['tiles']['adc']:
             self.rf.restart_adc_tile(tile)
+            self._note_init('rfdc.adctile.%d' % tile, 'StartUp', 'tile restarted', 'resets_state',
+                            note='reruns the ADC calibrations')
         # now, clear any ADC interrupts
         self.clear_interrupts(error_on_interrupt=False, error_on_persist=False, warn=False)
+        self._note_init('rfdc', 'interrupts', 'cleared', 'harmless')
 
         # add a list of detected cards to the configuration printout
         self['extra_description'].append("\nQICK box daughter cards detected:")
@@ -1249,6 +1278,7 @@ class RFQickSoc216V1Mixin(RFQickSocMixin):
         """
 
         self.bias_gpio.channel1.write(1, 0x1)
+        self._note_init('rfb.bias_switch', 'ch1_data', 1, 'outputs', note='all eight bias outputs connected')
 
     def rfb_disable_bias(self):
         """Disable all eight main-board bias outputs (by turning off DAC_BIAS_SWEN).
@@ -1273,7 +1303,8 @@ class RFQickSoc216V1Mixin(RFQickSocMixin):
         rfb_ch = self.gens[gen_ch].rfb_ch
         if not isinstance(rfb_ch, FilterChain):
             raise RuntimeError("generator %d is not connected to an RF signal chain" % (gen_ch))
-        rfb_ch.set_filter(fc = fc, bw = bw, ftype = ftype)
+        with self._bus_lock('card_bus'):
+            rfb_ch.set_filter(fc = fc, bw = bw, ftype = ftype)
 
     def rfb_set_ro_filter(self, ro_ch, fc, bw=1.0, ftype='bandpass'):
         """Set the programmable analog filter of the QICK box ADC port connected to a specified readout channel.
@@ -1292,7 +1323,8 @@ class RFQickSoc216V1Mixin(RFQickSocMixin):
         rfb_ch = self.avg_bufs[ro_ch].rfb_ch
         if not isinstance(rfb_ch, FilterChain):
             raise RuntimeError("readout %d is not connected to an RF signal chain" % (ro_ch))
-        rfb_ch.set_filter(fc = fc, bw = bw, ftype = ftype)
+        with self._bus_lock('card_bus'):
+            rfb_ch.set_filter(fc = fc, bw = bw, ftype = ftype)
         self.clear_interrupts(error_on_interrupt=False, error_on_persist=False, warn=False)
 
     def rfb_set_dac_filter(self, dac_port, fc, bw=1.0, ftype='bandpass'):
@@ -1312,7 +1344,8 @@ class RFQickSoc216V1Mixin(RFQickSocMixin):
         rfb_ch = self.dac_chains[dac_port]
         if not isinstance(rfb_ch, FilterChain):
             raise RuntimeError("DAC port %d does not have a RF signal chain" % (dac_port))
-        rfb_ch.set_filter(fc = fc, bw = bw, ftype = ftype)
+        with self._bus_lock('card_bus'):
+            rfb_ch.set_filter(fc = fc, bw = bw, ftype = ftype)
 
     def rfb_set_adc_filter(self, adc_port, fc, bw=1.0, ftype='bandpass'):
         """Set the programmable analog filter of the specified QICK box ADC port.
@@ -1331,7 +1364,8 @@ class RFQickSoc216V1Mixin(RFQickSocMixin):
         rfb_ch = self.adc_chains[adc_port]
         if not isinstance(rfb_ch, FilterChain):
             raise RuntimeError("ADC port %d does not have a RF signal chain" % (adc_port))
-        rfb_ch.set_filter(fc = fc, bw = bw, ftype = ftype)
+        with self._bus_lock('card_bus'):
+            rfb_ch.set_filter(fc = fc, bw = bw, ftype = ftype)
         self.clear_interrupts(error_on_interrupt=False, error_on_persist=False, warn=False)
 
     def rfb_get_filter_steps(self, section, f, n=11):
@@ -1373,7 +1407,8 @@ class RFQickSoc216V1Mixin(RFQickSocMixin):
         rfb_ch = self.dac_chains[dac_port]
         if not isinstance(rfb_ch, FilterChain):
             raise RuntimeError("DAC port %d does not have a RF signal chain" % (dac_port))
-        rfb_ch.set_filter_raw(hpf, lpf)
+        with self._bus_lock('card_bus'):
+            rfb_ch.set_filter_raw(hpf, lpf)
 
     def rfb_set_adc_filter_raw(self, adc_port, hpf=-1, lpf=-1):
         """Set the programmable analog filter of the specified QICK box ADC port.
@@ -1391,7 +1426,8 @@ class RFQickSoc216V1Mixin(RFQickSocMixin):
         rfb_ch = self.adc_chains[adc_port]
         if not isinstance(rfb_ch, FilterChain):
             raise RuntimeError("ADC port %d does not have a RF signal chain" % (adc_port))
-        rfb_ch.set_filter_raw(hpf, lpf)
+        with self._bus_lock('card_bus'):
+            rfb_ch.set_filter_raw(hpf, lpf)
         self.clear_interrupts(error_on_interrupt=False, error_on_persist=False, warn=False)
 
     def rfb_set_rfadc_attenuator(self, adc_port, att):
