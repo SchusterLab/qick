@@ -57,6 +57,17 @@ results, and say where each number came from.
     distributes its clock to tile 1 (stock: no). Multi-tile sync is off in both.
   - The rest of the measured difference has no source in the RTL. Candidates are per-load converter
     latency and where the trigger rounds against the readout clock.
+  - Correction (same day): the "stock" side above was a fusesoc image built here, not the stock
+    image on the board. Its blocks have `qick:ip:*` VLNVs (tProc `qick:ip:qick_processor:1.0`), and
+    the library binds drivers by full VLNV or by vendor:library:name through pynq, with only the
+    classic `user.org:user`, `Fermi:user` and `QICK:QICK` names in its lists. With that image the
+    library would find no tProc, so it cannot be the image the board loads.
+    - Stands: the buffer window shift (weighted buffer against the classic `axis_avg_buffer` 1.2,
+      both classic sources) and the tProc reading (lab changes against classic upstream).
+    - Withdrawn: the converter clock-distribution difference. The classic upstream design (line-1
+      baseline image, upstream `b2abda7b`) enables ADC tile 1 with `ADC2_Clock_Dist` 1, as the lab
+      images do.
+    - To redo against the board's own hwh: the block-by-block comparison of the other blocks.
 
 ## 2026-12-06: integrated-readout fault on standard-zc: a raw-read artefact, not the firmware
 
