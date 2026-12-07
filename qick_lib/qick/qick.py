@@ -25,7 +25,7 @@ from .drivers.tproc import *
 from .drivers.peripherals import *
 from .drivers.xcom import *
 from .board_utils import read_dac_avtt, set_dac_avtt
-from .helpers import ADCInterruptError, nco_driver_freq, nco_folds
+from .helpers import ADCInterruptError, nco_driver_freq, nco_driver_word, nco_folds
 
 logger = logging.getLogger(__name__)
 
@@ -664,6 +664,86 @@ class RFDC(SocIP, xrfdc.RFdc):
             self.logger.info('%s block %s: read mixer scale=%d'%(blocktype.upper(), blockname, scalecode))
             blkcache['mixer_scale'] = scalecode
         return blkcache['mixer_scale']
+
+    def get_mixer_word(self, blockname, blocktype='dac'):
+        """Read the fine mixer's 48-bit NCO frequency word from the converter's registers.
+
+        This reads the three 16-bit registers XRFdc_SetMixerSettings writes, through the IP's memory map;
+        it makes no xrfdc call. XRFdc_GetMixerSettings would also give the word, converted back to a
+        frequency through doubles, which can resolve a one-step error only if the caller's and the
+        driver's sampling rates agree to a few ulp; its result is also unfolded using the driver's
+        per-process copy of the last requested frequency, so it differs between processes.
+
+        Parameters
+        ----------
+        blockname : str
+            channel ID (2-digit string)
+        blocktype : str
+            'dac' or 'adc'
+
+        Returns
+        -------
+        int
+            the word, as a signed value in [-2**47, 2**47); the NCO frequency is word*fs/2**48
+        """
+        iTile, iBlock = self[blocktype+'s'][blockname]['index']
+        # XRFDC_BLOCK_BASE in xrfdc.h: XRFDC_{DAC,ADC}_TILE_DRP_ADDR(tile) + XRFDC_BLOCK_ADDR_OFFSET(block)
+        if blocktype == 'dac':
+            base = 0x6000 + 0x4000*iTile + 0x400*iBlock
+        else:
+            if self['hs_adc']:
+                # a quad RF-ADC block uses two slices; XRFdc_GetMixerSettings reads the second one
+                iBlock = 2*iBlock + 1
+            base = 0x16000 + 0x4000*iTile + 0x400*iBlock
+        # XRFDC_ADC_NCO_FQWD_UPP/MID/LOW_OFFSET in xrfdc_hw.h (used for DACs too)
+        upp, mid, low = [int(self.mmio.read(base + offset)) & 0xffff for offset in (0x094, 0x098, 0x09C)]
+        word = (upp << 32) | (mid << 16) | low
+        return word - 2**48 if word >= 2**47 else word
+
+    def check_mixer_word(self, blockname, blocktype='dac', f=None):
+        """Compare the NCO word in the converter with the word the library intends for a mixer frequency.
+
+        The intended word is the nearest to f, after the driver's folding into the first Nyquist zone
+        (and its negation in an even zone, read from the converter). A nonzero error_steps means the NCO
+        runs error_hz away from f, and a readout frequency-matched to it sees a linear phase drift at
+        that rate.
+
+        This reads the registers (see get_mixer_word), plus one xrfdc call to read the Nyquist zone if the
+        frequency is outside the first band, and one to read the calibration mode of a Gen1/2 RF-ADC.
+        It is not used when loading a program.
+
+        Parameters
+        ----------
+        blockname : str
+            channel ID (2-digit string)
+        blocktype : str
+            'dac' or 'adc'
+        f : float or None
+            intended NCO frequency (MHz), as given to set_mixer_freq(); by default, the last frequency
+            this object set
+
+        Returns
+        -------
+        dict
+            freq, fs (MHz, the rate the NCO word refers to), word and intended_word (signed 48-bit),
+            error_steps (word - intended_word, modulo 2**48), error_hz
+        """
+        if f is None:
+            blkcache = self.settings_cache[blocktype][blockname]
+            if 'mixer_freq' not in blkcache:
+                raise RuntimeError("no mixer frequency has been set on %s %s by this process; give f"%(blocktype.upper(), blockname))
+            f = blkcache['mixer_freq']
+        blk = self._get_block(blocktype, blockname)
+        fs = self._nco_fs(blockname, blocktype)
+        cal_mode1 = self._adc_cal_mode1(blk, blocktype)
+        # the zone as the converter has it, since that is what the driver used if it folded
+        nqz = blk.NyquistZone if nco_folds(f, fs, cal_mode1) else 1
+        n = nco_driver_word(f, fs, nqz, cal_mode1)
+        intended = (n + 2**47) % 2**48 - 2**47
+        word = self.get_mixer_word(blockname, blocktype)
+        err = (word - intended + 2**47) % 2**48 - 2**47
+        return {'freq': f, 'fs': fs, 'word': word, 'intended_word': intended,
+                'error_steps': err, 'error_hz': err*fs*1e6/2**48}
 
     def set_nyquist(self, blockname, nqz, blocktype='dac', force=False):
         """
