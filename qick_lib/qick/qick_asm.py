@@ -22,6 +22,15 @@ logger = logging.getLogger(__name__)
 # lab: the library's default weight for weighted readout buffers (real gain WGT_DEFAULT / 2**16)
 WGT_DEFAULT = 2**15-2
 
+def dac_zc_text(zc):
+    """One line on the DAC output stage in front of a generator (soccfg['gens'][g]['zc'])."""
+    feats = zc.get('features')
+    if feats is not None and not any(feats.values()):
+        what = "dither only: gated uniform dither, no offset or test codes"
+    else:
+        what = "dither, offset, test codes"
+    return "DAC output stage %s channel %d (%s)" % (zc['block'], zc['ch'], what)
+
 class QickConfig():
     """Uses the QICK configuration to convert frequencies and clock delays.
     If running on the QICK, you don't need to use this class - the QickSoc class has all of the same methods.
@@ -153,8 +162,7 @@ class QickConfig():
                                 (gen['b_dds'], gen['f_dds']))
                 lines.append("\t\t" + self._describe_dac(dacname))
                 if 'zc' in gen:
-                    lines.append("\t\tzero-crossing stage %s channel %d (offset, dither, raw codes)" %
-                                 (gen['zc']['block'], gen['zc']['ch']))
+                    lines.append("\t\t" + dac_zc_text(gen['zc']))
                     dd = self._cfg.get('dac_dither', {}).get('gens', {})
                     d = dd.get(iGen, dd.get(str(iGen)))
                     if d is not None:

@@ -82,3 +82,46 @@ def zc_decode(regs):
             'period': max(1, regs['period'] & 0xffffff),
             'step': regs['step'] / (2 * 65536),
             'seed': regs['seed']}
+
+
+# Features a stage may lack: bits [31:24] of the INFO register (0x104) are set for the ones it does NOT have
+# (0 on the full stage). The minimal stage (dither only: bypass and gated RPDF dither) reads 0x07 there.
+INFO = 0x104
+MISSING_BITS = {'offset': 0, 'raw': 1, 'dither_shapes': 2}
+FEATURES = ('offset', 'raw', 'dither_shapes')
+# CTRL bits the minimal stage keeps: [1] dither on, [2] gate, [11:8] k
+CTRL_MINIMAL = 0x00000F06
+
+
+def zc_features(info):
+    """The features a stage has, from its INFO register: a dict feature -> bool."""
+    missing = (int(info) >> 24) & 0xff
+    return {f: not (missing >> b) & 1 for f, b in MISSING_BITS.items()}
+
+
+_DEFAULTS = {'offset': 0, 'raw': 'off', 'raw_gate': False, 'c0': 0, 'c1': 0, 'period': 1, 'step': 0.0}
+
+
+def zc_check(features, **kw):
+    """Refuse settings a stage does not have (features from zc_features), with the reason. Nothing is
+    dropped silently: a setting the stage cannot apply raises."""
+    if not features.get('offset', True) and kw.get('offset', 0) != 0:
+        raise RuntimeError("this firmware's DAC output stage is the dither-only stage: it has no DC offset "
+                           "(offset=%r)" % kw['offset'])
+    if not features.get('raw', True):
+        for name in ('raw', 'raw_gate', 'c0', 'c1', 'period', 'step'):
+            if name in kw and kw[name] not in (_DEFAULTS[name], None) and not (name == 'raw' and kw[name] is False):
+                raise RuntimeError("this firmware's DAC output stage is the dither-only stage: it has no raw codes "
+                                   "or sign mode (%s=%r)" % (name, kw[name]))
+    if not features.get('dither_shapes', True) and int(kw.get('dither_bits', 0)) > 0 \
+            and kw.get('dither_shape', 'tpdf') != 'rpdf':
+        raise RuntimeError("this firmware's DAC output stage is the dither-only stage: its only dither shape is "
+                           "'rpdf' (uniform), got dither_shape=%r" % kw.get('dither_shape', 'tpdf'))
+
+
+def zc_restrict(features, regs):
+    """The registers (and bits) a stage with these features has: what to write and what reads back."""
+    if all(features.values()):
+        return dict(regs)
+    out = {'ctrl': regs['ctrl'] & CTRL_MINIMAL, 'seed': regs['seed']}
+    return out

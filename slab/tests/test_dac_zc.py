@@ -11,26 +11,30 @@ import qick  # noqa: F401
 
 
 class FakeMmio:
-    """The register bank of hdl/dac_zc.v: shadow registers read back, UPDATE counted."""
+    """The register bank of hdl/dac_zc.v: shadow registers read back, UPDATE counted. missing=0x07 models
+    the dither-only stage: INFO[31:24] = 0x07, CTRL keeps bits 0xF06, the other channel registers read 0."""
 
-    def __init__(self, nch=4, ident=0x5A430001):
+    def __init__(self, nch=4, ident=0x5A430001, missing=0):
         self.regs = {}
         self.nch = nch
         self.ident = ident
+        self.missing = missing
         self.updates = []
 
     def read(self, off):
         if off == 0x100:
             return self.ident
         if off == 0x104:
-            return self.nch | (16 << 8)
+            return self.nch | (16 << 8) | (self.missing << 24)
+        if self.missing and off < 0x100 and off % 0x20 not in (0x00, 0x14):
+            return 0
         return self.regs.get(off, 0)
 
     def write(self, off, v):
         if off % 0x20 == 0x18:
             self.updates.append(off // 0x20)
         else:
-            self.regs[off] = v
+            self.regs[off] = v & 0xF06 if self.missing and off < 0x100 and off % 0x20 == 0 else v
 
 
 @pytest.fixture
@@ -153,14 +157,14 @@ class FakeSoc(dict):
     pass
 
 
-def make_soc(qq, with_zc=True):
+def make_soc(qq, with_zc=True, missing=0):
     soc = FakeSoc()
     soc._cfg = soc
     soc['rf'] = {'dacs': {b: {} for b in ('00', '01', '02', '03', '10')}}
     soc.gens = [Gen(b) for b in ('00', '01', '02', '03', '10')]
     soc['gens'] = [g.cfg for g in soc.gens]
     soc.metadata = FakeMeta()
-    zc = make_zc(qq)
+    zc = make_zc(qq, FakeMmio(missing=missing))
     zc.configure_connections(soc)
     soc.ip_dict = {'dac_zc_0': {'driver': qq.DacZc}} if with_zc else {}
     soc.ip_dict['other'] = {'driver': type('X', (), {})}
@@ -178,7 +182,8 @@ def make_soc(qq, with_zc=True):
 
 def test_soc_maps_generators_and_sets(qq):
     soc, zc = make_soc(qq)
-    assert soc['gens'][2]['zc'] == {'block': 'dac_zc_0', 'ch': 2}
+    assert soc['gens'][2]['zc'] == {'block': 'dac_zc_0', 'ch': 2,
+                                    'features': {'offset': True, 'raw': True, 'dither_shapes': True}}
     assert 'zc' not in soc['gens'][4]                      # tile 1 has no stage
     assert soc.set_dac_zc(1, offset=-4)['offset'] == -4
     assert soc.get_dac_zc('01')['offset'] == -4
@@ -288,3 +293,32 @@ def test_hand_setting_survives_init_default(qq):
 def test_lab_default_is_rf(qq):
     """Line 2 (lab library): dither on by default on known RF outputs only, set at initialization."""
     assert qq.QickSoc.DAC_DITHER_DEFAULT == 'rf'
+
+
+def test_dither_only_stage(qq):
+    """An image with the dither-only stage (INFO[31:24] = 0x07): mapped with its features, the RF dither
+    default (gated 'rpdf') applies as on the full stage, and settings it lacks raise instead of being dropped."""
+    soc, zc = make_soc(qq, missing=0x07)
+    assert zc.dither_only
+    assert soc['gens'][2]['zc']['features'] == {'offset': False, 'raw': False, 'dither_shapes': False}
+    soc.gens[0].rfb_ch = types.SimpleNamespace(card=types.SimpleNamespace(NAME='RF Out'))
+    soc._dac_dither_req = None
+    soc._apply_dac_dither()
+    st = soc.get_dac_zc(0)
+    assert (st['dither_bits'], st['dither_shape'], st['dither_gate']) == (9, 'rpdf', True)
+    assert st['offset'] == 0 and st['raw'] == 'off'
+    for kw in ({'offset': 3}, {'raw': 'const', 'c0': 5}, {'dither_bits': 4, 'dither_shape': 'tpdf'}):
+        with pytest.raises(RuntimeError, match='dither-only'):
+            soc.set_dac_zc(1, **kw)
+    with pytest.raises(RuntimeError, match='dither-only'):
+        soc.set_dac_dither(1, bits=4, shape='tpdf')
+    soc.dac_zc_off()
+    assert soc.get_dac_zc(0)['dither_bits'] == 0
+
+
+def test_stage_description(qq):
+    from qick.qick_asm import dac_zc_text
+    full = {'block': 'dac_zc_0', 'ch': 2, 'features': {'offset': True, 'raw': True, 'dither_shapes': True}}
+    mini = dict(full, features={'offset': False, 'raw': False, 'dither_shapes': False})
+    assert 'offset, test codes' in dac_zc_text(full)
+    assert 'dither only' in dac_zc_text(mini)

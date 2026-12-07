@@ -20,6 +20,11 @@ results, and say where each number came from.
   soccfg description) and refuses offset, raw codes, sign mode and shapes other than 'rpdf' on this stage, writing
   nothing. Tests on `lab/line1-dither` (`slab/line1/tests/test_dac_zc_features.py`, 16 tests). Not merged into
   `lab/line1`, not built: it is the fallback if the line-1 floorplan builds fail.
+- Later the same day: the stage is the chosen content for line 1, since line 1 needs only the dither fix. A line-1
+  build from `lab/line1-dither` (e11707e5) is running with placement directive AltSpreadLogic_high; no image yet.
+  The lab library on `lab/zc-cdcsync` now has the same feature-mask code, so it accepts both stages; the register
+  model in `slab/tests/test_dac_zc.py` also models the dither-only stage (RF default applies; offset, raw codes and
+  other shapes raise).
 
 ## 2026-12-07: start-to-start latency term and TIME_SYNC_PERIOD (simulation)
 
