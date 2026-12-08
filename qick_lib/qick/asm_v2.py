@@ -1048,6 +1048,9 @@ class ConfigReadout(TimedMacro):
 
 class Trigger(TimedMacro):
     # ros, pins, t, width, ddr4, mr
+    # readout clock cycles the accumulated buffer needs after the end of a window before it sees a new trigger
+    # (4 in avg.sv, plus 1 for the quantization of the trigger time to the readout clock)
+    REARM_CYCLES = 5
     def preprocess(self, prog):
         if self.width is None: self.width = prog.cycles2us(10)
         if self.ros is None: self.ros = []
@@ -1080,6 +1083,11 @@ class Trigger(TimedMacro):
             ts = prog.get_timestamp(ro_ch=ro)
             if self.t is not None:
                 if self.t < ts: logger.warning("Readout time %d appears to conflict with previous readout ending at %f?"%(self.t, ts))
+                # after a window ends, the buffer needs a few readout clocks before it can take the next trigger
+                # a trigger that comes earlier is ignored, with no error: that window is not recorded and later results shift by one
+                # (ts is clamped to 0 by delays, so we can only check this when the previous window ends after the reference time)
+                elif ts > 0 and self.t < ts + self.REARM_CYCLES/rocfg['f_fabric']:
+                    logger.warning("Readout time %s on readout %d is less than %d readout clock cycles after the previous readout ending at %f; the buffer may ignore this trigger"%(self.t, ro, self.REARM_CYCLES, ts))
                 ro_length = prog.ro_chs[ro]['length']
                 ro_length /= prog.soccfg['readouts'][ro]['f_output']
                 prog.set_timestamp(self.t + ro_length, ro_ch=ro)
