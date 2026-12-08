@@ -694,8 +694,6 @@ class BoardSelection:
 
     def __init__(self, gpio_ip):
         self.gpio = gpio_ip.channel1
-        # the card that is currently enabled (None if no card is enabled)
-        self.selected = None
 
     def enable(self, board_id = 0):
         # There are 8 boards: 3 bits for selection, 1 bit for active/inactive.
@@ -711,29 +709,22 @@ class BoardSelection:
         # * 1 : enable (selected board).
         val_ = (1 << 3) + board_id
         self.gpio.write(val_, 0xf)
-        self.selected = board_id
 
         logger.debug("{}: setting vaue = 0x{:01X}".format(self.__class__.__name__,val_))
 
     def disable(self):
         # E/D bit to 0.
         self.gpio.write(0, 0xf)
-        self.selected = None
 
     @contextmanager
     def enable_context(self, board_id):
         """Use with "with" to temporarily enable a card inside a code block.
-        On exit, the card that was enabled before the block (if any) is enabled again, so blocks can be nested.
         """
-        previous = self.selected
         try:
             self.enable(board_id)
             yield None
         finally:
-            if previous is None:
-                self.disable()
-            else:
-                self.enable(previous)
+            self.disable()
 
 class RFQickSocMixin(ABC):
     """
