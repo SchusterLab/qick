@@ -94,6 +94,7 @@ reg				sync_reg_r7;
 
 // Number of samples.
 wire	[15:0]	nsamp_int;
+wire	[15:0]	nsamp_cnt;
 
 // Output selection.
 wire	[1:0]	outsel_int;
@@ -212,7 +213,7 @@ always @(posedge aclk) begin
 				if (mode_int || ~fifo_empty)
 					state <= CNT_ST;
 			CNT_ST:
-				if ( cnt == nsamp_int-2 )
+				if ( cnt+2 >= nsamp_cnt )
 					state <= READ_ST;
 		endcase
 
@@ -318,6 +319,11 @@ assign nsamp_int	= fifo_dout_r[79:64];
 assign outsel_int	= fifo_dout_r[81:80];
 assign mode_int		= fifo_dout_r[82];
 assign phrst_int	= fifo_dout_r[83];
+
+// nsamp of the word in force: while a new word is being loaded (load_r),
+// fifo_dout_r still holds the previous one, so take it from the fifo output.
+// Words with nsamp < 2 last 2 clocks (minimum).
+assign nsamp_cnt	= (load_r == 1'b1)? fifo_dout[79:64] : nsamp_int;
 
 // Frequency calculation.
 assign pinc_N		= pinc_r2*N;
