@@ -18,6 +18,16 @@ from .helpers import to_int, cosine, gauss, triang, DRAG, decode_array, nqz, nyq
 
 logger = logging.getLogger(__name__)
 
+def dac_zc_text(zc):
+    """One line on the DAC output stage in front of a generator (soccfg['gens'][g]['zc'])."""
+    feats = zc.get('features')
+    if feats is not None and not any(feats.values()):
+        what = "dither only: gated uniform dither, no offset or test codes"
+    else:
+        what = "dither, offset, test codes"
+    return "DAC output stage %s channel %d (%s)" % (zc['block'], zc['ch'], what)
+
+
 class QickConfig():
     """Uses the QICK configuration to convert frequencies and clock delays.
     If running on the QICK, you don't need to use this class - the QickSoc class has all of the same methods.
@@ -145,6 +155,8 @@ class QickConfig():
                     lines.append("\t\t%d-bit DDS, range=%.3f MHz" %
                                 (gen['b_dds'], gen['f_dds']))
                 lines.append("\t\t" + self._describe_dac(dacname))
+                if 'zc' in gen:
+                    lines.append("\t\t" + dac_zc_text(gen['zc']))
 
         if 'iqs' in self._cfg and self['iqs']: # if there are no IQ generators, don't print this section
             lines.append("\n\t%d constant-IQ outputs:" % (len(self['iqs'])))
