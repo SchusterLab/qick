@@ -279,5 +279,110 @@ def nyquist_image(f, fs, nqz):
     f_folded = folded_freq(f, fs)
     return -f_folded*((-1)**nqz) + fs*(nqz//2)
 
+def nco_word(f, fs):
+    """The RF data converter NCO frequency word nearest to a frequency.
+
+    The fine mixer's NCO has a 48-bit frequency word; one step is fs/2**48.
+
+    Parameters
+    ----------
+    f : float
+        frequency (MHz)
+    fs : float
+        sampling rate the NCO runs at (MHz)
+
+    Returns
+    -------
+    int
+        round(f * 2**48 / fs), not folded into the first Nyquist zone
+    """
+    return int(round(float(f) * 2**48 / fs))
+
+def nco_driver_word(f, fs, nqz=1, cal_mode1=False):
+    """The NCO word the xrfdc driver means to set for a frequency, computed in exact arithmetic.
+
+    XRFdc_SetMixerSettings (xrfdc_mixer.c) subtracts fs/2 for a Gen1/2 RF-ADC in calibration mode 1,
+    folds the frequency into [-fs/2, fs/2] by adding or subtracting fs, negates it if it was folded and
+    the converter is in an even Nyquist zone, and converts it to a word. This does the same on the
+    integer word nearest to f.
+
+    Parameters
+    ----------
+    f : float
+        frequency (MHz), as given to the driver
+    fs : float
+        sampling rate the NCO runs at (MHz)
+    nqz : int
+        the converter's Nyquist zone (1 or 2); used only if the frequency is folded
+    cal_mode1 : bool
+        Gen 1/2 RF-ADC in calibration mode 1
+
+    Returns
+    -------
+    int
+        the word, signed, in [-2**47, 2**47]
+    """
+    k = nco_word(f, fs)
+    if cal_mode1:
+        k -= 2**47
+    if k < -2**47 or k > 2**47:
+        k = (k + 2**47) % 2**48 - 2**47
+        if nqz == 2 and k != 0:
+            k = -k
+    return k
+
+def nco_folds(f, fs, cal_mode1=False):
+    """Whether the xrfdc driver folds this frequency, which is when it reads the Nyquist zone."""
+    k = nco_word(f, fs) - (2**47 if cal_mode1 else 0)
+    return k < -2**47 or k > 2**47
+
+def nco_driver_freq(f, fs, nqz=1, cal_mode1=False):
+    """The frequency to give the xrfdc driver so that it programs the NCO word it means to set for f.
+
+    The driver computes the word as (s64)((Freq * 2**48) / fs) in double precision, after folding
+    (see nco_driver_word); the cast truncates towards zero. A frequency that is an exact multiple of
+    fs/2**48 reaches the cast a hair above or below the integer, and a hair below loses one step.
+    This function returns a frequency inside the first Nyquist band, so the driver neither folds nor
+    negates it, half a step beyond the intended word on the side away from zero, so the truncation
+    lands on the intended word for any sampling-rate double within a small fraction of a step of fs.
+    (Half a step outside the band would not do: at a few times fs it is only a few ulp, and each
+    fold adds a rounding.)
+
+    One word cannot be made safe this way: +-2**47 (+-fs/2, the edge of the band), which only a value
+    equal to the driver's own fs/2 bit for bit gives. There the library's fs/2 is returned and the
+    result is flagged as not guaranteed. For a Gen1/2 RF-ADC in calibration mode 1 that word is safe
+    (0 gives exactly -fs/2 after the driver's own subtraction).
+
+    Parameters
+    ----------
+    f : float
+        frequency (MHz), as it would otherwise be given to the driver
+    fs : float
+        sampling rate the NCO runs at (MHz): the converter's sampling rate, halved for a DAC in
+        a half-bandwidth IMR datapath mode
+    nqz : int
+        the converter's Nyquist zone (1 or 2); matters only if nco_folds(f, fs, cal_mode1)
+    cal_mode1 : bool
+        Gen 1/2 RF-ADC in calibration mode 1: the driver first subtracts fs/2
+
+    Returns
+    -------
+    float
+        frequency to give the driver (MHz)
+    int
+        the intended word, nco_driver_word(f, fs, nqz, cal_mode1)
+    bool
+        False if the word is at the band edge and the result is not guaranteed
+    """
+    n = nco_driver_word(f, fs, nqz, cal_mode1)
+    if abs(n) == 2**47:
+        if cal_mode1:
+            return 0.0, n, True
+        return n * fs / 2**48, n, False
+    x = n + 0.5*((n > 0) - (n < 0))
+    if cal_mode1:
+        x += 2**47
+    return x * fs / 2**48, n, True
+
 class ADCInterruptError(Exception):
     pass
