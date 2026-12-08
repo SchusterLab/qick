@@ -228,6 +228,10 @@ class QickParam:
 def QickSweep1D(loop, start, end):
     """Convenience shortcut for a one-dimensional QickParam.
 
+    The step between loop iterations is rounded towards zero to a whole number of register steps, so the value at the end of the loop can fall short of the requested end value.
+    For a generator frequency that is matched to a readout, the register step is the coarser grid on which both frequencies can be set.
+    Use get_pulse_param() or get_time_param() to get the values that are actually used.
+
     Parameters
     ----------
     loop : str
@@ -243,6 +247,7 @@ def QickSpan(loop, span):
     """Convenience shortcut for building multi-dimensional QickParams.
     A QickSpan equals 0 at the start of the specified loop, and the specified "span" value at the end of the loop.
     You may sum QickSpans and floats to build a multi-dimensional QickParam.
+    As with QickSweep1D, the step is rounded towards zero to a whole number of register steps.
 
     Parameters
     ----------
@@ -1025,6 +1030,15 @@ class ConfigReadout(TimedMacro):
     # ch, name, t
     def preprocess(self, prog):
         t = self.t
+        # the readout applies a new config as soon as it arrives, whether or not a window is open
+        # warn if this config lands inside the last window triggered on this readout
+        # (ts is clamped to 0 by delays, so we can only check this when that window ends after the reference time)
+        ts = prog.get_timestamp(ro_ch=self.ch)
+        if self.ch in prog.ro_chs and ts > 0:
+            t_start = ts - prog.ro_chs[self.ch]['length']/prog.soccfg['readouts'][self.ch]['f_output']
+            tmin, tmax = (t.minval(), t.maxval()) if isinstance(t, QickParam) else (t, t)
+            if tmax >= t_start and tmin < ts:
+                logger.warning("readout config %s at time %s on readout %d lands inside the readout window from %f to %f; the readout settings will change while that window is open"%(self.name, t, self.ch, t_start, ts))
         self.convert_time(prog, t, "t")
 
     def expand(self, prog):
@@ -1048,6 +1062,9 @@ class ConfigReadout(TimedMacro):
 
 class Trigger(TimedMacro):
     # ros, pins, t, width, ddr4, mr
+    # readout clock cycles the accumulated buffer needs after the end of a window before it sees a new trigger
+    # (4 in avg.sv, plus 1 for the quantization of the trigger time to the readout clock)
+    REARM_CYCLES = 5
     def preprocess(self, prog):
         if self.width is None: self.width = prog.cycles2us(10)
         if self.ros is None: self.ros = []
@@ -1080,6 +1097,11 @@ class Trigger(TimedMacro):
             ts = prog.get_timestamp(ro_ch=ro)
             if self.t is not None:
                 if self.t < ts: logger.warning("Readout time %d appears to conflict with previous readout ending at %f?"%(self.t, ts))
+                # after a window ends, the buffer needs a few readout clocks before it can take the next trigger
+                # a trigger that comes earlier is ignored, with no error: that window is not recorded and later results shift by one
+                # (ts is clamped to 0 by delays, so we can only check this when the previous window ends after the reference time)
+                elif ts > 0 and self.t < ts + self.REARM_CYCLES/rocfg['f_fabric']:
+                    logger.warning("Readout time %s on readout %d is less than %d readout clock cycles after the previous readout ending at %f; the buffer may ignore this trigger"%(self.t, ro, self.REARM_CYCLES, ts))
                 ro_length = prog.ro_chs[ro]['length']
                 ro_length /= prog.soccfg['readouts'][ro]['f_output']
                 prog.set_timestamp(self.t + ro_length, ro_ch=ro)
@@ -2707,7 +2729,10 @@ class AveragerProgramV2(AcquireProgramV2):
     final_delay : float
         Amount of time (in us) to add at the end of the shot timeline, after the end of the last pulse or readout.
         If your experiment requires a gap between shots (e.g. qubit relaxation time), use this parameter.
-        The total length of your shot timeline should allow enough time for the tProcessor to execute your commands, and for the CPU to read the accumulated buffers; the default of 1 us usually guarantees this, and 0 will be fine for simple programs with sparse timelines.
+        The total length of your shot timeline should allow enough time for the tProcessor to execute your commands, and for the CPU to read the accumulated buffers; 1 us usually guarantees this, and 0 will be fine for simple programs with sparse timelines.
+        Note that with final_wait set (the default is 0), the tProcessor waits at the end of each shot until the last readout window ends, and the next shot's reference time is final_delay after that.
+        So if final_delay is short, the first timed instructions of the next shot (e.g. a pulse or readout config at t=0) are reached by the tProcessor after their scheduled time, and they are played late (by up to roughly 0.1 us with final_delay=0) in every shot after the first, with no error.
+        Use a final_delay of a few tenths of a us, or schedule the start of your shot later.
         A value of None will disable this behavior (and you should insert appropriate delay/delay_auto statements in your body).
         This parameter is often called "relax_delay."
     final_wait : float

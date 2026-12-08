@@ -26,7 +26,7 @@ from .drivers.tproc import *
 from .drivers.peripherals import *
 from .drivers.xcom import *
 from .board_utils import read_dac_avtt, set_dac_avtt
-from .helpers import ADCInterruptError
+from .helpers import ADCInterruptError, nco_driver_freq, nco_driver_word, nco_folds
 
 logger = logging.getLogger(__name__)
 
@@ -554,9 +554,12 @@ class RFDC(SocIP, xrfdc.RFdc):
         """
         Set the NCO frequency that will be mixed with the generator output (for DAC) or raw ADC data (for ADC).
 
-        Note that the RFdc driver does its own math to round the frequency to the NCO's frequency step.
-        If you want predictable behavior, the frequency you use here should already be rounded.
-        Rounding is normally done for you as part of AbsQickProgram.declare_gen().
+        The NCO gets the word nearest to f (one step is fs/2**48), folded into the first Nyquist band as the
+        RFdc driver does (negated if folded and the converter is in an even zone).
+        The driver converts a frequency to a word by truncation, so it is handed the folded frequency
+        offset by half a step (see helpers.nco_driver_freq); the cache and get_mixer_freq() keep f itself.
+        If you want the frequency to match a readout, it should already be rounded;
+        this is normally done for you as part of AbsQickProgram.declare_gen().
 
         blockname : int
             channel ID (2-digit string)
@@ -593,10 +596,21 @@ class RFDC(SocIP, xrfdc.RFdc):
 
         self.logger.info('%s block %s: setting mixer_freq %f, mixer_scale %s'%(blocktype.upper(), blockname, f, scale))
 
+        # The driver truncates Freq*2**48/fs towards zero; give it a value inside the first Nyquist band,
+        # half a step beyond the word it would compute in exact arithmetic, so it lands on that word.
+        fs = self._nco_fs(blockname, blocktype)
+        cal_mode1 = self._adc_cal_mode1(blk, blocktype)
+        # the driver folds (and, in an even zone, negates) a frequency outside the band; then we need the zone
+        nqz = self.get_nyquist(blockname, blocktype) if nco_folds(f, fs, cal_mode1) else 1
+        f_driver, word, exact = nco_driver_freq(f, fs, nqz, cal_mode1)
+        if not exact:
+            self.logger.warning('%s block %s: mixer_freq %f MHz is at the edge of the NCO band (+-fs/2); the driver may set it one step (fs/2**48) off'%(blocktype.upper(), blockname, f))
+        self.logger.debug('%s block %s: NCO word %d, driver Freq %r'%(blocktype.upper(), blockname, word, f_driver))
+
         # Update the copy
         blk_mixer.update({
             'EventSource': xrfdc.EVNT_SRC_IMMEDIATE,
-            'Freq': f,
+            'Freq': f_driver,
             'PhaseOffset': 0,
             'FineMixerScale': scalecode,
             })
@@ -610,6 +624,21 @@ class RFDC(SocIP, xrfdc.RFdc):
 
         blkcache['mixer_freq'] = f
         blkcache['mixer_scale'] = scalecode
+
+    def _nco_fs(self, blockname, blocktype='dac'):
+        """The sampling rate (MHz) the xrfdc driver uses for this block's NCO word:
+        the converter's, halved for a Gen3 DAC in the half-bandwidth IMR datapath mode."""
+        cfg = self[blocktype+'s'][blockname]
+        fs = cfg['fs']
+        # DataPathMode 2 and 3 (XRFDC_DATAPATH_MODE_DUC_0_FSDIVFOUR, _FSDIVFOUR_FSDIVTWO) are the
+        # half-bandwidth IMR modes, where XRFdc_SetMixerSettings divides the sampling rate by 2
+        if blocktype == 'dac' and cfg.get('datapath') in (2, 3):
+            fs /= 2
+        return fs
+
+    def _adc_cal_mode1(self, blk, blocktype):
+        """Whether the driver shifts this block's mixer frequency by fs/2 (Gen1/2 RF-ADC in calibration mode 1)."""
+        return blocktype == 'adc' and self['ip_type'] < self.XRFDC_GEN3 and blk.CalibrationMode == 1
 
     def get_mixer_freq(self, blockname, blocktype='dac'):
         if blocktype not in ['dac','adc']:
@@ -637,6 +666,86 @@ class RFDC(SocIP, xrfdc.RFdc):
             blkcache['mixer_scale'] = scalecode
         return blkcache['mixer_scale']
 
+    def get_mixer_word(self, blockname, blocktype='dac'):
+        """Read the fine mixer's 48-bit NCO frequency word from the converter's registers.
+
+        This reads the three 16-bit registers XRFdc_SetMixerSettings writes, through the IP's memory map;
+        it makes no xrfdc call. XRFdc_GetMixerSettings would also give the word, converted back to a
+        frequency through doubles, which can resolve a one-step error only if the caller's and the
+        driver's sampling rates agree to a few ulp; its result is also unfolded using the driver's
+        per-process copy of the last requested frequency, so it differs between processes.
+
+        Parameters
+        ----------
+        blockname : str
+            channel ID (2-digit string)
+        blocktype : str
+            'dac' or 'adc'
+
+        Returns
+        -------
+        int
+            the word, as a signed value in [-2**47, 2**47); the NCO frequency is word*fs/2**48
+        """
+        iTile, iBlock = self[blocktype+'s'][blockname]['index']
+        # XRFDC_BLOCK_BASE in xrfdc.h: XRFDC_{DAC,ADC}_TILE_DRP_ADDR(tile) + XRFDC_BLOCK_ADDR_OFFSET(block)
+        if blocktype == 'dac':
+            base = 0x6000 + 0x4000*iTile + 0x400*iBlock
+        else:
+            if self['hs_adc']:
+                # a quad RF-ADC block uses two slices; XRFdc_GetMixerSettings reads the second one
+                iBlock = 2*iBlock + 1
+            base = 0x16000 + 0x4000*iTile + 0x400*iBlock
+        # XRFDC_ADC_NCO_FQWD_UPP/MID/LOW_OFFSET in xrfdc_hw.h (used for DACs too)
+        upp, mid, low = [int(self.mmio.read(base + offset)) & 0xffff for offset in (0x094, 0x098, 0x09C)]
+        word = (upp << 32) | (mid << 16) | low
+        return word - 2**48 if word >= 2**47 else word
+
+    def check_mixer_word(self, blockname, blocktype='dac', f=None):
+        """Compare the NCO word in the converter with the word the library intends for a mixer frequency.
+
+        The intended word is the nearest to f, after the driver's folding into the first Nyquist zone
+        (and its negation in an even zone, read from the converter). A nonzero error_steps means the NCO
+        runs error_hz away from f, and a readout frequency-matched to it sees a linear phase drift at
+        that rate.
+
+        This reads the registers (see get_mixer_word), plus one xrfdc call to read the Nyquist zone if the
+        frequency is outside the first band, and one to read the calibration mode of a Gen1/2 RF-ADC.
+        It is not used when loading a program.
+
+        Parameters
+        ----------
+        blockname : str
+            channel ID (2-digit string)
+        blocktype : str
+            'dac' or 'adc'
+        f : float or None
+            intended NCO frequency (MHz), as given to set_mixer_freq(); by default, the last frequency
+            this object set
+
+        Returns
+        -------
+        dict
+            freq, fs (MHz, the rate the NCO word refers to), word and intended_word (signed 48-bit),
+            error_steps (word - intended_word, modulo 2**48), error_hz
+        """
+        if f is None:
+            blkcache = self.settings_cache[blocktype][blockname]
+            if 'mixer_freq' not in blkcache:
+                raise RuntimeError("no mixer frequency has been set on %s %s by this process; give f"%(blocktype.upper(), blockname))
+            f = blkcache['mixer_freq']
+        blk = self._get_block(blocktype, blockname)
+        fs = self._nco_fs(blockname, blocktype)
+        cal_mode1 = self._adc_cal_mode1(blk, blocktype)
+        # the zone as the converter has it, since that is what the driver used if it folded
+        nqz = blk.NyquistZone if nco_folds(f, fs, cal_mode1) else 1
+        n = nco_driver_word(f, fs, nqz, cal_mode1)
+        intended = (n + 2**47) % 2**48 - 2**47
+        word = self.get_mixer_word(blockname, blocktype)
+        err = (word - intended + 2**47) % 2**48 - 2**47
+        return {'freq': f, 'fs': fs, 'word': word, 'intended_word': intended,
+                'error_steps': err, 'error_hz': err*fs*1e6/2**48}
+
     def set_nyquist(self, blockname, nqz, blocktype='dac', force=False):
         """
         Sets channel to operate in Nyquist zone nqz.
@@ -658,8 +767,12 @@ class RFDC(SocIP, xrfdc.RFdc):
             raise RuntimeError("Nyquist zone must be 1 or 2")
         if blocktype not in ['dac','adc']:
             raise RuntimeError("Block type must be adc or dac")
-        if not force and self.get_nyquist(blockname, blocktype) == nqz:
-            return
+        if not force:
+            # the cached value, to keep program loading free of xrfdc calls; read the hardware only if there is none
+            blkcache = self.settings_cache[blocktype][blockname]
+            current = blkcache['nqz'] if 'nqz' in blkcache else self.get_nyquist(blockname, blocktype)
+            if current == nqz:
+                return
         self.logger.info('%s block %s: setting nqz=%d'%(blocktype.upper(), blockname, nqz))
         blk = self._get_block(blocktype, blockname)
         blk.NyquistZone = nqz
@@ -668,6 +781,7 @@ class RFDC(SocIP, xrfdc.RFdc):
     def get_nyquist(self, blockname, blocktype='dac'):
         """
         Get the current Nyquist zone setting for a channel.
+        This reads the hardware (and refreshes the library's cached copy).
 
         Parameters
         ----------
@@ -683,13 +797,11 @@ class RFDC(SocIP, xrfdc.RFdc):
         """
         if blocktype not in ['dac','adc']:
             raise RuntimeError("Block type must be adc or dac")
-        blkcache = self.settings_cache[blocktype][blockname]
-        if 'nqz' not in blkcache:
-            blk = self._get_block(blocktype, blockname)
-            nqz = blk.NyquistZone
-            self.logger.info('%s block %s: read nqz=%d'%(blocktype.upper(), blockname, nqz))
-            blkcache['nqz'] = nqz
-        return blkcache['nqz']
+        blk = self._get_block(blocktype, blockname)
+        nqz = blk.NyquistZone
+        self.logger.info('%s block %s: read nqz=%d'%(blocktype.upper(), blockname, nqz))
+        self.settings_cache[blocktype][blockname]['nqz'] = nqz
+        return nqz
 
     def get_adc_attenuator(self, blockname):
         """Read the ADC's built-in step attenuator.
@@ -740,6 +852,7 @@ class RFDC(SocIP, xrfdc.RFdc):
     def get_dac_curr(self, blockname):
         """Get the output current for an RF-DAC.
         The output amplitude scales with the current.
+        This reads the hardware (and refreshes the library's cached copy).
 
         Parameters
         ----------
@@ -752,14 +865,13 @@ class RFDC(SocIP, xrfdc.RFdc):
             Output current (mA)
         """
         blkcache = self.settings_cache['dac'][blockname]
-        if 'output_curr' not in blkcache:
-            iTile, iBlock = self['dacs'][blockname]['index']
-            i = xrfdc._ffi.new('unsigned int [1]')
-            xrfdc._lib.XRFdc_GetOutputCurr(self._instance, iTile, iBlock, i)
-            if self['ip_type'] == self.XRFDC_GEN3:
-                blkcache['output_curr'] = self._round_dac_curr(i[0]) / 1000.0
-            else:
-                blkcache['output_curr'] = float(i[0])
+        iTile, iBlock = self['dacs'][blockname]['index']
+        i = xrfdc._ffi.new('unsigned int [1]')
+        xrfdc._lib.XRFdc_GetOutputCurr(self._instance, iTile, iBlock, i)
+        if self['ip_type'] == self.XRFDC_GEN3:
+            blkcache['output_curr'] = self._round_dac_curr(i[0]) / 1000.0
+        else:
+            blkcache['output_curr'] = float(i[0])
         return blkcache['output_curr']
 
     def set_dac_curr(self, blockname, output_curr, force=False):
@@ -782,8 +894,12 @@ class RFDC(SocIP, xrfdc.RFdc):
         """
         if self['dac_power'] != 'VOP':
             raise RuntimeError('You can only change the DAC output current if your firmware was compiled with the DACs set to variable output power (VOP) mode.')
-        if not force and self.get_dac_curr(blockname) == output_curr:
-            return
+        if not force:
+            # the cached value if there is one, as for set_nyquist()
+            blkcache = self.settings_cache['dac'][blockname]
+            current = blkcache['output_curr'] if 'output_curr' in blkcache else self.get_dac_curr(blockname)
+            if current == output_curr:
+                return
         rounded = self._round_dac_curr(output_curr*1000) # convert to uA and round
         self.logger.info('DAC %s: setting output_curr=%.3f mA (rounded to %.2f uA)'%(blockname, output_curr, rounded))
         iTile, iBlock = self['dacs'][blockname]['index']
