@@ -133,7 +133,7 @@ class DataStreamer():
                         # for each adc channel get the single shot data and add it to the buffer
                         for iCh, ch in enumerate(ch_list):
                             newpoints = newshots*reads_per_count[iCh]
-                            avg_maxlen = self.soc['readouts'][0]['avg_maxlen']
+                            avg_maxlen = self.soc['readouts'][ch]['avg_maxlen']
                             if newpoints >= avg_maxlen:
                                 raise RuntimeError("Overflowed the averages buffer (%d unread samples >= buffer size %d)."
                                                    % (newpoints, avg_maxlen) +
@@ -143,6 +143,18 @@ class DataStreamer():
                             addr = last_shots * reads_per_count[iCh] % avg_maxlen
                             data = self.soc.get_accumulated(ch=ch, address=addr, length=newpoints)
                             acc_buf[iCh] = data
+
+                        # the tProc keeps running during the transfers, so the check above is not enough:
+                        # if the buffer filled up while we were reading, the oldest entries we read may have been overwritten
+                        shots_after = self.soc.get_tproc_counter(addr=counter_addr)
+                        for iCh, ch in enumerate(ch_list):
+                            avg_maxlen = self.soc['readouts'][ch]['avg_maxlen']
+                            unread = (shots_after-last_shots)*reads_per_count[iCh]
+                            if unread >= avg_maxlen:
+                                raise RuntimeError("Overflowed the averages buffer during the transfer (%d unread samples >= buffer size %d)."
+                                                   % (unread, avg_maxlen) +
+                                                   "\nYou need to slow down the tProc by increasing relax_delay." +
+                                                   "\nIf the TQDM progress bar is enabled, disabling it may help.")
 
                         last_shots += newshots
 
