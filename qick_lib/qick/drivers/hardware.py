@@ -158,19 +158,6 @@ class spi(SocIP):
 
         return ch_en
 
-    def _send_word(self, word, timeout=0.1):
-        """Write one word to SPI_DTR and wait until it has been shifted out.
-        IPISR.DTR_Empty is set when the last bit has left and the TX FIFO is empty (PG153).
-        IPISR bits are toggle-on-write: writing 1 to a set bit clears it.
-        """
-        if self.IPISR.DTR_Empty:
-            self.IPISR = 1 << 2
-        self.SPI_DTR = word
-        t0 = time.monotonic()
-        while not self.IPISR.DTR_Empty:
-            if time.monotonic() - t0 > timeout:
-                raise RuntimeError("SPI transfer did not finish within %g s" % (timeout))
-
     # Send function.
     def send_m(self, data, ch_en, cs_t="pulse"):
         """
@@ -193,8 +180,8 @@ class spi(SocIP):
 
         # Send data.
         for word in data:
-            # Send data, and wait for it to leave before the select changes.
-            self._send_word(word)
+            # Send data.
+            self.SPI_DTR = word
 
             # LE pulse at the end.
             if cs_t == "pulse":
