@@ -1025,6 +1025,15 @@ class ConfigReadout(TimedMacro):
     # ch, name, t
     def preprocess(self, prog):
         t = self.t
+        # the readout applies a new config as soon as it arrives, whether or not a window is open
+        # warn if this config lands inside the last window triggered on this readout
+        # (ts is clamped to 0 by delays, so we can only check this when that window ends after the reference time)
+        ts = prog.get_timestamp(ro_ch=self.ch)
+        if self.ch in prog.ro_chs and ts > 0:
+            t_start = ts - prog.ro_chs[self.ch]['length']/prog.soccfg['readouts'][self.ch]['f_output']
+            tmin, tmax = (t.minval(), t.maxval()) if isinstance(t, QickParam) else (t, t)
+            if tmax >= t_start and tmin < ts:
+                logger.warning("readout config %s at time %s on readout %d lands inside the readout window from %f to %f; the readout settings will change while that window is open"%(self.name, t, self.ch, t_start, ts))
         self.convert_time(prog, t, "t")
 
     def expand(self, prog):
