@@ -356,7 +356,8 @@ class BiasDAC11001:
         logger.debug("{}: DAC Channel = {}.".format(self.__class__.__name__, self.ch_en))
 
         # Initialize control register.
-        self.write_reg(reg="CONFIG1_REG", val=0x4e00)
+        # LDACMODE=0 (asynchronous update: the LDAC pins are not driven), DSDO=1, FSET=1 (enhanced THD), VREFVAL=8 (20 V span).
+        self.write_reg(reg="CONFIG1_REG", val=0x0e00)
 
         # Initialize to 0 volts.
         self.set_volt(0)
