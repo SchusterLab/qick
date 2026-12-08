@@ -167,3 +167,14 @@ Firmware: `feat/fw-sg-v6-hold-last` (B19), `feat/fw-sg-int4-short-pulse` (B20), 
 
 **12-08, later.** Board regression of `feat/lib-fixes-combined` (two versions, against unmodified upstream on the same image): constructs without error or warning, resonator sweep agrees within load-to-load scatter, B38 and B5 fixes confirmed again. **B37a was not shown on the board:** with the unmodified library the level on a second channel of an RF Out card did not survive a new board object either (at least 26 dB down in both cases), so either the deselected reset frames do reach the card or something else in start-up raises those attenuators. B37a goes back to "predicted from the code, not demonstrated" and is taken out of the combined branch, which is now at the commit after 396a9a33 that reverts it (rfboard.py otherwise as tested).
 
+**12-08, combined versions.** Branches made by merging the individual fix branches unchanged onto `upstream/main`, so each is the sum of its parts:
+
+| Branch | Contents |
+|---|---|
+| `feat/lib-fixes-combined` | library fixes only |
+| `feat/fw-fixes-combined-noshift` | B1, B2, B19, B20, B24, PFB build fix, dither stage (off by default); no latency change intended |
+| `feat/fw-fixes-combined` | the above plus the fixed-latency crossing (B29) |
+| `feat/all-fixes-combined-noshift`, `feat/all-fixes-combined` | firmware variant plus the library fixes |
+
+Both firmware variants were built for the standard ZCU216 RF-board tProc v2 project (Vivado 2024.1) and met timing on every clock, hold and bus skew, with thin margins (worst setup slack +0.010 ns and +0.021 ns); utilisation within +0.3 % LUT of the earlier line-1 image. All benches pass on the combined source; the three new RTL changes were confirmed present in the routed netlists. Not yet run on a board. The B1 and B2 benches exist only for the lab dispatcher; upstream-compatible copies still have to be added to those fix branches.
+
