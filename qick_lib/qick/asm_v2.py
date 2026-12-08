@@ -228,6 +228,10 @@ class QickParam:
 def QickSweep1D(loop, start, end):
     """Convenience shortcut for a one-dimensional QickParam.
 
+    The step between loop iterations is rounded towards zero to a whole number of register steps, so the value at the end of the loop can fall short of the requested end value.
+    For a generator frequency that is matched to a readout, the register step is the coarser grid on which both frequencies can be set.
+    Use get_pulse_param() or get_time_param() to get the values that are actually used.
+
     Parameters
     ----------
     loop : str
@@ -243,6 +247,7 @@ def QickSpan(loop, span):
     """Convenience shortcut for building multi-dimensional QickParams.
     A QickSpan equals 0 at the start of the specified loop, and the specified "span" value at the end of the loop.
     You may sum QickSpans and floats to build a multi-dimensional QickParam.
+    As with QickSweep1D, the step is rounded towards zero to a whole number of register steps.
 
     Parameters
     ----------
