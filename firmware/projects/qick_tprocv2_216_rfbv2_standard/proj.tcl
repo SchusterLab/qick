@@ -54,6 +54,11 @@ set files [list \
 	[ file normalize "$origin_dir/ios.xdc"] 	\
 ]
 add_files -fileset $obj $files
+# axis_cdcsync_v1 (fifo_dc_fixlat): bus skew on the toggle and pointer routes, implementation only
+set cdc_xdc [file normalize "$origin_dir/../../ip/axis_cdcsync_v1/constr/cdcsync_fixlat.tcl"]
+add_files -fileset $obj $cdc_xdc
+set_property USED_IN_SYNTHESIS false [get_files $cdc_xdc]
+set_property PROCESSING_ORDER LATE [get_files $cdc_xdc]
 
 # Source Block Design.
 set file "[file normalize "$origin_dir/bd_2023-1.tcl"]"
