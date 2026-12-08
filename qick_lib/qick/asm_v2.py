@@ -1792,6 +1792,8 @@ class StandardGenManager(AbsGenManager):
             raise RuntimeError("gen %d has a pulse with gain in the range [%f, %f], but gain must be in [-1, 1] (a fraction of full scale, not DAC units)" % (self.ch, par['gain'].minval(), par['gain'].maxval()))
 
         # gains should be rounded towards zero to avoid overflow
+        # a fixed gain in [-1, 1] can't overflow, so it may be rounded to the nearest step instead (opt-in, see ROUND_GAINS)
+        trunc = not (self.prog.ROUND_GAINS and not par['gain'].spans)
         if par['style']=='flat_top':
             # the flat segment is played at half gain, to match the ramps
             flat_scale = Fraction("1/2")
@@ -1801,12 +1803,12 @@ class StandardGenManager(AbsGenManager):
 
             # this is the gain that will be used for the ramps
             # because the flat segment will be scaled by flat_scale, we need this to be an even multiple of the flat_scale denominator
-            w['gainreg'] = to_int(par['gain'], self.chcfg['maxv'], parname='gain', quantize=flat_scale.denominator, trunc=True)
+            w['gainreg'] = to_int(par['gain'], self.chcfg['maxv'], parname='gain', quantize=flat_scale.denominator, trunc=trunc)
         elif par['style']=='const':
             # it's not strictly necessary to apply maxv_scale here, but if we don't the amplitudes for different styles will be extra confusing?
-            w['gainreg'] = to_int(par['gain'], self.chcfg['maxv']*self.chcfg['maxv_scale'], parname='gain', trunc=True)
+            w['gainreg'] = to_int(par['gain'], self.chcfg['maxv']*self.chcfg['maxv_scale'], parname='gain', trunc=trunc)
         else:
-            w['gainreg'] = to_int(par['gain'], self.chcfg['maxv'], parname='gain', trunc=True)
+            w['gainreg'] = to_int(par['gain'], self.chcfg['maxv'], parname='gain', trunc=trunc)
         # warn if a nonzero requested gain is being rounded to zero
         if not par['gain'].spans and par['gain'].start != 0 and w['gainreg'].start == 0:
             logger.warning("gen %d has a pulse with gain %g, which rounds to 0 (the gain step is 1/%d of full scale)" % (self.ch, par['gain'].start, self.chcfg['maxv']))
@@ -2044,6 +2046,9 @@ class QickProgramV2(AsmV2, AbsQickProgram):
     ABSOLUTE_FREQS = True
     # downconversion frequencies are negative
     FLIP_DOWNCONVERSION = True
+    # a fixed (not swept) pulse gain is converted to the gain register by rounding to the nearest step, instead of truncating towards zero
+    # off by default, which keeps the gain registers of existing programs unchanged; set ROUND_GAINS = True in your program class to use it
+    ROUND_GAINS = False
 
     # supported revisions of the tProc v2 core
     ASM_REVISIONS = [21, 22, 23, 24, 25, 26, 27]
