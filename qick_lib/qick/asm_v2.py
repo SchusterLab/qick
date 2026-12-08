@@ -2707,7 +2707,10 @@ class AveragerProgramV2(AcquireProgramV2):
     final_delay : float
         Amount of time (in us) to add at the end of the shot timeline, after the end of the last pulse or readout.
         If your experiment requires a gap between shots (e.g. qubit relaxation time), use this parameter.
-        The total length of your shot timeline should allow enough time for the tProcessor to execute your commands, and for the CPU to read the accumulated buffers; the default of 1 us usually guarantees this, and 0 will be fine for simple programs with sparse timelines.
+        The total length of your shot timeline should allow enough time for the tProcessor to execute your commands, and for the CPU to read the accumulated buffers; 1 us usually guarantees this, and 0 will be fine for simple programs with sparse timelines.
+        Note that with final_wait set (the default is 0), the tProcessor waits at the end of each shot until the last readout window ends, and the next shot's reference time is final_delay after that.
+        So if final_delay is short, the first timed instructions of the next shot (e.g. a pulse or readout config at t=0) are reached by the tProcessor after their scheduled time, and they are played late (by up to roughly 0.1 us with final_delay=0) in every shot after the first, with no error.
+        Use a final_delay of a few tenths of a us, or schedule the start of your shot later.
         A value of None will disable this behavior (and you should insert appropriate delay/delay_auto statements in your body).
         This parameter is often called "relax_delay."
     final_wait : float
