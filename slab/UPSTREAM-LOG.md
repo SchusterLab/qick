@@ -130,3 +130,38 @@ ZCU216 with the RF board, image rebuilt from unmodified upstream, unmodified lib
 | B36 | not run (would switch amplifier supplies on the fridge chain) | | offline demonstration only |
 | B37 | the recorded start-up shows 15 attenuator writes sent with the card not selected (second and later channels of each card); the record was taken with the lab library replaying the upstream sequence, and attenuators cannot be read back | | needs a level measurement or a record with the literal upstream library |
 
+## Per-bug review, 12-08: corrections, new items, fix branches
+
+Every item was re-checked against the upstream source at b2abda7b, given a demonstration where one could be made honestly (a script or bench that runs the real upstream code), and a one-commit fix branch on `upstream/main` where a well-defined fix exists.
+
+### New items
+
+| # | Item | Evidence | Fix |
+|---|---|---|---|
+| B39 | **A readout length of 0 is accepted by the library; the averaging buffer then opens a window of 2^32 samples** (about 14 s). | library demonstration; firmware effect read from `avg.sv` | `feat/lib-readout-length-min` (refuses) |
+| B40 | **RF-board chain `set_filter()` with its default `bw=None` raises TypeError.** | demonstration | `feat/lib-rfb-filter-bw-none` |
+| B41 | **The firmware testbench's `soccfg.json` is stale**: loading it raises `KeyError: 'dac_power'`. | run | none; mention |
+
+### Corrections to earlier entries
+
+- **B1**: a fix exists (`feat/tproc-held-push-reset`), shown failing and passing in simulation.
+- **B10**: partly stale. Upstream already warns when a gain rounds to 0; only the truncation remains. Offered as an option that is off by default (`feat/lib-gain-rounding-option`); needs a maintainer decision.
+- **B11**: line references are stale; at b2abda7b they are 2771, 2834-2836 and 2841 of the block design script.
+- **B14, B16**: line numbers given were the fork's; B14's is `asm_v2.py:1082` upstream.
+- **B15**: the "readout 0's buffer size" part corrupts data only when the streamed buffer is larger than readout 0's.
+- **B20**: understated. The interpolated generator's run-on lasts 2^32 clocks (fixed on `feat/fw-sg-int4-short-pulse`); the full-speed generator's case has no small fix. The library already refuses lengths under 3 on every path.
+- **B21**: the halving is deliberate; a design limit, not a bug.
+- **B24**: the library refuses nsamp below 3 (it does not "always send 3"); only `add_raw_pulse` can send a short word. Firmware fix on `feat/fw-dyn-ro-short-nsamp`.
+- **B29**: the hard alternating slip appears only on the released stock bitstream; our rebuild of unmodified upstream shows partial starts instead. The fix leaves a small unexplained residual and moves tile-0 pulses earlier.
+- **B31**: the factor 0.5 is in the firmware for any full-scale weight; the library default causes only the -90 degree rotation.
+- **B34**: board scatter is larger than the simulation predicts, and the time-sync option does not give one level per load. No demonstrated fix.
+- **B37**: (a) confirmed from the code: 6 of 8 attenuator writes on a DAC RF card go out with the card deselected, because a nested card-select block deselects on exit; fix `feat/lib-rfb-nested-card-select`. (b) the expander default bits and `set_bits` disagree inside the library; which matches the wiring needs a board.
+
+### Fix branches added 12-08
+
+Library: `feat/lib-streamer-overrun` (B15), `feat/lib-trigger-rearm-warning` (B14, warning), `feat/lib-readoutconfig-in-window` (B17, warning), `feat/lib-rfb-nested-card-select` (B37a), `feat/lib-dac11001-async-update` (B22; after a board check), `feat/lib-gain-rounding-option` (B10; off by default), docstrings `feat/lib-weights-doc` (B31), `feat/lib-sweep-step-doc` (B26), `feat/lib-final-delay-doc` (B30), plus B39 and B40 above.
+
+Firmware: `feat/fw-sg-v6-hold-last` (B19), `feat/fw-sg-int4-short-pulse` (B20), `feat/fw-dyn-ro-short-nsamp` (B24); each with a bench that fails unfixed, passes fixed, and shows identical output for inputs that worked before. The packaged IP metadata was not edited and needs re-packaging by the maintainers.
+
+`feat/lib-fixes-combined` (396a9a33) merges the library fixes that leave working programs alone: B5, B7, B14, B15, B17, B25, B26, B27, B28, B30, B31 (docstring), B35, B36, B37a, B38 with its read-back check, B39, B40 and the live getters. Left out on purpose: B23 (not shown on hardware), the card-bus lock and B10 (maintainer decisions), B22 (bias DAC; needs a board check first).
+
