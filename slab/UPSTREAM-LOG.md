@@ -35,7 +35,7 @@ request as it stands.
 | B2 | **tProc v2: double dispatch on trigger and data ports.** If time stops in the cycle after an entry is dispatched, the entry is dispatched again later (two data pulses for one entry in simulation). | sim | `lab/tproc-late-flag`: `slab/notes/tproc-late-flag.md` | Yes: one-line change to the FIFO read enable |
 | B3 | **tProc v2: late entries are dispatched silently.** An entry that reaches the head of its queue after its time is played at once with no indication. Seven ways to get there were found (pushed under 10 time-clock cycles ahead, two entries on a port closer than 3 cycles, behind a later-timed entry, core pause, time stop, time jump, wave port not ready). | sim | `lab/tproc-late-flag` (sticky `LATE_FLAG`, register 9, revision 30; library raises per round) | As an optional parameter, yes |
 | B4 | **tProc v2: lost pushes are silent.** With the "do not pause" configuration bit a push into a full queue is dropped with no indication. The lab IP adds sticky lost-push flags and a guard margin (`FIFO_GUARD`). Note: a model proves upstream's pause logic lossless when pausing is on, so the lost readouts first seen on a lab board are not explained by that logic; B1 is a candidate. | board (flags), model (proof) | `main`: tProc revision 29; `slab/NOTEBOOK.md` 2026-11-25 | Flags: yes. Cause of the original symptom: open |
-| B5 | **Library: spurious first measurement.** `prepare_round` armed the readout buffers before resetting the tProc, so a trigger left high by a stopped program was captured. The fork resets the tProc first. | board | `main` (`slab/CHANGES.md`) | Yes |
+| B5 | **Library: spurious first measurement.** `prepare_round` armed the readout buffers before resetting the tProc, so a trigger left high by a stopped program was captured. The fork resets the tProc first. **12-08 correction:** the status said "board"; the effect was not seen on hardware. Evidence is the call order in the source plus an RTL simulation. Fix for upstream: `feat/lib-reset-before-arm-v2`. | source + simulation | `main` (`slab/CHANGES.md`) | Yes |
 | B6 | **Phase resets are not deterministic unless issued on a common period of the clocks** (28 tProc cycles with the standard ZCU216 clocks). The fork adds `TIME_SYNC_PERIOD` to the firmware and compile-time checks and helpers to the library. | board | `main` | Possibly, as an option |
 | B7 | **RF board library: `RFQickSoc216V1` links a readout on ADC tile 0 to the wrong card and fails for tile 3.** **12-07:** fix ported for line 1 on `feat/lib-rfb-readout-tile-link` (stand-in tests only). | model (read from the code, exercised against a fake) | `lab/box-detect`: `slab/notes/box-detection.md` | Needs a look by someone with a box |
 | B8 | **Stock RF-board image drives the RF-board pins from bitstream load**, also on a bare ZCU216. The lab image gates them (high-impedance until software enables them and the board is detected). | model | `lab/box-firmware` | Design suggestion |
@@ -98,3 +98,21 @@ Practical notes that may belong in upstream documentation:
 ## Sent upstream
 
 Nothing yet.
+
+## Library fix branches, reviewed 12-08
+
+Each library fix was re-read as a reviewer and given an offline demonstration that runs the real upstream code (bug shown on b2abda7b, gone on the fix). Six branches were superseded; the old ones are left in place, not rewritten.
+
+| Bug | Branch to use | Supersedes | Why |
+|---|---|---|---|
+| B5 | `feat/lib-reset-before-arm-v2` | `feat/lib-reset-before-arm` | same code; the old message claimed a board observation |
+| B27 | `feat/lib-gpiochip-by-label-v2` | `feat/lib-gpiochip-by-label` | old fix also changed the ZCU111 path (unchecked), raised where the old path works, and added an unused function; v2 changes ZCU208/216 only and falls back with a warning |
+| B23 | `feat/lib-spi-wait-v2` | `feat/lib-spi-wait` | old fix failed when the caller pauses between words. v2 relies on the SPI core setting its transmit-empty flag with interrupts disabled: read from the manual, needs a board |
+| B25 | `feat/lib-spi-ssr-comment-v2` | `feat/lib-spi-ssr-comment` | message claimed a test the commit does not contain |
+| B38 | `feat/lib-mixer-freq-word-v2` | `feat/lib-mixer-freq-word` | same code; message overstated the share of wrong words |
+| getters | `feat/lib-rfdc-live-getters-v2` | `feat/lib-rfdc-live-getters` | same code; wrong reason given for leaving the mixer scale cached |
+
+Unchanged: B7, B28, B35, B36, card-bus lock. B28 is worse than logged: the ZCU111 RF-board classes call `set_volt(0)` in their constructor, so they cannot be constructed at all.
+
+`feat/lib-fixes-combined` merges all of the above (and the mixer read-back check) onto `upstream/main`; every demonstration passes on it.
+
