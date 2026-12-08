@@ -322,8 +322,8 @@ genvar i;
             mem_real_r1          [i]   <= mem_dout_real_i      [i*16 +: 16];
             mem_imag_r1          [i]   <= mem_dout_imag_i      [i*16 +: 16];
 
-            // Last sample register.
-            if (en_la)
+            // Last sample register (en_la_r: same clock as the output mux below).
+            if (en_la_r)
                last_r [i]   <= round[N_DDS-1];
          end
       end
