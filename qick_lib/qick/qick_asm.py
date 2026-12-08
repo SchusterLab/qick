@@ -1198,6 +1198,9 @@ class AbsQickProgram(ABC):
         else:
             cfg['length'] = length
         cfg['length_us'] = self.cycles2us(cfg['length'], ro_ch=ch)
+        # the buffers load length-1 into a 32-bit window counter, so a length of 0 would give a window of 2**32 samples
+        if cfg['length'] < 1:
+            raise RuntimeError("readout %d was declared with length %s, which is %d samples; the minimum is 1"%(ch, length, cfg['length']))
         # this number comes from the fact that the ADC is 12 bit + 3 bits from decimation = 15 bit
         # and the sum buffer values are 32 bit signed
         # TODO: check this math
