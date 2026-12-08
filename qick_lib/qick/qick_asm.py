@@ -1188,7 +1188,10 @@ class AbsQickProgram(ABC):
         weights : numpy.ndarray
             Array of int16, shape (N, 2), representing an IQ array by which to multiply the readout window.
             Can only be used if this readout channel has a weighted buffer.
-            If left as None, the weights will be set to [2**15-2, 0] (the maximum positive real value).
+            The firmware multiplies each decimated sample x = I + jQ by (w[:,1] - j*w[:,0])/2**16 and rounds down,
+            so a weight of full scale (2**15-2) scales the signal by 0.5.
+            If left as None, the weights will be set to [2**15-2, 0], which multiplies the signal by -0.5j (half amplitude, rotated by -90 degrees);
+            [0, 2**15-2] multiplies it by 0.5 with no rotation.
             If used, N must equal the number of decimated samples in the readout window.
         """
         ro_cfg = self.soccfg['readouts'][ch]
