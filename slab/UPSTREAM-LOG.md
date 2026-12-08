@@ -116,3 +116,17 @@ Unchanged: B7, B28, B35, B36, card-bus lock. B28 is worse than logged: the ZCU11
 
 `feat/lib-fixes-combined` merges all of the above (and the mixer read-back check) onto `upstream/main`; every demonstration passes on it.
 
+## Board check of the library fixes, 12-08
+
+ZCU216 with the RF board, image rebuilt from unmodified upstream, unmodified library b2abda7b against the library with the fixes. Raw files are kept privately.
+
+| Bug | Shown with the upstream library | Gone with the fix | Notes |
+|---|---|---|---|
+| B38 mixer word | yes: 102 of 200 frequencies one step low (register read-back); the driver model predicts the same 102 for that list; also through a declared program and in Nyquist zone 2 | yes: 0 of 240 | no mixer generator reaches an ADC on this board, so the drift itself was not logged |
+| B5 reset before arm | yes: after a program stopped with its trigger high, 10 of 10 acquisitions shifted by one window, no error raised | yes: 0 of 10 | first observation on hardware |
+| Live getters | yes: `get_nyquist()` returns the stale value after a change through the driver | yes | DAC current not testable on this image |
+| B27 port expander | not as a failure: the board carries a hand-made `/dev/gpiochip2` link to the right chip; without it the upstream path does not exist (the expander is gpiochip1, label 0-0020) | the earlier fix found gpiochip1 by label; v2 not yet run | no write was made |
+| B23 SPI wait | no: 0 wrong replies in 2000 read transfers | n/a | stays "model only"; taken out of `feat/lib-fixes-combined`; not recommended for submission |
+| B36 | not run (would switch amplifier supplies on the fridge chain) | | offline demonstration only |
+| B37 | the recorded start-up shows 15 attenuator writes sent with the card not selected (second and later channels of each card); the record was taken with the lab library replaying the upstream sequence, and attenuators cannot be read back | | needs a level measurement or a record with the literal upstream library |
+
