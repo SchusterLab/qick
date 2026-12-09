@@ -56,6 +56,7 @@ entity axi_slv_qproc is
         TPROC_R_DT1      : in  std_logic_vector (31 downto 0) ;
         TPROC_R_DT2      : in  std_logic_vector (31 downto 0) ;
         TIME_USR         : in  std_logic_vector (31 downto 0) ;
+        DISP_FLAGS       : in  std_logic_vector (5 downto 0) ;
         TPROC_STATUS     : in  std_logic_vector (31 downto 0) ;
         TPROC_DEBUG      : in  std_logic_vector (31 downto 0) );
         end axi_slv_qproc;
@@ -460,7 +461,7 @@ begin
 	-- 4 : TAVG_LOW_REG	(r).
 	-- 5 : TAVG_HIGH_REG(r).
 
-	process (slv_reg0, slv_reg1, slv_reg2, slv_reg3, slv_reg4, slv_reg5, slv_reg6, slv_reg7, slv_reg8, MEM_DT_O, TPROC_R_DT1, TPROC_R_DT2, TIME_USR, TPROC_STATUS, TPROC_DEBUG, axi_araddr, aresetn, slv_reg_rden)
+	process (slv_reg0, slv_reg1, slv_reg2, slv_reg3, slv_reg4, slv_reg5, slv_reg6, slv_reg7, slv_reg8, MEM_DT_O, TPROC_R_DT1, TPROC_R_DT2, TIME_USR, DISP_FLAGS, TPROC_STATUS, TPROC_DEBUG, axi_araddr, aresetn, slv_reg_rden)
 	variable loc_addr :std_logic_vector(OPT_MEM_ADDR_BITS downto 0);
 	begin
 	    -- Address decoding for reading registers
@@ -485,7 +486,12 @@ begin
 	      when b"1000" =>
 	        reg_data_out <= slv_reg8;
 	      when b"1001" =>
-	        reg_data_out <= "00000000000000000000000000001001";
+	        -- 3:0 read 9 as before; 4 reads 1: the flags below exist.
+	        -- 10:8 sticky lost push {wave, data, trigger}: a push into a full
+	        -- dispatcher FIFO was lost (only possible with TPROC_CFG[11] = 1).
+	        -- 13:11 sticky late dispatch {wave, data, trigger}: an entry left
+	        -- its port after its time. Both cleared by a core reset or start.
+	        reg_data_out <= "000000000000000000" & DISP_FLAGS & "00011001";
 	      when b"1010" =>
 	        reg_data_out <= MEM_DT_O;
 	      when b"1011" =>
