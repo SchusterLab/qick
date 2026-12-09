@@ -250,6 +250,7 @@ proc create_hier_cell_rfb_control { parentCell nameHier } {
   create_bd_pin -dir I DAC_1V8_BIAS_SDO
   create_bd_pin -dir O DAC_1V8_BIAS_SCLK
   create_bd_pin -dir O -from 0 -to 0 DAC_1V8_BIAS_SWEN
+  create_bd_pin -dir O -from 0 -to 0 RFB_OUT_EN
   create_bd_pin -dir O DB_1V8_PE_SI
   create_bd_pin -dir O DB_1V8_PE_CLK
   create_bd_pin -dir O -from 0 -to 0 DB_1V8_PE_LE
@@ -286,7 +287,10 @@ proc create_hier_cell_rfb_control { parentCell nameHier } {
   set bias_gpio [ create_bd_cell -type ip -vlnv xilinx.com:ip:axi_gpio:2.0 bias_gpio ]
   set_property -dict [list \
     CONFIG.C_ALL_OUTPUTS {1} \
+    CONFIG.C_ALL_OUTPUTS_2 {1} \
+    CONFIG.C_GPIO2_WIDTH {1} \
     CONFIG.C_GPIO_WIDTH {1} \
+    CONFIG.C_IS_DUAL {1} \
   ] $bias_gpio
 
 
@@ -327,6 +331,7 @@ proc create_hier_cell_rfb_control { parentCell nameHier } {
   connect_bd_net -net attn_spi_sck_o [get_bd_pins attn_spi/sck_o] [get_bd_pins DB_1V8_PE_CLK]
   connect_bd_net -net attn_spi_ss_o [get_bd_pins attn_spi/ss_o] [get_bd_pins DB_1V8_PE_LE]
   connect_bd_net -net bias_gpio_gpio_io_o [get_bd_pins bias_gpio/gpio_io_o] [get_bd_pins DAC_1V8_BIAS_SWEN]
+  connect_bd_net -net bias_gpio_gpio2_io_o [get_bd_pins bias_gpio/gpio2_io_o] [get_bd_pins RFB_OUT_EN]
   connect_bd_net -net bias_spi_bits_dout0 [get_bd_pins bias_spi_bits/dout0] [get_bd_pins DAC_1V8_BIAS_S0]
   connect_bd_net -net bias_spi_bits_dout1 [get_bd_pins bias_spi_bits/dout1] [get_bd_pins DAC_1V8_BIAS_S1]
   connect_bd_net -net bias_spi_bits_dout2 [get_bd_pins bias_spi_bits/dout2] [get_bd_pins DAC_1V8_BIAS_S2]
@@ -603,7 +608,7 @@ proc create_root_design { parentCell } {
   set SPARE1_1V8 [ create_bd_port -dir O SPARE1_1V8 ]
   set SPARE2_1V8 [ create_bd_port -dir O SPARE2_1V8 ]
   set SPARE3_1V8 [ create_bd_port -dir O SPARE3_1V8 ]
-  set TWOMHZ_1V8_PWR_SYNC [ create_bd_port -dir O -type clk TWOMHZ_1V8_PWR_SYNC ]
+  set TWOMHZ_1V8_PWR_SYNC [ create_bd_port -dir O TWOMHZ_1V8_PWR_SYNC ]
   set SPARE4_1V8 [ create_bd_port -dir O SPARE4_1V8 ]
   set CLK104_CLK_SPI_MUX_SEL_LS [ create_bd_port -dir O -from 1 -to 0 CLK104_CLK_SPI_MUX_SEL_LS ]
   set SPARE5_1V8 [ create_bd_port -dir I SPARE5_1V8 ]
@@ -1080,6 +1085,17 @@ proc create_root_design { parentCell } {
   ] $axis_switch_mr
 
 
+  # Create instance: rfb_out_gate_0 (RF-board outputs high-impedance until enabled by software)
+  set block_name rfb_out_gate
+  set block_cell_name rfb_out_gate_0
+  if { [catch {set rfb_out_gate_0 [create_bd_cell -type module -reference $block_name $block_cell_name] } errmsg] } {
+     catch {common::send_gid_msg -ssname BD::TCL -id 2095 -severity "ERROR" "Unable to add referenced block <$block_name>. Please add the files for ${block_name}'s definition into the project."}
+     return 1
+   } elseif { $rfb_out_gate_0 eq "" } {
+     catch {common::send_gid_msg -ssname BD::TCL -id 2096 -severity "ERROR" "Unable to referenced block <$block_name>. Please add the files for ${block_name}'s definition into the project."}
+     return 1
+   }
+  
   # Create instance: clk_core, and set properties
   set clk_core [ create_bd_cell -type ip -vlnv xilinx.com:ip:clk_wiz:6.0 clk_core ]
   set_property -dict [list \
@@ -2807,27 +2823,50 @@ Port;FD4A0000;FD4AFFFF;0|FPD;DPDMA;FD4C0000;FD4CFFFF;0|FPD;DDR_XMPU5_CFG;FD05000
   connect_bd_net -net qick_vec2bit_led_dout5 [get_bd_pins qick_vec2bit_led/dout5] [get_bd_ports PMOD_LED5]
   connect_bd_net -net qick_vec2bit_led_dout6 [get_bd_pins qick_vec2bit_led/dout6] [get_bd_ports PMOD_LED6]
   connect_bd_net -net qick_vec2bit_led_dout7 [get_bd_pins qick_vec2bit_led/dout7] [get_bd_ports PMOD_LED7]
-  connect_bd_net -net rfb_control_DAC_1V8_BIAS_CLRn [get_bd_pins rfb_control/DAC_1V8_BIAS_CLRn] [get_bd_ports DAC_1V8_BIAS_CLRn]
-  connect_bd_net -net rfb_control_DAC_1V8_BIAS_S0 [get_bd_pins rfb_control/DAC_1V8_BIAS_S0] [get_bd_ports DAC_1V8_BIAS_S0]
-  connect_bd_net -net rfb_control_DAC_1V8_BIAS_S1 [get_bd_pins rfb_control/DAC_1V8_BIAS_S1] [get_bd_ports DAC_1V8_BIAS_S1]
-  connect_bd_net -net rfb_control_DAC_1V8_BIAS_S2 [get_bd_pins rfb_control/DAC_1V8_BIAS_S2] [get_bd_ports DAC_1V8_BIAS_S2]
-  connect_bd_net -net rfb_control_DAC_1V8_BIAS_SCLK [get_bd_pins rfb_control/DAC_1V8_BIAS_SCLK] [get_bd_ports DAC_1V8_BIAS_SCLK]
-  connect_bd_net -net rfb_control_DAC_1V8_BIAS_SDIN [get_bd_pins rfb_control/DAC_1V8_BIAS_SDIN] [get_bd_ports DAC_1V8_BIAS_SDIN]
-  connect_bd_net -net rfb_control_DAC_1V8_BIAS_SWEN [get_bd_pins rfb_control/DAC_1V8_BIAS_SWEN] [get_bd_ports DAC_1V8_BIAS_SWEN]
-  connect_bd_net -net rfb_control_DAC_1V8_BIAS_SYNCn [get_bd_pins rfb_control/DAC_1V8_BIAS_SYNCn] [get_bd_ports DAC_1V8_BIAS_SYNCn]
-  connect_bd_net -net rfb_control_DB_1V8_BRD_SEL [get_bd_pins rfb_control/DB_1V8_BRD_SEL] [get_bd_ports DB_1V8_BRD_SEL]
-  connect_bd_net -net rfb_control_DB_1V8_BRD_SEL_SEL0 [get_bd_pins rfb_control/DB_1V8_BRD_SEL_SEL0] [get_bd_ports DB_1V8_BRD_SEL_SEL0]
-  connect_bd_net -net rfb_control_DB_1V8_BRD_SEL_SEL1 [get_bd_pins rfb_control/DB_1V8_BRD_SEL_SEL1] [get_bd_ports DB_1V8_BRD_SEL_SEL1]
-  connect_bd_net -net rfb_control_DB_1V8_BRD_SEL_SEL2 [get_bd_pins rfb_control/DB_1V8_BRD_SEL_SEL2] [get_bd_ports DB_1V8_BRD_SEL_SEL2]
-  connect_bd_net -net rfb_control_DB_1V8_CSn [get_bd_pins rfb_control/DB_1V8_CSn] [get_bd_ports DB_1V8_CSn]
-  connect_bd_net -net rfb_control_DB_1V8_PE_CLK [get_bd_pins rfb_control/DB_1V8_PE_CLK] [get_bd_ports DB_1V8_PE_CLK]
-  connect_bd_net -net rfb_control_DB_1V8_PE_LE [get_bd_pins rfb_control/DB_1V8_PE_LE] [get_bd_ports DB_1V8_PE_LE]
-  connect_bd_net -net rfb_control_DB_1V8_PE_SI [get_bd_pins rfb_control/DB_1V8_PE_SI] [get_bd_ports DB_1V8_PE_SI]
-  connect_bd_net -net rfb_control_DB_1V8_SDI [get_bd_pins rfb_control/DB_1V8_SDI] [get_bd_ports DB_1V8_SDI]
-  connect_bd_net -net rfb_control_DB_1V8_SEL0 [get_bd_pins rfb_control/DB_1V8_SEL0] [get_bd_ports DB_1V8_SEL0]
-  connect_bd_net -net rfb_control_DB_1V8_SEL1 [get_bd_pins rfb_control/DB_1V8_SEL1] [get_bd_ports DB_1V8_SEL1]
-  connect_bd_net -net rfb_control_DB_1V8_SEL2 [get_bd_pins rfb_control/DB_1V8_SEL2] [get_bd_ports DB_1V8_SEL2]
-  connect_bd_net -net rfb_control_DB_1V8_SER_CLK [get_bd_pins rfb_control/DB_1V8_SER_CLK] [get_bd_ports DB_1V8_SER_CLK]
+  connect_bd_net -net rfb_control_DAC_1V8_BIAS_CLRn [get_bd_pins rfb_control/DAC_1V8_BIAS_CLRn] [get_bd_pins rfb_out_gate_0/DAC_1V8_BIAS_CLRn_i]
+  connect_bd_net -net rfb_control_DAC_1V8_BIAS_S0 [get_bd_pins rfb_control/DAC_1V8_BIAS_S0] [get_bd_pins rfb_out_gate_0/DAC_1V8_BIAS_S0_i]
+  connect_bd_net -net rfb_control_DAC_1V8_BIAS_S1 [get_bd_pins rfb_control/DAC_1V8_BIAS_S1] [get_bd_pins rfb_out_gate_0/DAC_1V8_BIAS_S1_i]
+  connect_bd_net -net rfb_control_DAC_1V8_BIAS_S2 [get_bd_pins rfb_control/DAC_1V8_BIAS_S2] [get_bd_pins rfb_out_gate_0/DAC_1V8_BIAS_S2_i]
+  connect_bd_net -net rfb_control_DAC_1V8_BIAS_SCLK [get_bd_pins rfb_control/DAC_1V8_BIAS_SCLK] [get_bd_pins rfb_out_gate_0/DAC_1V8_BIAS_SCLK_i]
+  connect_bd_net -net rfb_control_DAC_1V8_BIAS_SDIN [get_bd_pins rfb_control/DAC_1V8_BIAS_SDIN] [get_bd_pins rfb_out_gate_0/DAC_1V8_BIAS_SDIN_i]
+  connect_bd_net -net rfb_control_DAC_1V8_BIAS_SWEN [get_bd_pins rfb_control/DAC_1V8_BIAS_SWEN] [get_bd_pins rfb_out_gate_0/DAC_1V8_BIAS_SWEN_i]
+  connect_bd_net -net rfb_control_DAC_1V8_BIAS_SYNCn [get_bd_pins rfb_control/DAC_1V8_BIAS_SYNCn] [get_bd_pins rfb_out_gate_0/DAC_1V8_BIAS_SYNCn_i]
+  connect_bd_net -net rfb_control_DB_1V8_BRD_SEL [get_bd_pins rfb_control/DB_1V8_BRD_SEL] [get_bd_pins rfb_out_gate_0/DB_1V8_BRD_SEL_i]
+  connect_bd_net -net rfb_control_DB_1V8_BRD_SEL_SEL0 [get_bd_pins rfb_control/DB_1V8_BRD_SEL_SEL0] [get_bd_pins rfb_out_gate_0/DB_1V8_BRD_SEL_SEL0_i]
+  connect_bd_net -net rfb_control_DB_1V8_BRD_SEL_SEL1 [get_bd_pins rfb_control/DB_1V8_BRD_SEL_SEL1] [get_bd_pins rfb_out_gate_0/DB_1V8_BRD_SEL_SEL1_i]
+  connect_bd_net -net rfb_control_DB_1V8_BRD_SEL_SEL2 [get_bd_pins rfb_control/DB_1V8_BRD_SEL_SEL2] [get_bd_pins rfb_out_gate_0/DB_1V8_BRD_SEL_SEL2_i]
+  connect_bd_net -net rfb_control_DB_1V8_CSn [get_bd_pins rfb_control/DB_1V8_CSn] [get_bd_pins rfb_out_gate_0/DB_1V8_CSn_i]
+  connect_bd_net -net rfb_control_DB_1V8_PE_CLK [get_bd_pins rfb_control/DB_1V8_PE_CLK] [get_bd_pins rfb_out_gate_0/DB_1V8_PE_CLK_i]
+  connect_bd_net -net rfb_control_DB_1V8_PE_LE [get_bd_pins rfb_control/DB_1V8_PE_LE] [get_bd_pins rfb_out_gate_0/DB_1V8_PE_LE_i]
+  connect_bd_net -net rfb_control_DB_1V8_PE_SI [get_bd_pins rfb_control/DB_1V8_PE_SI] [get_bd_pins rfb_out_gate_0/DB_1V8_PE_SI_i]
+  connect_bd_net -net rfb_control_DB_1V8_SDI [get_bd_pins rfb_control/DB_1V8_SDI] [get_bd_pins rfb_out_gate_0/DB_1V8_SDI_i]
+  connect_bd_net -net rfb_control_DB_1V8_SEL0 [get_bd_pins rfb_control/DB_1V8_SEL0] [get_bd_pins rfb_out_gate_0/DB_1V8_SEL0_i]
+  connect_bd_net -net rfb_control_DB_1V8_SEL1 [get_bd_pins rfb_control/DB_1V8_SEL1] [get_bd_pins rfb_out_gate_0/DB_1V8_SEL1_i]
+  connect_bd_net -net rfb_control_DB_1V8_SEL2 [get_bd_pins rfb_control/DB_1V8_SEL2] [get_bd_pins rfb_out_gate_0/DB_1V8_SEL2_i]
+  connect_bd_net -net rfb_control_DB_1V8_SER_CLK [get_bd_pins rfb_control/DB_1V8_SER_CLK] [get_bd_pins rfb_out_gate_0/DB_1V8_SER_CLK_i]
+  connect_bd_net -net rfb_control_RFB_OUT_EN [get_bd_pins rfb_control/RFB_OUT_EN] [get_bd_pins rfb_out_gate_0/en]
+  connect_bd_net -net rfb_out_gate_0_DAC_1V8_BIAS_CLRn [get_bd_pins rfb_out_gate_0/DAC_1V8_BIAS_CLRn] [get_bd_ports DAC_1V8_BIAS_CLRn]
+  connect_bd_net -net rfb_out_gate_0_DAC_1V8_BIAS_S0 [get_bd_pins rfb_out_gate_0/DAC_1V8_BIAS_S0] [get_bd_ports DAC_1V8_BIAS_S0]
+  connect_bd_net -net rfb_out_gate_0_DAC_1V8_BIAS_S1 [get_bd_pins rfb_out_gate_0/DAC_1V8_BIAS_S1] [get_bd_ports DAC_1V8_BIAS_S1]
+  connect_bd_net -net rfb_out_gate_0_DAC_1V8_BIAS_S2 [get_bd_pins rfb_out_gate_0/DAC_1V8_BIAS_S2] [get_bd_ports DAC_1V8_BIAS_S2]
+  connect_bd_net -net rfb_out_gate_0_DAC_1V8_BIAS_SCLK [get_bd_pins rfb_out_gate_0/DAC_1V8_BIAS_SCLK] [get_bd_ports DAC_1V8_BIAS_SCLK]
+  connect_bd_net -net rfb_out_gate_0_DAC_1V8_BIAS_SDIN [get_bd_pins rfb_out_gate_0/DAC_1V8_BIAS_SDIN] [get_bd_ports DAC_1V8_BIAS_SDIN]
+  connect_bd_net -net rfb_out_gate_0_DAC_1V8_BIAS_SWEN [get_bd_pins rfb_out_gate_0/DAC_1V8_BIAS_SWEN] [get_bd_ports DAC_1V8_BIAS_SWEN]
+  connect_bd_net -net rfb_out_gate_0_DAC_1V8_BIAS_SYNCn [get_bd_pins rfb_out_gate_0/DAC_1V8_BIAS_SYNCn] [get_bd_ports DAC_1V8_BIAS_SYNCn]
+  connect_bd_net -net rfb_out_gate_0_DB_1V8_BRD_SEL [get_bd_pins rfb_out_gate_0/DB_1V8_BRD_SEL] [get_bd_ports DB_1V8_BRD_SEL]
+  connect_bd_net -net rfb_out_gate_0_DB_1V8_BRD_SEL_SEL0 [get_bd_pins rfb_out_gate_0/DB_1V8_BRD_SEL_SEL0] [get_bd_ports DB_1V8_BRD_SEL_SEL0]
+  connect_bd_net -net rfb_out_gate_0_DB_1V8_BRD_SEL_SEL1 [get_bd_pins rfb_out_gate_0/DB_1V8_BRD_SEL_SEL1] [get_bd_ports DB_1V8_BRD_SEL_SEL1]
+  connect_bd_net -net rfb_out_gate_0_DB_1V8_BRD_SEL_SEL2 [get_bd_pins rfb_out_gate_0/DB_1V8_BRD_SEL_SEL2] [get_bd_ports DB_1V8_BRD_SEL_SEL2]
+  connect_bd_net -net rfb_out_gate_0_DB_1V8_CSn [get_bd_pins rfb_out_gate_0/DB_1V8_CSn] [get_bd_ports DB_1V8_CSn]
+  connect_bd_net -net rfb_out_gate_0_DB_1V8_PE_CLK [get_bd_pins rfb_out_gate_0/DB_1V8_PE_CLK] [get_bd_ports DB_1V8_PE_CLK]
+  connect_bd_net -net rfb_out_gate_0_DB_1V8_PE_LE [get_bd_pins rfb_out_gate_0/DB_1V8_PE_LE] [get_bd_ports DB_1V8_PE_LE]
+  connect_bd_net -net rfb_out_gate_0_DB_1V8_PE_SI [get_bd_pins rfb_out_gate_0/DB_1V8_PE_SI] [get_bd_ports DB_1V8_PE_SI]
+  connect_bd_net -net rfb_out_gate_0_DB_1V8_SDI [get_bd_pins rfb_out_gate_0/DB_1V8_SDI] [get_bd_ports DB_1V8_SDI]
+  connect_bd_net -net rfb_out_gate_0_DB_1V8_SEL0 [get_bd_pins rfb_out_gate_0/DB_1V8_SEL0] [get_bd_ports DB_1V8_SEL0]
+  connect_bd_net -net rfb_out_gate_0_DB_1V8_SEL1 [get_bd_pins rfb_out_gate_0/DB_1V8_SEL1] [get_bd_ports DB_1V8_SEL1]
+  connect_bd_net -net rfb_out_gate_0_DB_1V8_SEL2 [get_bd_pins rfb_out_gate_0/DB_1V8_SEL2] [get_bd_ports DB_1V8_SEL2]
+  connect_bd_net -net rfb_out_gate_0_DB_1V8_SER_CLK [get_bd_pins rfb_out_gate_0/DB_1V8_SER_CLK] [get_bd_ports DB_1V8_SER_CLK]
+  connect_bd_net -net rfb_out_gate_0_TWOMHZ_1V8_PWR_SYNC [get_bd_pins rfb_out_gate_0/TWOMHZ_1V8_PWR_SYNC] [get_bd_ports TWOMHZ_1V8_PWR_SYNC]
   connect_bd_net -net rst_100_bus_struct_reset [get_bd_pins rst_100/bus_struct_reset] [get_bd_pins ddr4/sys_rst]
   connect_bd_net -net rst_100_peripheral_reset [get_bd_pins rst_100/peripheral_reset] [get_bd_pins rst_core/ext_reset_in]
   connect_bd_net -net rst_adc_peripheral_aresetn [get_bd_pins rst_adc2/peripheral_aresetn] [get_bd_pins axis_cdcsync_v1_2/m_axis_aresetn] [get_bd_pins sg_translator_16/aresetn] [get_bd_pins sg_translator_17/aresetn] [get_bd_pins axis_broadcaster_0/aresetn] [get_bd_pins axis_broadcaster_1/aresetn] [get_bd_pins axis_broadcaster_2/aresetn] [get_bd_pins axis_broadcaster_3/aresetn] [get_bd_pins axis_broadcaster_4/aresetn] [get_bd_pins axis_broadcaster_5/aresetn] [get_bd_pins axis_broadcaster_6/aresetn] [get_bd_pins axis_broadcaster_7/aresetn] [get_bd_pins axis_broadcaster_8/aresetn] [get_bd_pins axis_broadcaster_9/aresetn] [get_bd_pins axis_dyn_readout_v1_0/aresetn] [get_bd_pins axis_dyn_readout_v1_1/aresetn] [get_bd_pins axis_pfb_readout_v4_0/aresetn] [get_bd_pins axis_switch_ddr/aresetn] [get_bd_pins axis_switch_mr/aresetn] [get_bd_pins usp_rf_data_converter_0/m2_axis_aresetn] [get_bd_pins ddr4/aresetn] [get_bd_pins usp_rf_data_converter_0/m1_axis_aresetn] [get_bd_pins axis_dyn_readout_v1_2/aresetn] [get_bd_pins sg_translator_18/aresetn] [get_bd_pins axis_broadcaster_10/aresetn] [get_bd_pins axis_avg_buffer_0/s_axis_aresetn] [get_bd_pins axis_avg_buffer_1/s_axis_aresetn] [get_bd_pins axis_avg_buffer_10/s_axis_aresetn] [get_bd_pins axis_avg_buffer_2/s_axis_aresetn] [get_bd_pins axis_avg_buffer_3/s_axis_aresetn] [get_bd_pins axis_avg_buffer_4/s_axis_aresetn] [get_bd_pins axis_avg_buffer_5/s_axis_aresetn] [get_bd_pins axis_avg_buffer_6/s_axis_aresetn] [get_bd_pins axis_avg_buffer_7/s_axis_aresetn] [get_bd_pins axis_avg_buffer_8/s_axis_aresetn] [get_bd_pins axis_avg_buffer_9/s_axis_aresetn] [get_bd_pins mr_buffer_et_0/s00_axis_aresetn] [get_bd_pins qick_time_tagger_0/adc_aresetn]
@@ -2842,7 +2881,7 @@ Port;FD4A0000;FD4AFFFF;0|FPD;DPDMA;FD4C0000;FD4CFFFF;0|FPD;DDR_XMPU5_CFG;FD05000
   connect_bd_net -net usp_rf_data_converter_0_irq [get_bd_pins usp_rf_data_converter_0/irq] [get_bd_pins xlconcat_intc/In6]
   connect_bd_net -net xlconcat_1_dout [get_bd_pins xlconcat_intc/dout] [get_bd_pins axi_intc_0/intr]
   connect_bd_net -net zynq_ultra_ps_e_0_pl_clk0 [get_bd_pins zynq_ultra_ps_e_0/pl_clk0] [get_bd_pins axi_intc_0/s_axi_aclk] [get_bd_pins axis_sg_mixmux8_v1_0/s_axi_aclk] [get_bd_pins axis_signal_gen_v6_0/s0_axis_aclk] [get_bd_pins axis_signal_gen_v6_0/s_axi_aclk] [get_bd_pins axis_signal_gen_v6_1/s0_axis_aclk] [get_bd_pins axis_signal_gen_v6_1/s_axi_aclk] [get_bd_pins axis_signal_gen_v6_2/s0_axis_aclk] [get_bd_pins axis_signal_gen_v6_2/s_axi_aclk] [get_bd_pins axis_signal_gen_v6_3/s0_axis_aclk] [get_bd_pins axis_signal_gen_v6_3/s_axi_aclk] [get_bd_pins rst_100/slowest_sync_clk] [get_bd_pins axi_dma_avg/s_axi_lite_aclk] [get_bd_pins axi_dma_avg/m_axi_s2mm_aclk] [get_bd_pins axi_dma_buf/s_axi_lite_aclk] [get_bd_pins axi_dma_buf/m_axi_s2mm_aclk] [get_bd_pins axi_dma_gen/s_axi_lite_aclk] [get_bd_pins axi_dma_gen/m_axi_mm2s_aclk] [get_bd_pins axi_dma_mr/s_axi_lite_aclk] [get_bd_pins axi_dma_mr/m_axi_s2mm_aclk] [get_bd_pins axi_dma_tproc/s_axi_lite_aclk] [get_bd_pins axi_dma_tproc/m_axi_mm2s_aclk] [get_bd_pins axi_dma_tproc/m_axi_s2mm_aclk] [get_bd_pins axi_smc/aclk] [get_bd_pins axis_clk_cnvrt_avg_0/s_axis_aclk] [get_bd_pins axis_clk_cnvrt_avg_1/s_axis_aclk] [get_bd_pins axis_clk_cnvrt_avg_2/s_axis_aclk] [get_bd_pins axis_clk_cnvrt_avg_3/s_axis_aclk] [get_bd_pins axis_clk_cnvrt_avg_4/s_axis_aclk] [get_bd_pins axis_clk_cnvrt_avg_5/s_axis_aclk] [get_bd_pins axis_clk_cnvrt_avg_6/s_axis_aclk] [get_bd_pins axis_clk_cnvrt_avg_7/s_axis_aclk] [get_bd_pins axis_clk_cnvrt_avg_8/s_axis_aclk] [get_bd_pins axis_clk_cnvrt_avg_9/s_axis_aclk] [get_bd_pins axis_pfb_readout_v4_0/s_axi_aclk] [get_bd_pins axis_sg_int4_v2_0/s_axi_aclk] [get_bd_pins axis_sg_int4_v2_0/s0_axis_aclk] [get_bd_pins axis_sg_int4_v2_10/s_axi_aclk] [get_bd_pins axis_sg_int4_v2_10/s0_axis_aclk] [get_bd_pins axis_sg_int4_v2_1/s_axi_aclk] [get_bd_pins axis_sg_int4_v2_1/s0_axis_aclk] [get_bd_pins axis_sg_int4_v2_2/s_axi_aclk] [get_bd_pins axis_sg_int4_v2_2/s0_axis_aclk] [get_bd_pins axis_sg_int4_v2_3/s_axi_aclk] [get_bd_pins axis_sg_int4_v2_3/s0_axis_aclk] [get_bd_pins axis_sg_int4_v2_4/s_axi_aclk] [get_bd_pins axis_sg_int4_v2_4/s0_axis_aclk] [get_bd_pins axis_sg_int4_v2_5/s_axi_aclk] [get_bd_pins axis_sg_int4_v2_5/s0_axis_aclk] [get_bd_pins axis_sg_int4_v2_6/s_axi_aclk] [get_bd_pins axis_sg_int4_v2_6/s0_axis_aclk] [get_bd_pins axis_sg_int4_v2_7/s_axi_aclk] [get_bd_pins axis_sg_int4_v2_7/s0_axis_aclk] [get_bd_pins axis_sg_int4_v2_8/s_axi_aclk] [get_bd_pins axis_sg_int4_v2_8/s0_axis_aclk] [get_bd_pins axis_sg_int4_v2_9/s_axi_aclk] [get_bd_pins axis_sg_int4_v2_9/s0_axis_aclk] [get_bd_pins axis_switch_avg/aclk] [get_bd_pins axis_switch_avg/s_axi_ctrl_aclk] [get_bd_pins axis_switch_buf/aclk] [get_bd_pins axis_switch_buf/s_axi_ctrl_aclk] [get_bd_pins axis_switch_ddr/s_axi_ctrl_aclk] [get_bd_pins axis_switch_gen/aclk] [get_bd_pins axis_switch_gen/s_axi_ctrl_aclk] [get_bd_pins axis_switch_mr/s_axi_ctrl_aclk] [get_bd_pins ps8_0_axi_periph/ACLK] [get_bd_pins ps8_0_axi_periph/S00_ACLK] [get_bd_pins ps8_0_axi_periph/M00_ACLK] [get_bd_pins ps8_0_axi_periph/M01_ACLK] [get_bd_pins ps8_0_axi_periph/M02_ACLK] [get_bd_pins ps8_0_axi_periph/M03_ACLK] [get_bd_pins ps8_0_axi_periph/M04_ACLK] [get_bd_pins ps8_0_axi_periph/M05_ACLK] [get_bd_pins ps8_0_axi_periph/M06_ACLK] [get_bd_pins ps8_0_axi_periph/M07_ACLK] [get_bd_pins ps8_0_axi_periph/M08_ACLK] [get_bd_pins ps8_0_axi_periph/M09_ACLK] [get_bd_pins ps8_0_axi_periph/M10_ACLK] [get_bd_pins ps8_0_axi_periph/M11_ACLK] [get_bd_pins ps8_0_axi_periph/M12_ACLK] [get_bd_pins ps8_0_axi_periph/M13_ACLK] [get_bd_pins ps8_0_axi_periph/M14_ACLK] [get_bd_pins ps8_0_axi_periph/M15_ACLK] [get_bd_pins ps8_0_axi_periph/M16_ACLK] [get_bd_pins ps8_0_axi_periph/M17_ACLK] [get_bd_pins ps8_0_axi_periph/M18_ACLK] [get_bd_pins ps8_0_axi_periph/M19_ACLK] [get_bd_pins ps8_0_axi_periph/M20_ACLK] [get_bd_pins ps8_0_axi_periph/M21_ACLK] [get_bd_pins ps8_0_axi_periph/M22_ACLK] [get_bd_pins ps8_0_axi_periph/M23_ACLK] [get_bd_pins ps8_0_axi_periph/M24_ACLK] [get_bd_pins ps8_0_axi_periph/M25_ACLK] [get_bd_pins ps8_0_axi_periph/M26_ACLK] [get_bd_pins ps8_0_axi_periph/M27_ACLK] [get_bd_pins ps8_0_axi_periph/M28_ACLK] [get_bd_pins ps8_0_axi_periph/M29_ACLK] [get_bd_pins ps8_0_axi_periph/M30_ACLK] [get_bd_pins ps8_0_axi_periph/M31_ACLK] [get_bd_pins ps8_0_axi_periph/M32_ACLK] [get_bd_pins ps8_0_axi_periph/M33_ACLK] [get_bd_pins ps8_0_axi_periph/M34_ACLK] [get_bd_pins ps8_0_axi_periph/M35_ACLK] [get_bd_pins ps8_0_axi_periph/M36_ACLK] [get_bd_pins ps8_0_axi_periph/M37_ACLK] [get_bd_pins ps8_0_axi_periph/M38_ACLK] [get_bd_pins ps8_0_axi_periph/M39_ACLK] [get_bd_pins ps8_0_axi_periph/M40_ACLK] [get_bd_pins ps8_0_axi_periph/M41_ACLK] [get_bd_pins usp_rf_data_converter_0/s_axi_aclk] [get_bd_pins zynq_ultra_ps_e_0/maxihpm0_fpd_aclk] [get_bd_pins zynq_ultra_ps_e_0/saxihpc0_fpd_aclk] [get_bd_pins ddr4/s_axi_aclk] [get_bd_pins rfb_control/s_axi_aclk] [get_bd_pins pmod_led_gpio/s_axi_aclk] [get_bd_pins pmod_bits_gpio/s_axi_aclk] [get_bd_pins ps8_0_axi_periph/M42_ACLK] [get_bd_pins ps8_0_axi_periph/M43_ACLK] [get_bd_pins ps8_0_axi_periph/M44_ACLK] [get_bd_pins ps8_0_axi_periph/M45_ACLK] [get_bd_pins ps8_0_axi_periph/M46_ACLK] [get_bd_pins ps8_0_axi_periph/M47_ACLK] [get_bd_pins ps8_0_axi_periph/M48_ACLK] [get_bd_pins clk104_gpio/s_axi_aclk] [get_bd_pins ps8_0_axi_periph/M49_ACLK] [get_bd_pins axis_clk_cnvrt_avg_10/s_axis_aclk] [get_bd_pins ps8_0_axi_periph/M50_ACLK] [get_bd_pins axis_avg_buffer_0/s_axi_aclk] [get_bd_pins axis_avg_buffer_0/m_axis_aclk] [get_bd_pins axis_avg_buffer_1/s_axi_aclk] [get_bd_pins axis_avg_buffer_1/m_axis_aclk] [get_bd_pins axis_avg_buffer_10/s_axi_aclk] [get_bd_pins axis_avg_buffer_10/m_axis_aclk] [get_bd_pins axis_avg_buffer_2/s_axi_aclk] [get_bd_pins axis_avg_buffer_2/m_axis_aclk] [get_bd_pins axis_avg_buffer_3/s_axi_aclk] [get_bd_pins axis_avg_buffer_3/m_axis_aclk] [get_bd_pins axis_avg_buffer_4/s_axi_aclk] [get_bd_pins axis_avg_buffer_4/m_axis_aclk] [get_bd_pins axis_avg_buffer_5/s_axi_aclk] [get_bd_pins axis_avg_buffer_5/m_axis_aclk] [get_bd_pins axis_avg_buffer_6/s_axi_aclk] [get_bd_pins axis_avg_buffer_6/m_axis_aclk] [get_bd_pins axis_avg_buffer_7/s_axi_aclk] [get_bd_pins axis_avg_buffer_7/m_axis_aclk] [get_bd_pins axis_avg_buffer_8/s_axi_aclk] [get_bd_pins axis_avg_buffer_8/m_axis_aclk] [get_bd_pins axis_avg_buffer_9/s_axi_aclk] [get_bd_pins axis_avg_buffer_9/m_axis_aclk] [get_bd_pins mr_buffer_et_0/s00_axi_aclk] [get_bd_pins mr_buffer_et_0/m00_axis_aclk] [get_bd_pins qick_processor_0/ps_clk_i] [get_bd_pins qick_time_tagger_0/ps_clk] [get_bd_pins axi_dma_avg1/s_axi_lite_aclk] [get_bd_pins axi_dma_avg1/m_axi_s2mm_aclk] [get_bd_pins ps8_0_axi_periph/M51_ACLK] [get_bd_pins ps8_0_axi_periph/M52_ACLK]
-  connect_bd_net -net zynq_ultra_ps_e_0_pl_clk1 [get_bd_pins zynq_ultra_ps_e_0/pl_clk1] [get_bd_ports TWOMHZ_1V8_PWR_SYNC]
+  connect_bd_net -net zynq_ultra_ps_e_0_pl_clk1 [get_bd_pins zynq_ultra_ps_e_0/pl_clk1] [get_bd_pins rfb_out_gate_0/TWOMHZ_1V8_PWR_SYNC_i]
   connect_bd_net -net zynq_ultra_ps_e_0_pl_resetn0 [get_bd_pins zynq_ultra_ps_e_0/pl_resetn0] [get_bd_pins rst_100/ext_reset_in] [get_bd_pins rst_adc2/ext_reset_in] [get_bd_pins rst_dac0/ext_reset_in] [get_bd_pins rst_dac2/ext_reset_in]
 
   # Create address segments
