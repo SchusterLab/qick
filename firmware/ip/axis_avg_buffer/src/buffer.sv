@@ -29,7 +29,11 @@ module buffer (
 	// Registers.
 	START_REG	,
 	ADDR_REG	,
-	LEN_REG
+	LEN_REG		,
+
+	// Status (sticky, cleared when the buffer is armed).
+	lost_o		,
+	wrap_o
 	);
 
 ////////////////
@@ -59,6 +63,8 @@ output 	[2*B-1:0]	mem_di_o;
 input				START_REG;
 input	[N-1:0]		ADDR_REG;
 input	[N-1:0]		LEN_REG;
+output				lost_o;
+output				wrap_o;
 
 //////////////////////
 // Internal signals //
@@ -84,6 +90,13 @@ reg			[N-1:0]		cnt;
 // Registers.
 reg			[N-1:0]		addr_r;
 reg			[N-1:0]		len_r;
+
+// Status: trigger ignored while busy; sample overwritten since arming.
+reg						trigger_r;
+reg						lost_r;
+reg			[N-1:0]		wcnt;
+reg						full_r;
+reg						wrap_r;
 
 //////////////////
 // Architecture //
@@ -150,6 +163,44 @@ always @(posedge clk) begin
 	end
 end 
 
+// Status. Cleared when the buffer is armed (START_ST with START_REG = 1);
+// held while it is disarmed, so it can be read after the run.
+always @(posedge clk) begin
+	if (~rstn) begin
+		trigger_r	<= 1'b0;
+		lost_r		<= 1'b0;
+		wcnt		<= 0;
+		full_r		<= 1'b0;
+		wrap_r		<= 1'b0;
+	end
+	else begin
+		trigger_r	<= trigger_i;
+
+		if ( start_state == 1'b1 && START_REG == 1'b1 ) begin
+			lost_r	<= 1'b0;
+			wcnt	<= 0;
+			full_r	<= 1'b0;
+			wrap_r	<= 1'b0;
+		end
+		else begin
+			// A trigger that rises while a window is still being written
+			// is ignored by the FSM above.
+			if ( trigger_i == 1'b1 && trigger_r == 1'b0 &&
+				 ( memw_state == 1'b1 || state == WAIT_TRIGGER_ST ) )
+				lost_r	<= 1'b1;
+
+			// 2**N samples written: the next write overwrites one written since arming.
+			if ( mem_we_o == 1'b1 ) begin
+				wcnt	<= wcnt + 1;
+				if ( &wcnt )
+					full_r	<= 1'b1;
+				if ( full_r == 1'b1 )
+					wrap_r	<= 1'b1;
+			end
+		end
+	end
+end
+
 // FSM outputs.
 always_comb	begin
 	// Default.
@@ -177,6 +228,8 @@ end
 assign mem_we_o		= memw_state & din_valid_i;
 assign mem_addr_o	= addr_r;
 assign mem_di_o		= din_i;
+assign lost_o		= lost_r;
+assign wrap_o		= wrap_r;
 
 endmodule
 

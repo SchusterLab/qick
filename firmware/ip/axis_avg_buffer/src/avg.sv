@@ -34,7 +34,11 @@ module avg (
     LEN_REG     ,
     PHOTON_MODE_REG,
     H_THRSH_REG ,
-    L_THRSH_REG
+    L_THRSH_REG ,
+
+    // Status (sticky, cleared when the buffer is armed).
+    lost_o      ,
+    wrap_o
     );
 
 ////////////////
@@ -67,6 +71,8 @@ input   [31:0]      LEN_REG;
 input               PHOTON_MODE_REG;
 input   [B-1:0]     H_THRSH_REG;
 input   [B-1:0]     L_THRSH_REG;
+output              lost_o;
+output              wrap_o;
 
 //////////////////////
 // Internal signals //
@@ -96,6 +102,13 @@ reg         high_state_reg;
 
 // Counter.
 reg         [31:0]      cnt;
+
+// Status: trigger ignored while busy; entry overwritten since arming.
+reg                     trigger_r;
+reg                     lost_r;
+reg         [N-1:0]     wcnt;
+reg                     full_r;
+reg                     wrap_r;
 
 // Registers.
 reg         [N-1:0]     addr_r;
@@ -229,6 +242,44 @@ always @(posedge clk) begin
     end
 end 
 
+// Status. Cleared when the buffer is armed (START_ST with START_REG = 1);
+// held while it is disarmed, so it can be read after the run.
+always @(posedge clk) begin
+    if (~rstn) begin
+        trigger_r   <= 1'b0;
+        lost_r      <= 1'b0;
+        wcnt        <= 0;
+        full_r      <= 1'b0;
+        wrap_r      <= 1'b0;
+    end
+    else begin
+        trigger_r   <= trigger_i;
+
+        if ( start_state == 1'b1 && START_REG == 1'b1 ) begin
+            lost_r  <= 1'b0;
+            wcnt    <= 0;
+            full_r  <= 1'b0;
+            wrap_r  <= 1'b0;
+        end
+        else begin
+            // A trigger that rises while a window is still being processed
+            // is ignored by the FSM above.
+            if ( trigger_i == 1'b1 && trigger_r == 1'b0 &&
+                 ( avg_state == 1'b1 || qout_state == 1'b1 || write_mem_state == 1'b1 || state == WAIT_TRIGGER_ST ) )
+                lost_r  <= 1'b1;
+
+            // 2**N entries written: the next write overwrites one written since arming.
+            if ( write_mem_state == 1'b1 ) begin
+                wcnt    <= wcnt + 1;
+                if ( &wcnt )
+                    full_r  <= 1'b1;
+                if ( full_r == 1'b1 )
+                    wrap_r  <= 1'b1;
+            end
+        end
+    end
+end
+
 // FSM outputs.
 always_comb begin
     // Default.
@@ -264,6 +315,8 @@ end
 assign mem_we_o     = write_mem_state;
 assign mem_addr_o   = addr_r;
 assign mem_di_o     = (photon_mode_r == 1'b0) ? {acc_q,acc_i} : acc_photon;
+assign lost_o       = lost_r;
+assign wrap_o       = wrap_r;
 
 endmodule
 

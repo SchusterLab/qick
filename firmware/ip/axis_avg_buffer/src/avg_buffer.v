@@ -58,7 +58,10 @@ module avg_buffer (
 	BUF_LEN_REG			,
 	BUF_DR_START_REG	,
 	BUF_DR_ADDR_REG		,
-	BUF_DR_LEN_REG
+	BUF_DR_LEN_REG	,
+
+	// Status, s_axis_aclk domain: {buf wrap, buf lost, avg wrap, avg lost}.
+	STATUS
 	);
 
 ////////////////
@@ -115,6 +118,8 @@ input	[N_BUF-1:0]	BUF_LEN_REG;
 input				BUF_DR_START_REG;
 input	[N_BUF-1:0]	BUF_DR_ADDR_REG;
 input	[N_BUF-1:0]	BUF_DR_LEN_REG;
+
+output	[3:0]		STATUS;
 
 //////////////////////
 // Internal signals //
@@ -181,7 +186,11 @@ avg_top
 		.DR_LEN_REG		(AVG_DR_LEN_REG		),
 		.AVG_PHOTON_MODE_REG (AVG_PHOTON_MODE_REG),
 		.AVG_H_THRSH_REG (AVG_H_THRSH_REG   ),
-		.AVG_L_THRSH_REG (AVG_L_THRSH_REG   )
+		.AVG_L_THRSH_REG (AVG_L_THRSH_REG   ),
+
+		// Status.
+		.lost_o			(STATUS[0]			),
+		.wrap_o			(STATUS[1]			)
 	);
 
 // Buffer block.
@@ -217,7 +226,11 @@ buffer_top
 		.BUF_LEN_REG	(BUF_LEN_REG		),
 		.DR_START_REG	(BUF_DR_START_REG	),
 		.DR_ADDR_REG	(BUF_DR_ADDR_REG	),
-		.DR_LEN_REG		(BUF_DR_LEN_REG		)
+		.DR_LEN_REG		(BUF_DR_LEN_REG		),
+
+		// Status.
+		.lost_o			(STATUS[2]			),
+		.wrap_o			(STATUS[3]			)
 	);
 
 // Assign outputs.
