@@ -27,7 +27,15 @@ use ieee.numeric_std.all;
 entity matched_filter is
   generic (
     B : natural := 16;
-    N : natural := 10
+    N : natural := 10;
+    -- ALIGN = 0 (default): trigger and valid are delayed 2 clocks less than the
+    -- data, so the window downstream opens 2 samples earlier than in
+    -- axis_avg_buffer for the same trigger.
+    -- ALIGN = 1: trigger and valid are delayed as much as the data, so the
+    -- window opens on the same sample as in axis_avg_buffer; the weight
+    -- address follows (weight 0 multiplies the first sample of the window in
+    -- both settings).
+    ALIGN : natural := 0
     );
   port (
     -- clock+reset for readout data path
@@ -84,12 +92,27 @@ architecture rtl of matched_filter is
   constant WGT_LATENCY  : natural := 4;
   -- Compensate DSP latency for trigger & valid
   constant DSP_LATENCY  : natural := 3;
+  -- With ALIGN: the DSP macro has 4 clocks of latency and the output register
+  -- adds 1, so the data is delayed WGT_LATENCY + DSP_LATENCY + 2 clocks.
+  function trig_latency_f return natural is
+  begin
+    if (ALIGN /= 0) then
+      return WGT_LATENCY + DSP_LATENCY + 2;
+    else
+      return WGT_LATENCY + DSP_LATENCY;
+    end if;
+  end function;
+  constant TRIG_LATENCY : natural := trig_latency_f;
   
   type reg_t is array (WGT_LATENCY-1 downto 0) of std_logic_vector (2*B-1 downto 0);
   signal din_reg        : reg_t;
   
-  signal trigger_reg    : std_logic_vector(0 to WGT_LATENCY+DSP_LATENCY-1);
-  signal dout_valid_reg : std_logic_vector(0 to WGT_LATENCY+DSP_LATENCY-1);
+  signal trigger_reg    : std_logic_vector(0 to TRIG_LATENCY-1);
+  signal dout_valid_reg : std_logic_vector(0 to TRIG_LATENCY-1);
+
+  -- Trigger and valid seen by the weight address logic.
+  signal trigger_wgt    : std_logic;
+  signal valid_wgt      : std_logic;
 
   -- Read address
   signal cnt       : unsigned (31 downto 0) := to_unsigned(0, 32);
@@ -199,7 +222,7 @@ begin
       for i in 1 to WGT_LATENCY-1 loop
         din_reg(i)        <= din_reg(i-1);
       end loop;
-      for i in 1 to WGT_LATENCY+DSP_LATENCY-1 loop
+      for i in 1 to TRIG_LATENCY-1 loop
         trigger_reg(i)    <= trigger_reg(i-1);
         dout_valid_reg(i) <= dout_valid_reg(i-1);
       end loop;
@@ -210,7 +233,7 @@ begin
   begin
     if (rising_edge(clk)) then
       if (state = READ_ST) then
-        if (din_valid_i = '1') then
+        if (valid_wgt = '1') then
           cnt       <= cnt + 1;
         end if;
       else
@@ -226,7 +249,7 @@ begin
         when INIT_ST =>
           state <= WAIT_ST;
         when WAIT_ST =>
-          if (trigger_i = '1') then
+          if (trigger_wgt = '1') then
             state <= READ_ST;
           end if;
 
@@ -250,8 +273,19 @@ begin
   din_ii <= din_reg(WGT_LATENCY-1)(2*B-1 downto B);
   din_qq <= din_reg(WGT_LATENCY-1)(B-1 downto 0);
 
-  trigger_o    <= trigger_reg(WGT_LATENCY+DSP_LATENCY - 1);
-  dout_valid_o <= dout_valid_reg(WGT_LATENCY+DSP_LATENCY - 1);
+  trigger_o    <= trigger_reg(TRIG_LATENCY - 1);
+  dout_valid_o <= dout_valid_reg(TRIG_LATENCY - 1);
+
+  -- ALIGN = 1 opens the window 2 samples later, so the weight address logic
+  -- sees trigger and valid 2 clocks later as well.
+  GEN_WGT_0 : if (ALIGN = 0) generate
+    trigger_wgt <= trigger_i;
+    valid_wgt   <= din_valid_i;
+  end generate GEN_WGT_0;
+  GEN_WGT_1 : if (ALIGN /= 0) generate
+    trigger_wgt <= trigger_reg(1);
+    valid_wgt   <= dout_valid_reg(1);
+  end generate GEN_WGT_1;
 
   mem_envelope_addrb <= std_logic_vector(cnt);
   envelope_ii <= envelope_iq_r(2*B-1 downto B);

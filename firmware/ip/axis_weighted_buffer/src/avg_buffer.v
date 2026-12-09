@@ -75,6 +75,9 @@ module avg_buffer (
    // Number of bits.
    parameter B = 16;
 
+   // 1: align the matched filter's trigger and weights with its data (see matched_filter.vhd).
+   parameter MF_ALIGN = 0;
+
    ///////////
    // Ports //
    ///////////
@@ -160,7 +163,8 @@ module avg_buffer (
    matched_filter
      #(
        .N (N_WGT),
-       .B (B)
+       .B (B),
+       .ALIGN (MF_ALIGN)
        )
    matchfilt_i
      (
