@@ -2363,6 +2363,9 @@ class QickProgramV2(AsmV2, AbsQickProgram):
             Phase (degrees)
         gain : int
             Gain (-1.0 to 1.0, relative to the max amplitude for this generator and pulse style)
+            On the generators with an envelope (axis_signal_gen_v6, axis_sg_int4_v1/v2), an envelope pulse
+            ("arb" with outsel "product", the default, and "flat_top") with a full-scale envelope reaches only half of the
+            amplitude of a "const" pulse at the same gain; the flat part of "flat_top" is played at half gain to match its ramps.
         phrst : int
             If 1, it resets the phase coherent accumulator
         stdysel : str
