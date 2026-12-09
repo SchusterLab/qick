@@ -1328,7 +1328,13 @@ class AsmV2:
 
     def read_input(self, ro_ch):
         """Read an accumulated I/Q value from one of the tProc inputs.
-        The readout must have already pushed the value into the input, otherwise you will get a stale value.
+        The readout must have already pushed the value into the input, otherwise you will get a stale value
+        (the previous result on that input), with no indication.
+        The result reaches the input some time after the end of the readout window: it crosses clock domains on the way,
+        so the delay depends on the firmware build and can vary by a few clock cycles from shot to shot.
+        wait_auto() with t=0 releases at the end of the window, which is not enough to be sure; leave a margin.
+        Each input has a "new data" flag (bit 16+N of s_status, N = the readout's tproc_ch), set when a value arrives;
+        reading the input does not clear it, "CLEAR port" clears it for all inputs.
         The value you read gets stored in two special registers (s_port_l/s_port_h or I/Q) until you are ready to use it.
         Parameters
         ----------
