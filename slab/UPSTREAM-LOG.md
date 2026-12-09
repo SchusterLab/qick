@@ -200,3 +200,16 @@ Both firmware variants were built for the standard ZCU216 RF-board tProc v2 proj
 - B17 firmware part: no firmware fix (the readout cannot see windows); issue and documentation only.
 - Minor: upstream's docstring for `TPROC_CFG[11]` in `drivers/tproc.py` has the polarity reversed.
 
+**12-09, second round of firmware fixes (generators and readout)**, each one commit on `upstream/main` with a bench that fails on upstream, passes on the fix, and is identical for inputs that worked before; simulation only, not built:
+- B20 widened: the same stale length compare is in `axis_signal_gen_v6` (lengths 0/1 run on 65,536 clocks; the earlier "no small fix" was wrong), `axis_signal_gen_v4/v5`, `axis_sg_mux4_v1/v2/v3` and, for length 0, `axis_sg_mux8_v1`/`axis_sg_mixmux8_v1`. Branches `feat/fw-sg-v6-short-pulse`, `feat/fw-sg-v4-v5-short-pulse`, `feat/fw-sg-mux4-short-pulse`, `feat/fw-sg-mux8-zero-length`. The int4 v2 fix already opened handles length 2 only; lengths 0 and 1 still stall there.
+- B31: `feat/fw-wb-mf-round-scale` (ROUND and FULL_SCALE settings, both off by default, default bit-identical). B32: `feat/fw-wb-window-align` (ALIGN, off by default). B14/B15 firmware: `feat/fw-avg-buffer-status` (sticky lost-trigger and wrap flags in register 15 of `axis_avg_buffer`; the wrap flag also fires in normal long streamed runs, since the streamer uses that memory as a ring).
+- B21: a full-scale option is feasible (about 300 LUTs per generator) but needs a library change; documentation only for now.
+
+New items found on the way:
+
+| # | Item | Evidence | Fix |
+|---|---|---|---|
+| B43 | **`axis_sg_mux8_v1` / `axis_sg_mixmux8_v1` pulses last nsamp + 2 fabric clocks.** The library passes the requested length unchanged, so these pulses run two clocks long and back-to-back pulses drift by two clocks each, unless this is intended. | simulation of upstream RTL | none yet; question for the maintainers |
+| B44 | **Weighted-buffer matched filter: when input and weight are both -32768 in both halves, the default output wraps to -32768 instead of +32767.** | simulation | both B31 options saturate; default left bit-identical |
+| B45 | **`axis_readout_v2` / `axis_readout_v3` carry the same stale length compare as B24.** | read from source only | none yet |
+
