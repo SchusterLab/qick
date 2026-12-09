@@ -135,6 +135,10 @@ wire [ 7:0]    xreg_CORE_CFG;
 wire [ 7:0]    xreg_READ_SEL ;
 reg  [31:0]    xreg_TPROC_R_DT [2];
 
+// DISPATCHER sticky flags {wave, data, trigger}
+wire [ 2:0]    c_fifo_lost, t_time_late ;
+wire [ 5:0]    xreg_DISP_FLAGS ; // {late, lost} in PS_CLK
+
 // AXIS-INPUT
 reg  [63:0]    in_port_dt_r [ IN_PORT_QTY ]  ; // Data registerd from Input Port, Register with t_valid = 1
 wire [15:0]    port_dt_new ;
@@ -421,6 +425,7 @@ qproc_axi_reg QPROC_xREG (
    .TPROC_R_DT1      ( xreg_TPROC_R_DT[0]  ) ,
    .TPROC_R_DT2      ( xreg_TPROC_R_DT[1]  ) ,
    .TIME_USR         ( c_time_usr        ) ,
+   .DISP_FLAGS       ( xreg_DISP_FLAGS     ) ,
    .TPROC_STATUS     ( xreg_TPROC_STATUS   ) ,
    .TPROC_DEBUG      ( xreg_TPROC_DEBUG    ) );
 
@@ -701,6 +706,18 @@ endgenerate
 wire [31:0] fifo_dt_ds, axi_fifo_ds;
 wire [15:0] c_fifo_ds, t_fifo_ds ;
 
+// Dispatcher sticky flags to PS_CLK (static once set)
+sync_reg # (.DW ( 3 ) ) sync_fifo_lost_ps (
+   .dt_i      ( c_fifo_lost  ) ,
+   .clk_i     ( ps_clk_i     ) ,
+   .rst_ni    ( ps_rst_ni    ) ,
+   .dt_o      ( xreg_DISP_FLAGS[2:0] ) );
+sync_reg # (.DW ( 3 ) ) sync_time_late_ps (
+   .dt_i      ( t_time_late  ) ,
+   .clk_i     ( ps_clk_i     ) ,
+   .rst_ni    ( ps_rst_ni    ) ,
+   .dt_o      ( xreg_DISP_FLAGS[5:3] ) );
+
 qproc_dispatcher # (
    .FIFO_DEPTH     ( FIFO_DEPTH    ),
    .IN_PORT_QTY    ( IN_PORT_QTY   ),
@@ -722,6 +739,8 @@ qproc_dispatcher # (
    .time_abs_i     ( time_abs      ) ,
    .all_fifo_full  ( all_fifo_full ) ,
    .some_fifo_full ( some_fifo_full ),
+   .fifo_lost_o    ( c_fifo_lost   ) ,
+   .time_late_o    ( t_time_late   ) ,
    .port_we        ( port_we       ) ,
    .out_port_data  ( out_port_data ) ,
    // TRIGGERS
