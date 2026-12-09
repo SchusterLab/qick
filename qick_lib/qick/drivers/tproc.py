@@ -345,6 +345,13 @@ class Axis_QICK_Proc(SocIP):
     TPROC_CFG[10]  - Disable INPUT CTRL
     TPROC_CFG[11]  - WFIFO_Full Pause Core
     TPROC_CFG[12]  - DFIFO_Full Pause Core
+    ####################
+    QUEUE_FLAGS (register 9, read only; firmware with dispatcher flags reads bit 4 = 1)
+    QUEUE_FLAGS[3:0]   - always 9
+    QUEUE_FLAGS[4]     - 1: the flags below exist
+    QUEUE_FLAGS[10:8]  - sticky lost push {wave, data, trigger}: a push into a full queue was dropped
+    QUEUE_FLAGS[13:11] - sticky late dispatch {wave, data, trigger}: an entry left its port after its time
+    The flags are cleared by a core reset or start.
     
     
     :param mem: memory address
@@ -375,6 +382,7 @@ class Axis_QICK_Proc(SocIP):
             'axi_w_dt2'   :6,
             'core_cfg'      :7,
             'read_sel'      :8,
+            'queue_flags'   :9,
             'mem_dt_o'      :10,
             'axi_r_dt1'   :11 ,
             'axi_r_dt2'   :12 ,
@@ -568,6 +576,51 @@ class Axis_QICK_Proc(SocIP):
             return 'external'
         else:
             return 'internal'
+
+    def get_queue_flags(self):
+        """Read the dispatcher's sticky status flags.
+
+        The flags are set during a run and cleared by the next core reset or start,
+        so read them after the program has finished (or while it runs).
+
+        Returns
+        -------
+        dict or None
+            None if the firmware has no such flags. Otherwise a dict with two lists of
+            queue types ('trigger', 'data', 'wave'):
+            'late': queues that dispatched an entry after its time (the pulse, trigger
+            or data word was output late), 'lost': queues that dropped a push because
+            they were full (only possible if the core is set not to pause on a full
+            queue).
+        """
+        reg = int(self.queue_flags)
+        if not (reg >> 4) & 1:
+            return None
+        names = ['trigger', 'data', 'wave']
+        return {'lost': [n for i, n in enumerate(names) if (reg >> (8+i)) & 1],
+                'late': [n for i, n in enumerate(names) if (reg >> (11+i)) & 1]}
+
+    def check_queue_flags(self, late=True, lost=True):
+        """Raise RuntimeError if a dispatcher queue dispatched an entry late or dropped a push
+        since the last core reset or start. Does nothing on firmware without the flags.
+
+        Parameters
+        ----------
+        late : bool
+            check the late-dispatch flags
+        lost : bool
+            check the lost-push flags
+        """
+        flags = self.get_queue_flags()
+        if flags is None:
+            return
+        msgs = []
+        if lost and flags['lost']:
+            msgs.append("pushes into full %s queue(s) were dropped" % (", ".join(flags['lost'])))
+        if late and flags['late']:
+            msgs.append("entries were dispatched after their time from %s queue(s)" % (", ".join(flags['late'])))
+        if msgs:
+            raise RuntimeError("tProc dispatcher: " + "; ".join(msgs))
 
     def set_lfsr_cfg(self, mode, core=0):
         """
