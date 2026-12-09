@@ -42,6 +42,7 @@ update_ip_catalog -rebuild
 set obj [get_filesets sources_1]
 set files [list \
 	[ file normalize "$origin_dir/../../hdl/mmcm_relock.v"]	\
+	[ file normalize "$origin_dir/../../hdl/rfb_out_gate.v"]	\
 ]
 add_files -norecurse -fileset $obj $files
 
