@@ -1105,6 +1105,10 @@ class RFQickSoc216V1Mixin(RFQickSocMixin):
         else:
             self.board_sel = BoardSelection(self.brd_sel_gpio)
 
+        # Firmware that keeps the RF-board outputs high-impedance until enabled:
+        # enable them before anything is sent to the board.
+        self.rfb_enable_outputs()
+
         # SPI used for Attenuators.
         self.attn_spi.config(lsb="lsb")
 
@@ -1205,6 +1209,32 @@ class RFQickSoc216V1Mixin(RFQickSocMixin):
                 channels = [chain.global_ch for chain in card.chains]
                 self['extra_description'].append(f"\tDAC slot {slot}: {card.NAME} card has ports {channels}")
 
+
+    def _rfb_has_output_enable(self):
+        """True if the firmware keeps the RF-board control outputs high-impedance until
+        software enables them (second channel of the bias GPIO).
+        """
+        for name in ['rfb_control/bias_gpio', 'bias_gpio']:
+            if name in self.ip_dict:
+                return self.ip_dict[name]['parameters'].get('C_IS_DUAL') == '1'
+        return False
+
+    def rfb_enable_outputs(self):
+        """Drive the RF-board control outputs (bias DAC, daughter-card selects and SPI).
+
+        Firmware with an output enable keeps them high-impedance after it is loaded and after a PL reset.
+        This is run during board initialization; run it again after a PL reset.
+        Does nothing on firmware without the enable.
+        """
+        if self._rfb_has_output_enable():
+            self.bias_gpio.channel2.write(1, 0x1)
+
+    def rfb_disable_outputs(self):
+        """Put the RF-board control outputs in high impedance (firmware with an output enable only).
+        """
+        if not self._rfb_has_output_enable():
+            raise RuntimeError("this firmware has no RF-board output enable")
+        self.bias_gpio.channel2.write(0, 0x1)
 
     def rfb_enable_bias(self):
         """Enable all eight main-board bias outputs (by turning on DAC_BIAS_SWEN).
