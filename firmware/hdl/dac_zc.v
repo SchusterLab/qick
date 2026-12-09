@@ -19,8 +19,14 @@
 // Per channel, at each output sample (lane j, clock t):
 //     y  = sat16( x + dither )      dither if enabled and, with the gate bit, only while the
 //                                   generator's tvalid (a pulse) is high
-//     dither = 2u - (D-1), u a k-bit uniform integer from a per-lane xorshift32, D = 2^k:
-//              odd values in [-(D-1), D-1], white. k = 0 gives no dither.
+//     dither = 2u + b - D, u a k-bit uniform integer and b one more uniform bit from a per-lane
+//              xorshift32, D = 2^k: every integer in [-D, D-1], white, mean -1/2 (an even number
+//              of equally likely consecutive integers cannot have mean 0; applied only while
+//              dither is on). k = 0 gives no dither.
+//     The dither steps in single LSB16: the RF-DAC drops the 2 low bits of the word, and a dither
+//     on every integer makes the average of its 14-bit output follow every 16-bit input value.
+//     (An odd-only dither, 2u - (D-1), skips half the residues: the averaged output then depends
+//     on the parity of the input, a 15-bit DAC, and at the smallest gains a tone can vanish.)
 //
 // Registers (AXI-Lite, s_axi_aclk), the addresses of the full stage. Channel c at 0x20*c; writes
 // go to shadow registers and take effect together when UPDATE is written (which also reseeds the
@@ -181,10 +187,11 @@ module dac_zc_ch #(
       end
    end
    // ---------------------------------------------------------------- dither source
-   // per-lane xorshift32 (13, 17, 5); u from bits [k-1:0]
+   // per-lane xorshift32 (13, 17, 5); u from bits [k-1:0], b from bit 31
    reg  [31:0] st [0:LANES-1];
    reg  [11:0] um [0:LANES-1];                       // masked uniform of each lane, registered
-   (* max_fanout = 32 *) reg [11:0] dmax_r;          // D - 1
+   reg         bm [0:LANES-1];                       // extra bit of each lane, registered
+   (* max_fanout = 32 *) reg [12:0] dd_r;            // D
    wire [31:0] mask = (32'd1 << cfg_k) - 32'd1;
    function [31:0] xs32(input [31:0] x);
       reg [31:0] a, b;
@@ -208,8 +215,11 @@ module dac_zc_ch #(
       end
    end
    always @(posedge clk) begin
-      for (jj = 0; jj < LANES; jj = jj + 1) um[jj] <= st[jj][11:0] & mask[11:0];
-      dmax_r <= mask[11:0];
+      for (jj = 0; jj < LANES; jj = jj + 1) begin
+         um[jj] <= st[jj][11:0] & mask[11:0];
+         bm[jj] <= st[jj][31];
+      end
+      dd_r <= mask[12:0] + 13'd1;
    end
    // ---------------------------------------------------------------- datapath, 6 registers
    reg [16*LANES-1:0] x1;  reg v1;                   // r1
@@ -220,7 +230,7 @@ module dac_zc_ch #(
    reg signed [12:0]  d3 [0:LANES-1];
    reg signed [16:0]  s4 [0:LANES-1];                // r4
    reg [16*LANES-1:0] y5, y6;                        // r5, r6
-   wire signed [12:0] dmax = $signed({1'b0, dmax_r});       // D - 1
+   wire signed [13:0] dd   = $signed({1'b0, dd_r});         // D
    always @(posedge clk) begin
       if (!rstn) begin
          x1 <= 0; v1 <= 1'b0; dith_on2 <= 1'b0; y5 <= 0; y6 <= 0;
@@ -231,7 +241,7 @@ module dac_zc_ch #(
          for (j = 0; j < LANES; j = j + 1) begin
             // r2: sample and dither value
             x2[j] <= x1[16*j +: 16];
-            d2[j] <= $signed({1'b0, um[j]}) * 2 - dmax;
+            d2[j] <= $signed({1'b0, um[j], bm[j]}) - dd;   // 2u + b - D
             // r3: gate
             s3[j] <= x2[j];
             d3[j] <= dith_on2 ? d2[j] : 13'sd0;
