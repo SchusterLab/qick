@@ -89,6 +89,7 @@ reg		[31:0]	phase_v1_r1 [0:N_DDS-1];
 
 // Number of samples.
 wire	[15:0]	nsamp_int;
+wire	[15:0]	nsamp_cmp;
 
 // Output selection.
 wire	[1:0]	outsel_int;
@@ -181,7 +182,7 @@ always @(posedge clk) begin
 				if (mode_int || ~fifo_empty_i)
 					state <= CNT_ST;
 			CNT_ST:
-				if ( cnt == nsamp_int-2 )
+				if ( cnt == nsamp_cmp-2 || nsamp_cmp < 2 )
 					state <= READ_ST;
 		endcase
 
@@ -258,6 +259,11 @@ end
 assign pinc_int		= fifo_dout_r[31:0];
 assign phase_int	= fifo_dout_r[63:32];
 assign nsamp_int	= fifo_dout_r[79:64];
+
+// Length of the word being loaded: fifo_dout_r holds it only from the second
+// clock in CNT_ST, so take it from the fifo output in the first (load_r1).
+// Lengths 0 and 1 end in the first clock (word lasts 2 clocks).
+assign nsamp_cmp	= load_r1 ? fifo_dout_i[79:64] : nsamp_int;
 assign outsel_int	= fifo_dout_r[81:80];
 assign mode_int		= fifo_dout_r[82];
 
