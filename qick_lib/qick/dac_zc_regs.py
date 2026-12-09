@@ -22,8 +22,8 @@ def zc_encode(offset=0, dither_bits=0, dither_shape='tpdf', dither_gate=False, r
 
     offset       DC offset added to every sample, signed, in 16-bit DAC-word units (the RF-DAC keeps
                  the top 14 bits, so 4 units are one DAC code); 0 turns the offset off
-    dither_bits  k, 0..12: dither amplitude; 0 turns dither off. RPDF spans +/-(2^k - 1),
-                 the triangular shapes +/-(2^k - 1) as well, peaked at 0
+    dither_bits  k, 0..12: dither amplitude; 0 turns dither off. RPDF takes every integer in
+                 [-2^k, 2^k - 1] (mean -1/2), the triangular shapes span +/-(2^k - 1), peaked at 0
     dither_shape 'rpdf' (white, uniform), 'tpdf' (white, triangular), 'tpdf_hp' (triangular,
                  first difference: no power at DC, most near fs/2), 'tpdf_lp' (no power at fs/2)
     dither_gate  True: dither only while the generator plays a pulse (its tvalid); offset is
