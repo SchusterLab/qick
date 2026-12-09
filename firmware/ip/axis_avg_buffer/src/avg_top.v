@@ -43,7 +43,11 @@ module avg_top (
 	DR_LEN_REG      ,
 	AVG_PHOTON_MODE_REG ,
 	AVG_H_THRSH_REG     ,
-	AVG_L_THRSH_REG
+	AVG_L_THRSH_REG	,
+
+	// Status (see avg.sv).
+	lost_o			,
+	wrap_o
 	);
 
 ////////////////
@@ -87,6 +91,9 @@ input	[N-1:0]		DR_LEN_REG;
 input               AVG_PHOTON_MODE_REG;
 input   [B-1:0]     AVG_H_THRSH_REG;
 input   [B-1:0]     AVG_L_THRSH_REG;
+
+output				lost_o;
+output				wrap_o;
 
 //////////////////////
 // Internal signals //
@@ -158,7 +165,11 @@ avg
 		.LEN_REG		(AVG_LEN_REG			),
 		.PHOTON_MODE_REG (AVG_PHOTON_MODE_REG),
 		.H_THRSH_REG (AVG_H_THRSH_REG       ),
-		.L_THRSH_REG (AVG_L_THRSH_REG       )
+		.L_THRSH_REG (AVG_L_THRSH_REG       ),
+
+		// Status.
+		.lost_o			(lost_o					),
+		.wrap_o			(wrap_o					)
 	);
 
 // Dual port BRAM.
