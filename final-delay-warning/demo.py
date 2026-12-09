@@ -10,8 +10,7 @@ between (from the compiled program), and the warnings the library logs.
 
 What is certain, from the instruction set alone: a WAIT releases no earlier than its time, and the core executes at
 most one instruction per core clock, so an entry with slack < (instructions in between) core clocks is pushed after
-its time and is dispatched late. Cases with more slack can still be late (the RTL simulation of the tProc in
-an RTL simulation shows lateness up to final_delay 0.1 us); a check that only
+its time and is dispatched late. Cases with more slack can still be late (an RTL simulation of the tProc shows lateness up to final_delay 0.1 us); a check that only
 claims what is certain cannot see those.
 """
 import sys, json, logging, io
