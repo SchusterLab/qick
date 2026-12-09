@@ -33,6 +33,11 @@ input	[39:0]			fifo_dout_i;
 output	[7:0]			mask_o;
 output					en_o;
 
+// Pulse length. 0: a word of nsamp n keeps the output enabled for n+2 clocks
+// (READ_ST, CNT0_ST, then n clocks of CNT_ST; the behaviour so far).
+// 1: exactly n clocks, as the other generators (n < 3 plays 3 clocks).
+parameter EXACT_LENGTH = 0;
+
 // States.
 typedef enum	{	READ_ST	,
 					CNT0_ST	,
@@ -124,7 +129,7 @@ always @(posedge clk) begin
 				state <= CNT_ST;
 
 			CNT_ST:
-				if ( cnt == nsamp_int )
+				if ( (EXACT_LENGTH == 0)? (cnt == nsamp_int) : (cnt+2 >= nsamp_int) )
 					state <= READ_ST;
 		endcase
 

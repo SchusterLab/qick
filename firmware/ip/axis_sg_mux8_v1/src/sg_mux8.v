@@ -52,6 +52,9 @@ module sg_mux8 (
 // Number of parallel dds blocks.
 parameter N_DDS = 2;
 
+// Pulse length convention (see ctrl.sv): 0 = nsamp+2 clocks, 1 = nsamp clocks.
+parameter EXACT_LENGTH = 0;
+
 /*********/
 /* Ports */
 /*********/
@@ -350,7 +353,11 @@ generate
 endgenerate
 
 // Control block.
-ctrl ctrl_i
+ctrl
+	#(
+		.EXACT_LENGTH(EXACT_LENGTH)
+	)
+	ctrl_i
  	(
 		// Reset and clock.
 		.rstn			(aresetn		),

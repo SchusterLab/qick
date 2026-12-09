@@ -49,6 +49,9 @@ module axis_sg_mixmux8_v1
 // Number of parallel dds blocks.
 parameter [31:0] N_DDS = 2;
 
+// Pulse length convention (see ctrl.sv): 0 = nsamp+2 clocks, 1 = nsamp clocks.
+parameter EXACT_LENGTH = 0;
+
 /*********/
 /* Ports */
 /*********/
@@ -188,7 +191,8 @@ axi_slv axi_slv_i
 
 sg_mux8
 	#(
-		.N_DDS	(N_DDS	)
+		.N_DDS			(N_DDS			),
+		.EXACT_LENGTH	(EXACT_LENGTH	)
 	)
 	sg_mux8_i
 	(
