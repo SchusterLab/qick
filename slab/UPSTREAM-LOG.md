@@ -213,3 +213,10 @@ New items found on the way:
 | B44 | **Weighted-buffer matched filter: when input and weight are both -32768 in both halves, the default output wraps to -32768 instead of +32767.** | simulation | both B31 options saturate; default left bit-identical |
 | B45 | **`axis_readout_v2` / `axis_readout_v3` carry the same stale length compare as B24.** | read from source only | none yet |
 
+**12-09, third round of generator and readout fixes.**
+
+- **B20 (int4 v2), correction to an opened pull request.** The first fix still let 1- and 0-clock pulses run until the 32-bit counter wrapped. A second commit on the same branch ends them in 2 clocks, as the other generators now do; lengths of 3 or more are identical to the original every clock. The int4 v1 block has the same code and gets its own branch. Bench against the real RTL: fails on the original and on the first commit, passes now.
+- **B45, corrected.** `axis_readout_v3` waits 2^32 clocks on nsamp 2 or less, as logged. `axis_readout_v2` has a 16-bit counter: nsamp 2 runs 65,538 clocks, and nsamp 1 or 0 never ends, ignoring every later configuration until reset. Fixed for both on one branch. The library cannot reach it (v2 is always written with nsamp 10; v3 lengths below 3 are refused). Low.
+- **B43, confirmed as behaviour, intent unclear.** mux8 and mixmux8 pulses last nsamp + 2 fabric clocks. Their control block is the mux4 one with two deliberate edits (an extra state and the compare moved from nsamp-2 to nsamp). The IP documentation, the library's `t='auto'` placement and mux4 all assume nsamp. An opt-in `EXACT_LENGTH` parameter, off by default, is offered; the question goes to the maintainers as an issue first. Its branch edits the same line as the mux8 zero-length fix, so the two need a hand merge.
+- **Seen, not investigated:** on readout v2 the sync bit to the DDS arrives one clock before the new frequency and phase; on v3 they are aligned.
+
