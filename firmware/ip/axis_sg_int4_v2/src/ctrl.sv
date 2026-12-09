@@ -296,7 +296,7 @@ always @(posedge clk) begin
 				if (mode_int || ~fifo_empty_i)
 					state <= CNT_ST;
 			CNT_ST:
-				if ( cnt == nsamp_cmp-2 )
+				if ( cnt == nsamp_cmp-2 || nsamp_cmp < 2 )
 					state <= READ_ST;
 		endcase
 
@@ -435,6 +435,7 @@ assign nsamp_int	= fifo_dout_r[143:128];
 
 // Length of the word being loaded: fifo_dout_r holds it only from the second
 // clock in CNT_ST, so take it from the fifo output in the first (load_r).
+// Lengths 0 and 1 end in the first clock (played as 2).
 assign nsamp_cmp	= load_r ? fifo_dout_i[143:128] : nsamp_int;
 assign outsel_int	= fifo_dout_r[145:144];
 assign mode_int		= fifo_dout_r[146];
