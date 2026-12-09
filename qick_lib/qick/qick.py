@@ -1713,8 +1713,8 @@ class QickSoc(Overlay, QickConfig):
         RF-DAC's binary low bits.
 
         ch: a generator index or DAC blockname, a list of them, or None for every generator in
-        dac_dither_targets(). bits: dither_bits (default DAC_DITHER_BITS = 9, uniform of full width
-        1022); 0 turns the dither off. shape: a dither shape of the stage ('rpdf' is uniform).
+        dac_dither_targets(). bits: dither_bits (default DAC_DITHER_BITS = 9, uniform on the 1024
+        integers -512..511); 0 turns the dither off. shape: a dither shape of the stage ('rpdf' is uniform).
         gated: dither only while the generator plays a pulse, so idle outputs stay quiet.
         allow_dc: also on a DC-coupled output (refused otherwise: there the dither is in the band).
         The stage's other settings (offset, raw modes) go back to off. On the dither-only stage only
