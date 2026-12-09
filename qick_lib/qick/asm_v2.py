@@ -1771,6 +1771,9 @@ class StandardGenManager(AbsGenManager):
                 raise RuntimeError("gen %d has a pulse with a nonzero phase, but this generator has no DDS" % (self.ch))
             if par.get('phrst') == 1:
                 raise RuntimeError("gen %d has a pulse with phrst, but this generator has no DDS" % (self.ch))
+        # phrst resets the generator's DDS, not the DAC's mixer NCO
+        if par.get('phrst') == 1 and self.chcfg['has_mixer'] and self.prog.gen_chs[self.ch]['mixer_freq']['rounded'] != 0:
+            logger.warning("gen %d has a pulse with phrst, but phrst does not reset the DAC mixer (mixer_freq %f MHz): the output phase after the reset will depend on when the reset happened" % (self.ch, self.prog.gen_chs[self.ch]['mixer_freq']['rounded']))
 
         pulse = QickPulse(self.prog, self, par)
 
@@ -1953,6 +1956,9 @@ class ReadoutManager(AbsRegisterManager):
             mixer_freq = self.prog.roundfreq(mixer_freq, [self.chcfg])
         else:
             mixer_freq = 0
+        # phrst resets the readout's DDS, not the matched generator's DAC mixer NCO
+        if par.get('phrst') == 1 and mixer_freq != 0:
+            logger.warning("readout %d has a config with phrst, but it is matched to gen %d, whose DAC mixer (mixer_freq %f MHz) is not reset by phrst: the demodulated phase after the reset will depend on when the reset happened" % (self.ch, gen_ch, mixer_freq))
         if self.prog.ABSOLUTE_FREQS:
             f_dds = par['freq'] - mixer_freq
         else:
