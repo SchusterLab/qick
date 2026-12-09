@@ -220,3 +220,5 @@ New items found on the way:
 - **B43, confirmed as behaviour, intent unclear.** mux8 and mixmux8 pulses last nsamp + 2 fabric clocks. Their control block is the mux4 one with two deliberate edits (an extra state and the compare moved from nsamp-2 to nsamp). The IP documentation, the library's `t='auto'` placement and mux4 all assume nsamp. An opt-in `EXACT_LENGTH` parameter, off by default, is offered; the question goes to the maintainers as an issue first. Its branch edits the same line as the mux8 zero-length fix, so the two need a hand merge.
 - **Seen, not investigated:** on readout v2 the sync bit to the DDS arrives one clock before the new frequency and phase; on v3 they are aligned.
 
+**12-09, combined image rebuilt with the corrected dither.** The all-fixes image (start-slip fix included) was rebuilt with the unit-step dither and delivered: setup and hold both +0.000 ns with no failing endpoint, bus skew +0.169 ns. The no-latency-change variant failed timing on the earlier placement recipe (worst -0.948 ns, on a DAC clock); further placement attempts are running. Neither rebuilt image has run on a board.
+
