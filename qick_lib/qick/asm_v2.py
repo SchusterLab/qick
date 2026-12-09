@@ -1626,7 +1626,7 @@ class AbsRegisterManager(ABC):
             * If "zero", it is a zero value.
 
         phrst : int
-            If 1, it resets the phase coherent accumulator. The default is 0.
+            If 1, it resets the phase coherent accumulator (not the mixer NCO; see add_pulse()). The default is 0.
 
         Returns
         -------
@@ -2364,7 +2364,14 @@ class QickProgramV2(AsmV2, AbsQickProgram):
         gain : int
             Gain (-1.0 to 1.0, relative to the max amplitude for this generator and pulse style)
         phrst : int
-            If 1, it resets the phase coherent accumulator
+            If 1, it resets the phase coherent accumulator.
+            A reset is not needed for phase coherence: the DDS phase is the frequency times a free-running sample counter,
+            so pulses at a given frequency, and readouts matched to it (gen_ch in add_readoutconfig), keep a fixed phase relation from shot to shot.
+            Resetting the generator but not the readout (or the reverse) makes their relative phase depend on when the reset happened.
+            The reset acts on this generator's DDS only, not on the RF-DAC's mixer NCO, which keeps running:
+            if the generator uses a nonzero mixer_freq, the output phase after a reset depends on when the reset happened, and does not repeat from shot to shot.
+            The phase after a reset is reproducible only if the reset falls at the same point of the common period of the tProc timing clock and the generator and readout clocks
+            (28 cycles of the 430.08 MHz timing clock in the standard ZCU216 firmware); time zero falls at a different point of that period at each program start.
         stdysel : str
             Selects what value is output continuously by the signal generator after the generation of a pulse. If "last", it is the last calculated sample of the pulse. If "zero", it is a zero value.
         mode : str
@@ -2412,6 +2419,9 @@ class QickProgramV2(AsmV2, AbsQickProgram):
             Phase (degrees)
         phrst : int
             If 1, it resets the DDS phase. The default is 0.
+            As for add_pulse(), a reset is not needed for phase coherence, and it does not reset a mixer NCO:
+            if the readout is matched to a generator that uses a nonzero mixer_freq (or the RF-ADC's NCO is in use),
+            the demodulated phase after a reset depends on when the reset happened, and does not repeat from shot to shot.
         mode : str
             Selects whether the output is "oneshot" (the default) or "periodic."
         outsel : str
