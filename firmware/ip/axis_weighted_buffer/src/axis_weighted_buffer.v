@@ -81,6 +81,10 @@ module axis_weighted_buffer
    // Number of bits.
    parameter B = 16;
 
+   // Matched filter output scaling (see matched_filter.vhd): 0, 0 = truncated, gain w/2^16.
+   parameter MF_ROUND      = 0;
+   parameter MF_FULL_SCALE = 0;
+
    /*********/
    /* Ports */
    /*********/
@@ -229,6 +233,8 @@ module axis_weighted_buffer
        .N_AVG (N_AVG ),
        .N_BUF (N_BUF ),
        .N_WGT (N_WGT ),
+       .MF_ROUND (MF_ROUND ),
+       .MF_FULL_SCALE (MF_FULL_SCALE ),
        .B (B )
        )
    avg_buffer_i
