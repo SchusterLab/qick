@@ -295,7 +295,9 @@ always @(posedge clk) begin
             if (mode_int || ~fifo_empty_i)
                state <= CNT_ST;
          CNT_ST:
-            if ( cnt_nsamp_r == 2 )
+            // <= 2: a word with nsamp 0 or 1 plays for 2 clocks (the minimum)
+            // instead of until the counter wraps.
+            if ( cnt_nsamp_r <= 2 )
                state <= READ_ST;
       endcase
 
