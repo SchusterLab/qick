@@ -15,13 +15,19 @@
 //     y  = sat16( x + offset + dither )            (offset if enabled, dither if enabled and,
 //                                                  with the gate bit, only while the generator's
 //                                                  tvalid, i.e. a pulse, is high)
-// Dither (u, v: independent k-bit uniform integers from a per-lane xorshift32, D = 2^k):
-//     shape 0  RPDF        2u - (D-1)           odd values in [-(D-1), D-1], white
+// Dither (u, v: independent k-bit uniform integers and b one more uniform bit, from a per-lane
+// xorshift32, D = 2^k):
+//     shape 0  RPDF        2u + b - D           every integer in [-D, D-1], white
 //     shape 1  TPDF        u - v                triangular, white
 //     shape 2  TPDF, high  u[n] - u[n-1]        triangular, zero at DC, peak at fs/2
 //     shape 3  TPDF, low   u[n] + u[n-1] - (D-1) triangular, zero at fs/2
 // (n-1 is the previous sample of the same channel: lane j-1, lane 0 takes lane LANES-1 of the
-// previous clock.) All zero-mean. k = 0 gives no dither.
+// previous clock.) k = 0 gives no dither. The triangular shapes are zero-mean; RPDF has mean -1/2
+// (an even number of equally likely consecutive integers cannot have mean 0), applied only while
+// dither is on. All shapes step in single LSB16: the RF-DAC drops the 2 low bits of the word, and
+// a dither on every integer makes the average of its 14-bit output follow every 16-bit input
+// value. (An odd-only RPDF, 2u - (D-1), skips half the residues: the averaged output then depends
+// on the parity of the input, a 15-bit DAC, and at the smallest gains a tone can vanish.)
 // Raw modes (the generator is ignored; every lane gets the same value each clock):
 //     1 const     C0
 //     2 square    C0 for P clocks, C1 for P clocks, repeating
@@ -264,12 +270,13 @@ module dac_zc_ch #(
    end
 
    // ---------------------------------------------------------------- dither sources
-   // per-lane xorshift32 (13, 17, 5); u from bits [k-1:0], v from bits [16+k-1:16]
+   // per-lane xorshift32 (13, 17, 5); u from bits [k-1:0], v from bits [16+k-1:16], b from bit 31
    reg  [31:0] st [0:LANES-1];
-   // masked uniforms, registered (timing): um = u, vm = v of each lane; um_pl = lane LANES-1's um of the
-   // previous clock; dmax_r = D - 1
+   // masked uniforms, registered (timing): um = u, vm = v, bm = b of each lane; um_pl = lane LANES-1's
+   // um of the previous clock; dmax_r = D - 1, dd_r = D
    reg  [12:0] um [0:LANES-1], vm [0:LANES-1], um_pl;
-   (* max_fanout = 32 *) reg [12:0] dmax_r;
+   reg         bm [0:LANES-1];
+   (* max_fanout = 32 *) reg [12:0] dmax_r, dd_r;
    wire [31:0] mask = (32'd1 << cfg_k) - 32'd1;
    function [31:0] xs32(input [31:0] x);
       reg [31:0] a, b;
@@ -296,9 +303,11 @@ module dac_zc_ch #(
       for (jj = 0; jj < LANES; jj = jj + 1) begin
          um[jj] <= st[jj][12:0] & mask[12:0];
          vm[jj] <= st[jj][28:16] & mask[12:0];
+         bm[jj] <= st[jj][31];
       end
       um_pl <= um[LANES-1];
       dmax_r <= mask[12:0];
+      dd_r <= mask[12:0] + 13'd1;
    end
 
    // ---------------------------------------------------------------- datapath, 6 registers
@@ -312,6 +321,7 @@ module dac_zc_ch #(
    reg signed [17:0]  s4 [0:LANES-1];                // r4
    reg [16*LANES-1:0] y5, y6;                        // r5, r6
    wire signed [13:0] dmax = $signed({1'b0, dmax_r});       // D - 1
+   wire signed [14:0] dd   = $signed({2'b0, dd_r});         // D
    always @(posedge clk) begin
       if (!rstn) begin
          x1 <= 0; v1 <= 1'b0; sign_act1 <= 1'b0; raw_act1 <= 1'b0; dith_on2 <= 1'b0; y5 <= 0; y6 <= 0;
@@ -325,7 +335,7 @@ module dac_zc_ch #(
             // r2: source select and dither value
             x2[j] <= sign_act1 ? (x1[16*j+15] ? cfg_c0 : cfg_c1) : raw_act1 ? raw_val : x1[16*j +: 16];
             case (cfg_shape)
-               2'd0: d2[j] <= $signed({1'b0, um[j]}) * 2 - dmax;
+               2'd0: d2[j] <= $signed({1'b0, um[j], bm[j]}) - dd;   // 2u + b - D
                2'd1: d2[j] <= $signed({1'b0, um[j]}) - $signed({1'b0, vm[j]});
                2'd2: d2[j] <= $signed({1'b0, um[j]}) - $signed({1'b0, (j == 0) ? um_pl : um[(j+LANES-1)%LANES]});
                2'd3: d2[j] <= $signed({1'b0, um[j]}) + $signed({1'b0, (j == 0) ? um_pl : um[(j+LANES-1)%LANES]}) - dmax;
