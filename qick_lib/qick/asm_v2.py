@@ -2220,6 +2220,56 @@ class QickProgramV2(AsmV2, AbsQickProgram):
                 WriteReg(dst=k, src=v.init.start).translate(self)
         for i, macro in enumerate(self.macro_list):
             macro.translate(self)
+        self._check_after_waits()
+
+    def _check_after_waits(self):
+        """Warn about timed instructions that the tProc cannot push before their time, because they are scheduled
+        too soon after a WAIT. A WAIT releases no earlier than its time, and the core executes at most one instruction
+        per core clock, so an entry scheduled less than N core clocks after the WAIT time, where N is the number of
+        instructions the core executes in between, is pushed after its time and dispatched late.
+        This is a lower bound: an entry can also be late with somewhat more time than this.
+        The program is not changed.
+        """
+        f_core = self.tproccfg.get('f_core')
+        if not f_core: return
+        tclk_per_inst = self.tproccfg['f_time']/f_core
+        addr2idx = {inst['P_ADDR']: i for i, inst in enumerate(self.prog_list)}
+        for i_wait, wait in enumerate(self.prog_list):
+            if wait['CMD'] != 'WAIT' or wait.get('C_OP') != 'time' or not wait.get('TIME', '').startswith('@'):
+                continue
+            t_wait = int(wait['TIME'][1:])
+            ref = 0 # increments of the reference time since the WAIT
+            n_inst = 0 # instructions the core executes after the WAIT, before the current one
+            label = None # last label written to s15
+            jumped = set()
+            i = i_wait + 1
+            # walk the instructions that follow the WAIT, through loop jumps that are certainly taken
+            while i < len(self.prog_list):
+                inst = self.prog_list[i]
+                cmd = inst['CMD']
+                if cmd in ['WPORT_WR', 'DPORT_WR', 'TRIG']:
+                    if 'TIME' not in inst: break # time in a register
+                    slack = ref + int(inst['TIME'][1:]) - t_wait
+                    if slack < n_inst*tclk_per_inst:
+                        logger.warning("%s at program address %d (time %s) is %d tProc clocks after the WAIT at address %d, but the tProc executes %d instructions in between (at least %.1f clocks with f_core %.2f MHz): it will be pushed after its time and dispatched at least %.3f us late. Leave more time after the WAIT (in AveragerProgramV2, a longer final_delay)."
+                                % (cmd, inst['P_ADDR'], inst['TIME'][1:], slack, wait['P_ADDR'], n_inst, n_inst*tclk_per_inst, f_core, self.cycles2us(n_inst*tclk_per_inst - slack)))
+                        break
+                elif cmd == 'TIME':
+                    if inst.get('C_OP') != 'inc_ref' or 'LIT' not in inst: break
+                    ref += int(inst['LIT'][1:])
+                elif cmd == 'REG_WR' and inst.get('DST') == 's15' and inst.get('SRC') == 'label':
+                    label = inst['LABEL']
+                elif cmd == 'JUMP':
+                    # the jump back to the top of a loop that runs more than once is taken at least once
+                    if inst.get('ADDR') != 's15' or 'IF' not in inst or self.loop_dict.get(label, 0) < 2 or label in jumped: break
+                    jumped.add(label)
+                    n_inst += 1
+                    i = addr2idx[int(self.labels[label][1:])]
+                    continue
+                elif cmd not in ['REG_WR', 'TEST', 'NOP']:
+                    break
+                n_inst += 1
+                i += 1
 
     def _add_asm(self, inst, addr_inc=1):
         inst = inst.copy()
