@@ -78,6 +78,8 @@ module avg_buffer (
    // Matched filter output scaling (see matched_filter.vhd): 0, 0 = truncated, gain w/2^16.
    parameter MF_ROUND      = 0;
    parameter MF_FULL_SCALE = 0;
+   // 1: align the matched filter's trigger and weights with its data (see matched_filter.vhd).
+   parameter MF_ALIGN = 0;
 
    ///////////
    // Ports //
@@ -166,7 +168,8 @@ module avg_buffer (
        .N (N_WGT),
        .B (B),
        .ROUND (MF_ROUND),
-       .FULL_SCALE (MF_FULL_SCALE)
+       .FULL_SCALE (MF_FULL_SCALE),
+       .ALIGN (MF_ALIGN)
        )
    matchfilt_i
      (
