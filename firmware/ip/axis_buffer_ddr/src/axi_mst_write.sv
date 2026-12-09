@@ -165,7 +165,9 @@ fifo_axi
    );
 
 // Fifo connections.
-assign fifo_wr_en       = s_axis_tvalid & (incr_addr_state | addr_state | data_state | resp_state);
+// NBURST_ST is a write state too: s_axis_tready is high there, so a beat offered in that cycle
+// is taken from the source and must be stored.
+assign fifo_wr_en       = s_axis_tvalid & (incr_addr_state | addr_state | data_state | resp_state | (state == NBURST_ST));
 assign fifo_rd_en       = m_axi_wready & data_state || (state == END_ST);
 assign s_axis_tready    = ~fifo_full;
 
