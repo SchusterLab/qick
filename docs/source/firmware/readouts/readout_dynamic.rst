@@ -227,6 +227,10 @@ describing the 88-bit ``s0_axis_tdata``/FIFO word layout:
      - ``[83]``
      - 1: reset the phase-coherent DDS accumulator when this descriptor is
        loaded. 0: keep accumulating phase from the previous descriptor.
+       A reset does not reset a mixer NCO: with a generator or RF-ADC
+       mixer in use, the demodulated phase after a reset depends on when
+       the reset happened (see ``phrst`` in
+       :meth:`.QickProgramV2.add_readoutconfig`).
    * - ``mode``
      - ``[82]``
      - 0: hold this descriptor's settings for ``nsamp`` cycles, then load the

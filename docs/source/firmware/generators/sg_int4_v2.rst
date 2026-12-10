@@ -257,7 +257,11 @@ layout, read directly from the header comment and bit-slice assignments in
    * - ``phrst``
      - 148
      - 1
-     - Reset the DDS phase accumulator when this descriptor loads.
+     - Reset the DDS phase accumulator when this descriptor loads. This
+       does not reset the RF-DAC mixer NCO, which keeps running, so with a
+       nonzero mixer frequency the output phase after a reset depends on
+       when the reset happened (see ``phrst`` in
+       :meth:`.QickProgramV2.add_pulse`).
    * - (unused)
      - ``[159:149]``
      - 11
