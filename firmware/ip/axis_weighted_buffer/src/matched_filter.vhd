@@ -27,7 +27,14 @@ use ieee.numeric_std.all;
 entity matched_filter is
   generic (
     B : natural := 16;
-    N : natural := 10
+    N : natural := 10;
+    -- Scaling of the weighted sample. With the defaults (0, 0) the output is
+    -- bits 2B-1..B of the product, truncated: gain |w|/2^B (at most 0.5) and
+    -- a mean bias of -0.5 LSB.
+    -- ROUND = 1: round to nearest instead of truncating (no bias).
+    -- FULL_SCALE = 1: keep bits 2B-2..B-1, saturated (gain |w|/2^(B-1)).
+    ROUND      : natural := 0;
+    FULL_SCALE : natural := 0
     );
   port (
     -- clock+reset for readout data path
@@ -74,6 +81,7 @@ architecture rtl of matched_filter is
 
   signal din_ii, din_qq                   : std_logic_vector(B-1 downto 0);
   signal filt_ii, filt_qq                 : std_logic_vector(2*B-1 downto 0);
+  signal filt_ii_w, filt_qq_w             : signed(2*B downto 0);
   signal filt_ii_quant, filt_qq_quant     : std_logic_vector(B-1 downto 0);
   signal filt_ii_quant_r, filt_qq_quant_r : std_logic_vector(B-1 downto 0);
 
@@ -99,6 +107,42 @@ architecture rtl of matched_filter is
                      WAIT_ST,
                      READ_ST);
   signal state : fsm_state;
+
+  -- Output scaling (see ROUND, FULL_SCALE).
+  function q_lsb_f return natural is
+  begin
+    if (FULL_SCALE /= 0) then
+      return B-1;
+    else
+      return B;
+    end if;
+  end function;
+  constant Q_LSB : natural := q_lsb_f;
+
+  -- Rounding constant, added through the C input of the ac and ad multipliers.
+  function rnd_f return std_logic_vector is
+    variable c : std_logic_vector(47 downto 0) := (others => '0');
+  begin
+    if (ROUND /= 0) then
+      c(Q_LSB-1) := '1';
+    end if;
+    return c;
+  end function;
+  constant RND_C : std_logic_vector(47 downto 0) := rnd_f;
+
+  -- Bits Q_LSB+B-1..Q_LSB of x, saturated.
+  function sat_f (x : signed(2*B downto 0)) return std_logic_vector is
+    variable r : std_logic_vector(B-1 downto 0);
+  begin
+    if (x(2*B downto Q_LSB+B-1) = 0 or x(2*B downto Q_LSB+B-1) = -1) then
+      r := std_logic_vector(x(Q_LSB+B-1 downto Q_LSB));
+    elsif (x(2*B) = '0') then
+      r := (B-1 => '0', others => '1');
+    else
+      r := (B-1 => '1', others => '0');
+    end if;
+    return r;
+  end function;
 
   component dsp_macro_0
     port (
@@ -155,7 +199,7 @@ begin
       CE  => '1',
       A   => din_ii,
       B   => envelope_ii,
-      C   => (others => '0'),
+      C   => RND_C,
       P   => ac
       );
 
@@ -175,7 +219,7 @@ begin
       CE  => '1',
       A   => din_ii,
       B   => envelope_qq,
-      C   => (others => '0'),
+      C   => RND_C,
       P   => ad
       );
 
@@ -267,8 +311,18 @@ begin
   filt_qq <= std_logic_vector(ad_signed + bc_signed);
 
   -- Keep only MSBs
-  filt_ii_quant <= filt_ii(2*B-1 downto B);
-  filt_qq_quant <= filt_qq(2*B-1 downto B);
+  GEN_TRUNC : if (ROUND = 0 and FULL_SCALE = 0) generate
+    filt_ii_quant <= filt_ii(2*B-1 downto B);
+    filt_qq_quant <= filt_qq(2*B-1 downto B);
+  end generate GEN_TRUNC;
+
+  -- One bit wider, so that rounding cannot overflow; then saturate.
+  GEN_SAT : if (ROUND /= 0 or FULL_SCALE /= 0) generate
+    filt_ii_w     <= resize(ac_signed, 2*B+1) - resize(bd_signed, 2*B+1);
+    filt_qq_w     <= resize(ad_signed, 2*B+1) + resize(bc_signed, 2*B+1);
+    filt_ii_quant <= sat_f(filt_ii_w);
+    filt_qq_quant <= sat_f(filt_qq_w);
+  end generate GEN_SAT;
 
   dout_o(2*B-1 downto B) <= filt_ii_quant_r;
   dout_o(B-1 downto 0)   <= filt_qq_quant_r;
