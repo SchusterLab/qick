@@ -8,6 +8,7 @@
         "fullpath": "usp_rf_data_converter_0",
         "ip_type": 2,
         "hs_adc": false,
+        "dac_power": "20mA",
         "tiles": {
             "dac": {
                 "0": {
