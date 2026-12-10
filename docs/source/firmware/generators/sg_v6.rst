@@ -360,6 +360,14 @@ generator's internal BRAM once, and referenced by name from any number of
   prog = GaussianPulse(soccfg, reps=1, final_delay=1.0, cfg={})
   prog.acquire(soc)
 
+**Amplitude of envelope pulses.** The envelope-times-DDS product keeps bits
+``[31:16]`` of the 32-bit product of two 16-bit values (``signal_gen.v``), so
+a full-scale envelope at gain 1 reaches half of the DAC's full scale: half of
+what a ``const`` pulse reaches at gain 1. This is by design (the build without
+DDS halves the envelope to match, and the library plays the flat part of a
+``flat_top`` pulse at half gain to match its ramps). In the example above the
+peak is about 30000/32767 x 0.9 x 0.5 = 0.41 of full scale.
+
 6.3. Multiple Pulses and the SG-v6 FIFO
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
