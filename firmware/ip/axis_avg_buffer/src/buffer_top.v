@@ -33,7 +33,11 @@ module buffer_top (
 	BUF_LEN_REG		,
 	DR_START_REG	,
 	DR_ADDR_REG		,
-	DR_LEN_REG
+	DR_LEN_REG		,
+
+	// Status (see buffer.sv).
+	lost_o			,
+	wrap_o
 	);
 
 ////////////////
@@ -69,6 +73,9 @@ input	[N-1:0]		BUF_LEN_REG;
 input				DR_START_REG;
 input	[N-1:0]		DR_ADDR_REG;
 input	[N-1:0]		DR_LEN_REG;
+
+output				lost_o;
+output				wrap_o;
 
 //////////////////////
 // Internal signals //
@@ -135,7 +142,11 @@ buffer
 		// Registers.
 		.START_REG		(BUF_START_REG_resync	),
 		.ADDR_REG		(BUF_ADDR_REG			),
-		.LEN_REG		(BUF_LEN_REG			)
+		.LEN_REG		(BUF_LEN_REG			),
+
+		// Status.
+		.lost_o			(lost_o					),
+		.wrap_o			(wrap_o					)
 	);
 
 // Dual port BRAM.

@@ -60,7 +60,10 @@ entity axi_slv_avg_buf is
 		BUF_LEN_REG		: out std_logic_vector (31 downto 0);
 		BUF_DR_START_REG: out std_logic;
 		BUF_DR_ADDR_REG	: out std_logic_vector (31 downto 0);
-		BUF_DR_LEN_REG	: out std_logic_vector (31 downto 0)
+		BUF_DR_LEN_REG	: out std_logic_vector (31 downto 0);
+
+		-- Read-only status, returned when register 15 is read.
+		STATUS_REG		: in std_logic_vector (31 downto 0)
 	);
 end axi_slv_avg_buf;
 
@@ -459,7 +462,7 @@ begin
 	-- and the slave is ready to accept the read address.
 	slv_reg_rden <= axi_arready and arvalid and (not axi_rvalid) ;
 
-	process (slv_reg0, slv_reg1, slv_reg2, slv_reg3, slv_reg4, slv_reg5, slv_reg6, slv_reg7, slv_reg8, slv_reg9, slv_reg10, slv_reg11, slv_reg12, slv_reg13, slv_reg14, slv_reg15, axi_araddr, aresetn, slv_reg_rden)
+	process (slv_reg0, slv_reg1, slv_reg2, slv_reg3, slv_reg4, slv_reg5, slv_reg6, slv_reg7, slv_reg8, slv_reg9, slv_reg10, slv_reg11, slv_reg12, slv_reg13, slv_reg14, slv_reg15, STATUS_REG, axi_araddr, aresetn, slv_reg_rden)
 	variable loc_addr :std_logic_vector(OPT_MEM_ADDR_BITS downto 0);
 	begin
 	    -- Address decoding for reading registers
@@ -496,7 +499,7 @@ begin
 	      when b"1110" =>
 	        reg_data_out <= slv_reg14;
 	      when b"1111" =>
-	        reg_data_out <= slv_reg15;
+	        reg_data_out <= STATUS_REG;
 	      when others =>
 	        reg_data_out  <= (others => '0');
 	    end case;

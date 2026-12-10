@@ -154,6 +154,11 @@ wire				BUF_DR_START_REG;
 wire	[N_BUF-1:0]	BUF_DR_ADDR_REG;
 wire	[N_BUF-1:0]	BUF_DR_LEN_REG;
 
+// Status: {buf wrap, buf lost, avg wrap, avg lost}; sticky flags, so a
+// synchronizer per bit is enough to bring them to the s_axi_aclk domain.
+wire	[3:0]		STATUS;
+wire	[3:0]		STATUS_resync;
+
 
 /**********************/
 /* Begin Architecture */
@@ -210,8 +215,29 @@ axi_slv_avg_buf axi_slv_i
 		.BUF_LEN_REG		(BUF_LEN_REG		),
 		.BUF_DR_START_REG	(BUF_DR_START_REG	),
 		.BUF_DR_ADDR_REG	(BUF_DR_ADDR_REG	),
-		.BUF_DR_LEN_REG		(BUF_DR_LEN_REG		)
+		.BUF_DR_LEN_REG		(BUF_DR_LEN_REG		),
+
+		// Status (read-only, register 15).
+		.STATUS_REG			({28'h0, STATUS_resync}	)
 	);
+
+// Status resync.
+genvar i;
+generate
+for (i=0; i<4; i=i+1) begin : GEN_status_resync
+	synchronizer_n
+		#(
+			.N (2)
+		)
+		status_resync_i
+		(
+			.rstn		(s_axi_aresetn		),
+			.clk 		(s_axi_aclk			),
+			.data_in	(STATUS[i]			),
+			.data_out	(STATUS_resync[i]	)
+		);
+end
+endgenerate
 
 // Averager + Buffer Top.
 avg_buffer
@@ -270,7 +296,10 @@ avg_buffer
 		.BUF_LEN_REG		(BUF_LEN_REG		),
 		.BUF_DR_START_REG	(BUF_DR_START_REG	),
 		.BUF_DR_ADDR_REG	(BUF_DR_ADDR_REG	),
-		.BUF_DR_LEN_REG		(BUF_DR_LEN_REG		)
+		.BUF_DR_LEN_REG		(BUF_DR_LEN_REG		),
+
+		// Status.
+		.STATUS				(STATUS				)
 	);
 
 endmodule
