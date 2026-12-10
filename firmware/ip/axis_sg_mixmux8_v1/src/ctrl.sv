@@ -124,7 +124,9 @@ always @(posedge clk) begin
 				state <= CNT_ST;
 
 			CNT_ST:
-				if ( cnt == nsamp_int )
+				// cnt starts at 1 here: nsamp 0 is played as 1 instead of
+				// until the counter wraps.
+				if ( cnt == nsamp_int || nsamp_int == 0 )
 					state <= READ_ST;
 		endcase
 
