@@ -48,6 +48,7 @@ reg		[39:0]	fifo_dout_r;
 
 // Number of samples.
 wire	[31:0]	nsamp_int;
+wire	[31:0]	nsamp_cmp;
 
 // Mask.
 wire	[7:0]	mask_int;
@@ -119,7 +120,7 @@ always @(posedge clk) begin
 				if (~fifo_empty_i)
 					state <= CNT_ST;
 			CNT_ST:
-				if ( cnt == nsamp_int-2 )
+				if ( cnt == nsamp_cmp-2 || nsamp_cmp < 2 )
 					state <= READ_ST;
 		endcase
 
@@ -161,6 +162,11 @@ end
 
 // Fifo output fields.
 assign nsamp_int	= fifo_dout_r[31:0];
+
+// Length of the word being loaded: fifo_dout_r holds it only from the second
+// clock in CNT_ST, so take it from the fifo output in the first (load_r).
+// Lengths 0 and 1 end in the first clock (played as 2).
+assign nsamp_cmp	= load_r ? fifo_dout_i[31:0] : nsamp_int;
 assign mask_int		= fifo_dout_r[39:32];
 
 // load_int.
