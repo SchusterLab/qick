@@ -5050,7 +5050,8 @@ The tProcessor can be configured at synthesis time (in the FPGA bitstream) to ma
 
 **Result:** s_port_l (lower 32 bits), s_port_h (upper 32 bits)
 
-**Sets:** PORT_DT_NEW flag for that port (cleared by read or CLEAR port)
+**Flags:** does not change PORT_DT_NEW. That flag is set when the port receives data and is cleared,
+for all ports at once, only by ``CLEAR port``.
 
 **Example:** ``DPORT_RD p0``
 
@@ -5761,7 +5762,9 @@ A: You may have forgotten to start a division (DIV) before waiting. Or the divis
 A: The signal generator (separate block) generates sine/cosine from DDS. The tProc only sends frequency/phase/gain parameters.
 
 **Q10: Can I read the same input port multiple times?**
-A: Yes. Each read clears the PORT_DT_NEW flag for that port. New data will set it again.
+A: Yes. A read returns the last value received and does not clear the PORT_DT_NEW flag;
+``CLEAR port`` clears it for all ports, and new data sets it again. To know that a value is new,
+clear the flag before the data can arrive and test the port's bit (s_status[16+N]) before reading.
 
 -------------------------------------------------------------------------------
 
