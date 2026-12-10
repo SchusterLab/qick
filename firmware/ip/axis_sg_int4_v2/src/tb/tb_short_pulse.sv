@@ -1,12 +1,13 @@
 // Self-checking bench for the control block of axis_sg_int4_v2 (ctrl.sv) with short pulses.
 //
 // Each queued word has gain = word number and addr = 100 * word number, so the control
-// outputs show which word is playing: a word of nsamp n must give n clocks of en_o = 1 with
-// gain_o = id and mem_addr_o = 100*id, 100*id+1, ... in order, and the queue must drain.
+// outputs show which word is playing: a word of nsamp n must give max(n,2) clocks of en_o = 1
+// with gain_o = id and mem_addr_o = 100*id, 100*id+1, ... in order, and the queue must drain.
 //
 // Part A: pulses of 2 clocks after pulses of 3 or more, and the reverse (both broken before
 //         the fix: a 2-clock pulse after a longer one runs until the 32-bit counter wraps, a
-//         longer pulse after a 2-clock one is cut to 2 clocks).
+//         longer pulse after a 2-clock one is cut to 2 clocks); then pulses of 1 and 0 clocks
+//         (before the fix they run on as well, the compare value wraps; now played as 2).
 // Part B: pulses of 3 or more clocks only (what the library sends), back to back and with
 //         gaps, ending with a periodic word. Every clock of part B is written to trace_b.txt,
 //         so run_short_pulse.sh can show it is bit-identical between two versions of ctrl.sv
@@ -36,7 +37,7 @@ module tb;
 
    // Expected (gain, addr) per enabled clock.
    reg [31:0] expq [0:4095];
-   integer qh = 0, qt = 0, nerr = 0, nchk = 0, id = 0, k;
+   integer qh = 0, qt = 0, nerr = 0, nchk = 0, id = 0, k, nplay;
    reg checking = 1, part_b = 0;
    integer fb;
 
@@ -48,7 +49,8 @@ module tb;
          mem[wr[7:0]][111:96]  = id;
          mem[wr[7:0]][79:64]   = 100*id;
          mem[wr[7:0]][146]     = periodic;
-         if (!periodic) for (k=0;k<n;k=k+1) begin expq[qt] = {id[15:0], 16'(100*id+k)}; qt = qt + 1; end
+         nplay = (n < 2) ? 2 : n;
+         if (!periodic) for (k=0;k<nplay;k=k+1) begin expq[qt] = {id[15:0], 16'(100*id+k)}; qt = qt + 1; end
          @(negedge clk); wr = wr + 1;
       end
    endtask
@@ -95,9 +97,10 @@ module tb;
       drain(2000);
       push(6,0); push(2,0); drain(2000);       // a 2 after a gap, after a long one
       push(2,0); push(7,0); drain(2000);       // a long one after a 2
+      push(3,0); push(1,0); push(4,0); push(0,0); push(2,0); push(1,0); push(5,0); drain(2000);
       end
       na = nerr;
-      $display("PART A (2-clock pulses): %0d errors", na);
+      $display("PART A (pulses of 2, 1, 0 clocks): %0d errors", na);
 
       // Part B: 3 clocks or more only.
       part_b = 1;
