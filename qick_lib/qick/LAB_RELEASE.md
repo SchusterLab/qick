@@ -37,7 +37,7 @@ fix.
   full-speed generator plays every other pulse one fabric clock (1.67 ns)
   late. This shows as carrier phase with full-rate envelopes, and would
   presumably show as phase with a phase reset per pulse.
-- **It has not yet run on a board.** Timing met (WNS +0.003 ns).
+- Ran on a lab ZCU216 with an RF board (2026-12-11), with this release: constructs, opens the RF-board gate, reads its UID and tProc revision; an ordinary resonator sweep (averaged and decimated) matches the stock image's shape and scale within load-to-load scatter; the queue and late flags read clean on ordinary programs; mixer words read back correct; off-grid phase resets are refused. Timing met (WNS +0.003 ns).
 
 The library also works on firmware without these features (stock tProc v2
 images such as `qick_216_rfbv2`, revision 27, and older lab images, revision
@@ -54,7 +54,8 @@ Library, with lab firmware that has the feature:
   signals of a few LSB per sample the result's magnitude then depended on
   the signal's phase, so a resonator sweep looked scrambled and differently
   on each bitstream load. `get_raw()` and the raw decimated buffer are not
-  corrected (they hold -x/2 rounded down). Declared weights and stock images
+  corrected (they hold -x/2 rounded down): code that reads raw data from a
+  weighted readout with default weights must apply (y + 0.25) / (-0.5) itself. Declared weights and stock images
   are unchanged.
 - RF-board output gate: `RFQickSoc216V1` opens the gate (`rfb_gate_gpio`)
   before configuring the cards, and keeps its status word in
@@ -67,7 +68,9 @@ Library, with lab firmware that has the feature:
   played a timed instruction after its scheduled time. Programs that used to
   run with silently late pulses now stop with this error. In simulation of
   the tProc this includes a plain shot (readout config and pulse at t=0)
-  with `final_delay` 0 or 0.05 us; 0.2 us was on time. Also a loop whose
+  with `final_delay` 0 or 0.05 us; 0.2 us was on time. On the board the
+  boundary was between 0.1 us (late) and 0.15 us (on time); programs with a
+  final delay of a few microseconds or more are not affected. Also a loop whose
   body takes longer than its period. Fix the program (longer `final_delay`,
   start the shot later, space instructions out) rather than ignore it.
 - Lost-push check, as in 0.2.450.1, now also on the r31 image.

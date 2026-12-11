@@ -129,7 +129,7 @@
       "hwh_sha256": "632cf2697594310c5776e026b4efe954e67d9486ee230722b02751de1e308073",
       "uid": "0x22DB0931",
       "summary": "The lab default image of release 0.2.450.2: as 2026-11-28b_standard (PMOD0 triggers) with tProc revision 31: lost-push flags (FIFO_GUARD 8), held-push fix (pushes held while the core is stopped are cleared on a core reset), sticky late-dispatch flags (LATE_FLAG 1) and the double-dispatch fix. Does not have the DAC dither stage (small-gain floor) or the tProc-to-generator start-slip fix.",
-      "status": "not run on a board (to be updated after the board check of release 0.2.450.2)",
+      "status": "ran on a lab board (2026-12-11) with release 0.2.450.2: regression passed (resonator sweep matches the stock image; flags, RF-board gate, mixer word, phase-reset grid checked)",
       "default_for": "0.2.450.2"
     },
     {
