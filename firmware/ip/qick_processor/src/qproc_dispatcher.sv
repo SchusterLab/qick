@@ -58,6 +58,7 @@ wire [47:0]                t_fifo_wave_time  [OUT_WPORT_QTY-1:0]; // TIME from t
 wire [167:0]               t_fifo_wave_dt    [OUT_WPORT_QTY-1:0]; // DATA from the FIFO > TO the WPORT
 reg  [OUT_WPORT_QTY-1:0]   wave_t_gr_r;                           // Abs Time greater than Time from W FIFO
 reg  [OUT_WPORT_QTY-1:0]   wave_t_eq_r;                           // Abs Time equal to Time from FIFO + 1 (on time)
+reg  [3:0]                 wave_t_eqp_r [OUT_WPORT_QTY];   // 12-bit partial compares of wave_t_eq_r (stage 1)
 reg  [OUT_WPORT_QTY-1:0]   c_fifo_wave_push, c_fifo_wave_push_r, c_fifo_wave_push_s; 
 reg  [OUT_WPORT_QTY-1:0]   wave_pop, wave_pop_prev;
 reg  [OUT_WPORT_QTY-1:0]   wave_pop_r, wave_pop_r2;
@@ -66,6 +67,7 @@ wire [47:0]                t_fifo_data_time  [OUT_DPORT_QTY-1:0]; // TIME from t
 wire [OUT_DPORT_DW-1 :0]   t_fifo_data_dt    [OUT_DPORT_QTY-1:0]; // DATA from the FIFO > TO the DPORT
 reg  [OUT_DPORT_QTY-1:0]   data_t_gr_r;                           // Abs Time greater than Time from D FIFO
 reg  [OUT_DPORT_QTY-1:0]   data_t_eq_r;                           // Abs Time equal to Time from FIFO + 1 (on time)
+reg  [3:0]                 data_t_eqp_r [OUT_DPORT_QTY];   // 12-bit partial compares of data_t_eq_r (stage 1)
 reg  [OUT_DPORT_QTY-1:0]   c_fifo_data_push, c_fifo_data_push_r, c_fifo_data_push_s ; 
 reg                        data_pop[OUT_DPORT_QTY], data_pop_prev[OUT_DPORT_QTY];
 reg                        data_pop_r[OUT_DPORT_QTY], data_pop_r2[OUT_DPORT_QTY];
@@ -74,6 +76,7 @@ wire [47:0]                t_fifo_trig_time  [OUT_TRIG_QTY];      // TIME from t
 wire                       t_fifo_trig_dt    [OUT_TRIG_QTY];      // DATA from the FIFO > TO the WPORT
 reg  [OUT_TRIG_QTY-1:0]    trig_t_gr_r;                           // Abs Time greater than Time from T FIFO
 reg  [OUT_TRIG_QTY-1:0]    trig_t_eq_r;                           // Abs Time equal to Time from FIFO + 1 (on time)
+reg  [3:0]                 trig_t_eqp_r [OUT_TRIG_QTY];   // 12-bit partial compares of trig_t_eq_r (stage 1)
 reg  [OUT_TRIG_QTY-1:0]    c_fifo_trig_push, c_fifo_trig_push_r, c_fifo_trig_push_s ; 
 reg                        trig_pop[OUT_TRIG_QTY], trig_pop_prev[OUT_TRIG_QTY];
 reg                        trig_pop_r[OUT_TRIG_QTY], trig_pop_r2[OUT_TRIG_QTY];
@@ -234,7 +237,8 @@ generate
       // Time Comparator
       always @(posedge t_clk_i) begin
          trig_t_gr_r[ind_tfifo]  <= $signed({1'b0,time_abs_r}) > $signed({1'b0,t_fifo_trig_time[ind_tfifo]});
-         trig_t_eq_r[ind_tfifo]  <= (time_abs_m1_r == t_fifo_trig_time[ind_tfifo]);
+         for (int k=0; k<4; k=k+1)
+            trig_t_eqp_r[ind_tfifo][k] <= (time_abs_m1_r[12*k +: 12] == t_fifo_trig_time[ind_tfifo][12*k +: 12]);
       end
       // POP Generator
       always_comb begin : TRIG_DISPATCHER
@@ -276,7 +280,8 @@ generate
       // Time Comparator
       always @(posedge t_clk_i) begin
          wave_t_gr_r[ind_wfifo]  <= $signed({1'b0,time_abs_r}) > $signed({1'b0,t_fifo_wave_time[ind_wfifo]});
-         wave_t_eq_r[ind_wfifo]  <= (time_abs_m1_r == t_fifo_wave_time[ind_wfifo]);
+         for (int k=0; k<4; k=k+1)
+            wave_t_eqp_r[ind_wfifo][k] <= (time_abs_m1_r[12*k +: 12] == t_fifo_wave_time[ind_wfifo][12*k +: 12]);
       end
       // POP Generator
       always_comb begin : WAVE_DISPATCHER
@@ -317,7 +322,8 @@ generate
       // Time Comparator
       always @(posedge t_clk_i) begin
          data_t_gr_r[ind_dfifo]  <= $signed({1'b0,time_abs_r}) > $signed({1'b0,t_fifo_data_time[ind_dfifo]});
-         data_t_eq_r[ind_dfifo]  <= (time_abs_m1_r == t_fifo_data_time[ind_dfifo]);
+         for (int k=0; k<4; k=k+1)
+            data_t_eqp_r[ind_dfifo][k] <= (time_abs_m1_r[12*k +: 12] == t_fifo_data_time[ind_dfifo][12*k +: 12]);
       end
       // POP Generator
       always_comb begin : DATA_DISPATCHER
@@ -334,15 +340,38 @@ endgenerate
 ///////////////////////////////////////////////////////////////////////////////
 // STATUS FLAGS (sticky, cleared by core_rst)
 ///////////////////////////////////////////////////////////////////////////////
+// The flags are pipelined so that they add no logic depth and no load to the
+// dispatch paths: the flag logic only reads registers (the partial compares, the
+// registered pops, the registered push/full product). Each flag is the
+// single-cycle version delayed by a fixed number of clocks, and its clear (core_rst)
+// is delayed by the same number, so what the flag records is unchanged:
+//   fifo_lost_o 1 c_clk later, time_late_o 2 t_clk later.
+// Nothing here feeds the dispatcher, so dispatch timing and behaviour are unchanged.
+
 // Lost push: a push into a FIFO that is full is ignored by the FIFO. This can
 // only happen when the core is not paused on a full FIFO (TPROC_CFG[11]).
+reg [OUT_WPORT_QTY-1:0] wave_lost_r;
+reg [OUT_DPORT_QTY-1:0] data_lost_r;
+reg [OUT_TRIG_QTY-1:0]  trig_lost_r;
+reg                     core_rst_r;
 reg [2:0] fifo_lost_r;
 always_ff @ (posedge c_clk_i, negedge c_rst_ni) begin
-   if      (!c_rst_ni) fifo_lost_r <= 3'b000;
-   else if (core_rst)  fifo_lost_r <= 3'b000;
-   else                fifo_lost_r <= fifo_lost_r | { |(c_fifo_wave_push_s & c_fifo_wave_full) ,
-                                                      |(c_fifo_data_push_s & c_fifo_data_full) ,
-                                                      |(c_fifo_trig_push_s & c_fifo_trig_full) };
+   if (!c_rst_ni) begin
+      wave_lost_r <= '0;
+      data_lost_r <= '0;
+      trig_lost_r <= '0;
+      core_rst_r  <= 1'b0;
+      fifo_lost_r <= 3'b000;
+   end else begin
+      // stage 1: lost push per port
+      wave_lost_r <= c_fifo_wave_push_s & c_fifo_wave_full;
+      data_lost_r <= c_fifo_data_push_s & c_fifo_data_full;
+      trig_lost_r <= c_fifo_trig_push_s & c_fifo_trig_full;
+      core_rst_r  <= core_rst;
+      // stage 2: sticky flag per type
+      if (core_rst_r) fifo_lost_r <= 3'b000;
+      else            fifo_lost_r <= fifo_lost_r | { |wave_lost_r, |data_lost_r, |trig_lost_r };
+   end
 end
 assign fifo_lost_o = fifo_lost_r;
 
@@ -350,27 +379,48 @@ assign fifo_lost_o = fifo_lost_r;
 // which its comparator sees time_abs_r = entry time + 1. A pop in any other
 // cycle (entry reached the head of the FIFO after its time, two entries too
 // close, wave port not ready, time stopped or moved) sets the flag of its type.
-reg [OUT_TRIG_QTY-1:0]  trig_late;
-reg [OUT_DPORT_QTY-1:0] data_late;
-reg [OUT_WPORT_QTY-1:0] wave_late;
-integer ind_late;
-always_comb begin
-   for (ind_late=0; ind_late < OUT_TRIG_QTY;  ind_late=ind_late+1) trig_late[ind_late] = trig_pop[ind_late] & ~trig_t_eq_r[ind_late];
-   for (ind_late=0; ind_late < OUT_DPORT_QTY; ind_late=ind_late+1) data_late[ind_late] = data_pop[ind_late] & ~data_t_eq_r[ind_late];
-   for (ind_late=0; ind_late < OUT_WPORT_QTY; ind_late=ind_late+1) wave_late[ind_late] = wave_pop[ind_late] & ~wave_t_eq_r[ind_late];
-end
+// Cycle n: pop and the partial compares *_t_eqp_r (same operands as the dispatch
+// comparator). n+1: *_t_eq_r = AND of the partials, next to the registered pop
+// *_pop_r. n+2: late bit per port. n+3: sticky flag (was n+1).
+reg [OUT_TRIG_QTY-1:0]  trig_late_r;
+reg [OUT_DPORT_QTY-1:0] data_late_r;
+reg [OUT_WPORT_QTY-1:0] wave_late_r;
 (* ASYNC_REG = "TRUE" *) reg core_rst_cdc, core_rst_t;
+reg core_rst_t2, core_rst_t3;
 reg [2:0] time_late_r;
+integer ind_late;
 always_ff @ (posedge t_clk_i, negedge t_rst_ni) begin
    if (!t_rst_ni) begin
+      trig_t_eq_r  <= '0;
+      data_t_eq_r  <= '0;
+      wave_t_eq_r  <= '0;
+      trig_late_r  <= '0;
+      data_late_r  <= '0;
+      wave_late_r  <= '0;
       core_rst_cdc <= 1'b0;
       core_rst_t   <= 1'b0;
+      core_rst_t2  <= 1'b0;
+      core_rst_t3  <= 1'b0;
       time_late_r  <= 3'b000;
    end else begin
+      for (ind_late=0; ind_late < OUT_TRIG_QTY; ind_late=ind_late+1) begin
+         trig_t_eq_r[ind_late] <= &trig_t_eqp_r[ind_late];
+         trig_late_r[ind_late] <= trig_pop_r[ind_late] & ~trig_t_eq_r[ind_late];
+      end
+      for (ind_late=0; ind_late < OUT_DPORT_QTY; ind_late=ind_late+1) begin
+         data_t_eq_r[ind_late] <= &data_t_eqp_r[ind_late];
+         data_late_r[ind_late] <= data_pop_r[ind_late] & ~data_t_eq_r[ind_late];
+      end
+      for (ind_late=0; ind_late < OUT_WPORT_QTY; ind_late=ind_late+1) begin
+         wave_t_eq_r[ind_late] <= &wave_t_eqp_r[ind_late];
+         wave_late_r[ind_late] <= wave_pop_r[ind_late] & ~wave_t_eq_r[ind_late];
+      end
       core_rst_cdc <= core_rst;
       core_rst_t   <= core_rst_cdc;
-      if (core_rst_t) time_late_r <= 3'b000;
-      else            time_late_r <= time_late_r | { |wave_late, |data_late, |trig_late };
+      core_rst_t2  <= core_rst_t;
+      core_rst_t3  <= core_rst_t2;
+      if (core_rst_t3) time_late_r <= 3'b000;
+      else             time_late_r <= time_late_r | { |wave_late_r, |data_late_r, |trig_late_r };
    end
 end
 assign time_late_o = time_late_r;
