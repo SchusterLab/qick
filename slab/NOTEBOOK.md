@@ -475,3 +475,12 @@ written, setup timing missed slightly, hold timing met.
 - Not yet run: the library defaults decided today (dither on for RF, free-running phase reference, explicit grid padding), the explicit time-zero phase reference, and the line-1 image.
 - Build tooling: a failed build left processes holding the build lock, so the line-1 rebuild sat queued for nine hours while reported as running. New launcher and waiter on the build branches.
 
+## 2026-12-11: QICK II U2 image re-run with the fixed library
+
+The U2 image (UID 0xCAB6AB05) re-run on BF1 with `lab/qick2-top` db1f467f, the library fixes made after the 12-06 run (multi-tone readout set written in the sweep, readout window time, RF In settle, q2t05 and q2t08 fixes), with no board-side patches. Every test that failed or errored on 12-06 for library reasons now passes:
+- q2t05 short (2 us readout) and long (4 us, presum 16): 800 of 800 accepted (long errored on 12-06).
+- q2t06 Rabi and resonator spectroscopy: counts complete, no late entries, no saturation.
+- q2t07 transfer with DAC output options: passes (failed on 12-06 with empty rows). The sign-dependent step at 6809.4 MHz is present (+19 codes); the options change it: offset 64 removes it, an 8-bit dither nearly so, offset 0 or 8192 and 14-bit rounding do not.
+- q2t08 start slip at amplitude 0.5: one phase cluster in every start, 0 of 160 at the slip step. At amplitude 0.05 it fails only on signal-to-noise (tolerance wider than half the slip step), with no slip seen; same as 12-06.
+- RF In settle worked every time (first capture about 21 LSB, settled about 390 by the third).
+
