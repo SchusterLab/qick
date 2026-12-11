@@ -3,6 +3,33 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-12-11: weighted-buffer default weights in release 0.2.450.2 (branch `lab/release-0.2.450.2`)
+
+Board check of the release on r31: a resonator sweep came back scrambled; the
+same library on the stock image was normal, and the earlier lab images showed
+the same thing, so it is the weighted buffers, not the tProc. The release had
+upstream's default weights and no correction (the lab's fix, 2d4abdcb9, was on
+the `lab/dac-zero-crossing` line and was left out of the release). Upstream's
+default multiplies by -j/2 and the floor adds about -1/2 on I and Q per sample;
+with signals of a few LSB per sample that offset is comparable to the signal,
+so the magnitude depends on the signal's phase, which changes with frequency
+and between loads. The memory word format of the weighted buffer is the same
+as the plain buffer's (32-bit I and Q sums); nothing is misread. The "averaged"
+result of the other lab library is not a separate hardware average: the
+library computes it from the same per-shot words as `get_raw()`, with the
+correction `(y + 0.5)/0.5` applied; applying that correction to the release's
+words gives the same sweep shape.
+
+That correction is itself not exact: the weight 32766 is a hair under one half,
+so `floor(x*32766/65536)` is `x/2 - 1` for positive even `x` and `x/2` for
+negative even `x`, an offset that depends on the sign of each sample (bit
+model: errors up to about 0.5 LSB, 0.26 at zero mean with 1.5 LSB noise).
+Release default now `(0, -32768)`: `floor(-x/2)`, mean offset exactly 1/4 when
+the noise is about 1 LSB rms or more, corrected as `(y + 0.25)/(-0.5)`.
+Decimated data go through the same multiplier and are corrected the same way.
+Offline end-to-end test against the bit model (`test_weighted_readout_e2e.py`).
+Not yet run on a board.
+
 ## 2026-12-11: release 0.2.450.2 prepared (branch `lab/release-0.2.450.2`, not tagged)
 
 Library for the `standard-r31` image: `main` + `lab/box-firmware` (10df6e64) +

@@ -45,6 +45,17 @@ images such as `qick_216_rfbv2`, revision 27, and older lab images, revision
 it.
 
 Library, with lab firmware that has the feature:
+- **Weighted readout buffers (all lab images, including r31) with no weights
+  declared:** the library now loads the weight (0, -32768), a gain of exactly
+  -1/2, and `acquire`, `acquire_decimated` and thresholding map the data back
+  to a plain averaging buffer's scale, sign and offset. Before (and in
+  upstream), the default weight multiplied each sample by -0.5j and the
+  rounding down took off a signal-dependent part of an LSB; with readout
+  signals of a few LSB per sample the result's magnitude then depended on
+  the signal's phase, so a resonator sweep looked scrambled and differently
+  on each bitstream load. `get_raw()` and the raw decimated buffer are not
+  corrected (they hold -x/2 rounded down). Declared weights and stock images
+  are unchanged.
 - RF-board output gate: `RFQickSoc216V1` opens the gate (`rfb_gate_gpio`)
   before configuring the cards, and keeps its status word in
   `soc.rfb_gate_status` (0xf: board seen, outputs enabled), with a warning if
@@ -90,8 +101,8 @@ firmware):
 - `set_dac_avtt()` and `control_fan()` find the ZCU208/ZCU216 port expander
   by its label instead of assuming `/dev/gpiochip2`; ZCU208 CLK104 DAC PLL
   reference enabled correctly.
-- Documentation: what the weighted buffer does with the default weights
-  (-0.5j; unchanged), sweep steps rounded down, short `final_delay` makes the
+- Documentation: what the weighted buffer does with weights (upstream's
+  default -0.5j; the lab default is above), sweep steps rounded down, short `final_delay` makes the
   next shot's first entries late, SPI slave-select comment.
 - `prepare_round` resets the tProc before arming the buffers (already in
   0.2.450.1; one copy kept).
@@ -101,8 +112,7 @@ not used by anything else); `qick.lab_release.default_firmware()`.
 
 Not included: the daughter-card bus lock, the SPI wait, the nested
 card-select change, the gain-rounding option, the short-`final_delay`
-warning, the changed weighted-buffer default weights, the box-detection
-module and the `rfbox` driver.
+warning, the box-detection module and the `rfbox` driver.
 
 ## 0.2.450.1 (2026-11-28)
 

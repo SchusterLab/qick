@@ -41,6 +41,25 @@ value") is therefore multiplication by **-j** * 32766/65536: the decimated and
 accumulated I is +0.49997 x input Q and Q is -0.49997 x input I, a -90 degree
 rotation. A real gain of 0.49997 is `(0, 32766)`.
 
+Lab library (2026-12-06, `lab/dac-zero-crossing` line): the default became `(0, 32766)`,
+and processed data from such windows (`acquire`, `acquire_decimated`, thresholds)
+were divided by the gain and corrected by +0.5 per sample for the floor, so they
+read as an averaging buffer would. Raw buffers unchanged.
+
+Lab release 0.2.450.2 (2026-12-11): the default is `(0, -32768)`, i.e. `y = floor(-x/2)`,
+and the correction is `(y + 0.25) / (-0.5)`. Reason: `floor(x * 32766/65536)` is
+`x/2 - 1` for positive even `x` and `x/2` for negative even `x` (the weight is a hair
+under one half), so its offset depends on the sign of each sample. For signals of a
+few LSB per sample, which an ordinary resonator readout gives, a fixed correction
+then leaves an error of up to about 0.5 LSB that moves with the signal's phase
+(numpy, bit model: 0.26 LSB at a zero mean with 1.5 LSB noise, still 0.15 at 8 LSB
+noise). With the weight -32768 the gain is exactly -1/2: even `x` exact, odd `x`
+low by 1/2, a mean offset of 1/4 that does not depend on the signal once the noise
+makes odd and even samples equally likely (about 1 LSB rms; below 0.7 LSB it does
+depend on it). The 32-bit products cannot wrap with `wI = 0` (see the range
+section; the corner run covered `(0, -32768)`). Raw buffers are uncorrected: they
+hold `-x/2` rounded down.
+
 The accumulated buffer stores the 32-bit sum of the `y` of the window
 (`get_accumulated`: lower 32 bits I, upper Q); the decimated buffer stores `y`
 itself (`get_decimated`: lower 16 bits I, upper Q). The sum of a window's
