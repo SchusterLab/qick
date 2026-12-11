@@ -731,9 +731,13 @@ class RFQickSocMixin(ABC):
     Use this mixin class (or a subclass) in combination with QickSoc (or a subclass) to enable RF board support.
     """
     HAS_LO = True
-    def __init__(self, bitfile, clk_output=None, **kwargs):
+    def __init__(self, bitfile, clk_output=None, rfb_gate=True, **kwargs):
         """
         A bitfile must always be provided, since the default bitstream will not work with the RF board.
+
+        rfb_gate (lab): on lab firmware with the RF-board output gate (rfb_gate_gpio), set its
+        software enable before configuring the board (default). False leaves the gate as it is.
+        Firmware without the gate is not touched either way.
 
         The ZCU111 RF board takes its LO reference from the ZCU111 clock output.
         So if clk_output is None, the clocks will be re-initialized every time.
@@ -752,7 +756,32 @@ class RFQickSocMixin(ABC):
         # Bias channels.
         self.biases = []
 
+        # lab addition: lab firmware (standard-r31 and later) gates every RF-board output (rfb_gate,
+        # high-impedance after configuration); open it before talking to the cards. The firmware still
+        # keeps the pins high-impedance when no RF board is detected, so this is safe on a bare ZCU216.
+        self.rfb_gate_status = None
+        if rfb_gate:
+            self._open_rfb_gate()
+        elif 'rfb_gate_gpio' in self.ip_dict:
+            self.rfb_gate_status = self.rfb_gate_gpio.read(0x8)
+            logger.info("RF-board output gate left as it was (rfb_gate=False), status 0x%x"%(self.rfb_gate_status))
         self._rfb_config()
+
+    def _open_rfb_gate(self):
+        """Lab firmware: set the software enable of the RF-board output gate (rfb_gate_gpio channel 1
+        bit 0; bit 1, the presence bypass, is left clear). Returns the gate status word (channel 2:
+        bit 0 present, 1 FANFAILn, 2 OVERTEMPn, 3 outputs enabled), or None without the gate."""
+        if 'rfb_gate_gpio' not in self.ip_dict:
+            return None
+        gate = self.rfb_gate_gpio
+        gate.write(0x0, 1)
+        status = gate.read(0x8)
+        self.rfb_gate_status = status
+        if not status & 0x8:
+            logger.warning("RF-board output gate enabled but outputs stay off (status 0x%x): no RF board detected"%(status))
+        else:
+            logger.info("RF-board output gate: software enable set, outputs enabled (status 0x%x)"%(status))
+        return status
 
     @abstractmethod
     def _rfb_config(self):
