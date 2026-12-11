@@ -779,10 +779,11 @@ class QickConfig():
 
         Step 2 is not desirable for us, so we must undo it.
 
-        The rounding gives unexpected results sometimes: it's hard to tell if a freq will get rounded up or down.
-        This is important if the demanded frequency was rounded to a valid frequency for frequency matching.
-        The safest way to get consistent behavior is to always round to a valid NCO frequency.
-        We are trusting that the floating-point math is exact and a number we rounded here is still a round number in the RFdc driver.
+        We round to a valid NCO frequency (and to a valid readout frequency, for frequency matching).
+        The driver's floating-point math does not keep such a number exact: the word comes out a hair above or
+        below the integer, and a hair below is truncated one step (fs/2**48) low.
+        RFDC.set_mixer_freq() therefore hands the driver the folded value, offset by half a step (helpers.nco_driver_freq),
+        so the NCO gets exactly the word for 'rounded'; 'rounded' and 'setval' here are not offset.
         """
         cfg = {}
         cfg['userval'] = mixer_freq
@@ -1226,7 +1227,10 @@ class AbsQickProgram(ABC):
         weights : numpy.ndarray
             Array of int16, shape (N, 2), representing an IQ array by which to multiply the readout window.
             Can only be used if this readout channel has a weighted buffer.
-            If left as None, the weights will be set to [2**15-2, 0] (the maximum positive real value).
+            The firmware multiplies each decimated sample x = I + jQ by (w[:,1] - j*w[:,0])/2**16 and rounds down,
+            so a weight of full scale (2**15-2) scales the signal by 0.5.
+            If left as None, the weights will be set to [2**15-2, 0], which multiplies the signal by -0.5j (half amplitude, rotated by -90 degrees);
+            [0, 2**15-2] multiplies it by 0.5 with no rotation.
             If used, N must equal the number of decimated samples in the readout window.
         """
         ro_cfg = self.soccfg['readouts'][ch]
@@ -1237,6 +1241,9 @@ class AbsQickProgram(ABC):
         else:
             cfg['length'] = length
         cfg['length_us'] = self.cycles2us(cfg['length'], ro_ch=ch)
+        # the buffers load length-1 into a 32-bit window counter, so a length of 0 would give a window of 2**32 samples
+        if cfg['length'] < 1:
+            raise RuntimeError("readout %d was declared with length %s, which is %d samples; the minimum is 1"%(ch, length, cfg['length']))
         # this number comes from the fact that the ADC is 12 bit + 3 bits from decimation = 15 bit
         # and the sum buffer values are 32 bit signed
         # TODO: check this math
