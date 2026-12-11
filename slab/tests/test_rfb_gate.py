@@ -64,15 +64,19 @@ def rfboard(monkeypatch):
     for name, mod in (('pynq', pynq), ('pynq.overlay', overlay), ('pynq.buffer', buffer),
                       ('xrfdc', xrfdc), ('xrfclk', xrfclk), ('qick.board_utils', board_utils)):
         monkeypatch.setitem(sys.modules, name, mod)
-    for name in [n for n in sys.modules if n.startswith('qick.')]:
+    # import qick.rfboard afresh against the stand-ins, and put every qick module (and the package's
+    # attributes, which `import qick.x.y as z` follows) back afterwards, for the other tests
+    before = {n for n in sys.modules if n == 'qick' or n.startswith('qick.')}
+    for attr in ('qick', 'rfboard', 'streamer', 'drivers', 'ip', 'board_utils', 'ipq_pynq_utils'):
+        # restored on teardown, or removed if it was not there before
+        monkeypatch.setattr(qick, attr, getattr(qick, attr, None), raising=False)
+    for name in [n for n in before if n != 'qick' and n not in ('qick.board_utils', 'qick.ipq_pynq_utils',
+                                                               'qick.ipq_pynq_utils.ipq_pynq_utils')]:
         if name.split('.')[1] in ('qick', 'rfboard', 'streamer', 'drivers', 'ip'):
-            monkeypatch.delitem(sys.modules, name, raising=False)
-    mod = importlib.import_module('qick.rfboard')
-    yield mod
-    for name in ('qick.qick', 'qick.rfboard', 'qick.streamer'):
-        sys.modules.pop(name, None)
-    for name in [n for n in sys.modules if n.startswith('qick.drivers') or n == 'qick.ip']:
-        sys.modules.pop(name, None)
+            monkeypatch.delitem(sys.modules, name)
+    yield importlib.import_module('qick.rfboard')
+    for name in [n for n in sys.modules if n.startswith('qick.') and n not in before]:
+        del sys.modules[name]
 
 
 def make_soc(rfboard, gpio, **kwargs):
