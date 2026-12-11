@@ -7,6 +7,7 @@ Standard library only, so it works on a PC without pynq and on a board.
     print(lr.notes())            # LAB_RELEASE.md
     lr.firmware()                # list of lab firmware builds
     lr.identify('/path/to/qick.bit')   # the matching build, or None
+    lr.default_firmware()        # the build this release is meant to run with
 """
 import hashlib
 import json
@@ -31,6 +32,18 @@ def firmware():
     """Lab firmware builds, newest last: list of dicts (name, release, sha256s, summary, status)."""
     with open(os.path.join(_HERE, 'lab_firmware.json')) as f:
         return json.load(f)['builds']
+
+
+def default_firmware(release=None):
+    """The manifest entry of the default firmware image for a lab release (default: this library's), or None."""
+    if release is None:
+        release = version().split('+')[0]
+    with open(os.path.join(_HERE, 'lab_firmware.json')) as f:
+        name = json.load(f).get('defaults', {}).get(release)
+    for build in firmware():
+        if build['name'] == name:
+            return build
+    return None
 
 
 def _sha256(path):

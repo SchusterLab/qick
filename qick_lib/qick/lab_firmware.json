@@ -1,5 +1,8 @@
 {
-  "comment": "Lab firmware builds and the lab library release they were made for. Identify a bitfile with qick.lab_release.identify(path).",
+  "comment": "Lab firmware builds and the lab library release they were made for. Identify a bitfile with qick.lab_release.identify(path). 'defaults' names each release's default image; that build also carries 'default_for'.",
+  "defaults": {
+    "0.2.450.2": "slab_tprocv2_216rfb_2026-11-29_standard-r31"
+  },
   "builds": [
     {
       "name": "slab_tprocv2_216_2026-11-25_overflow-fix",
@@ -118,15 +121,16 @@
     {
       "name": "slab_tprocv2_216rfb_2026-11-29_standard-r31",
       "board": "ZCU216 (QICK box RF board v2, or bare)",
-      "release": "unreleased (after 0.2.450.1); the library must enable rfb_gate_gpio before using the RF board",
+      "release": "0.2.450.2",
       "source": "branch lab/box-firmware, commit c9b24e08, make_bd.py --variant standard",
       "vivado": "2024.1",
       "timing": "WNS +0.003 ns, WHS +0.007 ns",
       "bit_sha256": "d24e985c75fe62aded899bcad5809e77779da1997e40fb6a488767183b5fd11f",
       "hwh_sha256": "632cf2697594310c5776e026b4efe954e67d9486ee230722b02751de1e308073",
       "uid": "0x22DB0931",
-      "summary": "The lab image candidate: as 2026-11-28b_standard (PMOD0 triggers) with tProc revision 31: lost-push flags (FIFO_GUARD 8), held-push fix (pushes held while the core is stopped are cleared on a core reset), sticky late-dispatch flags (LATE_FLAG 1) and the double-dispatch fix.",
-      "status": "not run on a board"
+      "summary": "The lab default image of release 0.2.450.2: as 2026-11-28b_standard (PMOD0 triggers) with tProc revision 31: lost-push flags (FIFO_GUARD 8), held-push fix (pushes held while the core is stopped are cleared on a core reset), sticky late-dispatch flags (LATE_FLAG 1) and the double-dispatch fix. Does not have the DAC dither stage (small-gain floor) or the tProc-to-generator start-slip fix.",
+      "status": "not run on a board (to be updated after the board check of release 0.2.450.2)",
+      "default_for": "0.2.450.2"
     },
     {
       "name": "slab_tprocv2_216rfb_2026-11-29_standard-intclk-r31",

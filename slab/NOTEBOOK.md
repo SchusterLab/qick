@@ -3,6 +3,33 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-12-11: release 0.2.450.2 prepared (branch `lab/release-0.2.450.2`, not tagged)
+
+Library for the `standard-r31` image: `main` + `lab/box-firmware` (10df6e64) +
+`feat/lib-fixes-combined` (ba32a4c7). Conflicts only in this file and
+`CHANGES.md` (both sides kept). The reset-before-arm change was identical on
+both sides. Missing after the merges: nothing opened the RF-board output gate
+(the code was only on the `lab/dac-zero-crossing` lineage, bundled with the
+weighted-default change); ported the gate part alone to `rfboard.py`, with an
+off-board test.
+
+Checked offline: r31 `.hwh` has `qick_processor_0` COREREVISION 31,
+`TIME_SYNC_PERIOD` 28, `FIFO_GUARD` 8, `LATE_FLAG` 1, `PMEM_AW` 13, and
+`rfb_gate_gpio` (dual axi_gpio, 2 outputs, 4 status inputs); the tProc
+driver's `_init_config` on those parameters gives `time_sync_period` 28,
+`queue_flags` and `late_flags` true, and a config built with them compiles
+programs and refuses an off-grid phase reset. A stock rev-27 RF-board
+config, the testbench config and a rev-21 copy construct and compile with
+all three features off. The bit and hwh sha256s match the manifest.
+
+Late flag in xsim of the lab tProc (r31 sources, `slab/sim/fifo_overflow`
+bench with a `final_delay` setting; one readout config, pulse and trigger
+per shot, 40 shots): `final_delay` 0 and 0.05 us set the trigger and wave
+late flags (register 9 = 0x00c42809), 0.2 us and above clean. So on r31 a
+short `final_delay` that used to play the next shot's first entries late
+without notice now raises `RuntimeError` every round. Stated in the release
+notes. Not run on a board.
+
 ## 2026-11-30: image 2026-11-30_standard-sgb: the candidate-B generator meets timing (branch `lab/box-firmware`)
 
 One full build of `make_bd.py --variant standard --sg-b` at commit `a1efa428` (the merge
