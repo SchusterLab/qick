@@ -19,7 +19,7 @@ module qproc_axi_reg(
    input  wire  [31:0]   TPROC_R_DT1  ,    
    input  wire  [31:0]   TPROC_R_DT2  ,    
    input  wire  [31:0]   TIME_USR     ,
-   input  wire  [2:0]    TPROC_ERR    ,    
+   input  wire  [15:0]   TPROC_ERR    ,    
    input  wire  [31:0]   TPROC_STATUS ,    
    input  wire  [31:0]   TPROC_DEBUG     
 );

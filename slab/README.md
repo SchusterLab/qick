@@ -41,6 +41,8 @@ To make a release:
 
 The library on the board and the library on the PC have to match. If you
 install this fork on a PC, install the same commit on the board.
+Installing a release on a board and a PC, loading its firmware, and going
+back: [DEPLOY.md](DEPLOY.md).
 
 ## Branches
 
@@ -99,15 +101,35 @@ Anything that touches the FPGA needs a board.
 ## Building firmware
 
 The lab machine has Vivado 2024.1 (the newest its licence allows); upstream's
-projects are written for 2023.1. The lab project
-`firmware/projects/slab_tprocv2_216` is set up for 2024.1:
+projects are written for 2023.1. The lab has one ZCU216 firmware, built from
+the QICK-box (RF board v2) design and used on boxes and bare ZCU216 boards
+alike. Its project `firmware/projects/slab_tprocv2_216` is set up for 2024.1.
+Variants (buffer type, memory sizes, ...) are named presets in `make_bd.py`
+(`python3 make_bd.py --list`); `standard` is the lab image.
+On every variant the tProc triggers 0-4 also come out, ungated, on the
+ZCU216 PMOD0 header at the eval design's pins (trig_n on PMOD0_n, OR-ed with
+the `pmod_led_gpio` bits that the RF-board design puts there), and on the
+gated SPARE0-4 lines of the RF board. `standard-intclk` is the same image on
+the integer clock plan (`clocks = "integer"`, see `slab/notes/clock-plan.md`
+on `lab/clock-plan`); it is experimental until it has run on a board.
+`--sg-b` (any variant) puts the candidate-B generator `axis_sg_b_v1` on
+generator channel 0 (`lab/qick2-generator`); the one full image built with it
+misses timing on the generator clock (NOTEBOOK 2026-11-29).
 
     cd firmware/projects/slab_tprocv2_216
-    python3 make_bd.py                      # only after the stock design changes upstream
-    vivado -mode batch -source proj.tcl     # creates the project in ./top
+    python3 make_bd.py --variant standard --info <out>/build.json
+    vivado -mode batch -source build.tcl -tclargs standard 0x<uid from build.json>
+    vivado -mode batch -source polish.tcl -tclargs <routed.dcp> <outdir> 0x<uid>   # if short on timing
+    vivado -mode batch -source fix_casc.tcl -tclargs <routed.dcp> <outdir> 0x<uid> # if write_bitstream stops on DRC CASC-31
+    python3 finish_build.py <out> --bit ... --hwh ... --timing ... --util ...
 
-then launch synthesis and implementation (`launch_runs impl_1 -to_step
-write_bitstream`). On the lab machine Vivado runs in a container that cannot
+`make_bd.py` must run in the git checkout (it records the commit); commit
+first so the build description names a clean commit. Machine load has
+crashed Vivado runs here ("library is corrupt", segfaults); reopen the
+project and relaunch the failed run. One failure was a single flipped bit in a
+generated IP source (NOTEBOOK 2026-11-29): if an out-of-context run fails on
+an encrypted file it cannot decrypt, compare that file with the Vivado
+install before relaunching. On the lab machine Vivado runs in a container that cannot
 see `/home/projects`, so copy `firmware/` (without the other projects) to a
 directory under `/tmp` or `/home/slab` and run
 `/opt/xilinx/vivado-shell vivado ...` there.
