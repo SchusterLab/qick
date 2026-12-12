@@ -244,3 +244,5 @@ New items found on the way:
 
 **12-12, from a lab board (PYNQ 2.7):** `QickSoc` raises DAC_AVTT to 3.0 V whenever the image's DACs are not in 20 mA mode. On boards shared with older libraries or images that expect 2.5 V this is unwanted; suggest an opt-out argument (e.g. `QickSoc(manage_avtt=False)`). With the gpiochip fix (internal #159) the raise now succeeds on PYNQ 2.7 boards where it used to crash, so the opt-out matters more.
 
+**12-12, last pull requests opened (under the fleet rule: file upstream fixes as PR or issue).** Instead of issues, the remaining items went in as pull requests marked for discussion: internal #200 card-bus lock, #201 gain rounding option, #202 nested card select, #203/#204 RF-board output enable (firmware/library; deliberate behaviour change), #205 mux8 exact-length option (mainly the question whether nsamp + 2 is intended), #206 start-slip crossing (latency about 2 ns shorter, varies about 1.6 ns between builds; residual slips stated). Every item in this log with a written fix is now submitted.
+
