@@ -3,6 +3,15 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-12-12: RISC-Q fixes 0005/0006: Vivado OOC cost (branch `lab/riscq-formal`)
+
+Measured with the conductor study's unchanged OOC flow (`results/fpga-riscq-fixes.txt`).
+The recorded system `_rrr` result (+12 ps) reproduces exactly. With 0005: −9 ps; with 0005 +
+0006: +14 ps, +57 LUT, +38 FF. Moving the constraint by ∓9 ps spreads the original over
+580-611 MHz, so the fixes change nothing measurable and none of the builds has real margin at
+599.04 MHz. 0006's redirect and `mepc` logic is 60-80 ps from critical; 0005's gate lands on
+the decode registers' reset pins and becomes a near-critical path family. No 0007.
+
 ## 2026-11-30: conductor study: FPGA results (branch `lab/qick2-conductor`)
 
 OOC place-and-route on the ZCU216 part (`slab/sim/qick2_conductor/results/fpga.txt`).

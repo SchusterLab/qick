@@ -186,6 +186,45 @@ ns per decision at the clock each configuration meets (clocks measured × period
 At half rate the handoff to the 599.04 MHz side is a registered crossing: about + 1 core
 clock each way (*estimated*, not built).
 
+### riscv-formal fixes 0005/0006: measured cost (2026-12-12)
+
+Same OOC flow, part, constraint and harness as the table above (`syn/ooc.tcl` unchanged,
+sources staged as `syn/queue.sh` does); raw numbers in `results/fpga-riscq-fixes.txt`.
+"0005" gates the decoder's side-effect flags with `LEGAL`; "0006" makes a misaligned taken
+target trap (3:1 redirect select, PC carried to jumpAt for `mepc`).
+
+| Build | sys `_rrr` WNS / WHS ps | sys fmax MHz | sys LUT / FF / DSP | core WNS ps | core fmax | core LUT / FF |
+|---|---|---|---|---|---|---|
+| original (0001-0004) | +12 / +42 | 603.5 | 1777 / 1736 / 4 | +29 | 609.8 | 1501 / 1288 |
+| + 0005 | −9 / +44 | 595.9 | 1806 / 1735 / 4 | +18 | 605.7 | 1514 / 1288 |
+| + 0005 + 0006 | **+14** / +43 | **604.2** | 1834 / 1774 / 4 | −6 | 597.0 | 1547 / 1320 |
+
+- The original reproduces the recorded result exactly (+12 ps, 1777 / 1736; core +29 ps,
+  1501 / 1288): the flow is deterministic, a re-run with identical inputs gives identical numbers.
+- Placement noise: the same three system builds with the constraint moved by ∓9 ps
+  (1.660 / 1.678 ns) give fmax 610.9 / 580.4 (original), 602.4 / 592.1 (+0005),
+  604.6 / 594.9 (+0005+0006). The original alone spans 580-611 MHz across three nearly equal
+  constraints, so the differences between the three builds (−9 to +14 ps) are inside the
+  noise. No build has real margin at 599.04 MHz; the recorded +12 ps was a favourable placement.
+- Cost: +57 LUT, +38 FF in the system (+29 LUT from 0005, +28 LUT and +39 FF from 0006),
+  BRAM and DSP unchanged. Yosys had estimated +18 LUT, +31 FF.
+- Worst paths: in the failing builds they are paths that were already critical (sys +0005:
+  execute operand → branch `TAKE`; core +0005+0006: decode `RS2` → forward select → `SRC2`,
+  5 levels, the same write-back → operand path that limits the original). The system build
+  with both patches is limited by the ALU adder (`SRC1` → `ALU_RESULT`).
+- 0006's new logic is not near critical: worst slack into the PC register (through the
+  widened redirect) +62 ps (original +97), into `mepc` +83 ps (original +138).
+- 0005 is visible: Vivado maps "flag AND `LEGAL`" onto the decode registers' synchronous
+  reset pins, and `Fetch.WORD` → legality decode → R becomes a near-critical family: the
+  worst path to the decode registers goes from +115 ps (original) to −8 ps (+0005) and +27 ps
+  (+0005+0006), and it is the worst path of core +0005 (+18 ps) and of sys +0005+0006 at
+  1.660 ns (+6 ps). If it ever limits, the gate can move one stage earlier (decode `LEGAL`
+  into the skid) at no change in behaviour (*estimated*, not built).
+- The cheaper `mepc` variant (`mepc = LINK_PC − 4` at jumpAt, `LINK_PC` is already there for
+  the redirect) would drop the 32-bit PC register 0006 adds (about −30 FF) for a 30-bit
+  decrement on `mepc`'s input (about +8 LUT and a carry chain on a path with +83 ps); it would
+  not move the worst path. Not built (*estimated*), because 0006's logic is not what limits.
+
 ## Verification of RISC-Q (reproduced and independent)
 
 - **Their lock-step** (`RvTestSim`, RVLS/Spike compares every retired instruction):
@@ -213,9 +252,10 @@ clock each way (*estimated*, not built).
   side-effect flags with LEGAL) and 0006 (misaligned target traps) fix both: with illegal words
   and misaligned targets allowed, all of the checks above pass, the planted-bug mutants are
   caught, and the fixed core passes the lock-step (43/43, 8/8 of our ELFs with the Zicond
-  test) and riscv-arch-test (43/43, 45/45) runs. Cost not measured in Vivado; Yosys proxy
-  +18 LUT, +31 FF (the PC carried one stage for mepc). 0006 widens the PC redirect select, so
-  the OOC timing run comes before adopting it.
+  test) and riscv-arch-test (43/43, 45/45) runs. Vivado OOC (section "riscv-formal fixes
+  0005/0006: measured cost"): system `_rrr` +14 ps with both patches (original +12, +0005 −9),
+  +57 LUT, +38 FF; the differences are inside placement noise and 0006's redirect/`mepc` logic
+  is not near critical.
 - **Findings in RISC-Q** (not reported to them):
   1. Misaligned loads and stores neither trap nor work: `lw` at address+1 returns the
      aligned word shifted (0x00443322 for 0x44332211 / 0x88776655), a misaligned `sw`

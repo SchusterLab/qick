@@ -224,15 +224,26 @@ were not run and the reproduction reports only x1); misaligned-target traps in s
 beyond the reproduction (riscv-arch-test 3.10.0 has its misalignment tests in the privileged
 suite, not run).
 
-Cost: Vivado timing and utilisation were not rerun (synthesis and implementation with the
-vendor tools are outside what this work may run), so the effect on the 12 ps OOC margin is not
-measured. Yosys `synth_xilinx -family xcup -flatten` as a proxy (not Vivado's mapping):
-LUTs 1650 -> 1668 (+18, +1.1 %), FDRE 1517 -> 1548 (+31: the PC carried one stage further for
-`mepc`; reusing `LINK_PC - 4` would avoid it), CARRY4, DSP48E2 and RAM32M16 unchanged. On the
-timing side, 0005 adds one AND before the decode register on each gated flag, and 0006 widens
-the redirect payload select at jumpAt from 2:1 to 3:1 with registered inputs. The redirect is on
-the PC path, so the Vivado OOC run of the conductor note is the check to make before adopting
-0006; 0005 does not touch that path.
+Cost, measured (2026-12-12) with the conductor note's Vivado 2024.1 OOC flow, unchanged
+(`slab/sim/qick2_conductor/syn/ooc.tcl`, xczu49dr-2, 599.04 MHz; numbers in
+`slab/sim/qick2_conductor/results/fpga-riscq-fixes.txt`, discussion in the note's section
+"riscv-formal fixes 0005/0006: measured cost"):
+
+| Build | system (`_rrr`) WNS | fmax MHz | LUT / FF / DSP | core alone WNS | LUT / FF |
+|---|---|---|---|---|---|
+| original (0001-0004) | +12 ps | 603.5 | 1777 / 1736 / 4 | +29 ps | 1501 / 1288 |
+| + 0005 | −9 ps | 595.9 | 1806 / 1735 / 4 | +18 ps | 1514 / 1288 |
+| + 0005 + 0006 | +14 ps | 604.2 | 1834 / 1774 / 4 | −6 ps | 1547 / 1320 |
+
+The original reproduces the recorded +12 ps exactly. Moving the constraint by ∓9 ps spreads
+the original over 580-611 MHz, so the three builds are not distinguishable: none has real
+margin at 599.04, with or without the fixes. 0006's widened redirect and `mepc` are not near
+critical (+62 ps into the PC register, +83 ps into `mepc`); the failing builds' worst paths
+are pre-existing ones (operand → `TAKE`, decode `RS2` → forward select). 0005 is visible:
+Vivado puts the `LEGAL` gate on the decode registers' synchronous reset pins, and that path
+family goes from +115 ps to about 0 to +30 ps. Yosys had estimated +18 LUT, +31 FF; Vivado
+gives +57 LUT, +38 FF in the system. `mepc = LINK_PC − 4` instead of the carried PC would
+save about 30 FF and not move the worst path (*estimated*, not built).
 
 ## Not covered
 

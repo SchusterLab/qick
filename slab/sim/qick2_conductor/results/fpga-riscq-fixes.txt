@@ -1,0 +1,19 @@
+# riscv-formal fixes on rq_np_zicond_mulreg: OOC place-and-route, xczu49dr-ffvf1760-2-e, Vivado 2024.1,
+# syn/ooc.tcl unchanged, sources staged as syn/queue.sh does (2026-12-12). fmax = 1/(period - WNS).
+# orig = patches 0001-0004 (rq_np_zicond_mulreg.v sha256 ce78016d...), f5 = + 0005 (90eec1a6...),
+# f56 = + 0005 + 0006 (0790a7b6...). sys_* = cond_top with COND_REQ_REG COND_RSP_REG (the _rrr harness).
+# _p1.660 / _p1.678: same flow with the clock constraint moved by -9 / +9 ps, to see placement noise.
+# Re-running a job with identical inputs gives identical results (sys_orig = recorded sys_rq_np_zicond_mulreg_rrr).
+job                           period     WNS    fmax    LUT     FF  BRAM  DSP    WHS
+core_f5                        1.669   0.018   605.7   1514   1288     0    4  0.042
+core_f56                       1.669  -0.006   597.0   1547   1320     0    4  0.047
+core_orig                      1.669   0.029   609.8   1501   1288     0    4  0.044
+sys_f5                         1.669  -0.009   595.9   1806   1735   4.5    4  0.044
+sys_f56                        1.669   0.014   604.2   1834   1774   4.5    4  0.043
+sys_f56_p1.660                 1.660   0.006   604.6   1826   1776   4.5    4  0.043
+sys_f56_p1.678                 1.678  -0.003   594.9   1827   1778   4.5    4  0.042
+sys_f5_p1.660                  1.660   0.000   602.4   1794   1735   4.5    4  0.047
+sys_f5_p1.678                  1.678  -0.011   592.1   1808   1751   4.5    4  0.046
+sys_orig                       1.669   0.012   603.5   1777   1736   4.5    4  0.042
+sys_orig_p1.660                1.660   0.023   610.9   1787   1736   4.5    4  0.041
+sys_orig_p1.678                1.678  -0.045   580.4   1773   1749   4.5    4  0.042
