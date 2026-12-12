@@ -32,11 +32,18 @@ file, and its own copy of `qick` comes first:
 
 The last line must print `0.2.450.2` and a path inside
 `/opt/qick-venvs/slab-0.2.450.2`. Start the board server (Pyro) and notebooks
-with that environment's `python`. These board steps have not yet been run on a
-lab board; the PYNQ environment's path differs between PYNQ versions, which is
-why it is read from `pynq_venv.sh` rather than written out.
+with that environment's `python`. The PYNQ environment's path differs between
+PYNQ versions, which is why it is read from `pynq_venv.sh` rather than written out.
 
-Until the tag exists, use the branch: `...@lab/release-0.2.450.2`.
+Reported from the first lab installs (2026-12-12):
+- On a PYNQ 3.8 board image, the check line and anything else that constructs
+  the board fails with `KeyError: 'BOARD'` from `xrfclk` unless `/etc/profile`
+  has been sourced: `sudo -i` does not source it for a command run without a
+  login shell. Run `source /etc/profile` first (or start the server from a
+  login shell).
+- On a PC without git, pip accepts the tag's archive instead:
+  `pip install "qick @ https://github.com/SchusterLab/qick/archive/refs/tags/slab-0.2.450.2.zip"`
+  (the same form works as a labdev `--extra-requirement`).
 
 ## Firmware
 
