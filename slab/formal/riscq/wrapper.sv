@@ -13,6 +13,7 @@
 //  RISCQ_ASSUME_ALIGNED: the retired stream contains no misaligned load/store address and no
 //  taken branch/jump to a target that is not 4-byte aligned (the core neither traps on nor
 //  handles these; see README).
+//  RISCQ_ASSUME_ALIGNED_MEM / RISCQ_ASSUME_ALIGNED_CF: either half of RISCQ_ASSUME_ALIGNED.
 //  RISCQ_ASSUME_NO_ILLEGAL: no illegal instruction retires (see below).
 //  Power-up model (setup.sh adds it to the core copy): mtvec and mepc, which have no reset,
 //  start with bits [1:0] = 0, the only values their WARL writes can produce; all other
@@ -136,6 +137,16 @@ module rvfi_wrapper (
 `endif
 
 `ifdef RISCQ_ASSUME_ALIGNED
+`define RISCQ_ASSUME_ALIGNED_MEM
+`define RISCQ_ASSUME_ALIGNED_CF
+`endif
+`ifdef RISCQ_ASSUME_ALIGNED_MEM
+`define RISCQ_ALIGN_LOGIC
+`endif
+`ifdef RISCQ_ASSUME_ALIGNED_CF
+`define RISCQ_ALIGN_LOGIC
+`endif
+`ifdef RISCQ_ALIGN_LOGIC
 	// Architectural values of the retiring instruction (from its RVFI record).
 	wire [6:0]  op  = rvfi_insn[6:0];
 	wire [2:0]  f3  = rvfi_insn[14:12];
@@ -163,7 +174,12 @@ module rvfi_wrapper (
 	wire [31:0] jalr_t = (r1 + immI) & ~32'd1;
 	wire misal_cf = (op == 7'b1101111 && immJ[1]) || (op == 7'b1100111 && f3 == 0 && jalr_t[1]) ||
 		(op == 7'b1100011 && take && immB[1]);
-	always @* if (!reset && rvfi_valid) assume (!misal_mem && !misal_cf);
+`ifdef RISCQ_ASSUME_ALIGNED_MEM
+	always @* if (!reset && rvfi_valid) assume (!misal_mem);
+`endif
+`ifdef RISCQ_ASSUME_ALIGNED_CF
+	always @* if (!reset && rvfi_valid) assume (!misal_cf);
+`endif
 `endif
 
 `ifdef RISCQ_ASSUME_NO_ILLEGAL

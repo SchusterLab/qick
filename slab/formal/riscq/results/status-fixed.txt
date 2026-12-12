@@ -1,0 +1,59 @@
+# riscv-formal status lines, fixed core (patches 0001-0006), 2026-12-12: <variant> <check> <PASS|FAIL> <rc> <seconds>
+# mutants: planted bugs in a copy of the fixed core; FAIL = caught
+memaln causal_ch0             PASS 0 25
+memaln ill_ch0                PASS 0 8
+memaln insn_add_ch0           PASS 0 6
+memaln insn_addi_ch0          PASS 0 7
+memaln insn_and_ch0           PASS 0 4
+memaln insn_andi_ch0          PASS 0 6
+memaln insn_auipc_ch0         PASS 0 5
+memaln insn_beq_ch0           PASS 0 10
+memaln insn_bge_ch0           PASS 0 9
+memaln insn_bgeu_ch0          PASS 0 11
+memaln insn_blt_ch0           PASS 0 9
+memaln insn_bltu_ch0          PASS 0 8
+memaln insn_bne_ch0           PASS 0 9
+memaln insn_czero_eqz_ch0     PASS 0 5
+memaln insn_czero_nez_ch0     PASS 0 5
+memaln insn_jal_ch0           PASS 0 10
+memaln insn_jalr_ch0          PASS 0 6
+memaln insn_lb_ch0            PASS 0 16
+memaln insn_lbu_ch0           PASS 0 24
+memaln insn_lh_ch0            PASS 0 21
+memaln insn_lhu_ch0           PASS 0 20
+memaln insn_lui_ch0           PASS 0 6
+memaln insn_lw_ch0            PASS 0 25
+memaln insn_or_ch0            PASS 0 8
+memaln insn_ori_ch0           PASS 0 11
+memaln insn_sb_ch0            PASS 0 33
+memaln insn_sh_ch0            PASS 0 32
+memaln insn_sll_ch0           PASS 0 12
+memaln insn_slli_ch0          PASS 0 12
+memaln insn_slt_ch0           PASS 0 11
+memaln insn_slti_ch0          PASS 0 9
+memaln insn_sltiu_ch0         PASS 0 10
+memaln insn_sltu_ch0          PASS 0 13
+memaln insn_sra_ch0           PASS 0 20
+memaln insn_srai_ch0          PASS 0 14
+memaln insn_srl_ch0           PASS 0 13
+memaln insn_srli_ch0          PASS 0 12
+memaln insn_sub_ch0           PASS 0 17
+memaln insn_sw_ch0            PASS 0 21
+memaln insn_xor_ch0           PASS 0 10
+memaln insn_xori_ch0          PASS 0 9
+memaln liveness60w4_ch0       PASS 0 76
+memaln liveness_ch0           PASS 0 30
+memaln pc_bwd_ch0             PASS 0 19
+memaln pc_fwd_d20_ch0         PASS 0 573
+memaln reg_abc_ch0            PASS 0 579
+memaln trapclean_ch0          PASS 0 7
+memaln unique_ch0             PASS 0 19
+memaltops insn_mul_ch0           PASS 0 6
+memaltops insn_mulh_ch0          PASS 0 6
+memaltops insn_mulhsu_ch0        PASS 0 8
+memaltops insn_mulhu_ch0         PASS 0 5
+mutant altops_swap: insn_mul_ch0 FAIL 0 41
+mutant altops_swap: insn_mulhu_ch0 FAIL 0 46
+mutant or_xor: insn_or_ch0 FAIL 0 48
+mutant or_xor: insn_ori_ch0 FAIL 0 36
+mutant no_fwd_rs2: reg_ch0 FAIL 0 167

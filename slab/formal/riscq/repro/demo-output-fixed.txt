@@ -1,0 +1,8 @@
+# fixed core (patches 0001-0006): vvp -n sim +insn=<word>
+insn 00000073: trapped; x1 at the handler = 5
+insn 8ff070b3: trapped; x1 at the handler = 5
+insn 028040b3: trapped; x1 at the handler = 5
+insn 00142027: trapped; x1 at the handler = 5
+insn 00000861: trapped; x1 at the handler = 5
+insn 00000000: trapped; x1 at the handler = 5
+insn 0060006f: trapped; x1 at the handler = 5

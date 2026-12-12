@@ -9,6 +9,7 @@ import riscq.riscv.decode.Decode
 import riscq.riscv.fetch.Fetch
 import riscq.riscv.execute.{Execute, LsuPlugin}
 import riscq.riscv.csr.CsrPlugin
+import riscq.riscv.regfile.RegFilePlugin
 
 /** RVFI (RISC-V Formal Interface) outputs for riscv-formal. Lab addition (SchusterLab fork).
  *
@@ -19,6 +20,10 @@ import riscq.riscv.csr.CsrPlugin
  *  at executeAt reaches regWriteAt (nothing flushes or halts regWriteAt), and regWriteAt is where
  *  the register file is written, so `rd_wdata` is the value actually written (with
  *  lateWriteback, RD_DATA is only formed there).
+ *
+ *  `rd_addr`/`rd_wdata` follow the register file's write enable. A taken branch/jump to a
+ *  misaligned target traps at regWriteAt (patch 0006, `Execute.LATE_TRAP`): trap = 1, pc_wdata =
+ *  mtvec, no rd write.
  *
  *  Values captured at executeAt (on the cycle the instruction fires) and carried to regWriteAt:
  *   - rs1/rs2: the operands registered into executeAt (`Execute.RS1_DATA`/`RS2_DATA`, after the
@@ -79,6 +84,8 @@ class RvfiPlugin(p: RiscqParam) extends FiberPlugin {
     val dBus = host[LsuPlugin].logic.get.dBus
     val csr = host[CsrPlugin].logic.get.csr
     val csrRedirect = host[CsrPlugin].logic.get.redirect
+    val csrMtvec = host[CsrPlugin].logic.get.mtvecTarget
+    val rfWrite = host[RegFilePlugin].logic.get.write
 
     val ce = pp.ctrl(p.executeAt)
     val cw = pp.ctrl(p.regWriteAt)
@@ -119,11 +126,13 @@ class RvfiPlugin(p: RiscqParam) extends FiberPlugin {
       val order = Reg(UInt(64 bits)) init 0
       val fire  = down.isFiring
       when(fire) { order := order + 1 }
-      val doWrite = apply(Execute.RD_WRITE) && apply(Decode.RD) =/= 0
+      // The register file's own write enable (includes the misaligned-target suppression).
+      val doWrite = rfWrite.doWrite
+      val lateTrap = apply(Execute.LATE_TRAP)
       rvfi.valid     := fire
       rvfi.order     := order
       rvfi.insn      := apply(Fetch.WORD)
-      rvfi.trap      := apply(R_TRAP)
+      rvfi.trap      := apply(R_TRAP) || lateTrap
       rvfi.halt      := False
       rvfi.intr      := False
       rvfi.mode      := B"11"
@@ -135,7 +144,7 @@ class RvfiPlugin(p: RiscqParam) extends FiberPlugin {
       rvfi.rd_addr   := doWrite ? apply(Decode.RD) | U(0, 5 bits)
       rvfi.rd_wdata  := doWrite ? apply(Execute.RD_DATA) | B(0, 32 bits)
       rvfi.pc_rdata  := apply(Global.PC).asBits
-      rvfi.pc_wdata  := apply(R_PC_WDATA)
+      rvfi.pc_wdata  := lateTrap ? csrMtvec.asBits | apply(R_PC_WDATA)
       rvfi.mem_addr  := apply(R_MEM_ADDR)
       rvfi.mem_rmask := apply(R_MEM_RMASK)
       rvfi.mem_wmask := apply(R_MEM_WMASK)
