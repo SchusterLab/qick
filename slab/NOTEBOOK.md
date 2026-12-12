@@ -1081,3 +1081,12 @@ The U2 image (UID 0xCAB6AB05) re-run on BF1 with `lab/qick2-top` db1f467f, the l
 - q2t08 start slip at amplitude 0.5: one phase cluster in every start, 0 of 160 at the slip step. At amplitude 0.05 it fails only on signal-to-noise (tolerance wider than half the slip step), with no slip seen; same as 12-06.
 - RF In settle worked every time (first capture about 21 LSB, settled about 390 by the third).
 
+## 2026-12-12: QICK II candidate-B generator against the stock generator on a board
+
+Image `2026-11-30_standard-sgb` (the lab standard design with `axis_sg_b_v1` on generator 0) against r31 (same design, stock `axis_signal_gen_v6` on generator 0), library 0.2.450.2, one load each on BF1. The new generator matches the old one on everything measurable here; it does not beat it:
+- resonator sweep through generator 0: same shape and scale within load-to-load scatter;
+- linearity, no dither: both have the small-gain floor (the new generator's floor is slightly lower at registers 1-2 only, the same from 4 up); at the large end both within +0.1 to +0.5 % of linear;
+- start coherence: no hard slips on either; partial counts (12 and 6 of 84) are within the load-to-load spread seen before;
+- spurs: not measurable through the fridge (noise floor 17-20 dB below the carrier); needs a loopback or longer integration.
+So on hardware the new generator's case rests on what it costs and enables (fewer DSP per channel, sample-resolution timing, chirps, absolute-time phase), not on output quality, which is the same. The small-gain floor is in the DAC, so it needs the dither stage with either generator.
+
