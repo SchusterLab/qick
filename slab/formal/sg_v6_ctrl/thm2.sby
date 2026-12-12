@@ -1,0 +1,49 @@
+# Theorem 2: orig == fix on every output, every clock, for words with nsamp >= 2.
+#   restr_pdr      abc pdr, with the nsamp >= 2 assumption              (must PASS)
+#   restr_kind     smtbmc k-induction, with the assumption              (PASS if it closes)
+#   restr_kindstr  smtbmc k-induction, assumption + STRENGTHEN invariants
+#   free_bmc       no assumption                                        (must FAIL)
+#   restr_cover    non-vacuity covers under the assumption
+[tasks]
+restr_pdr restr plain pdr
+restr_kind restr plain kind
+restr_kindstr restr kindstr
+free_bmc
+restr_cover restr plain cover
+
+[options]
+pdr: mode prove
+pdr: timeout 1800
+kind: mode prove
+kind: depth 12
+kindstr: mode prove
+kindstr: depth 1
+free_bmc: mode bmc
+free_bmc: depth 8
+cover: mode cover
+cover: depth 16
+
+[engines]
+pdr: abc pdr
+kind: smtbmc bitwuzla
+kindstr: smtbmc bitwuzla
+free_bmc: smtbmc bitwuzla
+cover: smtbmc bitwuzla
+
+[script]
+plugin -i slang
+plain: read_slang -D RESTRICT ctrl_sg_v6_orig.sv ctrl_sg_v6_fix.sv thm2_miter.sv --top thm2
+kindstr: read_slang -D RESTRICT -D STRENGTHEN ctrl_sg_v6_orig.sv ctrl_sg_v6_fix.sv thm2_miter.sv --top thm2
+free_bmc: read_slang ctrl_sg_v6_orig.sv ctrl_sg_v6_fix.sv thm2_miter.sv --top thm2
+prep -top thm2
+# slang keeps the per-lane phase arrays as memories; map them to flops so zinit covers them.
+memory_map
+opt_clean
+# Registers the RTL does not reset (the phase multiplier pipeline) power up as 0 in both
+# copies, as on the FPGA; without this the two copies start with different garbage.
+zinit -all
+
+[files]
+rtl/ctrl_sg_v6_fix.sv
+rtl/ctrl_sg_v6_orig.sv
+thm2_miter.sv

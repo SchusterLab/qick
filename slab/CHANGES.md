@@ -41,3 +41,4 @@ their changes were dropped in the 2026-11-24 merge:
   files no longer exist.
 - `078f8d75` made the `QickSoc` import optional when `pynq` is missing.
   Upstream now imports `QickSoc` only when `pynq` is present.
+| Formal pilot: "never hangs" and "fix equals original for nsamp >= 2" proved with open tools (yosys/sby, OSS CAD Suite) for the `axis_signal_gen_v6` control block `ctrl_sg_v6.sv`, upstream and the short-pulse fix; property wrappers, sby files, run script and results. No firmware or library change. | `slab/formal/sg_v6_ctrl/` | Lab only |

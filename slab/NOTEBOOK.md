@@ -1090,3 +1090,23 @@ Image `2026-11-30_standard-sgb` (the lab standard design with `axis_sg_b_v1` on 
 - spurs: not measurable through the fridge (noise floor 17-20 dB below the carrier); needs a loopback or longer integration.
 So on hardware the new generator's case rests on what it costs and enables (fewer DSP per channel, sample-resolution timing, chirps, absolute-time phase), not on output quality, which is the same. The small-gain floor is in the DAC, so it needs the dither stage with either generator.
 
+
+## 2026-12-12: formal pilot on the axis_signal_gen_v6 control block
+
+Proved with open tools (YosysHQ OSS CAD Suite release 2026-11-28: yosys + slang plugin, sby,
+bitwuzla), on the unmodified RTL of `ctrl_sg_v6.sv`, the two generic statements the short-pulse
+fix's pull request makes from simulation only. Files and how to run: `slab/formal/sg_v6_ctrl/`.
+- "Never hangs": with every input free, a word of nsamp n occupies the block for exactly
+  max(n,2) clocks, then it accepts again. Proved unbounded for the fix (k-induction, about a
+  second); fails on upstream at step 3 with nsamp 0 or 1.
+- "Fix equals original for nsamp >= 2": miter of both, all outputs equal every clock. Proved
+  unbounded (k-induction, tens of seconds); fails without the assumption (nsamp 1, step 3).
+  A mutated fix (`<= 3`) breaks it, so the assumption is not vacuous.
+- Cost: neither statement closes with an unbounded engine as stated (pdr, rIC3, suprove ran
+  14-33 min without result). Each needed invariants: 3 lines on the counter for theorem 1,
+  "every flop equal in both copies" for theorem 2 (mechanical). Other pain: hierarchical
+  references need the slang front end, slang leaves unpacked arrays as memories (needs
+  `memory_map`), unreset registers need a power-up model in the miter.
+- The other generator and readout control blocks have the same READ_ST/CNT_ST shape and FIFO
+  ports, so one wrapper template should cover them; only the nsamp field, the expected period
+  and the counter invariant differ.

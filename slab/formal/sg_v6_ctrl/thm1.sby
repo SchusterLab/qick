@@ -1,0 +1,48 @@
+# Theorem 1: never hangs. Tasks: <dut>_<engine>; fix_* must PASS, orig_* must FAIL.
+#   pdr     abc pdr, unbounded, property as stated (no strengthening)
+#   kind    smtbmc k-induction, property as stated
+#   kindstr smtbmc k-induction with the STRENGTHEN invariants (slang front end)
+#   ric3, suprove  other unbounded engines on the property as stated (did not close in 14 min)
+[tasks]
+fix_pdr  fix pdr
+fix_kind fix kind
+fix_kindstr kindstr
+orig_pdr  orig pdr
+orig_kind orig kind
+fix_cover fix cover
+fix_ric3 fix ric3
+fix_suprove fix suprove
+
+[options]
+pdr: mode prove
+kind: mode prove
+kind: depth 20
+kindstr: mode prove
+kindstr: depth 2
+cover: mode cover
+ric3: mode prove
+suprove: mode prove
+pdr: timeout 1800
+ric3: timeout 1800
+suprove: timeout 1800
+cover: depth 8
+
+[engines]
+pdr: abc pdr
+kind: smtbmc bitwuzla
+kindstr: smtbmc bitwuzla
+cover: smtbmc bitwuzla
+ric3: aiger rIC3
+suprove: aiger suprove
+
+[script]
+plugin -i slang
+fix: read_slang -D DUT=ctrl_sg_v6_fix ctrl_sg_v6_fix.sv thm1_never_hangs.sv --top thm1
+kindstr: read_slang -D DUT=ctrl_sg_v6_fix -D STRENGTHEN ctrl_sg_v6_fix.sv thm1_never_hangs.sv --top thm1
+orig: read_slang -D DUT=ctrl_sg_v6_orig ctrl_sg_v6_orig.sv thm1_never_hangs.sv --top thm1
+prep -top thm1
+
+[files]
+rtl/ctrl_sg_v6_fix.sv
+rtl/ctrl_sg_v6_orig.sv
+thm1_never_hangs.sv
