@@ -209,7 +209,13 @@ clock each way (*estimated*, not built).
   liveness` pass at the standard depths, `pc_fwd` at cycle 20; the multiplications pass with
   riscv-formal's ALTOPS semantics patched in, the real-product checks did not finish. New
   findings: illegal words trap but can also write rd, access the data bus or send fetch past the
-  handler; a misaligned branch/jump target does not trap.
+  handler; a misaligned branch/jump target does not trap. Patches 0005 (decoder gates the
+  side-effect flags with LEGAL) and 0006 (misaligned target traps) fix both: with illegal words
+  and misaligned targets allowed, all of the checks above pass, the planted-bug mutants are
+  caught, and the fixed core passes the lock-step (43/43, 8/8 of our ELFs with the Zicond
+  test) and riscv-arch-test (43/43, 45/45) runs. Cost not measured in Vivado; Yosys proxy
+  +18 LUT, +31 FF (the PC carried one stage for mepc). 0006 widens the PC redirect select, so
+  the OOC timing run comes before adopting it.
 - **Findings in RISC-Q** (not reported to them):
   1. Misaligned loads and stores neither trap nor work: `lw` at address+1 returns the
      aligned word shifted (0x00443322 for 0x44332211 / 0x88776655), a misaligned `sw`
@@ -237,7 +243,9 @@ RV32I loads, and needs nothing from the compiler.
    Measured: the system routes at 604 MHz OOC; decisions take 15-22 ns for (a) and
    38 ns for (c) with no dependence on history or data; a five-number model reproduces
    every clock; lock-step and arch tests pass. Risk: 12 ps of OOC margin (51 ps without
-   Zicond) — the first thing to check in the full design.
+   Zicond) — the first thing to check in the full design. Add patches 0005/0006 (illegal
+   instructions and misaligned targets trap cleanly; riscv-formal) once their OOC timing is
+   rerun.
 2. Predictors off: they make timing history dependent (up to 5 clocks) and gain no fmax.
 3. Zicond on (free); Zbs and full Zbb off (Zbs gains nothing measurable; Zbb costs about
    70 MHz unless split over two cycles). Use the helper block for parity/popcount/table
