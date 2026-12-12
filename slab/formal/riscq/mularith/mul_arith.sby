@@ -1,0 +1,12 @@
+[options]
+mode prove
+
+[engines]
+smtbmc bitwuzla
+
+[script]
+read -formal mul_arith.sv
+prep -top mul_arith
+
+[files]
+mul_arith.sv

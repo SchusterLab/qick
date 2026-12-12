@@ -203,9 +203,13 @@ clock each way (*estimated*, not built).
 - **Toolchain**: `-march=rv32i_zmmul` works in GCC 15.2 (it selects the rv32i multilib) and
   clang 23.1 (links GCC's libgcc; there is no riscv32 compiler-rt in the distribution);
   soft division correct with both.
-- **riscv-formal**: not run. RISC-Q has no RVFI port; `RiscqProbe` already collects
-  retire, register-write and memory events for RVLS, so an RVFI plugin is mostly wiring
-  (*estimated* 2-3 days with a SymbiYosys flow, plus 1-2 days on its findings).
+- **riscv-formal**: run on rq_np_zicond_mulreg through an RVFI plugin
+  (`slab/formal/riscq/`, branch `lab/riscq-formal`). With misaligned accesses/targets and illegal
+  words excluded, all RV32I and Zicond instruction checks and `ill unique causal pc_bwd reg
+  liveness` pass at the standard depths, `pc_fwd` at cycle 20; the multiplications pass with
+  riscv-formal's ALTOPS semantics patched in, the real-product checks did not finish. New
+  findings: illegal words trap but can also write rd, access the data bus or send fetch past the
+  handler; a misaligned branch/jump target does not trap.
 - **Findings in RISC-Q** (not reported to them):
   1. Misaligned loads and stores neither trap nor work: `lw` at address+1 returns the
      aligned word shifted (0x00443322 for 0x44332211 / 0x88776655), a misaligned `sw`
@@ -245,7 +249,6 @@ RV32I loads, and needs nothing from the compiler.
 
 - VexRiscv (optional) not built.
 - Ibex and PicoRV32 timing models not written or checked (only RISC-Q's).
-- riscv-formal not run (plan above).
 - In-design timing (beside the generator and tProc), only OOC.
 - Systems not built: RISC-Q 5-stage at 299.52, any `_rrr` variant of Ibex/PicoRV32, and
   the zicond/zbb-only cores at 599.04 without mulreg.
