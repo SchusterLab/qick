@@ -1,0 +1,137 @@
+diff --git a/src/riscq/riscv/csr/Csr.scala b/src/riscq/riscv/csr/Csr.scala
+index 10c5cd2..0b5809c 100644
+--- a/src/riscq/riscv/csr/Csr.scala
++++ b/src/riscq/riscv/csr/Csr.scala
+@@ -25,6 +25,7 @@ object Csr {
+   val MHARTID  = 0xF14
+ 
+   // ---- Machine trap causes (mcause, synchronous) ----
++  val CAUSE_MISALIGNED_FETCH = 0
+   val CAUSE_ILLEGAL = 2
+   val CAUSE_EBREAK  = 3
+   val CAUSE_ECALL_M = 11
+diff --git a/src/riscq/riscv/csr/CsrPlugin.scala b/src/riscq/riscv/csr/CsrPlugin.scala
+index e58476d..6a0aa48 100644
+--- a/src/riscq/riscv/csr/CsrPlugin.scala
++++ b/src/riscq/riscv/csr/CsrPlugin.scala
+@@ -105,6 +105,10 @@ class CsrPlugin(p: RiscqParam) extends FiberPlugin {
+     // matching machine-only Spike's read-back; every other bit reads 0.
+     def warlMie(v: Bits): Bits = if (p.csrWarl) v & B(0x888, Global.XLEN bits) else v
+ 
++    // Direct mtvec. Under WARL mtvec[1:0] is already 0, so the alignment mask folds away. Outside
++    // the executeAt area so BranchPlugin's misaligned-target trap (lab) can use it.
++    val mtvecTarget = if (p.csrWarl) mtvec else mtvec & ~U(3, Global.FETCH_PC_WIDTH bits)
++
+     val csr = new c.Area {
+       val word    = up(Fetch.WORD)                    // registered instruction word at execute
+       val funct3  = apply(Decode.FUNCT3)
+@@ -212,8 +216,6 @@ class CsrPlugin(p: RiscqParam) extends FiberPlugin {
+ 
+       val doRedirect = exception || doMret
+       redirect.valid   := doRedirect
+-      // Direct mtvec. Under WARL mtvec[1:0] is already 0, so the alignment mask folds away.
+-      val mtvecTarget  = if (p.csrWarl) mtvec else mtvec & ~U(3, Global.FETCH_PC_WIDTH bits)
+       redirect.payload := exception ? mtvecTarget | mepc
+       // Flush the younger (wrong-path) stages — off the up.ready spine (see PipelinePlugin.throwStagesBefore).
+       pp.throwStagesBefore(doRedirect, p.executeAt)
+@@ -236,6 +238,20 @@ class CsrPlugin(p: RiscqParam) extends FiberPlugin {
+       dbgCsrRdata.simPublic()
+     }
+ 
++    // Lab: the instruction-address-misaligned trap raised at jumpAt by BranchPlugin. The younger
++    // instruction at executeAt is flushed in the same cycle, so no other CSR update coincides.
++    val cj = pp.ctrl(p.executeAt + 1)
++    val lateTrap = new cj.Area {
++      when(apply(Execute.LATE_TRAP)) {
++        mepc        := apply(Global.PC)
++        mcause      := B(Csr.CAUSE_MISALIGNED_FETCH, Global.XLEN bits)
++        if (!p.csrWarl) mtval := 0
++        mstatusMpie := mstatusMie
++        mstatusMie  := False
++        if (!p.csrWarl) mstatusMpp := B"11"
++      }
++    }
++
+     rlock.release()
+     lock.release()
+   }
+diff --git a/src/riscq/riscv/execute/BranchPlugin.scala b/src/riscq/riscv/execute/BranchPlugin.scala
+index 31a9f14..7d7c159 100644
+--- a/src/riscq/riscv/execute/BranchPlugin.scala
++++ b/src/riscq/riscv/execute/BranchPlugin.scala
+@@ -10,6 +10,7 @@ import riscq.riscv.{Global, RiscqParam}
+ import riscq.riscv.decode.{Decode, DecoderPlugin, Rv32i}
+ import riscq.riscv.fetch.{Fetch, PcPlugin}
+ import riscq.riscv.misc.PipelinePlugin
++import riscq.riscv.csr.CsrPlugin
+ import riscq.riscv.prediction.LearnCmd
+ 
+ /** Control-flow classification signals this plugin owns and registers with the decoder. */
+@@ -88,6 +89,7 @@ class BranchPlugin(p: RiscqParam) extends FiberPlugin {
+     val jumpAt   = p.executeAt + 1
+     val cj       = pp.ctrl(jumpAt)
+     val redirect = pcp.newRedirect() // single redirect source for a single-issue core
++    val csrMtvec = host[CsrPlugin].logic.get.mtvecTarget // trap vector for the misaligned-target trap
+     learn        = Flow(LearnCmd(p))
+ 
+     val br = new c.Area {
+@@ -198,11 +200,19 @@ class BranchPlugin(p: RiscqParam) extends FiberPlugin {
+       // pins, CSR wrong-path gates, PC redirect, per-stage throws) — cap its fanout so Vivado
+       // replicates the shallow driving logic per consumer group. Bit-exact (attribute only).
+       mispredict.addAttribute("MAX_FANOUT", 16)
+-      redirect.valid   := mispredict
+-      redirect.payload := take ? apply(Execute.TARGET_ALIGNED) | apply(Execute.LINK_PC) // target | PC+4
++      // Lab: a taken control transfer to a target with bit 1 set traps (instruction-address-
++      // misaligned, IALIGN = 32) instead of jumping: redirect to mtvec, CsrPlugin records the trap.
++      // All terms are registered here (TAKE, which implies a control transfer, and TARGET_ALIGNED
++      // come from executeAt).
++      val lateTrap  = down.isFiring && take && apply(Execute.TARGET_ALIGNED)(1)
++      Execute.LATE_TRAP := lateTrap
++      val flush = mispredict || lateTrap
++      redirect.valid   := flush
++      redirect.payload := lateTrap ? csrMtvec |
++        (take ? apply(Execute.TARGET_ALIGNED) | apply(Execute.LINK_PC)) // trap | target | PC+4
+       // Flush the younger (wrong-path) stages — off the up.ready spine (see PipelinePlugin.throwStagesBefore).
+-      pp.throwStagesBefore(mispredict, jumpAt)
+-      pp.throwSkidsBefore(mispredict, jumpAt) // also cancel any skid-buffered wrong-path instruction
++      pp.throwStagesBefore(flush, jumpAt)
++      pp.throwSkidsBefore(flush, jumpAt) // also cancel any skid-buffered wrong-path instruction
+       // Whitebox: a committed branch/jump whose prediction was wrong (one per redirect+flush).
+       val dbgMispredict = CombInit(mispredict); dbgMispredict.simPublic()
+     }
+diff --git a/src/riscq/riscv/execute/Execute.scala b/src/riscq/riscv/execute/Execute.scala
+index 7d2f2a5..4936acf 100644
+--- a/src/riscq/riscv/execute/Execute.scala
++++ b/src/riscq/riscv/execute/Execute.scala
+@@ -78,4 +78,9 @@ object Execute extends AreaObject {
+   // executeAt while the real RD_DATA mux moves to regWriteAt (when lateWriteback is on). Sim-only (no
+   // hardware consumer ⇒ pruned in synthesis). Equals RD_DATA when lateWriteback is off.
+   val RD_DATA_DBG = Payload(Bits(Global.XLEN bits))
++
++  // Lab (SchusterLab fork): a taken branch/jump whose target is not 4-byte aligned raises an
++  // instruction-address-misaligned exception (IALIGN = 32). Set at jumpAt (= regWriteAt) by
++  // BranchPlugin; CsrPlugin takes the trap, RegFilePlugin suppresses the link write.
++  val LATE_TRAP = Payload(Bool())
+ }
+diff --git a/src/riscq/riscv/regfile/RegFilePlugin.scala b/src/riscq/riscv/regfile/RegFilePlugin.scala
+index 57ac5f5..676e8db 100644
+--- a/src/riscq/riscv/regfile/RegFilePlugin.scala
++++ b/src/riscq/riscv/regfile/RegFilePlugin.scala
+@@ -89,7 +89,7 @@ class RegFilePlugin(p: RiscqParam) extends FiberPlugin {
+       val srcB = new cw.Area {
+         val rd    = CombInit(apply(Decode.RD))
+         val data  = CombInit(apply(Execute.RD_DATA))
+-        val valid = isValid && apply(Execute.RD_WRITE) && (rd =/= 0)
++        val valid = isValid && apply(Execute.RD_WRITE) && (rd =/= 0) && !apply(Execute.LATE_TRAP)
+       }
+       val fwdSrcs = Option(srcA).map(a => FwdSrc(a.rd, a.data, a.valid)).toSeq :+
+         FwdSrc(srcB.rd, srcB.data, srcB.valid)
+@@ -150,7 +150,7 @@ class RegFilePlugin(p: RiscqParam) extends FiberPlugin {
+     //      executeAt by the StageLink; `down.isFiring` gates out a flushed/bubble instruction (a
+     //      wrong-path instr cancelled before regWriteAt never writes). ----
+     val write = new cw.Area {
+-      val doWrite = down.isFiring && Execute.RD_WRITE && (Decode.RD =/= 0)
++      val doWrite = down.isFiring && Execute.RD_WRITE && (Decode.RD =/= 0) && !Execute.LATE_TRAP
+       regs.write(Decode.RD, Execute.RD_DATA, doWrite)
+     }
+ 

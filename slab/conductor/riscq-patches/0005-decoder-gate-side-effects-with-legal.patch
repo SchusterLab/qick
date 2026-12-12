@@ -1,0 +1,118 @@
+diff --git a/src/riscq/riscv/csr/CsrPlugin.scala b/src/riscq/riscv/csr/CsrPlugin.scala
+index 439c312..e58476d 100644
+--- a/src/riscq/riscv/csr/CsrPlugin.scala
++++ b/src/riscq/riscv/csr/CsrPlugin.scala
+@@ -54,6 +54,7 @@ class CsrPlugin(p: RiscqParam) extends FiberPlugin {
+ 
+     // ---- Register this plugin's control-signal decoding with the decoder (built at decodeAt). ----
+     dec.addDecodingDefault(IS_CSR, False)
++    dec.addLegalGated(IS_CSR)
+     Seq(Rv32i.CSRRW, Rv32i.CSRRS, Rv32i.CSRRC, Rv32i.CSRRWI, Rv32i.CSRRSI, Rv32i.CSRRCI)
+       .foreach(dec.addDecoding(_, IS_CSR, True))
+     // Baked in: pre-decode the env ops as control payloads (built at decodeAt) so the
+@@ -61,6 +62,7 @@ class CsrPlugin(p: RiscqParam) extends FiberPlugin {
+     dec.addDecodingDefault(IS_ECALL, False);  dec.addDecoding(Rv32i.ECALL,  IS_ECALL, True)
+     dec.addDecodingDefault(IS_EBREAK, False); dec.addDecoding(Rv32i.EBREAK, IS_EBREAK, True)
+     dec.addDecodingDefault(IS_MRET, False);   dec.addDecoding(Rv32i.MRET,   IS_MRET, True)
++    dec.addLegalGated(IS_MRET)
+     dlock.release()
+ 
+     val c        = pp.ctrl(p.executeAt)
+diff --git a/src/riscq/riscv/decode/DecoderPlugin.scala b/src/riscq/riscv/decode/DecoderPlugin.scala
+index c495488..f927a72 100644
+--- a/src/riscq/riscv/decode/DecoderPlugin.scala
++++ b/src/riscq/riscv/decode/DecoderPlugin.scala
+@@ -54,6 +54,13 @@ class DecoderPlugin(p: RiscqParam) extends FiberPlugin {
+   def addDecoding(enc: MaskedLiteral, key: Payload[_ <: BaseType], value: Any): Unit =
+     getDecodingSpec(key).addNeeds(Masked(enc), Masked(value))
+ 
++  // Control flags with an architectural side effect (register write, memory access, control
++  // transfer, CSR/mstatus update, unit start). Each spec is minimised with every illegal word as
++  // a don't-care, so on an illegal word such a flag can come out True; the decoder ANDs these with
++  // Decode.LEGAL so an illegal instruction only traps (lab fix, SchusterLab fork).
++  private val legalGated = mutable.LinkedHashSet[Payload[Bool]]()
++  def addLegalGated(key: Payload[Bool]): Unit = legalGated += key
++
+   /** Set several control payloads for one instruction encoding. */
+   def addDecoding(enc: MaskedLiteral, decodings: Seq[(Payload[_ <: BaseType], Any)]): Unit =
+     decodings.foreach { case (key, value) => addDecoding(enc, key, value) }
+@@ -137,10 +144,15 @@ class DecoderPlugin(p: RiscqParam) extends FiberPlugin {
+       // set above (defaults fill every legal encoding that didn't `addDecoding` it). Driven here at
+       // `decodeAt`; the StageLinks register every result forward into regReadAt/execute, so each late
+       // mux select the execute plugins read is register-direct. The owning plugins read these payloads
+-      // instead of comparing opcode/funct themselves. On an illegal word the defaults make every
+-      // control 0/RF/ADD (the CsrPlugin `!LEGAL` trap still fires).
+-      for ((key, spec) <- decodingSpecs)
+-        apply(key).assignFromBits(spec.build(instr, encodings).asBits)
++      // instead of comparing opcode/funct themselves. Illegal words are don't-cares of each spec,
++      // so the side-effect flags registered with addLegalGated are forced False on them; the
++      // CsrPlugin `!LEGAL` trap fires.
++      for ((key, spec) <- decodingSpecs) {
++        val bits = spec.build(instr, encodings).asBits
++        val asBool = key.asInstanceOf[Payload[Bool]]
++        if (legalGated.contains(asBool)) apply(asBool) := bits(0) && legal
++        else apply(key).assignFromBits(bits)
++      }
+ 
+       // Whitebox the decoded fields for the self-checking testbench.
+       instr.simPublic()
+diff --git a/src/riscq/riscv/execute/BitExtPlugin.scala b/src/riscq/riscv/execute/BitExtPlugin.scala
+index 5e39db0..0745192 100644
+--- a/src/riscq/riscv/execute/BitExtPlugin.scala
++++ b/src/riscq/riscv/execute/BitExtPlugin.scala
+@@ -82,6 +82,7 @@ class BitExtPlugin(p: RiscqParam) extends FiberPlugin {
+     awaitBuild()
+ 
+     dec.addDecodingDefault(SEL_BEXT, False)
++    dec.addLegalGated(SEL_BEXT)
+     dec.addDecodingDefault(BEXT_OP, B(0, 5 bits))
+     for ((enc, op) <- encodings) {
+       val isImm = !enc.value.testBit(5) // opcode 0010011 (OP-IMM) vs 0110011 (OP)
+diff --git a/src/riscq/riscv/execute/BranchPlugin.scala b/src/riscq/riscv/execute/BranchPlugin.scala
+index 79931c0..31a9f14 100644
+--- a/src/riscq/riscv/execute/BranchPlugin.scala
++++ b/src/riscq/riscv/execute/BranchPlugin.scala
+@@ -66,6 +66,7 @@ class BranchPlugin(p: RiscqParam) extends FiberPlugin {
+     dec.addDecodingDefault(IS_JAL, False)
+     dec.addDecodingDefault(IS_JALR, False)
+     dec.addDecodingDefault(IS_JUMP, False)
++    Seq(IS_BRANCH, IS_JAL, IS_JALR, IS_JUMP).foreach(dec.addLegalGated)
+     branch.foreach(dec.addDecoding(_, IS_BRANCH, True))
+     dec.addDecoding(JAL, IS_JAL, True)
+     dec.addDecoding(JALR, IS_JALR, True)
+diff --git a/src/riscq/riscv/execute/IntAluPlugin.scala b/src/riscq/riscv/execute/IntAluPlugin.scala
+index 3ea778e..e7abc9d 100644
+--- a/src/riscq/riscv/execute/IntAluPlugin.scala
++++ b/src/riscq/riscv/execute/IntAluPlugin.scala
+@@ -49,6 +49,7 @@ class IntAluPlugin(p: RiscqParam) extends FiberPlugin {
+     dec.addDecodingDefault(SHIFT_LEFT, False)
+     dec.addDecodingDefault(SHIFT_ARITH, False)
+     dec.addDecodingDefault(ALU_WRITES_RD, False)
++    dec.addLegalGated(ALU_WRITES_RD)
+     Seq(SLL, SLLI, SRL, SRLI, SRA, SRAI).foreach(dec.addDecoding(_, ALU_SEL, AluSel.SHIFT))
+     Seq(SLT, SLTI, SLTU, SLTIU).foreach(dec.addDecoding(_, ALU_SEL, AluSel.SLT))
+     Seq(XOR, XORI).foreach(dec.addDecoding(_, ALU_SEL, AluSel.XOR))
+diff --git a/src/riscq/riscv/execute/LsuPlugin.scala b/src/riscq/riscv/execute/LsuPlugin.scala
+index fe1caca..55d32b1 100644
+--- a/src/riscq/riscv/execute/LsuPlugin.scala
++++ b/src/riscq/riscv/execute/LsuPlugin.scala
+@@ -49,6 +49,7 @@ class LsuPlugin(p: RiscqParam) extends FiberPlugin {
+     import Rv32i._
+     dec.addDecodingDefault(IS_LOAD, False)
+     dec.addDecodingDefault(IS_STORE, False)
++    Seq(IS_LOAD, IS_STORE).foreach(dec.addLegalGated)
+     Seq(LB, LH, LW, LBU, LHU).foreach(dec.addDecoding(_, IS_LOAD, True))
+     Seq(SB, SH, SW).foreach(dec.addDecoding(_, IS_STORE, True))
+     dlock.release()
+diff --git a/src/riscq/riscv/execute/MulPlugin.scala b/src/riscq/riscv/execute/MulPlugin.scala
+index 6a42271..6ca6fcd 100644
+--- a/src/riscq/riscv/execute/MulPlugin.scala
++++ b/src/riscq/riscv/execute/MulPlugin.scala
+@@ -55,6 +55,7 @@ class MulPlugin(p: RiscqParam) extends FiberPlugin {
+ 
+     // ---- Make the four multiply encodings legal (R-type) and decode SEL_MUL for them. ----
+     dec.addDecodingDefault(SEL_MUL, False)
++    dec.addLegalGated(SEL_MUL)
+     for (enc <- Rv32m.muls) {
+       dec.addInstruction(enc, Rv32i.ImmType.NONE)
+       dec.addDecoding(enc, SEL_MUL, True)
