@@ -722,3 +722,20 @@ written, setup timing missed slightly, hold timing met.
   configurations for each board and compare with known-good output. This would
   let changes be checked on any machine and in ordinary CI.
 - Refresh or regenerate the stale testbench configuration above.
+
+## 2026-12-13: board server QICK <-> RISC-Q switch (lab/riscq-switch)
+
+- Branch from `lab/box-detect`: its `qick/boardserver/` is identical to
+  `lab/qick2-top`'s (the newest board-server code), without the QICK II work.
+- `load_image(kind='riscq'|'qick')`, the supervised RISC-Q child, the
+  personality record and name-server entries: `slab/notes/riscq-switch.md`.
+- Measured here (offline): 226 tests pass (`test_boardserver`, `test_rfbox`,
+  `test_box_detect`, new `test_riscq_switch` with fake child / fake registry and
+  a stand-in `riscq.board.server` run as a real subprocess).
+- Found: `qick.boardserver` has no Pyro or name-server code at all, so the QICK
+  name-server entry is only made when `ns.qick_uri` is configured.
+- RF-board pins vs RISC-Q constraints: no pin overlap; risk is the unused-pin
+  default (from memory: weak pull-down) taking the bias switch and bias-DAC
+  clear low and asserting two chip selects. Details and the read-back list in
+  the note. Nothing run on a board.
+

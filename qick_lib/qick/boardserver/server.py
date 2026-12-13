@@ -33,8 +33,12 @@ from .protocol import RequestError, ProtocolError
 from .jobs import JobManager
 from .backend import ProgramError, LimitError
 from . import rf as RF
+from . import riscq as RQ
 
 log = logging.getLogger('qick.boardserver')
+
+# refused while the board is handed to RISC-Q (riscq mode, any state of it)
+QICK_ONLY_TYPES = {'get_config', 'put_prog', 'submit', 'rf_get', 'rf_set', 'rf_clear_flags'}
 
 READ_TYPES = {'get_config', 'get_state', 'status', 'subscribe', 'unsubscribe', 'list_images', 'current_image', 'bye',
               'rf_get'}
@@ -116,6 +120,10 @@ DEFAULTS = {
     # before a load, safe state after it (rf.py). Off only by a deliberate setting.
     'rf_safe_on_load': True,
     'rf_settle_s': 0.2,
+    # second personality (riscq.py, lab change): off unless riscq.bits is set
+    'name': None,              # this board's name (name-server entry, default RISC-Q name riscq.<name>)
+    'riscq': None,             # riscq.RISCQ_DEFAULTS
+    'ns': None,                # riscq.NS_DEFAULTS; no host: no name-server entries
 }
 
 
@@ -272,6 +280,7 @@ class Connection:
             self.error(header, 'forbidden', 'role %r may not %s' % (self.role, typ))
             return
         try:
+            self.server._check_personality(typ)
             fn(self, header, body)
         except RequestError as e:
             self.error(header, e.code, str(e), **e.fields)
@@ -281,7 +290,7 @@ class Connection:
 
 
 class BoardServer:
-    def __init__(self, backend, images, cfg=None, tokens=None):
+    def __init__(self, backend, images, cfg=None, tokens=None, registry=None, child_factory=None):
         self.cfg = dict(DEFAULTS)
         self.cfg.update(cfg or {})
         if tokens is None and not self.cfg['insecure_fake']:
@@ -313,6 +322,17 @@ class BoardServer:
         self.lockf = None
         self._accept_thread = None
         self._stopping = threading.Event()
+        # personality: QICK (the default, and the only one unless riscq mode is on) or RISC-Q
+        self.riscq_cfg = RQ.riscq_config(self.cfg['riscq'], self.cfg['name'])
+        reg, self.ns_cfg = RQ.make_registry(self.cfg['ns'])
+        self.registry = registry if registry is not None else reg
+        self._child_factory = child_factory or RQ.RiscqChild
+        self.child = None
+        self._pers_lock = threading.Lock()
+        self._pers = {'kind': 'qick', 'state': 'running', 'image': None, 'bundle': None, 'since': time.time(),
+                      'since_monotonic': 0.0, 'requested_by': 'server start', 'error': None}
+        self._ns_log = deque(maxlen=20)
+        self._health = None
 
     def clock(self):
         return time.monotonic() - self.t0
@@ -334,6 +354,11 @@ class BoardServer:
         self._accept_thread.start()
         log.info('board server listening on %s:%d (protocol %d, fake=%s)', self.cfg['host'], self.address[1],
                  P.PROTOCOL_VERSION, getattr(self.backend, 'is_fake', False))
+        if self.riscq_cfg is not None:
+            log.info('riscq mode on: bundles in %s, child %s -m %s on port %d, name %s', self.riscq_cfg['bits'],
+                     self.riscq_cfg['python'], self.riscq_cfg['module'], self.riscq_cfg['port'],
+                     self.riscq_cfg['name'])
+        self._ns_register_qick()
 
     @property
     def address(self):
@@ -342,6 +367,9 @@ class BoardServer:
     def stop(self):
         self._stopping.set()
         self.jobs.shutdown()
+        if self.child is not None:
+            self._stop_child()
+        self._ns_remove_qick()
         if self.listener is not None:
             try:
                 self.listener.close()
@@ -483,7 +511,7 @@ class BoardServer:
                              'hwh_sha256': (self.current_image or {}).get('hwh_sha256')},
                    board=cfg.get('board') if cfg else None,
                    python=platform.python_version(),
-                   capabilities=self._capabilities(),
+                   capabilities=self._capabilities(), personality=self._personality(),
                    limits={'max_header': P.MAX_HEADER, 'max_body': P.MAX_BODY,
                            'max_queue_bytes': self.cfg['max_queue_bytes'],
                            'max_retention_s': self.cfg['max_retention_s']},
@@ -505,7 +533,8 @@ class BoardServer:
                 'rf': getattr(self.backend, 'rf', None) is not None,
                 'rf_safe_on_load': bool(self.cfg['rf_safe_on_load']),
                 'rf_limits': bool(self._rf_limits()),
-                'idle_after': True}
+                'idle_after': True,
+                'personalities': ['qick'] + (['riscq'] if self.riscq_cfg is not None else [])}
 
     def _rf_limits(self):
         """The limits table of the loaded image's safe-state file, or None."""
@@ -534,7 +563,7 @@ class BoardServer:
         st = self.backend.get_state() if self.backend.soccfg is not None else {'image_loaded': False}
         st.update({'image': self._image_summary(), 'loading': self.loading_info,
                    'outputs_idle_at': self.jobs.outputs_idle_at, 'last_idle': self.jobs.last_idle,
-                   'monotonic': self.clock()})
+                   'monotonic': self.clock(), 'personality': self._personality()})
         st['capabilities'] = self._capabilities()
         conn.reply(req, 'state', state=st)
 
@@ -557,7 +586,7 @@ class BoardServer:
                    uptime_s=self.clock(),
                    memory={'queued_bytes': self.jobs.total_queued_bytes(), 'bound': self.cfg['max_queue_bytes']},
                    last_error=self.jobs.last_error, outputs_idle_at=self.jobs.outputs_idle_at,
-                   image=self._image_summary(), loading=self.loading_info)
+                   image=self._image_summary(), loading=self.loading_info, personality=self._personality())
 
     # --- programs and jobs ---
 
@@ -886,8 +915,22 @@ class BoardServer:
             raise RequestError('bad_request', 'phase must be begin, data, commit or abort', field='phase')
 
     def h_load_image(self, conn, req, body):
-        self._need_store()
-        meta = self.images.resolve(req.get('image'))
+        kind = req.get('kind', 'qick')
+        if kind not in ('qick', 'riscq'):
+            raise RequestError('bad_request', 'kind must be "qick" or "riscq"', field='kind')
+        if kind == 'riscq':
+            if self.riscq_cfg is None:
+                raise RequestError('unsupported', 'riscq mode is off on this server (start it with --riscq-bits)',
+                                   field='kind')
+            bundle = req.get('bundle')
+            try:
+                RQ.check_bundle(self.riscq_cfg['bits'], bundle)
+            except ValueError as e:
+                raise RequestError('bad_bundle', str(e), field='bundle', bundles=RQ.list_bundles(self.riscq_cfg['bits']))
+            meta = None
+        else:
+            self._need_store()
+            meta = self.images.resolve(req.get('image'))
         force = bool(req.get('force'))
         skip_rf = req.get('skip_rf_safe', False)
         if not isinstance(skip_rf, bool):
@@ -903,7 +946,12 @@ class BoardServer:
                 if skip_rf:
                     log.warning('load_image by %s: skip_rf_safe given: readout amplifiers are NOT switched off '
                                 'before the load', conn.label)
-                rec = self._do_load(meta, conn.label, 'load_image', skip_rf_safe=skip_rf)
+                if kind == 'riscq':
+                    rec = self._switch_to_riscq(bundle, conn.label, skip_rf_safe=skip_rf)
+                elif self._pers['kind'] == 'riscq':
+                    rec = self._switch_to_qick(meta, conn.label, skip_rf_safe=skip_rf)
+                else:
+                    rec = self._do_load(meta, conn.label, 'load_image', skip_rf_safe=skip_rf)
             finally:
                 self.jobs.end_exclusive()
         finally:
@@ -911,6 +959,7 @@ class BoardServer:
         rec = dict(rec)
         rec['cancelled_jobs'] = cancelled
         rec['capabilities'] = self._capabilities()
+        rec['personality'] = self._personality()
         conn.reply(req, 'image_loaded', **rec)
 
     def _rf_policy(self, meta, skip_rf_safe=False):
@@ -960,6 +1009,8 @@ class BoardServer:
                                       'requested_by': label, 't': t_req, 'error': '%s: %s' % (type(e).__name__, e),
                                       'load_id': load_id, 'previous': previous}
                 self.load_history.append(self.current_image)
+                self._set_pers('qick', 'failed', image=meta['name'], by=label,
+                               error='loading %s failed: %s: %s' % (meta['name'], type(e).__name__, e))
                 log.error('load %s: loading image %s failed: %s', load_id, meta['name'], e)
                 raise RequestError('image_load_failed', 'loading %s failed: %s: %s' % (meta['name'], type(e).__name__, e),
                                    traceback=tb, image=meta['hash'], load_id=load_id, previous=previous)
@@ -979,6 +1030,7 @@ class BoardServer:
                'load_id': load_id, 'previous': previous}
         self.current_image = rec
         self.load_history.append({k: v for k, v in rec.items() if k != 'soccfg'})
+        self._set_pers('qick', 'running', image=meta['name'], by=label)
         rfr = reset.get('rf')
         log.info('load %s: image %s loaded in %.2f s for %s (previous %s; clocks reprogrammed: %s; RF: %s)',
                  load_id, meta['name'], res['duration_s'], label, (previous or {}).get('name'),
@@ -1007,6 +1059,189 @@ class BoardServer:
         for c in rec['cancelled_jobs']:
             log.info('load %s for job %s: cancelled queued job %s (%s, ref %r): it names no image',
                      rec['load_id'], job.id, c['job'], c['submitter'], c['ref'])
+        return rec
+
+    # --- personality: QICK or RISC-Q (riscq.py; opt-in, lab change) ---
+
+    def _check_personality(self, typ):
+        if typ in QICK_ONLY_TYPES and self._pers['kind'] == 'riscq':
+            p = self._pers
+            raise RequestError('riscq_mode', 'the board is handed to RISC-Q (bundle %r, state %s, since %s): QICK '
+                               'request %r refused. Use RISC-Q\'s Pyro5 server (%s), or load_image(kind="qick", '
+                               'image=...) to take the board back' % (p['bundle'], p['state'], time.strftime(
+                                   '%Y-%m-%d %H:%M:%S', time.localtime(p['since'])), typ, self._riscq_uri()),
+                               personality=self._personality())
+
+    def _set_pers(self, kind, state, image=None, bundle=None, by=None, error=None):
+        with self._pers_lock:
+            p = self._pers
+            changed = (p['kind'], p['image'], p['bundle'], p['state']) != (kind, image, bundle, state)
+            p.update({'kind': kind, 'state': state, 'image': image, 'bundle': bundle, 'error': error})
+            if by is not None:
+                p['requested_by'] = by
+            if changed:
+                p['since'] = time.time()
+                p['since_monotonic'] = self.clock()
+
+    def _riscq_uri(self):
+        if self.riscq_cfg is None:
+            return None
+        if getattr(self, '_adv_host', None) is None:
+            self._adv_host = RQ.advertise_host(self.ns_cfg)
+        return 'PYRO:riscq.board@%s:%d' % (self._adv_host, self.riscq_cfg['port'])
+
+    def _personality(self):
+        """kind qick|riscq; state running|switching|failed; image (qick) or bundle (riscq);
+        since: wall time of the last change of any of those. Clients compare kind+image/bundle
+        and switch only on a difference."""
+        with self._pers_lock:
+            p = dict(self._pers)
+        if p['kind'] == 'qick':
+            ci = self.current_image or {}
+            p['image_hash'] = ci.get('hash') if ci.get('state') == 'loaded' else None
+        else:
+            child = self.child
+            p['child'] = None if child is None else dict(child.describe(), health=self._health)
+            p['uri'] = self._riscq_uri()
+        if self.riscq_cfg is not None:
+            p['riscq_name'] = self.riscq_cfg['name']
+        p['name_server'] = self.registry.describe()
+        p['ns_log'] = list(self._ns_log)
+        return p
+
+    def _ns(self, what, name, fn, *args):
+        """Name-server call: logged, never fatal (the entries are for discovery only)."""
+        if not self.registry.configured:
+            return None
+        try:
+            fn(name, *args)
+            rec = {'t': time.time(), 'op': what, 'name': name, 'ok': True}
+        except Exception as e:
+            rec = {'t': time.time(), 'op': what, 'name': name, 'ok': False, 'error': '%s: %s' % (type(e).__name__, e)}
+            log.error('name server: %s %s failed: %s', what, name, rec['error'])
+        self._ns_log.append(rec)
+        return rec
+
+    def _ns_register_qick(self):
+        uri, name = self.ns_cfg.get('qick_uri'), self.cfg['name']
+        if uri and name:
+            return self._ns('register', name, self.registry.register, uri, {'qick.boardserver'})
+
+    def _ns_remove_qick(self):
+        if self.ns_cfg.get('qick_uri') and self.cfg['name']:
+            return self._ns('remove', self.cfg['name'], self.registry.remove)
+
+    def _ns_register_riscq(self, bundle):
+        return self._ns('register', self.riscq_cfg['name'], self.registry.register, self._riscq_uri(),
+                        {'riscq.board', 'riscq.bundle:%s' % bundle})
+
+    def _ns_remove_riscq(self):
+        return self._ns('remove', self.riscq_cfg['name'], self.registry.remove)
+
+    def _stop_child(self):
+        child, self.child = self.child, None
+        if child is None:
+            return None
+        rec = child.stop()
+        self._ns_remove_riscq()
+        return rec
+
+    def _switch_to_riscq(self, bundle, label, skip_rf_safe=False):
+        """QICK (or another RISC-Q bundle) -> RISC-Q. The caller holds the board exclusively.
+        Order: RF safe-before + idle + drop the QickSoc (refusal here changes nothing) ->
+        remove the QICK name-server entry -> start RISC-Q's server with --bundle (it programs
+        the FPGA) and wait for it -> register the RISC-Q entry -> supervise it.
+        A failure after the QickSoc is dropped leaves kind riscq, state failed: QICK
+        requests stay refused until load_image(kind='qick', image=...) reprograms the board."""
+        t_req = self.clock()
+        prev = self._personality()
+        rec = {'kind': 'riscq', 'bundle': bundle, 'requested_by': label, 't': t_req,
+               'previous': {k: prev.get(k) for k in ('kind', 'state', 'image', 'bundle', 'since')}}
+        if self.child is not None:
+            rec['previous_child'] = self._stop_child()
+        if self.backend.soc is not None:
+            policy = {'enabled': bool(self.cfg['rf_safe_on_load']), 'skip_before': bool(skip_rf_safe)}
+            self.loading_info = {'riscq_bundle': bundle, 'requested_by': label, 'since': t_req, 'step': 'release'}
+            try:
+                rec['release'] = self.backend.release(policy)
+            except RF.RfSafeFailed as e:
+                log.error('switch to riscq %s refused: %s', bundle, e)
+                raise RequestError('rf_safe_failed', 'switch to RISC-Q bundle %s refused, QICK image kept: %s (pass '
+                                   'skip_rf_safe to switch anyway)' % (bundle, e), record=e.record)
+            finally:
+                self.loading_info = None
+        # from here on the QickSoc is gone
+        self.backend.image_hash = None
+        self.backend.generation += 1
+        with self.prog_lock:
+            self.prog_cache.clear()
+        prev_img = self.current_image
+        self.current_image = {'state': 'released', 'detail': 'board handed to RISC-Q bundle %s' % bundle,
+                              'requested_by': label, 't': t_req,
+                              'previous': None if prev_img is None else {k: prev_img.get(k) for k in (
+                                  'state', 'name', 'hash', 'load_id')}}
+        self._set_pers('riscq', 'switching', bundle=bundle, by=label)
+        self._ns_remove_qick()
+        child = self._child_factory(self.riscq_cfg, bundle)
+        self.loading_info = {'riscq_bundle': bundle, 'requested_by': label, 'since': t_req, 'step': 'riscq start'}
+        t0 = time.monotonic()
+        try:
+            child.start()
+        except Exception as e:
+            out = list(getattr(e, 'output', None) or [])
+            try:
+                child.stop()
+            except Exception:
+                log.exception('riscq: stopping the failed child')
+            msg = 'starting RISC-Q bundle %s failed: %s: %s' % (bundle, type(e).__name__, e)
+            self._set_pers('riscq', 'failed', bundle=bundle, by=label, error=msg)
+            log.error('%s; QICK requests stay refused until load_image(kind="qick")', msg)
+            raise RequestError('riscq_start_failed', msg + ' (board state unknown: load_image(kind="qick", '
+                               'image=...) to recover)', output=out[-40:], personality=self._personality())
+        finally:
+            self.loading_info = None
+        self.child = child
+        self._health = child.health()
+        rec['duration_s'] = time.monotonic() - t0
+        rec['child'] = child.describe()
+        self._ns_register_riscq(bundle)
+        self._set_pers('riscq', 'running', bundle=bundle, by=label)
+        threading.Thread(target=self._supervise, args=(child,), name='riscq-supervisor', daemon=True).start()
+        log.info('switched to RISC-Q bundle %s for %s in %.1f s (child pid %s, %s)', bundle, label,
+                 rec['duration_s'], child.pid, self._riscq_uri())
+        return rec
+
+    def _supervise(self, child):
+        """Watch one child: exit -> state failed and its name-server entry removed. Never restarts it
+        (a restart would reprogram the FPGA with nobody asking)."""
+        period = float(self.riscq_cfg['health_period_s'])
+        while not self._stopping.wait(period):
+            if self.child is not child:
+                return
+            h = child.health()
+            self._health = dict(h, t=time.time())
+            if not h['alive']:
+                if self.child is not child:
+                    return
+                msg = 'RISC-Q server (pid %s, bundle %s) exited with code %s' % (child.pid, child.bundle,
+                                                                                  h.get('returncode'))
+                log.error('%s; last output: %s', msg, ' | '.join(list(child.output)[-5:]))
+                self._set_pers('riscq', 'failed', bundle=child.bundle, error=msg)
+                self._ns_remove_riscq()
+                return
+
+    def _switch_to_qick(self, meta, label, skip_rf_safe=False):
+        """RISC-Q -> QICK: stop the child (SIGTERM, wait, SIGKILL), remove its entry, load the
+        QICK image as load_image always does (RF safe state after it), register the QICK entry.
+        A failed load leaves kind qick, state failed (as any failed load): load again."""
+        rec_stop = self._stop_child()
+        prev = self._personality()
+        self._set_pers('qick', 'switching', image=meta['name'], by=label)
+        rec = self._do_load(meta, label, 'load_image (back from RISC-Q)', skip_rf_safe=skip_rf_safe)
+        rec = dict(rec)
+        rec['riscq_stopped'] = rec_stop
+        rec['previous_personality'] = {k: prev.get(k) for k in ('kind', 'state', 'bundle', 'since', 'error')}
+        self._ns_register_qick()
         return rec
 
     # --- startup helpers (used by __main__) ---

@@ -2,6 +2,7 @@
 
     python -m qick.boardserver --token-file F --image-dir D --port P [--load NAME | --attach NAME]
     python -m qick.boardserver --fake --token-file F --image-dir D --port P
+    ... --name BF1 --riscq-bits ~/riscq-bits [--riscq-python PY] [--ns-host H]   (riscq mode, lab change)
     python -m qick.boardserver import-image --image-dir D --name NAME --bit X.bit [--hwh X.hwh]
     python -m qick.boardserver new-token FILE [--role run|read]
 
@@ -43,6 +44,17 @@ def _serve(argv):
                          'rfb_control block)')
     ap.add_argument('--no-rf-safe-on-load', action='store_true',
                     help='do NOT switch readout amplifiers off before a load and apply the RF safe state after it')
+    ap.add_argument('--name', default=None, help='this board\'s name (name-server entry; RISC-Q default riscq.NAME)')
+    ap.add_argument('--riscq-bits', default=None, metavar='DIR',
+                    help='enable riscq mode: load_image(kind="riscq", bundle=B) runs RISC-Q\'s board server on '
+                         'bundle DIR/B (off by default; more settings under "riscq" in --config)')
+    ap.add_argument('--riscq-python', default=None, help='interpreter for RISC-Q\'s server (default: this one)')
+    ap.add_argument('--riscq-path', default=None, help='put this directory (a RISC-Q software/ checkout) on the '
+                    'child\'s PYTHONPATH')
+    ap.add_argument('--riscq-port', type=int, default=None, help='RISC-Q server port (default 9091)')
+    ap.add_argument('--ns-host', default=None, help='Pyro name server to keep entries in (never started or '
+                    'restarted by this server; more settings under "ns" in --config)')
+    ap.add_argument('--ns-port', type=int, default=None, help='name server port (default 8888)')
     ap.add_argument('--fake', action='store_true', help='fake board (no hardware); creates fake images if needed')
     ap.add_argument('--insecure-fake', action='store_true', help='with --fake only: accept any client, no token')
     ap.add_argument('--log-file', default=None)
@@ -56,10 +68,17 @@ def _serve(argv):
     if 'token' in cfg:
         sys.exit('refusing to start: the config file contains "token"; put tokens in a token file (token_file)')
     for key in ('host', 'port', 'token_file', 'image_dir', 'lock_file', 'allow_job_image_load', 'soc_kwargs',
-                'log_file', 'soc_class'):
+                'log_file', 'soc_class', 'name'):
         v = getattr(a, key)
         if v is not None:
             cfg[key] = v
+    for group, pairs in (('riscq', (('bits', a.riscq_bits), ('python', a.riscq_python), ('path', a.riscq_path),
+                                    ('port', a.riscq_port))),
+                         ('ns', (('host', a.ns_host), ('port', a.ns_port)))):
+        sub = dict(cfg.get(group) or {})
+        sub.update({k: v for k, v in pairs if v is not None})
+        if sub:
+            cfg[group] = sub
     if a.no_rf_safe_on_load:
         cfg['rf_safe_on_load'] = False
     if a.max_queue_mb is not None:

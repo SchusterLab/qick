@@ -204,6 +204,33 @@ class QickSocBackend:
         from ..rfbox import LIBRARY_CONSTRUCTOR
         return dict(LIBRARY_CONSTRUCTOR)
 
+    def release(self, rf_policy=None):
+        """Give the board up to another program (riscq mode): idle, the RF before-half of
+        load_image (readout amplifiers off and read back; RfSafeFailed and nothing changed
+        if that fails, unless skip_before), then drop the QickSoc. Returns the RF record."""
+        pol = {'enabled': False, 'skip_before': False}
+        pol.update(rf_policy or {})
+        with self.hw_lock:
+            if self.soc is not None:
+                try:
+                    self.idle()
+                except Exception:
+                    pass
+            rec = None
+            if self.rf is not None:
+                if not pol['enabled']:
+                    rec = {'skipped': True, 'why': 'RF procedure off (--no-rf-safe-on-load)'}
+                elif pol['skip_before']:
+                    rec = {'skipped': True, 'why': 'skip_rf_safe in the request'}
+                else:
+                    rec = self.rf.before_load()       # raises RfSafeFailed: nothing released
+            self.soc = None
+            self.rf = None
+        # the QickSoc's DMA buffers are CMA memory the RISC-Q driver needs too
+        import gc
+        gc.collect()
+        return {'rf_before': _plain(rec)}
+
     def attach(self, bit_path, hwh_path):
         """Construct QickSoc for a bitstream assumed to be on the FPGA already (no download).
         Whether it really is that bitstream cannot be checked here."""

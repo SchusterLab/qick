@@ -881,7 +881,7 @@ BOARD_SIDE = ['qick_lib/qick/boardserver/protocol.py', 'qick_lib/qick/boardserve
               'qick_lib/qick/boardserver/jobs.py', 'qick_lib/qick/boardserver/images.py',
               'qick_lib/qick/boardserver/backend.py', 'qick_lib/qick/boardserver/__main__.py',
               'qick_lib/qick/boardserver/__init__.py', 'qick_lib/qick/boardserver/client.py',
-              'qick_lib/qick/boardserver/rf.py', 'qick_lib/qick/rfbox.py', 'qick_lib/qick/rfbox_fake.py',
+              'qick_lib/qick/boardserver/rf.py', 'qick_lib/qick/boardserver/riscq.py', 'qick_lib/qick/rfbox.py', 'qick_lib/qick/rfbox_fake.py',
               'qick_lib/qick/streamer.py', 'qick_lib/qick/drivers/tproc.py', 'qick_lib/qick/helpers.py']
 
 
@@ -921,6 +921,9 @@ def test_board_side_imports_only_stdlib_and_numpy():
                     continue
                 # pynq (tproc.py through qick.ip) and xrfdc (rf.py, the ADC flags) come with the
                 # board's PYNQ image; QickSoc itself needs both
+                # riscq.py imports Pyro4/Pyro5 lazily, only when a name server is configured
+                if path.endswith('boardserver/riscq.py') and n in ('Pyro4', 'Pyro5'):
+                    continue
                 assert n in ('pynq', 'xrfdc'), '%s imports %s' % (path, n)
 
 

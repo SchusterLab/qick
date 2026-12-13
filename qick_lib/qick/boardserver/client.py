@@ -507,12 +507,34 @@ class BoardClient:
     def current_image(self):
         return self.request('current_image')['image']
 
-    def load_image(self, image, force=False, timeout=900.0, skip_rf_safe=False):
+    def load_image(self, image=None, force=False, timeout=900.0, skip_rf_safe=False, kind='qick', bundle=None):
+        """Load a QICK store image (kind 'qick'), or with kind='riscq' hand the board to
+        RISC-Q's board server running bundle (servers started with --riscq-bits)."""
         kw = {'skip_rf_safe': True} if skip_rf_safe else {}
-        r = self.request('load_image', image=image, force=force, timeout=timeout, **kw)
+        if kind == 'riscq':
+            kw.update(kind='riscq', bundle=bundle)
+        else:
+            kw['image'] = image
+        r = self.request('load_image', force=force, timeout=timeout, **kw)
         self._soccfg = None
         self._known_progs.clear()
         return {k: v for k, v in r.items() if k not in ('type', 'reply_to')}
+
+    def personality(self):
+        """{'kind': 'qick'|'riscq', 'state', 'image', 'bundle', 'since', ...} from status."""
+        return self.status()['personality']
+
+    def ensure_personality(self, kind='qick', image=None, bundle=None, **kw):
+        """Switch only when the board does not already run kind with this image (name or
+        hash) / bundle in state running. Returns None when nothing was done, else the
+        load_image record."""
+        p = self.personality()
+        if p.get('state') == 'running' and p.get('kind') == kind:
+            if kind == 'riscq' and p.get('bundle') == bundle:
+                return None
+            if kind == 'qick' and image is not None and image in (p.get('image'), p.get('image_hash')):
+                return None
+        return self.load_image(image=image, kind=kind, bundle=bundle, **kw)
 
     def put_image(self, name, bit_path, hwh_path, replace=False, note=None, chunk_bytes=8 << 20,
                   bit_sha256=None, hwh_sha256=None):
