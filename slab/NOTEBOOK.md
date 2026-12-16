@@ -1090,3 +1090,11 @@ Image `2026-11-30_standard-sgb` (the lab standard design with `axis_sg_b_v1` on 
 - spurs: not measurable through the fridge (noise floor 17-20 dB below the carrier); needs a loopback or longer integration.
 So on hardware the new generator's case rests on what it costs and enables (fewer DSP per channel, sample-resolution timing, chirps, absolute-time phase), not on output quality, which is the same. The small-gain floor is in the DAC, so it needs the dither stage with either generator.
 
+## 2026-12-16: RISC-Q checkpoint checker (branch `lab/riscq-check`)
+
+Step 2 of `slab/notes/riscq-umd-path.md`. `slab/riscq-check/check_dcp.sh` opens a submitted routed checkpoint, checks it against `bf1-policy.json` and, only on a full pass, writes `top.bit` + `top.hwh` from it. Run on our own builds:
+- bf1-4q-safe (post-route phys_opt checkpoint): every check passes. The bitstream it writes has the same configuration data as the delivered bundle's `top.bit` (only the header date and time differ). The `.hwh` comes from `write_hwdef` on the checkpoint and is byte-identical to the bundle's, so no XSA is needed. 3 min of Vivado.
+- bf1-x6y3: fails `dac_forbidden_zero` (DACs 1, 2 and 4-7 are logic-driven at the RFDAC data pins) and the config check. Timing passes (WNS +0.018 ns).
+- the 4q-safe checkpoint with a config that moves a gate to DAC 5: fails the config check and the config-vs-netlist check.
+- Vivado's wrapper sees only its working directory's subtree, so the checker stages copies of the inputs into OUT_DIR and runs Vivado there.
+

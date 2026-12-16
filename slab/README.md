@@ -141,3 +141,11 @@ The licence covers the ZCU216 part only, not the ZCU111 or RFSoC4x2.
 [UPSTREAM-LOG.md](UPSTREAM-LOG.md) is the summary kept for the QICK maintainers: bugs and fixes in the
 existing firmware and library, tools, and new designs with their reasoning. Add an entry whenever a finding
 would matter to upstream.
+
+## RISC-Q checkpoint checker
+
+`slab/riscq-check/check_dcp.sh CHECKPOINT CONFIG_JSON OUT_DIR [--policy bf1-policy.json]` checks
+a routed RISC-Q checkpoint submitted for BF1: timing, forbidden DACs tied to zero at the converter,
+RF-board pins never driven, RFDC configuration, and the config's DAC/ADC map. Only if every check
+passes does it write `top.bit` and `top.hwh` from that checkpoint. Details and test results: `slab/riscq-check/README.md`.
+

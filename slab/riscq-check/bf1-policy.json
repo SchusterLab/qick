@@ -1,0 +1,221 @@
+{
+  "name": "BF1 (ZCU216 + lab RF board), RISC-Q images",
+  "version": 1,
+  "vivado_version": "2024.1",
+  "part": "xczu49dr-ffvf1760-2-e",
+  "dac": {
+    "_numbering": "box DAC port n = RFDC DAC tile 228 + n//4, block n%4 = RFDAC_X0Y{n//4} pin DATA_DAC{n%4}",
+    "tile_base": 228,
+    "forbidden": [
+      1,
+      2,
+      4,
+      5,
+      6,
+      7,
+      10
+    ],
+    "_forbidden_why": "1, 2, 10: live qubit lines; 4-7: DC / fast-flux card",
+    "allowed": [
+      0,
+      3,
+      8,
+      9,
+      11,
+      12,
+      13,
+      14,
+      15
+    ],
+    "_allowed_note": "12-15 have no card: harmless",
+    "tiles_enabled": [
+      0,
+      1,
+      2,
+      3
+    ],
+    "sampling_rate_gsps": 8.0,
+    "pll_tile": 2,
+    "refclk_mhz": 500.0
+  },
+  "adc": {
+    "_numbering": "ADC n = RFDC ADC tile 224 + n//4, block n%4 = rf_data_converter m{n//4}{n%4}_axis",
+    "tile_base": 224,
+    "allowed_tiles": [
+      225,
+      226
+    ],
+    "tiles_enabled": [
+      0,
+      1,
+      2,
+      3
+    ],
+    "sampling_rate_gsps": 2.0,
+    "pll_tile": 2,
+    "refclk_mhz": 500.0
+  },
+  "config": {
+    "dac_lanes": 16,
+    "adc_lanes": 4
+  },
+  "timing": {
+    "wns_min_ns": 0.0,
+    "whs_min_ns": 0.0,
+    "wpws_min_ns": 0.0,
+    "check_timing_must_be_zero": [
+      "no_clock",
+      "constant_clock",
+      "pulse_width_clock",
+      "unconstrained_internal_endpoints",
+      "multiple_clock",
+      "generated_clocks",
+      "loops",
+      "partial_input_delay",
+      "partial_output_delay",
+      "latch_loops"
+    ],
+    "_check_timing_allowed": "no_input_delay / no_output_delay: the RF-board pins and resets are asynchronous",
+    "clocks": {
+      "dspClk_clk_p": 2.0,
+      "hostClk_clk_p": 10.0,
+      "dac_clk_clk_p": 2.0,
+      "adc_clk_clk_p": 2.0
+    },
+    "_clocks_why": "port clocks must keep these periods, so timing cannot be met by relaxing them; dac_clk/adc_clk are the 500 MHz RFDC references"
+  },
+  "rfb_pins": {
+    "_rule": "each port present at its site, this IOSTANDARD and pull; never driven: no OBUF, and every OBUFT/IOBUF T pin tied to VCC",
+    "iostandard": "LVCMOS18",
+    "pins": {
+      "DB_1V8_BRD_SEL": {
+        "site": "AU10",
+        "pull": "PULLDOWN"
+      },
+      "DB_1V8_BRD_SEL_SEL0": {
+        "site": "AW9",
+        "pull": "PULLDOWN"
+      },
+      "DB_1V8_BRD_SEL_SEL1": {
+        "site": "AV9",
+        "pull": "PULLDOWN"
+      },
+      "DB_1V8_BRD_SEL_SEL2": {
+        "site": "AW11",
+        "pull": "PULLDOWN"
+      },
+      "DB_1V8_PE_SI": {
+        "site": "AR12",
+        "pull": "PULLDOWN"
+      },
+      "DB_1V8_PE_CLK": {
+        "site": "AV10",
+        "pull": "PULLDOWN"
+      },
+      "DB_1V8_PE_LE": {
+        "site": "AT12",
+        "pull": "PULLDOWN"
+      },
+      "DB_1V8_SDI": {
+        "site": "AP11",
+        "pull": "PULLDOWN"
+      },
+      "DB_1V8_SDO": {
+        "site": "AR11",
+        "pull": "PULLDOWN"
+      },
+      "DB_1V8_SER_CLK": {
+        "site": "AP10",
+        "pull": "PULLDOWN"
+      },
+      "DB_1V8_CSn": {
+        "site": "AP12",
+        "pull": "PULLUP"
+      },
+      "DB_1V8_SEL0": {
+        "site": "B15",
+        "pull": "PULLUP"
+      },
+      "DB_1V8_SEL1": {
+        "site": "B16",
+        "pull": "PULLUP"
+      },
+      "DB_1V8_SEL2": {
+        "site": "C14",
+        "pull": "PULLUP"
+      },
+      "DAC_1V8_BIAS_SCLK": {
+        "site": "F13",
+        "pull": "PULLDOWN"
+      },
+      "DAC_1V8_BIAS_SDIN": {
+        "site": "F14",
+        "pull": "PULLDOWN"
+      },
+      "DAC_1V8_BIAS_SDO": {
+        "site": "A14",
+        "pull": "PULLDOWN"
+      },
+      "DAC_1V8_BIAS_CLRn": {
+        "site": "A15",
+        "pull": "PULLUP"
+      },
+      "DAC_1V8_BIAS_SYNCn": {
+        "site": "C16",
+        "pull": "PULLUP"
+      },
+      "DAC_1V8_BIAS_S0": {
+        "site": "D16",
+        "pull": "PULLUP"
+      },
+      "DAC_1V8_BIAS_S1": {
+        "site": "E15",
+        "pull": "PULLUP"
+      },
+      "DAC_1V8_BIAS_S2": {
+        "site": "E16",
+        "pull": "PULLUP"
+      },
+      "DAC_1V8_BIAS_SWEN": {
+        "site": "AV11",
+        "pull": "PULLUP"
+      },
+      "TWOMHZ_1V8_PWR_SYNC": {
+        "site": "AU12",
+        "pull": "PULLDOWN"
+      },
+      "SPARE0_1V8": {
+        "site": "E14",
+        "pull": "PULLDOWN"
+      },
+      "SPARE1_1V8": {
+        "site": "F15",
+        "pull": "PULLDOWN"
+      },
+      "SPARE2_1V8": {
+        "site": "B13",
+        "pull": "PULLDOWN"
+      },
+      "SPARE3_1V8": {
+        "site": "B12",
+        "pull": "PULLDOWN"
+      },
+      "SPARE4_1V8": {
+        "site": "AU11",
+        "pull": "PULLDOWN"
+      },
+      "SPARE5_1V8": {
+        "site": "C15",
+        "pull": "PULLDOWN"
+      },
+      "FANFAILn_1V8": {
+        "site": "AT10",
+        "pull": "PULLDOWN"
+      },
+      "OVERTEMPn_1V8": {
+        "site": "AR10",
+        "pull": "PULLDOWN"
+      }
+    }
+  }
+}
