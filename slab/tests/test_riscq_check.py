@@ -95,3 +95,11 @@ def test_bitcmp(tmp_path):
     write_bit(c, "2026/12/16", b"\xaa\x99\x55\x66" + b"y" * 100)
     assert checklib.bitcmp(a, b) == 0
     assert checklib.bitcmp(a, c) == 1
+
+
+def test_policy_version_list():
+    # the BF1 policy accepts several Vivado versions; the Tcl gets them as a list
+    tcl = checklib.policy_tcl(POLICY)
+    assert "set P(vivado_version) {2024.1 2026.2}" in tcl
+    one = dict(POLICY, vivado_version="2024.1")
+    assert "set P(vivado_version) {2024.1}" in checklib.policy_tcl(one)

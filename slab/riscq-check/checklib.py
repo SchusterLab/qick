@@ -113,7 +113,8 @@ def policy_tcl(pol):
     """The policy as Tcl `set P(...)` lines for check_dcp.tcl."""
     t, d, a, r = pol["timing"], pol["dac"], pol["adc"], pol["rfb_pins"]
     lines = [
-        f"set P(vivado_version) {{{pol['vivado_version']}}}",
+        # one version or a list of accepted versions
+        f"set P(vivado_version) {{{' '.join(pol['vivado_version']) if isinstance(pol['vivado_version'], list) else pol['vivado_version']}}}",
         f"set P(part) {{{pol['part']}}}",
         f"set P(wns_min) {float(t['wns_min_ns'])}",
         f"set P(whs_min) {float(t['whs_min_ns'])}",

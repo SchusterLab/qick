@@ -30,7 +30,7 @@ VIVADO_SHELL=<wrapper that puts vivado on PATH> VIVADO_LOCK_DIR=<dir with vivado
 | check | what |
 |---|---|
 | `config_json`, `config_dac_map`, `config_adc_map`, `config_counts`, `config_rates` | The submitted config: every DAC in `dac_map` is allowed (forbidden on BF1: 1, 2, 10 = live qubit lines; 4-7 = DC/fast-flux card). Every ADC in `adc_map` is on tile 225 or 226. The map lengths match `qubit_num`. `dsp_freq_hz` gives 8 GS/s DAC (16 lanes) and 2 GS/s ADC (4 lanes). Checked before Vivado starts. |
-| `vivado_version`, `open_checkpoint`, `part` | Vivado 2024.1, the checkpoint opens, part `xczu49dr-ffvf1760-2-e`. |
+| `vivado_version`, `open_checkpoint`, `part` | Vivado version in the policy list (BF1: 2024.1 or 2026.2; the checker must run on that same version), the checkpoint opens, part `xczu49dr-ffvf1760-2-e`. |
 | `route_status` | Every routable net is fully routed, with no routing errors. |
 | `timing_setup`, `timing_hold`, `timing_pulse_width` | WNS >= 0, WHS >= 0 and WPWS >= 0, with no failing endpoints (`report_timing_summary`). |
 | `check_timing` | No `no_clock`, `constant_clock`, `pulse_width_clock`, `unconstrained_internal_endpoints`, `multiple_clock`, `generated_clocks`, `loops`, `partial_*_delay` or `latch_loops`. `no_input_delay`/`no_output_delay` are allowed because the RF-board pins and resets are asynchronous. |
@@ -72,3 +72,10 @@ Runs on the lab's own builds (2026-12-16, Vivado 2024.1, nice 15, three runs in 
 
 Submitters should send the last checkpoint of the implementation run: `*_postroute_physopt.dcp` when
 post-route phys_opt ran, otherwise `*_routed.dcp`. That is the one the build's own bitstream is written from.
+
+## Which checkpoint to submit
+
+Submit the **last** checkpoint of the implementation run. If post-route `phys_opt_design` ran, that is
+`*_postroute_physopt.dcp`, not `*_routed.dcp`: the routed checkpoint can still fail timing that the
+post-route step then fixed, and the checker judges only what it is given. (Seen 2026-12-18: an
+AWS build's `_routed.dcp` had WNS -0.025 ns; its final state met timing.)

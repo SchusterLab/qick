@@ -1,7 +1,7 @@
 {
   "name": "BF1 (ZCU216 + lab RF board), RISC-Q images",
   "version": 1,
-  "vivado_version": "2024.1",
+  "vivado_version": ["2024.1", "2026.2"],
   "part": "xczu49dr-ffvf1760-2-e",
   "dac": {
     "_numbering": "box DAC port n = RFDC DAC tile 228 + n//4, block n%4 = RFDAC_X0Y{n//4} pin DATA_DAC{n%4}",

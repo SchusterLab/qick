@@ -28,7 +28,7 @@ proc netkind {pin} {
 # ---- tool and checkpoint
 set ver [version -short]
 fact vivado_version $ver
-chk vivado_version [expr {$ver eq $P(vivado_version)}] "Vivado $ver, policy $P(vivado_version)"
+chk vivado_version [expr {[lsearch -exact $P(vivado_version) $ver] >= 0}] "Vivado $ver, policy $P(vivado_version)"
 if {[catch {open_checkpoint $O/input/checkpoint.dcp} e]} {
   chk open_checkpoint 0 "open_checkpoint failed: $e"
   close $CK; close $FA; exit 3
