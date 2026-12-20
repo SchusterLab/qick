@@ -120,6 +120,7 @@ class JobManager:
         self.jobs = OrderedDict()
         self.running = None
         self.loading = False
+        self.exclusive = None               # what holds the board exclusively: {'what': 'image load'|'run'|'call', ...}
         self.held = False                   # True: start no new job (operator pause; tests)
         self.exec_lock = threading.Lock()   # held while a job runs or an image loads
         self._n = 0
@@ -207,29 +208,39 @@ class JobManager:
 
     # --- exclusive board access (image loads) ----------------------------
 
-    def begin_exclusive(self, force, cancel_reason='image_load'):
-        """For load_image: refuse while a job runs; refuse while jobs are queued
-        unless force, in which case cancel them (each gets done/cancelled/image_load).
+    def begin_exclusive(self, force, cancel_reason='image_load', info=None, ignore_label=None):
+        """For load_image (and run, and changing calls): refuse while a job runs; refuse
+        while jobs are queued unless force, in which case cancel them (each gets
+        done/cancelled/image_load). Queued jobs submitted under ignore_label do not
+        block (they stay queued and run afterwards). info: what takes the board
+        ({'what': ..., ...}), shown to whoever is refused meanwhile.
         On success the runner is held off until end_exclusive(). Returns cancelled jobs."""
         with self.lock:
             if self.loading:
-                raise RequestError('board_loading', 'an image load is already in progress')
+                ex = self.exclusive or {'what': 'image load'}
+                if ex.get('what') == 'image load':
+                    raise RequestError('board_loading', 'an image load is already in progress')
+                raise RequestError('board_loading', 'the board is busy: %s' % ex.get('text', ex.get('what')),
+                                   busy=ex)
             if self.running is not None:
                 j = self.running
                 raise RequestError('job_running', 'job %s (%s, ref %r) is running; cancel it first' %
                                    (j.id, j.owner_label, j.ref), job=j.id, submitter=j.owner_label, ref=j.ref)
-            if self.queue and not force:
+            blocking = [j for j in self.queue if ignore_label is None or j.owner_label != ignore_label]
+            if blocking and not force:
                 listed = [{'job': j.id, 'submitter': j.owner_label, 'ref': j.ref, 'state': j.state,
-                           'image': j.run.get('image')} for j in self.queue]
-                raise RequestError('jobs_queued', '%d job(s) queued (%s); pass force to cancel them' % (
-                    len(self.queue), ', '.join('%s by %s, ref %r' % (x['job'], x['submitter'], x['ref'])
-                                               for x in listed)), jobs=listed)
+                           'image': j.run.get('image')} for j in blocking]
+                raise RequestError('jobs_queued', '%d job(s) queued (%s)%s' % (
+                    len(blocking), ', '.join('%s by %s, ref %r' % (x['job'], x['submitter'], x['ref'])
+                                             for x in listed),
+                    '; pass force to cancel them' if ignore_label is None else ''), jobs=listed)
             cancelled = []
-            while self.queue:
+            while force and self.queue:
                 j = self.queue.popleft()
                 self._finish(j, 'cancelled', 'image_load')
                 cancelled.append({'job': j.id, 'submitter': j.owner_label, 'ref': j.ref})
             self.loading = True
+            self.exclusive = dict(info or {'what': 'image load'})
         self._notify()
         # the runner releases exec_lock between jobs; it cannot start one while loading
         self.exec_lock.acquire()
@@ -253,6 +264,7 @@ class JobManager:
         self.exec_lock.release()
         with self.lock:
             self.loading = False
+            self.exclusive = None
             self.cond.notify_all()
         self._notify()
 

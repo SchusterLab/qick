@@ -69,6 +69,16 @@ ERROR_CODES = {
                  'the card amplifier was switched off)',
     'rf_failed': 'an rf_set step raised; later steps were not applied ("record")',
     'rf_limit': 'an rf_set setting is outside the loaded image\'s limits table ("output", "limit", "value")',
+    'avtt_change': 'load_image refused, nothing loaded: the image needs another DAC_AVTT than the rail has now '
+                   '(allow_avtt overrides, except for a fabric-only load, which never changes the rail)',
+    'avtt_pinned': 'load_image refused, nothing loaded: this server pins DAC_AVTT (dac_avtt_V) and the image '
+                   'needs another value',
+    'wrong_image_kind': 'a tProc request (submit, put_prog) while the loaded image is not of kind tproc',
+    'bad_image_bundle': 'an image bundle is not a readable tar(.gz) or has an unsafe member ("member")',
+    'unknown_entry': 'run names an entry the image does not have ("entries" lists them)',
+    'not_allowed': 'call names a target or method that is not on the allow-list',
+    'call_failed': 'the called method raised ("exc_type", "traceback")',
+    'unsupported_value': 'a call result is not plain data ("value_type" names its type)',
     # only in done.error.code:
     'job_exception': 'a Python exception in the job (traceback in "traceback")',
     'tproc_queue_overflow': 'the tProc lost a push into a full dispatcher queue (see "queues")',
@@ -301,6 +311,74 @@ def pack_tree(obj):
             return o
         raise TypeError('cannot put %s on the wire' % (type(o).__name__,))
     return walk(obj), arrays
+
+
+BYTES_REF = '$bytes'
+
+
+def pack_value(obj):
+    """Plain data for `call` arguments and results: JSON types, numpy arrays (as
+    {"$array": "a<n>"}, data in the body, as in pack_tree) and bytes (as
+    {"$bytes": "a<n>"}, a uint8 array in the body). Numpy scalars become Python
+    numbers, tuples lists; dict keys must be strings (ints, floats and bools are
+    converted to their JSON text). Anything else raises TypeError naming its type.
+    Returns (tree, [(name, ndarray), ...])."""
+    import numpy as np
+    arrays = []
+
+    def walk(o):
+        if isinstance(o, np.ndarray):
+            if o.dtype.kind not in _ALLOWED_KINDS:
+                raise TypeError('numpy array of dtype %s' % (o.dtype,))
+            name = 'a%d' % len(arrays)
+            arrays.append((name, o))
+            return {ARRAY_REF: name}
+        if isinstance(o, (bytes, bytearray, memoryview)):
+            name = 'a%d' % len(arrays)
+            arrays.append((name, np.frombuffer(bytes(o), dtype=np.uint8)))
+            return {BYTES_REF: name}
+        if isinstance(o, dict):
+            out = {}
+            for k, v in o.items():
+                if isinstance(k, bool):
+                    k = 'true' if k else 'false'
+                elif isinstance(k, (int, float, np.integer, np.floating)):
+                    k = json.dumps(k.item() if hasattr(k, 'item') else k)
+                elif not isinstance(k, str):
+                    raise TypeError('dict key of type %s' % (type(k).__name__,))
+                out[k] = walk(v)
+            return out
+        if isinstance(o, (list, tuple)):
+            return [walk(v) for v in o]
+        if isinstance(o, np.bool_):
+            return bool(o)
+        if isinstance(o, np.integer):
+            return int(o)
+        if isinstance(o, np.floating):
+            return float(o)
+        if o is None or isinstance(o, (bool, int, float, str)):
+            return o
+        raise TypeError('%s.%s' % (type(o).__module__, type(o).__name__))
+    return walk(obj), arrays
+
+
+def unpack_value(tree, arrays):
+    """Inverse of pack_value ({"$array"} -> ndarray, {"$bytes"} -> bytes). A reference to
+    an array not in the body raises RequestError bad_request."""
+    def walk(o):
+        if isinstance(o, dict):
+            if len(o) == 1 and (ARRAY_REF in o or BYTES_REF in o):
+                ref = ARRAY_REF if ARRAY_REF in o else BYTES_REF
+                name = o[ref]
+                if not isinstance(name, str) or name not in arrays:
+                    raise RequestError('bad_request', 'array %r referenced but not in body' % (name,),
+                                       field='arrays')
+                return arrays[name] if ref == ARRAY_REF else arrays[name].tobytes()
+            return {k: walk(v) for k, v in o.items()}
+        if isinstance(o, list):
+            return [walk(v) for v in o]
+        return o
+    return walk(tree)
 
 
 def unpack_tree(tree, arrays):
