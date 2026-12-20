@@ -1090,3 +1090,21 @@ Image `2026-11-30_standard-sgb` (the lab standard design with `axis_sg_b_v1` on 
 - spurs: not measurable through the fridge (noise floor 17-20 dB below the carrier); needs a loopback or longer integration.
 So on hardware the new generator's case rests on what it costs and enables (fewer DSP per channel, sample-resolution timing, chirps, absolute-time phase), not on output quality, which is the same. The small-gain floor is in the DAC, so it needs the dither stage with either generator.
 
+
+## 2026-12-20: qick-serve version 0 (branch lab/qick-serve)
+
+The lab head: "a dedicated qick-serve ... better job with both the proxying but also with various
+caching ... as well as being able to switch firmwares". The design note (`slab/notes/board-server-protocol.md`)
+now has proxy mode, caching, firmware switching, script jobs and deployment. `qick.serve` version 0
+implements, against a fake board: framing (JSON header, raw array body; non-plain data refused),
+authentication (tokens in a root-only file; HMAC of a per-connection nonce, so the token never crosses
+the wire; roles read/run/admin), the allow-listed proxy, the configuration cache (not resent while its
+hash is unchanged; dropped on `image_changed`), `load_image` (sha256 check, DAC_AVTT check and per-board
+pin, outputs idled first, pre/post hooks, every client told, `@previous`, load log), reservations,
+and registered script jobs. 8 tests pass; the modules parse as Python 3.8.
+
+A first auth design keyed the MAC on the stored token hash, which makes the hash the credential and
+the hashing pointless. Replaced by storing the tokens root-only and naming them by a public id.
+
+Next: the engines' call list from labdev for the allow-list; the tProc job queue with pushed chunks
+(sketch's `submit`/`chunk`/`done`); a systemd unit; a first run on an idle ZCU216.

@@ -41,3 +41,13 @@ their changes were dropped in the 2026-11-24 merge:
   files no longer exist.
 - `078f8d75` made the `QickSoc` import optional when `pynq` is missing.
   Upstream now imports `QickSoc` only when `pynq` is present.
+
+## qick-serve (branch `lab/qick-serve`, 2026-12-20)
+
+New package `qick.serve`: a board server and client to replace Pyro (lab-only for now). Design:
+`slab/notes/board-server-protocol.md`. Version 0: framed JSON + raw-array protocol (no pickle, no
+name server), HMAC token authentication with read/run/admin roles, an allow-listed proxy
+(`RemoteSoc`), configuration cache by hash, firmware switching through an image registry with
+sha256 manifests and a DAC_AVTT check (and per-board pin), load log, reservations, registered script
+jobs. `setup.py` ships `serve/allow.json`. Tests: `slab/tests/test_qick_serve.py` (fake board).
+Not yet: the tProc job queue with pushed result chunks, systemd unit, a run on a board.

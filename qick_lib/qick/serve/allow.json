@@ -1,0 +1,12 @@
+{
+ "_doc": "qick-serve proxy allow-list: per target, the methods a client may call. 'read' never changes the board; 'change' does and is refused while another client holds the board (reserve). Starter list; the engines' call list (labdev) refines it.",
+ "soc": {
+  "read": ["get_cfg", "description", "get_adc_attenuator", "get_dac_curr", "get_adc_cal", "get_mixer_freq",
+           "get_nyquist", "get_tproc_counter", "check_tproc_queues", "get_decimated", "get_accumulated",
+           "poll_data", "get_mr_buffer", "get_ddr4"],
+  "change": ["set_nyquist", "set_mixer_freq", "set_iq", "set_adc_attenuator", "set_dac_curr", "config_avg",
+             "config_buf", "config_readout", "config_mux_gen", "config_mux_readout", "enable_buf", "load_bin_program",
+             "load_envelope", "load_weights", "set_tproc_counter", "start_src", "start_tproc", "stop_tproc",
+             "reset_gens", "start_readout", "clear_tproc_counter", "set_all_clks", "load_mem", "tproc_write_reg"]
+ }
+}

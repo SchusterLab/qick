@@ -191,6 +191,7 @@ setup(
                  'ipq_pynq_utils/ipq_pynq_utils/data/*.txt',
                  'ipq_pynq_utils/ipq_pynq_utils/data/*.h',
                  'ipq_pynq_utils/ipq_pynq_utils/data/clockFiles/*.txt',
+                 'serve/allow.json',
                  ]
     },
     include_package_data=True,
