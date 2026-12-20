@@ -2460,3 +2460,29 @@ all its slip checks pass. q0flux (DAC 10) was held in every run; the RF/DC board
 runs matches the one before. As on U2, loading the library set DAC_AVTT to 3.0 V and the stock
 reload restored 2.482 V. s4ap behaves on the board as in simulation. Repeat q2t01/q2t08 at U2
 amplitudes when the fridge is cold.
+
+## 2026-12-20: BFG1 test images (QICK II g1, RISC-Q bfg1-q2); DAC output mode
+
+Dave suggested BFG1 for the firmware qubit tests: BF1 is warm and nobody is measuring the BFG1
+sample. Its wiring, from the measurement side: a ZCU216 with no RF board. The readout tone is on DAC 00
+(zone 2, IF about 5.8 GHz, up-mixed to K band), the drive on DAC 12, and the readout on ADC 20; the other
+DACs are unknown and stay off. The stock image there is in 20 mA mode with DAC_AVTT at 2.475 V, and they
+asked that it stay so.
+
+Found on the way: no QICK II image so far set the RF-DAC output mode. They took the IP's default
+(VOP), while the stock and lab tProc designs set DAC_VOP_Mode 0 (20 mA). That is why the library
+raised DAC_AVTT to 3.0 V on every QICK II load on BF1. The RISC-Q builds are VOP too. New config field
+`dac_power = "20mA"` (left out: VOP, so existing configurations keep their hash and hardware). RISC-Q
+lab branch: `RISCQ_DAC_VOP=0`. The harness gains `--keep-avtt` (stop before loading if the image would
+change DAC_AVTT) and records DAC_AVTT before and after the load.
+
+Harness and script changes for a board without an RF board: card set-up is a recorded no-op;
+`--max-amp` sets the amplitude limit (hf-readout's q2 gains are 0.15 readout and 0.63 pi);
+q2t06 takes `--drive-tone`/`--read-tone` by name and gives each DAC its own Nyquist zone. All seven
+q2t06 experiments pass in dry-run on g1 with q2's numbers. The library and scripts parse as Python 3.8
+(the BFG1 board runs 3.8.2).
+
+Builds on the AWS engine: g1-bfg1 (j81ecff438545df8e, UID 0x573538B0, about 12 % LUT) and RISC-Q
+bfg1-q2 (one core, j7a80a3cb3c447795). The board side goes through the bfg1 Remote Control session
+on the BFG1 PC (asked via qubit-measurement, yap #3898). hf-readout runs the stock reference set before
+and after.
