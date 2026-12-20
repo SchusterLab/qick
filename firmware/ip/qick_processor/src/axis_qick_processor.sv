@@ -33,6 +33,7 @@ module axis_qick_processor # (
    parameter TIME_SYNC_PERIOD = 0 , // t_clk cycles in the common period of the clocks; time resets wait for its start (0: off)
    parameter FIFO_DEPTH     =  9 , // 9 Bits in Dispatcher FIFOs address
    parameter FIFO_GUARD     =  8 , // Free entries kept in each dispatcher FIFO (core pauses when fewer remain); 0: pause only when full
+   parameter LATE_FLAG      =  1 , // Sticky late-dispatch flags in AXI register 9; 0: none
    parameter PMEM_AW        =  8 , // Bits in Program Memory address
    parameter DMEM_AW        =  8 , // Bits in Data Memory address
    parameter WMEM_AW        =  8 , // Bits in WaveParam Memory address
@@ -404,6 +405,7 @@ qick_processor# (
    .TIME_SYNC_PERIOD ( TIME_SYNC_PERIOD ),
    .FIFO_DEPTH     ( FIFO_DEPTH     ),
    .FIFO_GUARD     ( FIFO_GUARD     ),
+   .LATE_FLAG      ( LATE_FLAG      ),
    .PMEM_AW        ( PMEM_AW        ),
    .DMEM_AW        ( DMEM_AW        ),
    .WMEM_AW        ( WMEM_AW        ),

@@ -36,7 +36,10 @@ class spi(SocIP):
         # Soft reset SPI.
         self.rst()
 
-        # De-assert slave select
+        # Idle value of the slave-select register. SPISSR is active low (PG153), so 0 drives every
+        # select line low. That is the idle level for the attenuator buses, whose select lines are the
+        # PE43705 latch enables (pulsed high by send_m(cs_t="pulse")). The filter, GPIO expander,
+        # bias DAC and LO classes write SPI_SSR = 0xff before their first transfer.
         self.SPI_SSR = 0
 
     def __setattr__(self, a, v):
@@ -313,7 +316,7 @@ class BiasAD5781:
     def set_volt(self, volt):
         """Set the voltage, return the actual (rounded) value that was set.
         """
-        regval, rounded = self._volt2reg(volt)
+        regval = self._volt2reg(volt)
         self.write_reg(reg="DAC_REG", val=regval)
         return self._reg2volt(regval)
 
@@ -606,7 +609,9 @@ class FilterADMV8818:
     def set_filter(self, fc, bw, ftype):
         if not self.FILTER_IN_MHZ:
             fc *= 1000
-            bw *= 1000
+            # bw is only used for bandpass, and defaults to None in FilterChain.set_filter()
+            if bw is not None:
+                bw *= 1000
         # Low-pass.
         if ftype == 'lowpass':
             logger.debug("{}: setting {} filter type, fc = {:.2f} GHz.".format(self.__class__.__name__, ftype, fc))

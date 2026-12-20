@@ -1,7 +1,10 @@
 import os
+import logging
 from .pmbus import pmbus_set_vout
 from .sensors import read_dac_avtt, print_sensors, read_sensor
-from .gpio import read_gpio, write_gpio
+from .gpio import read_gpio, write_gpio, find_gpiochip
+
+logger = logging.getLogger(__name__)
 
 def irps_busnum():
     """The physical I2C bus connectivity to the IRPS5401 chips is the same for the ZCU111 and ZCU216:
@@ -13,6 +16,16 @@ def irps_busnum():
     buspath = os.readlink('/sys/bus/i2c/devices/i2c-0/0-0075/channel-2')
     # buspath is of the form "../i2c-4"
     return int(buspath.split('-')[-1])
+
+def tca6416_gpiochip():
+    """The ZCU208 and ZCU216 have a TCA6416 I2C port expander (I2C bus 0, address 0x20) which controls DAC_AVTT and the fan.
+    Its /dev/gpiochipN number is not the same on all OS images, so we look it up by its label.
+    """
+    path = find_gpiochip('0-0020')
+    if path is None:
+        path = '/dev/gpiochip2'
+        logger.warning("no GPIO chip with label 0-0020 (TCA6416 port expander) found, using %s" % (path))
+    return path
 
 def read_dac_avtt():
     board = os.environ['BOARD']
@@ -43,13 +56,15 @@ def control_fan(mode):
 
     if board == 'ZCU111':
         ch = 1 # the open-drain FANFAIL output and the FULLSPD input are both wired to this pin, driving it high
+        chip = '/dev/gpiochip2'
     elif board in ['ZCU208', 'ZCU216']:
         ch = 7
+        chip = tca6416_gpiochip()
     elif board in ['RFSoC4x2', 'RFSoC2x4']:
         raise RuntimeError("RFSoC4x2/2x4 does not support fan control (it's always on auto)")
     else:
         raise RuntimeError("board %s is not recognized" % (board))
-    write_gpio('/dev/gpiochip2', [ch], [gpio_vals[mode]])
+    write_gpio(chip, [ch], [gpio_vals[mode]])
         
 def set_dac_avtt(val):
     board = os.environ['BOARD']
@@ -63,7 +78,7 @@ def set_dac_avtt(val):
             2.5: 0,
             3.0: 1,
         }
-        write_gpio('/dev/gpiochip2', [3], [gpio_vals[val]])
+        write_gpio(tca6416_gpiochip(), [3], [gpio_vals[val]])
     elif board in ['RFSoC4x2', 'RFSoC2x4']:
         raise RuntimeError("RFSoC4x2/2x4 does not support DAC_AVTT control (it's always on 2.5 V)")
     else:

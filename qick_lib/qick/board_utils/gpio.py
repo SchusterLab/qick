@@ -127,6 +127,14 @@ class GpioChip(Handle):
         fcntl.ioctl(self._fd, ioc, info)
         return "%s [%s] (%d lines)" % (info.name.decode(), info.label.decode(), info.lines)
 
+    def get_label(self):
+        """Returns the chip's label (for an I2C port expander, "<bus>-<address>", e.g. "0-0020").
+        """
+        info = gpiochip_info()
+        ioc = _IOC(_IOC_READ, 0xB4, 0x01, sizeof(gpiochip_info))
+        fcntl.ioctl(self._fd, ioc, info)
+        return info.label.decode()
+
     def get_line_info(self, line):
         """Returns a description string similar to what gpioinfo prints.
         """
@@ -218,6 +226,34 @@ class LineRequestOutput(Handle):
             data.values[i] = val
         ioc = _IOC(_IOC_READ | _IOC_WRITE, 0xB4, 0x09, sizeof(gpiohandle_data))
         fcntl.ioctl(self._fd, ioc, data)
+
+def find_gpiochip(label, devdir='/dev'):
+    """Find the GPIO chip with the specified label.
+    The /dev/gpiochipN numbering depends on the OS image (kernel version, device tree, probe order).
+    Chips that cannot be opened are skipped.
+
+    Parameters
+    ----------
+    label : str
+        chip label, e.g. "0-0020"
+    devdir : str
+        directory to search
+
+    Returns
+    -------
+    str
+        path to the GPIO chip device, or None if no chip has this label
+    """
+    for name in sorted(os.listdir(devdir)):
+        if name.startswith('gpiochip'):
+            path = os.path.join(devdir, name)
+            try:
+                with GpioChip(path) as chip:
+                    if chip.get_label() == label:
+                        return path
+            except OSError as e:
+                logger.debug("could not read the label of %s: %s" % (path, e))
+    return None
 
 def read_gpio(path, lines):
     """Read the current state of a list of lines.

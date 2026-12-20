@@ -48,7 +48,13 @@ set obj [get_filesets sources_1]
 set files [list \
 	[ file normalize "$origin_dir/hdl/rfb_gate.v"]	\
 	[ file normalize "$origin_dir/hdl/fw_uid.v"]	\
+	[ file normalize "$origin_dir/hdl/pmod_trig.v"]	\
 ]
+# modules only some variants use (integer clock plan): added when the block design references them
+set fp [open "$origin_dir/bd_2024-1_${variant}.tcl"]; set bdtext [read $fp]; close $fp
+foreach m {mmcm_relock} {
+  if {[string first "-reference $m " $bdtext] >= 0} { lappend files [file normalize "$origin_dir/hdl/$m.v"] }
+}
 add_files -norecurse -fileset $obj $files
 update_compile_order -fileset sources_1
 
@@ -60,6 +66,8 @@ set files [list \
 	[ file normalize "$origin_dir/timing.xdc"] 	\
 	[ file normalize "$origin_dir/ios.xdc"] 	\
 ]
+# variant-specific timing constraints written by make_bd.py (integer clock plan)
+if {[file exists "$origin_dir/timing_${variant}.xdc"]} { lappend files [file normalize "$origin_dir/timing_${variant}.xdc"] }
 add_files -fileset $obj $files
 
 # Source Block Design.
@@ -80,6 +88,10 @@ set files [list \
   [file normalize "${origin_dir}/top/top.srcs/sources_1/bd/d_1/hdl/d_1_wrapper.v" ]\
 ]
 add_files -fileset $obj $files
+# Name the top: with module-reference sources in the fileset (sg_b option),
+# automatic top selection picks axis_sg_b_v1 instead of the wrapper.
+set_property top d_1_wrapper $obj
+update_compile_order -fileset sources_1
 
 set_property strategy "Flow_PerfOptimized_high" [get_runs synth_1]
 #set_property strategy "Flow_AlternateRoutability" [get_runs synth_1]

@@ -41,6 +41,8 @@ To make a release:
 
 The library on the board and the library on the PC have to match. If you
 install this fork on a PC, install the same commit on the board.
+Installing a release on a board and a PC, loading its firmware, and going
+back: [DEPLOY.md](DEPLOY.md).
 
 ## Branches
 
@@ -49,6 +51,23 @@ install this fork on a PC, install the same commit on the board.
 | `main` | Upstream `main` plus lab changes. This is what the lab installs. | Upstream comes in by merge. Never rewritten or force-pushed. |
 | `feat/<topic>` | A change meant to go back upstream. | Branch from `upstream/main`, not from `main`, so the pull request carries only that change. |
 | `lab/<topic>` | A change the lab wants that upstream may not. | Branch from `main`, merge back into `main`. |
+| `variant/<name>` | A customised lab version kept for a person or group (different code, defaults or firmware sources). | Branch from `main`; merge `main` into it regularly, never the reverse. A fix that everyone needs goes to `main` on a `lab/` branch first. |
+
+### Variants
+
+Most customisation needs no branch:
+- **Firmware:** a variant is a named preset in the lab design generator
+  (`firmware/projects/slab_tprocv2_216/make_bd.py --variant <name>`): buffer
+  type and sizes, program memory, and so on. Adding one is adding one entry
+  there; every build records its variant.
+- **Library:** behaviour that differs between setups belongs in options or
+  configuration, not in a fork of the code.
+
+A `variant/<name>` branch is for changes that cannot be expressed that way.
+It carries a file `qick_lib/qick/LAB_VARIANT` holding its name, so its
+version reads e.g. `0.2.450.1+weighted` (a PEP 440 local version: pip treats
+it as `0.2.450.1` plus a label). It is kept current by merging `main` into
+it; its release notes list what it changes relative to `main`.
 
 A change that is useful to everyone goes on a `feat/` branch, is opened as a
 pull request against `openquantumhardware/qick`, and is merged into `main` here
@@ -87,6 +106,15 @@ the QICK-box (RF board v2) design and used on boxes and bare ZCU216 boards
 alike. Its project `firmware/projects/slab_tprocv2_216` is set up for 2024.1.
 Variants (buffer type, memory sizes, ...) are named presets in `make_bd.py`
 (`python3 make_bd.py --list`); `standard` is the lab image.
+On every variant the tProc triggers 0-4 also come out, ungated, on the
+ZCU216 PMOD0 header at the eval design's pins (trig_n on PMOD0_n, OR-ed with
+the `pmod_led_gpio` bits that the RF-board design puts there), and on the
+gated SPARE0-4 lines of the RF board. `standard-intclk` is the same image on
+the integer clock plan (`clocks = "integer"`, see `slab/notes/clock-plan.md`
+on `lab/clock-plan`); it is experimental until it has run on a board.
+`--sg-b` (any variant) puts the candidate-B generator `axis_sg_b_v1` on
+generator channel 0 (`lab/qick2-generator`); the one full image built with it
+misses timing on the generator clock (NOTEBOOK 2026-11-29).
 
     cd firmware/projects/slab_tprocv2_216
     python3 make_bd.py --variant standard --info <out>/build.json
@@ -98,7 +126,10 @@ Variants (buffer type, memory sizes, ...) are named presets in `make_bd.py`
 `make_bd.py` must run in the git checkout (it records the commit); commit
 first so the build description names a clean commit. Machine load has
 crashed Vivado runs here ("library is corrupt", segfaults); reopen the
-project and relaunch the failed run, the libraries are fine. On the lab machine Vivado runs in a container that cannot
+project and relaunch the failed run. One failure was a single flipped bit in a
+generated IP source (NOTEBOOK 2026-11-29): if an out-of-context run fails on
+an encrypted file it cannot decrypt, compare that file with the Vivado
+install before relaunching. On the lab machine Vivado runs in a container that cannot
 see `/home/projects`, so copy `firmware/` (without the other projects) to a
 directory under `/tmp` or `/home/slab` and run
 `/opt/xilinx/vivado-shell vivado ...` there.
@@ -106,3 +137,7 @@ directory under `/tmp` or `/home/slab` and run
 The licence covers the ZCU216 part only, not the ZCU111 or RFSoC4x2.
 
 [NOTEBOOK.md](NOTEBOOK.md) is the running log of what was tried and found.
+[IDEAS.md](IDEAS.md) tracks the lab head's ideas, requests and open decisions, with where each stands.
+[UPSTREAM-LOG.md](UPSTREAM-LOG.md) is the summary kept for the QICK maintainers: bugs and fixes in the
+existing firmware and library, tools, and new designs with their reasoning. Add an entry whenever a finding
+would matter to upstream.
