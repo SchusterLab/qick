@@ -1126,3 +1126,18 @@ def test_rf_in_settle_level_check(monkeypatch):
     b = board([22 + 40 * k for k in range(100)])   # never settles: a note at the timeout
     b.rf_in_settle(1, "20")
     assert b.notes and clock[0] > 0
+
+
+def test_reference_target_fits():
+    # Lab head 2026-12-20: "a single tone at full rate on all channels" with at least four ADCs.
+    # configs/x16-ref.toml must stay valid and inside the device by the estimate; a change that
+    # makes a full-rate tone dearer shows up here. Limits: 80 % LUT (timing-closure headroom), and
+    # no resource over 100 %.
+    c, _ = schema.normalize(schema.load(os.path.join(Q2, "configs", "x16-ref.toml")))
+    dacs = {ch["dac"] for ch in c["channels"]}
+    assert len(dacs) == 16 and all(len(ch["tones"]) >= 1 for ch in c["channels"])
+    assert len(c["readouts"]) >= 4
+    e = estimate.estimate(c)
+    pct = dict(zip(e["names"], e["percent"]))
+    assert pct["LUT"] <= 80, pct
+    assert all(p <= 100 for p in pct.values()), pct
