@@ -1099,3 +1099,20 @@ the RISC-Q bfg1-q2 bundle and the RISC-Q software went that way, with sha256s an
 import lines. Phase 1 (board server installed alongside the Pyro kernel, stock
 rollback image in the store, DAC_AVTT unchanged) is done. Next is phase 2 (server
 attached to the rollback image), then phase 3 (load g1, then RISC-Q).
+
+## 2026-12-20: board server on hardware for the first time (BF1 warm)
+
+bf1-measurement ran the five checks from the install note on BF1 with the fridge warm.
+Commit 9f4510b1f had two blockers that the fake board hid:
+- The first acquire dropped the connection: the tProc counter comes back as numpy.uint32, which breaks JSON encoding.
+- Every client `load_image` failed: there is no asyncio loop in the connection thread.
+
+With both fixed:
+- acquire, local against the server: same shapes and data (within ADC noise); acquire_decimated also works.
+- load_image takes about 20 s, and DAC_AVTT stayed steady over 7 loads.
+- Cancel idles the outputs in 0.07 s.
+- Overruns: delivered + lost = total exactly, and the delivered shots are correct.
+
+One more fix: a job that follows an `idle_after: false` job now idles the outputs before its program starts. Previously the tone played through the next job.
+
+The fixes are on lab/qick-serve-v1 (7c19df5c5, install a8b386eed). BFG1 was told not to start phase 2 on 9f4510b1f and to upgrade first.
