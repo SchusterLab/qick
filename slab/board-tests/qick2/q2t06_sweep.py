@@ -76,6 +76,10 @@ def add_args(p):
     p.add_argument('--adc-att', type=float, default=20.0)
     p.add_argument('--dac-filter', default='bypass')
     p.add_argument('--adc-filter', default='bypass')
+    p.add_argument('--emulate', default='auto', choices=['auto', 'on', 'off'],
+                   help='check the per-row counts against the image emulator (auto: only when one repetition '
+                        'is at most --emulate-max-cycles G cycles; the emulator is slow on the board)')
+    p.add_argument('--emulate-max-cycles', type=float, default=1.5e6)
     p.add_argument('--zone', type=int, default=None, choices=[1, 2],
                    help='DAC Nyquist zone (default: 2 if a tone is above fs/2, else 1)')
 
@@ -240,10 +244,19 @@ def body(board, args, res):
             bad = [k for k in ('late', 'overlap', 'stale', 'underrun', 'cmd_lost', 'slot_late') if snap.get(k)]
             res.check('player %s: no late, overlap or lost-command flag' % tn['name'], not bad, bad, 'none')
     res.check('system flags clear', not any(fl.values()), fl, 'all False')
-    pr = sw.emulate(words, 100000, short=True)      # one shot per row; the counts scale by shots x reps
-    pc = [c_ * args.shots * args.reps for c_ in pr.avg.get(ro['name'], {}).get('count', [])]
-    res.check('emulator predicts the same per-row counts (one repetition, scaled)', pc == cnt.tolist(), pc,
-              cnt.tolist())
+    # the emulator costs about rows x the shot length in G cycles (T1 at 600 us x 31 rows: minutes on x86,
+    # far longer on the board's ARM cores: BFG1, 2026-12-20)
+    em_cycles = len(vals) * max(2000, sw.need + 400)
+    res.measure('emulator cost (G cycles, one repetition)', em_cycles)
+    if args.emulate == 'on' or (args.emulate == 'auto' and em_cycles <= args.emulate_max_cycles):
+        print('  emulating one repetition (%d G cycles) ...' % em_cycles, flush=True)
+        pr = sw.emulate(words, 100000, short=True)      # one shot per row; the counts scale by shots x reps
+        pc = [c_ * args.shots * args.reps for c_ in pr.avg.get(ro['name'], {}).get('count', [])]
+        res.check('emulator predicts the same per-row counts (one repetition, scaled)', pc == cnt.tolist(), pc,
+                  cnt.tolist())
+    else:
+        res.note('emulator check skipped (--emulate %s, %d G cycles > %d)'
+                 % (args.emulate, em_cycles, args.emulate_max_cycles))
     print('  %s: x, I, Q, signal on the principal axis (LSB, mean over the window)' % args.exp)
     for x_, zz, s_ in zip(args.values, z, sig):
         print('    %12.5f  %9.2f %9.2f  %9.2f' % (x_, zz.real, zz.imag, s_))

@@ -404,6 +404,10 @@ def parser(test, doc):
 
 
 def main(test, doc, add_args, body, argv=None):
+    try:    # progress lines show up as they happen when the output is a pipe (board_run, labdev)
+        sys.stdout.reconfigure(line_buffering=True)
+    except Exception:
+        pass
     p = parser(test, doc)
     if add_args is not None:
         add_args(p)
