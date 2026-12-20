@@ -4,6 +4,7 @@
     python -m qick.boardserver --fake --token-file F --image-dir D --port P
     ... --name BF1 --riscq-bits ~/riscq-bits [--riscq-python PY] [--ns-host H]   (riscq mode, lab change)
     python -m qick.boardserver import-image --image-dir D --name NAME --bit X.bit [--hwh X.hwh]
+        [--kind tproc|qick2|riscq|other] [--bundle B.tar.gz] [--entries E.json]
     python -m qick.boardserver new-token FILE [--role run|read]
 
 The token is only ever read from a file (never a command-line argument or an
@@ -42,6 +43,11 @@ def _serve(argv):
     ap.add_argument('--soc-class', default=None, choices=['auto', 'QickSoc', 'RFQickSoc216V1'],
                     help='soc class for the real backend (default auto: RFQickSoc216V1 when the .hwh has the '
                          'rfb_control block)')
+    ap.add_argument('--dac-avtt', type=float, default=None, metavar='VOLTS',
+                    help='pin DAC_AVTT: never load an image that needs another rail (e.g. 2.5 where the external '
+                         'chain is calibrated at 2.5 V)')
+    ap.add_argument('--allow-avtt-at-start', action='store_true',
+                    help='let --load change DAC_AVTT (default: refused like a load_image without allow_avtt)')
     ap.add_argument('--no-rf-safe-on-load', action='store_true',
                     help='do NOT switch readout amplifiers off before a load and apply the RF safe state after it')
     ap.add_argument('--name', default=None, help='this board\'s name (name-server entry; RISC-Q default riscq.NAME)')
@@ -81,6 +87,10 @@ def _serve(argv):
             cfg[group] = sub
     if a.no_rf_safe_on_load:
         cfg['rf_safe_on_load'] = False
+    if a.dac_avtt is not None:
+        cfg['dac_avtt_V'] = a.dac_avtt
+    if a.allow_avtt_at_start:
+        cfg['allow_avtt_at_start'] = True
     if a.max_queue_mb is not None:
         cfg['max_queue_bytes'] = int(a.max_queue_mb * (1 << 20))
 
@@ -130,12 +140,15 @@ def _serve(argv):
     if cfg.get('rf_safe_on_load') is False:
         log.warning('RF safe procedure around image loads is OFF (--no-rf-safe-on-load)')
 
+    allow_avtt_at_start = bool(cfg.pop('allow_avtt_at_start', False))
+    if cfg.get('dac_avtt_V') is not None:
+        log.info('DAC_AVTT pinned at %.2f V: images that need another rail are refused', cfg['dac_avtt_V'])
     server_cfg = {k: v for k, v in cfg.items() if k not in ('token_file', 'image_dir', 'soc_kwargs', 'soc_class')}
     srv = BoardServer(backend, images, server_cfg, tokens=tokens)
     srv.start()
     try:
         if a.load:
-            srv.load_at_start(a.load)
+            srv.load_at_start(a.load, allow_avtt=allow_avtt_at_start)
         elif a.attach:
             srv.attach_at_start(a.attach)
         else:
@@ -162,6 +175,15 @@ def _import_image(argv):
     ap.add_argument('--hwh', default=None, help='default: the .bit path with .hwh')
     ap.add_argument('--note', default=None)
     ap.add_argument('--replace', action='store_true')
+    ap.add_argument('--kind', default='tproc', choices=['tproc', 'qick2', 'riscq', 'other'],
+                    help='what the image is (default tproc: a QICK tProc image, loaded with QickSoc; the others are '
+                         'programmed as plain fabric)')
+    ap.add_argument('--bundle', default=None, metavar='TAR_GZ',
+                    help='extra files for the image (QICK II description *.q2.json, scripts, programs); extracted '
+                         'into <image>/bundle/')
+    ap.add_argument('--entries', default=None, metavar='JSON',
+                    help='the image\'s named commands for the run request: {"name": {"cmd": [...], "timeout_s": n, '
+                         '"outputs": ["*.json"]}}')
     ap.add_argument('--rf-safe', default=None, metavar='JSON',
                     help='RF safe state applied right after each load of this image: {"settings": [...], '
                          '"limits": {...}, "settle_s": s} (rf_set settings; limits as in the protocol note)')
@@ -178,7 +200,16 @@ def _import_image(argv):
                 'limits': RF.check_limits_table(doc.get('limits')), 'stored_by': 'import-image'}
         if doc.get('settle_s') is not None:
             safe['settle_s'] = RF.check_settle(doc['settle_s'])
-    meta = store.add_files(a.name, a.bit, hwh, added_by='import-image', replace=a.replace, note=a.note)
+    entries = None
+    if a.entries:
+        with open(a.entries) as f:
+            entries = json.load(f)
+    from .protocol import RequestError
+    try:
+        meta = store.add_files(a.name, a.bit, hwh, added_by='import-image', replace=a.replace, note=a.note,
+                               kind=a.kind, bundle_path=a.bundle, entries=entries)
+    except RequestError as e:
+        sys.exit('import-image: %s: %s%s' % (e.code, e, (' (%s)' % e.fields) if e.fields else ''))
     if safe is not None:
         store.set_rf_safe(a.name, safe)
         meta['rf_safe'] = safe

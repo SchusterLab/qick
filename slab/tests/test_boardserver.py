@@ -60,12 +60,12 @@ def make_prog(soccfg, reps=100, loop=4, two_reads=False):
 # --- fixtures ---------------------------------------------------------------
 
 class Board:
-    def __init__(self, tmp_path, cfg=None, load='fake-a', inject=None):
+    def __init__(self, tmp_path, cfg=None, load='fake-a', inject=None, avtt=None):
         self.dir = str(tmp_path)
         self.images = ImageStore(os.path.join(self.dir, 'images'))
         for v in FAKE_VARIANTS:
             self.images.add_bytes(v, *fake_image_files(v), added_by='test')
-        self.backend = FakeBackend(inject=inject)
+        self.backend = FakeBackend(inject=inject, avtt=avtt)
         c = {'host': '127.0.0.1', 'port': 0, 'lock_file': os.path.join(self.dir, 'board.lock'),
              'auth_fail_delay_s': 0.0}
         c.update(cfg or {})
@@ -1511,3 +1511,561 @@ def test_rf_dc_out(board_factory):
     with pytest.raises(BoardError) as e:
         c.rf_set([{'gen': 1, 'att': [10, 10]}])
     assert e.value.code == 'no_rf_board'
+
+
+# --- 2026-12-20: DAC_AVTT check, image kinds, bundles and run entries, call proxy ---
+
+import hashlib
+import io
+import tarfile
+
+from qick.boardserver import images as IM
+
+VOP_PARAM = '<PARAMETER NAME="C_DAC_VOP_Mode" VALUE="1"/>'
+
+
+def _fake_pair(variant='fake-a', tag='', hwh_extra=None):
+    bit, hwh = fake_image_files(variant)
+    if hwh_extra:
+        hwh += b'\n' + hwh_extra.encode()        # raw .hwh text after the fake's JSON document
+    return bit + tag.encode(), hwh
+
+
+def _tar(members):
+    """members: list of (TarInfo attributes, bytes or None)."""
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode='w:gz') as tf:
+        for kw, data in members:
+            kw = dict(kw)
+            ti = tarfile.TarInfo(kw.pop('name'))
+            for k, v in kw.items():
+                setattr(ti, k, v)
+            if data is not None:
+                ti.size = len(data)
+                tf.addfile(ti, io.BytesIO(data))
+            else:
+                tf.addfile(ti)
+    return buf.getvalue()
+
+
+def _files_tar(files):
+    return _tar([({'name': n, 'mode': 0o755 if n.endswith('.sh') else 0o644}, d) for n, d in files.items()])
+
+
+def _write(tmp_path, name, data):
+    p = str(tmp_path / name)
+    with open(p, 'wb') as f:
+        f.write(data)
+    return p
+
+
+def test_avtt_needed_rule(tmp_path):
+    for text, v in (('', 2.5), (VOP_PARAM, 3.0), ('NAME="C_DAC_VOP_Mode" VALUE="0"', 2.5),
+                    ('NAME="C_DAC_Output_Current" VALUE="1"', 3.0), ('NAME="C_DAC_Output_Current" VALUE="0"', 2.5)):
+        p = _write(tmp_path, 'x.hwh', ('<MODULE>%s</MODULE>' % text).encode())
+        assert IM.avtt_needed(p) == v, text
+
+
+def test_avtt_check_on_load(board_factory):
+    b = board_factory(avtt=2.5)
+    b.images.add_bytes('vop', *_fake_pair(tag='vop', hwh_extra=VOP_PARAM), added_by='test')
+    c = b.client('loader')
+    assert c.current_image()['avtt_before'] == 2.5 and c.current_image()['avtt_needed'] == 2.5
+    with pytest.raises(BoardError) as e:
+        c.load_image('vop')
+    h = e.value.header
+    assert h['code'] == 'avtt_change' and h['avtt_now'] == 2.5 and h['avtt_needed'] == 3.0
+    assert h['image_name'] == 'vop' and h['fabric_only'] is False and h['load_id']
+    assert c.current_image()['name'] == 'fake-a' and b.backend.fake_avtt == 2.5      # nothing loaded
+    hist = c.status()['load_history']
+    assert hist[-1]['state'] == 'refused' and hist[-1]['error']['code'] == 'avtt_change'
+    assert (hist[-1]['avtt_before'], hist[-1]['avtt_needed'], hist[-1]['avtt_after']) == (2.5, 3.0, None)
+    rec = c.load_image('vop', allow_avtt=True)
+    assert (rec['avtt_before'], rec['avtt_needed'], rec['avtt_after']) == (2.5, 3.0, 3.0)
+    assert rec['allow_avtt'] is True and c.status()['load_history'][-1]['avtt_after'] == 3.0
+    # back to a 20 mA image: lowering the rail needs allow_avtt as well
+    with pytest.raises(BoardError) as e:
+        c.load_image('fake-a')
+    assert e.value.code == 'avtt_change'
+    assert c.load_image('fake-a', allow_avtt=True)['avtt_after'] == 2.5
+
+
+def test_avtt_pinned_and_unreadable(board_factory):
+    b = board_factory(avtt=2.5, cfg={'dac_avtt_V': 2.5})
+    b.images.add_bytes('vop', *_fake_pair(tag='vop', hwh_extra=VOP_PARAM), added_by='test')
+    c = b.client()
+    assert c.welcome['capabilities']['dac_avtt_V'] == 2.5
+    with pytest.raises(BoardError) as e:
+        c.load_image('vop', allow_avtt=True)
+    assert e.value.code == 'avtt_pinned' and e.value.header['dac_avtt_V'] == 2.5
+    assert c.current_image()['name'] == 'fake-a'
+    assert c.status()['load_history'][-1]['error']['code'] == 'avtt_pinned'
+    # the pin holds even when the rail cannot be read
+    b.backend.fake_avtt = None
+    with pytest.raises(BoardError) as e:
+        c.load_image('vop', allow_avtt=True)
+    assert e.value.code == 'avtt_pinned' and e.value.header['avtt_now'] is None
+    # without a pin and an unreadable rail, nothing to compare against: loads
+    b2 = board_factory()
+    b2.images.add_bytes('vop', *_fake_pair(tag='vop', hwh_extra=VOP_PARAM), added_by='test')
+    rec = b2.client().load_image('vop')
+    assert rec['avtt_before'] is None and rec['avtt_needed'] == 3.0 and rec['avtt_after'] is None
+    with pytest.raises(ValueError):
+        BoardServer(FakeBackend(), None, {'dac_avtt_V': 'x', 'insecure_fake': True})
+
+
+def test_image_hash_with_and_without_bundle(board):
+    bit, hwh = _fake_pair(tag='h')
+    m = board.images.add_bytes('nob', bit, hwh, added_by='t')
+    bs, hs = hashlib.sha256(bit).hexdigest(), hashlib.sha256(hwh).hexdigest()
+    assert m['hash'] == hashlib.sha256((bs + hs).encode()).hexdigest() and m['kind'] == 'tproc'
+    assert m['bundle_sha256'] is None and m['entries'] == {} and m['has_bundle'] is False
+    tb = _files_tar({'a.txt': b'hello'})
+    m2 = board.images.add_bytes('withb', bit, hwh, added_by='t', bundle=tb)
+    us = hashlib.sha256(tb).hexdigest()
+    assert m2['hash'] == hashlib.sha256((bs + hs + us).encode()).hexdigest()
+    assert m2['bundle_sha256'] == us and m2['bundle_size'] == len(tb) and m2['has_bundle']
+    d = board.images.bundle_dir(m2)
+    assert open(os.path.join(d, 'a.txt')).read() == 'hello'
+    # stored images of earlier versions (no kind in meta.json) read as tproc
+    path = os.path.join(board.images.root, 'fake-a', 'meta.json')
+    meta = json.load(open(path))
+    meta.pop('kind', None)
+    meta.pop('entries', None)
+    json.dump(meta, open(path, 'w'))
+    assert board.images.resolve('fake-a')['kind'] == 'tproc'
+    # same files, other entries: refused unless replace
+    with pytest.raises(P.RequestError) as e:
+        board.images.add_bytes('nob', bit, hwh, added_by='t', entries={'x': {'cmd': ['true']}})
+    assert e.value.code == 'name_exists'
+    m3 = board.images.add_bytes('nob', bit, hwh, added_by='t', entries={'x': {'cmd': ['true']}}, replace=True)
+    assert m3['hash'] == m['hash'] and list(m3['entries']) == ['x']
+
+
+@pytest.mark.parametrize('member,why', [
+    ({'name': '/etc/evil'}, 'absolute'),
+    ({'name': '../evil'}, '".."'),
+    ({'name': 'a/../../evil'}, '".."'),
+    ({'name': 'link', 'type': tarfile.SYMTYPE, 'linkname': '/etc/passwd'}, 'symbolic link'),
+    ({'name': 'hard', 'type': tarfile.LNKTYPE, 'linkname': 'a.txt'}, 'hard link'),
+    ({'name': 'dev', 'type': tarfile.CHRTYPE, 'devmajor': 1, 'devminor': 3}, 'device'),
+    ({'name': 'fifo', 'type': tarfile.FIFOTYPE}, 'FIFO'),
+])
+def test_bundle_unsafe_members_refused(board, tmp_path, member, why):
+    data = b'x' if member.get('type', tarfile.REGTYPE) == tarfile.REGTYPE else None
+    tb = _tar([({'name': 'a.txt'}, b'ok'), (member, data)])
+    bit, hwh = _fake_pair(tag='u')
+    bp, hp, up = _write(tmp_path, 'u.bit', bit), _write(tmp_path, 'u.hwh', hwh), _write(tmp_path, 'u.tgz', tb)
+    c = board.client()
+    with pytest.raises(BoardError) as e:
+        c.put_image('unsafe', bp, hp, bundle_path=up)
+    assert e.value.code == 'bad_image_bundle' and why in e.value.header['message']
+    assert e.value.header['member'] == member['name']
+    assert 'unsafe' not in [m['name'] for m in c.list_images()['images']]
+    assert os.listdir(board.images.upload_root) == []
+    assert not os.path.exists(os.path.join(str(tmp_path), 'evil'))
+
+
+def test_bundle_upload_checks(board, tmp_path):
+    c = board.client()
+    bit, hwh = _fake_pair(tag='b')
+    bp, hp = _write(tmp_path, 'b.bit', bit), _write(tmp_path, 'b.hwh', hwh)
+    up = _write(tmp_path, 'b.tgz', _files_tar({'d/x.q2.json': b'{"tones": []}', 'run.sh': b'#!/bin/sh\n'}))
+    with pytest.raises(BoardError) as e:
+        c.put_image('bb', bp, hp, bundle_path=up, bundle_sha256='0' * 64)
+    assert e.value.code == 'hash_mismatch' and e.value.header['files'] == ['bundle']
+    with pytest.raises(BoardError) as e:
+        c.put_image('bb', bp, hp, kind='fpga')
+    assert e.value.code == 'bad_request' and e.value.header['field'] == 'kind'
+    up2 = _write(tmp_path, 'junk.tgz', b'not a tar file at all')
+    with pytest.raises(BoardError) as e:
+        c.put_image('bb', bp, hp, bundle_path=up2)
+    assert e.value.code == 'bad_image_bundle'
+    meta = c.put_image('bb', bp, hp, bundle_path=up, kind='qick2', chunk_bytes=50)
+    assert meta['kind'] == 'qick2' and meta['has_bundle']
+    d = board.images.bundle_dir(board.images.resolve('bb'))
+    assert os.stat(os.path.join(d, 'run.sh')).st_mode & 0o777 == 0o755
+    assert os.stat(os.path.join(d, 'd', 'x.q2.json')).st_mode & 0o777 == 0o644
+    listed = [m for m in c.list_images()['images'] if m['name'] == 'bb'][0]
+    assert listed['kind'] == 'qick2' and listed['bundle_sha256'] == meta['bundle_sha256']
+    # a bundle file in an upload that announced none is refused
+    r = c.request('put_image', phase='begin', name='nb', bit_sha256='a' * 64, hwh_sha256='b' * 64,
+                  bit_size=10, hwh_size=10)
+    with pytest.raises(BoardError) as e:
+        c.request('put_image', body=b'x', phase='data', upload=r['upload'], file='bundle', offset=0)
+    assert e.value.code == 'bad_request' and e.value.header['field'] == 'file'
+
+
+@pytest.mark.parametrize('entries,field', [
+    ([], 'entries'),
+    ({'bad name': {'cmd': ['x']}}, 'entries.bad name'),
+    ({'e': {'cmd': []}}, 'entries.e.cmd'),
+    ({'e': {'cmd': 'python x.py'}}, 'entries.e.cmd'),
+    ({'e': {'cmd': ['x', 3]}}, 'entries.e.cmd'),
+    ({'e': {'cmd': ['x'], 'timeout_s': 0}}, 'entries.e.timeout_s'),
+    ({'e': {'cmd': ['x'], 'timeout_s': 86401}}, 'entries.e.timeout_s'),
+    ({'e': {'cmd': ['x'], 'timeout_s': True}}, 'entries.e.timeout_s'),
+    ({'e': {'cmd': ['x'], 'outputs': ['../x']}}, 'entries.e.outputs'),
+    ({'e': {'cmd': ['x'], 'outputs': ['/abs/*.json']}}, 'entries.e.outputs'),
+    ({'e': {'cmd': ['x'], 'outputs': 'x.json'}}, 'entries.e.outputs'),
+    ({'e': {'cmd': ['x'], 'timeout': 5}}, 'entries.e'),
+])
+def test_entries_validated(entries, field):
+    with pytest.raises(P.RequestError) as e:
+        IM.check_entries(entries)
+    assert e.value.code == 'bad_request' and e.value.fields['field'] == field
+    ok = IM.check_entries({'e.1': {'cmd': ['{python}', 'x.py'], 'timeout_s': 1.5, 'outputs': ['**/*.json']}})
+    assert ok == {'e.1': {'cmd': ['{python}', 'x.py'], 'timeout_s': 1.5, 'outputs': ['**/*.json']}}
+    assert IM.check_entries({'d': {'cmd': ['x']}})['d'] == {'cmd': ['x'], 'timeout_s': 3600, 'outputs': []}
+
+
+def test_fabric_only_image_kind(board, tmp_path):
+    c = board.client('k')
+    desc = {'tones': [{'index': 0}], 'name': 'q2 test'}
+    bit, hwh = _fake_pair(tag='q2')
+    bp, hp = _write(tmp_path, 'q.bit', bit), _write(tmp_path, 'q.hwh', hwh)
+    up = _write(tmp_path, 'q.tgz', _files_tar({'cfg/top.q2.json': json.dumps(desc).encode()}))
+    c.put_image('q2', bp, hp, kind='qick2', bundle_path=up)
+    c.put_image('plain', bp, hp, kind='other')
+    rec = c.load_image('q2')
+    assert rec['kind'] == 'qick2' and rec['soccfg'] == desc and rec['reset']['fabric_only'] is True
+    assert rec['reset']['clocks_reprogrammed'] is False
+    assert len(board.backend.overlays) == 1 and board.backend.overlays[0].bitfile.endswith('image.bit')
+    assert board.backend.soc is None
+    assert c.request('get_config')['soccfg'] == desc
+    assert c.current_image()['kind'] == 'qick2' and c.list_images()['current_image']['kind'] == 'qick2'
+    assert board.client('w').welcome['firmware']['image']['kind'] == 'qick2'
+    assert c.request('get_config')['capabilities']['image_kind'] == 'qick2'
+    st = c.get_state()
+    assert st['image_loaded'] is True and st['fabric_only'] is True
+    soccfg_a = QickConfig(board.images.cached_soccfg('fake-a'))
+    prog = make_prog(soccfg_a, reps=5, loop=2)
+    with pytest.raises(BoardError) as e:
+        c.submit(prog)
+    assert e.value.code == 'wrong_image_kind' and e.value.header['kind'] == 'qick2'
+    with pytest.raises(BoardError) as e:
+        c.request('put_prog', prog={}, arrays=[])
+    assert e.value.code == 'wrong_image_kind'
+    rec = c.load_image('plain')
+    assert rec['kind'] == 'other' and rec['soccfg'] == {} and c.request('get_config')['soccfg'] == {}
+    # and back to a tProc image: a QickSoc again, jobs run
+    rec = c.load_image('fake-a')
+    assert rec['kind'] == 'tproc' and board.backend.overlay is None
+    assert c.submit(make_prog(c.get_config(refresh=True), reps=5, loop=2)).wait(10)['outcome'] == 'complete'
+
+
+def test_fabric_only_load_never_changes_avtt(board_factory):
+    b = board_factory(avtt=2.5)
+    b.images.add_bytes('q2v', *_fake_pair(tag='q2v', hwh_extra=VOP_PARAM), added_by='t', kind='qick2')
+    c = b.client()
+    with pytest.raises(BoardError) as e:
+        c.load_image('q2v', allow_avtt=True)
+    assert e.value.code == 'avtt_change' and e.value.header['fabric_only'] is True
+    b.images.add_bytes('q2', *_fake_pair(tag='q2'), added_by='t', kind='qick2')
+    rec = c.load_image('q2')
+    assert (rec['avtt_before'], rec['avtt_needed'], rec['avtt_after']) == (2.5, 2.5, 2.5)
+
+
+RUN_SCRIPT = b'''
+import json, os, sys
+out = sys.argv[sys.argv.index('--out') + 1]
+args = sys.argv[sys.argv.index('--out') + 2:]
+os.makedirs(os.path.join(out, 'data'), exist_ok=True)
+json.dump({'args': args, 'image': os.environ['QICK_SERVE_IMAGE'], 'cwd': os.getcwd()},
+          open(os.path.join(out, 'result.json'), 'w'))
+open(os.path.join(out, 'data', 'big.bin'), 'wb').write(bytes(range(256)) * (5 * 4096 + 7))
+open(os.path.join(out, 'not-listed.txt'), 'w').write('x')
+os.symlink('/etc/hostname', os.path.join(out, 'link.json'))
+print('hello from the entry', args)
+print('to stderr', file=sys.stderr)
+'''
+
+RUN_ENTRIES = {
+    'hello': {'cmd': ['{python}', 'script.py', '--out', '{out}'], 'timeout_s': 60,
+              'outputs': ['*.json', 'data/*.bin']},
+    'sleep': {'cmd': ['{python}', '-c', 'import time, sys; print("start", flush=True); time.sleep(60)'],
+              'timeout_s': 30},
+    'fail': {'cmd': ['{python}', '-c', 'import sys; sys.exit(3)'], 'timeout_s': 30},
+    'missing': {'cmd': ['/nonexistent/program'], 'timeout_s': 30},
+}
+
+
+def _run_image(b, name='runimg'):
+    bit, hwh = _fake_pair(tag=name)
+    b.images.add_bytes(name, bit, hwh, added_by='t', bundle=_files_tar({'script.py': RUN_SCRIPT}),
+                       entries=RUN_ENTRIES)
+    return b.images.resolve(name)
+
+
+def test_run_entry(board_factory, tmp_path):
+    b = board_factory(cfg={'run_dir': str(tmp_path / 'runs')})
+    meta = _run_image(b)
+    c = b.client('runner')
+    with pytest.raises(BoardError) as e:
+        c.run('hello', image='runimg')
+    h = e.value.header
+    assert h['code'] == 'image_mismatch' and h['wanted_name'] == 'runimg' and h['wanted'] == meta['hash']
+    assert h['loaded_name'] == 'fake-a' and h['loaded'] == b.images.resolve('fake-a')['hash']
+    c.load_image('runimg')
+    with pytest.raises(BoardError) as e:
+        c.run('nope')
+    assert e.value.code == 'unknown_entry' and e.value.header['entries'] == sorted(RUN_ENTRIES)
+    for bad in ([True], [None], [[1]]):
+        with pytest.raises(BoardError) as e:
+            c.run('hello', args=bad)
+        assert e.value.code == 'bad_request' and e.value.header['field'] == 'args'
+    with pytest.raises(BoardError) as e:
+        c.request('run', entry='hello', args='x')
+    assert e.value.header['field'] == 'args'
+    with pytest.raises(BoardError) as e:
+        c.run('hello', timeout_s=61)
+    assert e.value.header['field'] == 'timeout_s'
+    with pytest.raises(BoardError) as e:
+        b.client('ro', token=READ_TOKEN, role='read').run('hello')
+    assert e.value.code == 'forbidden'
+    r = c.run('hello', args=['x y', 3, 1.5], out_dir=str(tmp_path / 'got'))
+    assert r['returncode'] == 0 and not r['timed_out'] and not r['cancelled'] and r['error'] is None
+    assert 'hello from the entry' in r['stdout'] and 'to stderr' in r['stderr']
+    res = json.load(open(r['files']['result.json']))
+    bdir = b.images.bundle_dir(meta)
+    assert res == {'args': ['x y', '3', '1.5'], 'image': 'runimg', 'cwd': bdir}
+    assert r['started']['cmd'][:2] == [sys.executable, 'script.py'] and r['started']['cwd'] == bdir
+    names = sorted(o['name'] for o in r['outputs'])
+    assert names == ['data/big.bin', 'result.json']        # not-listed.txt and the symlink are not sent
+    big = open(r['files']['data/big.bin'], 'rb').read()
+    assert big == bytes(range(256)) * (5 * 4096 + 7) and r['chunks'] >= 3     # > 4 MiB: several frames
+    for o in r['outputs']:
+        assert o['sha256'] == hashlib.sha256(open(r['files'][o['name']], 'rb').read()).hexdigest()
+    # in memory, without out_dir; failing commands report their return code
+    r2 = c.run('hello')
+    assert json.loads(r2['files']['result.json'])['args'] == []
+    assert c.run('fail')['returncode'] == 3
+    r3 = c.run('missing')
+    assert r3['returncode'] is None and 'could not start' in r3['error']
+    st = c.status()
+    assert st['run'] is None and [x['entry'] for x in st['recent_runs']][-2:] == ['fail', 'missing']
+
+
+def test_run_timeout_cancel_and_exclusion(board_factory, tmp_path):
+    b = board_factory(cfg={'run_dir': str(tmp_path / 'runs')})
+    _run_image(b)
+    c = b.client('runner')
+    other = b.client('other')
+    c.load_image('runimg')
+    t0 = time.monotonic()
+    r = c.run('sleep', timeout_s=1)
+    assert r['timed_out'] is True and r['returncode'] < 0 and 'start' in r['stdout']
+    assert time.monotonic() - t0 < 10
+    # while a run is going: loads, other runs and changing calls refused
+    done = {}
+    th = threading.Thread(target=lambda: done.update(c.run('sleep', timeout_s=20)))
+    th.start()
+    wait_for(lambda: b.srv.active_run is not None and b.srv.active_run['pid'] is not None)
+    rid = b.srv.active_run['run']
+    with pytest.raises(BoardError) as e:
+        other.load_image('fake-a')
+    assert e.value.code == 'board_loading' and e.value.header['busy']['run'] == rid
+    with pytest.raises(BoardError) as e:
+        other.run('fail')
+    assert e.value.code == 'board_loading'
+    with pytest.raises(BoardError) as e:
+        c.call('stop_tproc')
+    assert e.value.code == 'board_loading'
+    assert other.status()['run']['run'] == rid and other.status()['busy']['what'] == 'run'
+    assert other.request('cancel', job=rid)['was'] == 'running'
+    th.join(15)
+    assert done['cancelled'] is True and done['returncode'] < 0
+    assert b.srv.active_run is None and b.srv.jobs.exclusive is None
+
+
+def test_run_and_jobs_never_overlap(board_factory, tmp_path):
+    b = board_factory(cfg={'run_dir': str(tmp_path / 'runs')})
+    bit, hwh = _fake_pair(tag='both')
+    b.images.add_bytes('both', bit, hwh, added_by='t',
+                       entries={'nap': {'cmd': ['{python}', '-c', 'import time; time.sleep(1.0)'], 'timeout_s': 30}})
+    c = b.client('runner')
+    other = b.client('other')
+    c.load_image('both')
+    prog = make_prog(c.get_config(refresh=True), reps=1000, loop=10)
+    # a job running: refused, also for the job owner (a run never overlaps a job)
+    job = other.submit(prog, stride=500, fake={'shot_rate': 5000}, image='both')
+    wait_for(lambda: b.srv.jobs.get(job.id).state == 'running')
+    for who in (c, other):
+        with pytest.raises(BoardError) as e:
+            who.run('nap')
+        assert e.value.code == 'job_running' and e.value.header['job'] == job.id
+    other.cancel(job)
+    job.wait(10)
+    # another client's queued job: refused; the caller's own queued job does not block, and runs after
+    b.srv.jobs.hold(True)
+    small = make_prog(c.get_config(), reps=5, loop=2)
+    q = other.submit(small, image='both', ref='q')
+    with pytest.raises(BoardError) as e:
+        c.run('nap')
+    assert e.value.code == 'jobs_queued' and e.value.header['jobs'][0]['job'] == q.id
+    other.cancel(q)
+    own = c.submit(small, image='both', ref='own')
+    done = {}
+    th = threading.Thread(target=lambda: done.update(c.run('nap')))
+    th.start()
+    wait_for(lambda: b.srv.active_run is not None)
+    b.srv.jobs.hold(False)
+    th.join(15)
+    d = own.wait(10)
+    assert d['outcome'] == 'complete' and done['returncode'] == 0
+    run_end = done['started']['t'] + done['duration_s']
+    assert d['times']['started'] >= run_end - 0.05
+
+
+def test_cli_import_image_kind_bundle_entries(tmp_path):
+    bit, hwh = fake_image_files('fake-a')
+    (tmp_path / 'q.bit').write_bytes(bit)
+    (tmp_path / 'q.hwh').write_bytes(hwh)
+    (tmp_path / 'b.tgz').write_bytes(_files_tar({'t.q2.json': b'{"x": 1}'}))
+    (tmp_path / 'e.json').write_text(json.dumps({'test': {'cmd': ['{python}', 't.py'], 'outputs': ['*.json']}}))
+    r = _run_cli(['import-image', '--image-dir', str(tmp_path / 'img'), '--name', 'q2', '--bit',
+                  str(tmp_path / 'q.bit'), '--kind', 'qick2', '--bundle', str(tmp_path / 'b.tgz'),
+                  '--entries', str(tmp_path / 'e.json')])
+    assert r.returncode == 0, r.stderr
+    meta = json.loads(r.stdout)
+    assert meta['kind'] == 'qick2' and meta['bundle_sha256'] and meta['entries']['test']['timeout_s'] == 3600
+    store = ImageStore(str(tmp_path / 'img'))
+    assert store.description(store.resolve('q2')) == {'x': 1}
+    (tmp_path / 'bad.json').write_text(json.dumps({'test': {'cmd': []}}))
+    r = _run_cli(['import-image', '--image-dir', str(tmp_path / 'img'), '--name', 'q3', '--bit',
+                  str(tmp_path / 'q.bit'), '--entries', str(tmp_path / 'bad.json')])
+    assert r.returncode != 0 and 'bad_request' in r.stderr
+
+
+# --- call ---------------------------------------------------------------------
+
+LABDEV_CALLS = {
+    'read': ['get_cfg', 'get_tproc_counter', 'poll_data', 'get_accumulated', 'get_decimated', 'rfb_get_bias',
+             'rfbox_get', 'rfbox_check', 'rfbox_identity', 'rfbox_layout'],
+    'change': ['load_bin_program', 'reload_mem', 'start_src', 'start_tproc', 'stop_tproc', 'clear_tproc_counter',
+               'configure_readout', 'config_mux_readout', 'config_mux_gen', 'set_nyquist', 'set_mixer_freq',
+               'load_envelope', 'load_weights', 'config_avg', 'config_buf', 'enable_buf', 'start_readout',
+               'prepare_round', 'cleanup_round', 'rfb_set_gen_rf', 'rfb_set_gen_filter', 'rfb_set_ro_rf',
+               'rfb_set_ro_filter', 'rfb_set_bias', 'rfbox_apply', 'rfbox_set', 'rfbox_apply_safe',
+               'rfbox_clear_flags', 'rfbox_limits'],
+}
+
+
+def test_call_allow_list_shipped():
+    from qick.boardserver.server import load_allow_list, ALLOW_FILE
+    allow = load_allow_list()
+    assert set(allow) == {'soc'}
+    for access, names in LABDEV_CALLS.items():
+        assert set(names) == allow['soc'][access], access
+    assert os.path.dirname(ALLOW_FILE).endswith(os.path.join('qick', 'boardserver'))
+    setup = open(os.path.join(REPO, 'setup.py')).read()
+    assert "'boardserver/*.json'" in setup
+
+
+def test_pack_value_roundtrip():
+    v = {'a': [1, 2.5, None, True, 'x'], 'arr': np.arange(6, dtype=np.int16).reshape(3, 2), 'b': b'\x00\x01raw',
+         't': (np.int64(3), np.float32(0.5), np.bool_(True)), 3: 'int key'}
+    tree, named = P.pack_value(v)
+    json.dumps(tree)
+    descs, parts = P.pack_arrays(named)
+    body = b''.join(bytes(p) for p in parts)
+    back = P.unpack_value(tree, P.unpack_arrays(descs, body))
+    assert back['a'] == [1, 2.5, None, True, 'x'] and back['b'] == b'\x00\x01raw' and back['3'] == 'int key'
+    assert np.array_equal(back['arr'], v['arr']) and back['arr'].dtype == np.int16
+    assert back['t'] == [3, 0.5, True]
+    for bad in (object(), {1j: 2}, np.array(['s'])):
+        with pytest.raises(TypeError):
+            P.pack_value(bad)
+
+
+def test_call_proxy(board):
+    c = board.client('script')
+    assert c.welcome['capabilities']['call'] is True
+    assert c.call('get_cfg') == c.request('get_config')['soccfg']
+    acc = c.call('get_accumulated', 0, address=0, length=10)
+    assert isinstance(acc, np.ndarray) and acc.shape == (10, 2) and acc.dtype == np.int32
+    env = (np.arange(32, dtype=np.int16) * 3).reshape(16, 2)
+    seen = {}
+    board.backend.soc.load_envelope = lambda ch, data, addr=0: seen.update(ch=ch, data=data, addr=addr)
+    assert c.call('load_envelope', 0, env, addr=4) is None
+    assert seen['ch'] == 0 and seen['addr'] == 4 and np.array_equal(seen['data'], env)
+    board.backend.soc.get_tproc_counter = lambda addr: b'raw bytes'
+    assert c.call('get_tproc_counter', 1) == b'raw bytes'
+    with pytest.raises(BoardError) as e:
+        c.call('reset_gens')
+    assert e.value.code == 'not_allowed' and e.value.header['method'] == 'reset_gens'
+    with pytest.raises(BoardError) as e:
+        c.call('get_cfg', _target='soc.tproc')
+    assert e.value.code == 'not_allowed'
+    for bad_target in ('rf', 'soc._x', 'soc..x'):
+        with pytest.raises(BoardError) as e:
+            c.request('call', target=bad_target, method='get_cfg')
+        assert e.value.code == 'bad_request' and e.value.header['field'] == 'target'
+    with pytest.raises(BoardError) as e:
+        c.request('call', method='__class__')
+    assert e.value.code == 'bad_request'
+
+    class Opaque:
+        pass
+    board.backend.soc.get_decimated = lambda *a, **k: Opaque()
+    with pytest.raises(BoardError) as e:
+        c.call('get_decimated', 0)
+    assert e.value.code == 'unsupported_value' and 'Opaque' in e.value.header['value_type']
+
+    def boom(*a, **k):
+        raise ValueError('no such readout')
+    board.backend.soc.poll_data = boom
+    with pytest.raises(BoardError) as e:
+        c.call('poll_data')
+    assert e.value.code == 'call_failed' and e.value.header['exc_type'] == 'ValueError'
+    with pytest.raises(BoardError) as e:
+        board.client('ro', token=READ_TOKEN, role='read').call('get_cfg')
+    assert e.value.code == 'forbidden'
+    st = c.status()['calls']
+    assert st['read'] >= 3 and st['change'] == 1 and st['refused'] >= 2 and st['failed'] == 1
+
+
+def test_call_change_refused_while_busy(board):
+    c = board.client('runner')
+    other = board.client('script')
+    prog = make_prog(c.get_config(), reps=1000, loop=10)
+    job = c.submit(prog, stride=500, fake={'shot_rate': 5000}, ref='long')
+    wait_for(lambda: board.srv.jobs.get(job.id).state == 'running')
+    for who in (other, c):
+        with pytest.raises(BoardError) as e:
+            who.call('stop_tproc')
+        assert e.value.code == 'job_running' and e.value.header['job'] == job.id
+    assert isinstance(other.call('get_tproc_counter', 1), int)          # reads go through
+    c.cancel(job)
+    job.wait(10)
+    board.srv.jobs.hold(True)
+    q = c.submit(make_prog(c.get_config(), reps=5, loop=2), ref='queued')
+    with pytest.raises(BoardError) as e:
+        other.call('start_src', 'internal')
+    assert e.value.code == 'jobs_queued'
+    c.call('start_src', 'internal')              # the queued job is the caller's own
+    c.cancel(q)
+    board.srv.jobs.hold(False)
+    other.call('start_src', 'internal')
+    assert board.srv.jobs.exclusive is None
+
+
+def test_call_on_fabric_image_custom_allow(board_factory, tmp_path):
+    from qick.boardserver.server import load_allow_list
+    allow = tmp_path / 'allow.json'
+    allow.write_text(json.dumps({'soc': {'read': ['fake_missing_thing', 'describe'], 'change': ['download']}}))
+    b = board_factory(cfg={'call_allow_file': str(allow)})
+    b.images.add_bytes('q2', *_fake_pair(tag='q2'), added_by='t', kind='qick2')
+    c = b.client()
+    c.load_image('q2')
+    assert c.call('describe') is None and b.backend.overlays[-1].calls == ['describe']
+    c.call('download')
+    with pytest.raises(BoardError) as e:
+        c.call('fake_missing_thing')
+    assert e.value.code == 'call_failed' and e.value.header['exc_type'] == 'AttributeError'
+    with pytest.raises(BoardError) as e:
+        c.call('get_cfg')
+    assert e.value.code == 'not_allowed'
+    allow.write_text(json.dumps({'soc': {'read': ['x'], 'change': ['x']}}))
+    with pytest.raises(ValueError):
+        load_allow_list(str(allow))

@@ -13,15 +13,22 @@ The server process is the only holder of the QickSoc (inside the backend), and
 takes an exclusive lock file so a second server can see the board is owned.
 """
 import errno
+import functools
+import glob
 import hashlib
 import hmac
 import json
 import logging
 import os
 import platform
+import re
 import secrets
+import shutil
+import signal
 import socket
+import subprocess
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -34,16 +41,41 @@ from .jobs import JobManager
 from .backend import ProgramError, LimitError
 from . import rf as RF
 from . import riscq as RQ
+from . import images as IM
 
 log = logging.getLogger('qick.boardserver')
 
 # refused while the board is handed to RISC-Q (riscq mode, any state of it)
-QICK_ONLY_TYPES = {'get_config', 'put_prog', 'submit', 'rf_get', 'rf_set', 'rf_clear_flags'}
+QICK_ONLY_TYPES = {'get_config', 'put_prog', 'submit', 'rf_get', 'rf_set', 'rf_clear_flags', 'call'}
 
 READ_TYPES = {'get_config', 'get_state', 'status', 'subscribe', 'unsubscribe', 'list_images', 'current_image', 'bye',
               'rf_get'}
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
+ALLOW_FILE = os.path.join(_HERE, 'call_allow.json')
+_IDENT_RE = re.compile(r'^[A-Za-z][A-Za-z0-9_]{0,99}$')
+RUN_TAIL_BYTES = 20000
+RUN_CHUNK_BYTES = 4 << 20
+
+
+def load_allow_list(path=None):
+    """The `call` allow-list: {target: {"read": [methods], "change": [methods]}} (keys
+    starting with "_" are comments). Raises ValueError for a malformed file."""
+    with open(path or ALLOW_FILE) as f:
+        doc = json.load(f)
+    out = {}
+    for target, spec in doc.items():
+        if target.startswith('_'):
+            continue
+        if target != 'soc' and not (target.startswith('soc.') and
+                                    all(_IDENT_RE.match(p) for p in target.split('.')[1:])):
+            raise ValueError('allow-list target %r: must be "soc" or "soc.<attr>"' % target)
+        read, change = set(spec.get('read', [])), set(spec.get('change', []))
+        both = read & change
+        if both:
+            raise ValueError('allow-list target %r: %s both read and change' % (target, sorted(both)))
+        out[target] = {'read': read, 'change': change}
+    return out
 
 
 def server_code_hash():
@@ -120,6 +152,16 @@ DEFAULTS = {
     # before a load, safe state after it (rf.py). Off only by a deliberate setting.
     'rf_safe_on_load': True,
     'rf_settle_s': 0.2,
+    # DAC_AVTT: pin the rail (volts, e.g. 2.5 where the external chain is calibrated at
+    # 2.5 V); an image that needs another value is never loaded. None: no pin.
+    'dac_avtt_V': None,
+    # run entries: where the per-run output directories go (None: <tmp>/qick-boardserver-runs),
+    # how many finished run directories to keep, and the cap on output bytes sent per run
+    'run_dir': None,
+    'run_keep': 20,
+    'run_max_output_bytes': 1 << 30,
+    # call: the allow-list file (None: call_allow.json shipped in the package)
+    'call_allow_file': None,
     # second personality (riscq.py, lab change): off unless riscq.bits is set
     'name': None,              # this board's name (name-server entry, default RISC-Q name riscq.<name>)
     'riscq': None,             # riscq.RISCQ_DEFAULTS
@@ -333,6 +375,14 @@ class BoardServer:
                       'since_monotonic': 0.0, 'requested_by': 'server start', 'error': None}
         self._ns_log = deque(maxlen=20)
         self._health = None
+        pin = self.cfg['dac_avtt_V']
+        if pin is not None and (isinstance(pin, bool) or not isinstance(pin, (int, float)) or not 0 < pin < 5):
+            raise ValueError('dac_avtt_V must be a voltage (e.g. 2.5) or null')
+        self.allow = load_allow_list(self.cfg['call_allow_file'])
+        self.call_counts = {'read': 0, 'change': 0, 'refused': 0, 'failed': 0}
+        self.active_run = None     # the run in progress (one at a time; it holds the board exclusively)
+        self._nrun = 0
+        self.run_history = deque(maxlen=20)
 
     def clock(self):
         return time.monotonic() - self.t0
@@ -366,6 +416,9 @@ class BoardServer:
 
     def stop(self):
         self._stopping.set()
+        run = self.active_run
+        if run is not None:
+            run['cancel'].set()
         self.jobs.shutdown()
         if self.child is not None:
             self._stop_child()
@@ -425,11 +478,26 @@ class BoardServer:
         ci = self.current_image
         if ci is None:
             return None
-        return {k: ci.get(k) for k in ('state', 'name', 'hash', 'bit_sha256', 'hwh_sha256', 'detail', 'load_id')}
+        return {k: ci.get(k) for k in ('state', 'name', 'hash', 'bit_sha256', 'hwh_sha256', 'detail', 'load_id',
+                                       'kind')}
 
     def _need_image(self):
         if self.backend.soccfg is None:
             raise RequestError('no_image', 'no firmware image is loaded (load_image first)')
+
+    def _loaded_kind(self):
+        """Kind of the image loaded now (None: none, or not known to be loaded)."""
+        ci = self.current_image or {}
+        if ci.get('state') != 'loaded':
+            return None
+        return ci.get('kind') or IM.DEFAULT_KIND
+
+    def _need_tproc(self, what):
+        kind = self._loaded_kind()
+        if kind is not None and kind != 'tproc':
+            name = (self.current_image or {}).get('name')
+            raise RequestError('wrong_image_kind', '%s needs a tProc image, but the loaded image %s is of kind %r'
+                               % (what, name, kind), image=name, kind=kind, needed='tproc')
 
     def _cache_prog(self, h, progdict):
         with self.prog_lock:
@@ -534,7 +602,14 @@ class BoardServer:
                 'rf_safe_on_load': bool(self.cfg['rf_safe_on_load']),
                 'rf_limits': bool(self._rf_limits()),
                 'idle_after': True,
-                'personalities': ['qick'] + (['riscq'] if self.riscq_cfg is not None else [])}
+                'personalities': ['qick'] + (['riscq'] if self.riscq_cfg is not None else []),
+                'image_kinds': list(IM.KINDS),
+                'image_kind': self._loaded_kind(),
+                'bundles': True,
+                'run': True,
+                'call': True,
+                'avtt_check': True,
+                'dac_avtt_V': self.cfg['dac_avtt_V']}
 
     def _rf_limits(self):
         """The limits table of the loaded image's safe-state file, or None."""
@@ -555,12 +630,19 @@ class BoardServer:
     # --- configuration and state ---
 
     def h_get_config(self, conn, req, body):
+        kind = self._loaded_kind()
+        if kind is not None and kind != 'tproc':
+            # fabric-only image: its description (QICK II: the bundle's *.q2.json), else {}
+            conn.reply(req, 'config', soccfg=(self.current_image or {}).get('soccfg') or {},
+                       image=self._image_summary(), capabilities=self._capabilities())
+            return
         self._need_image()
         conn.reply(req, 'config', soccfg=self.backend.soccfg, image=self._image_summary(),
                    capabilities=self._capabilities())
 
     def h_get_state(self, conn, req, body):
-        st = self.backend.get_state() if self.backend.soccfg is not None else {'image_loaded': False}
+        fabric = getattr(self.backend, 'overlay', None) is not None
+        st = self.backend.get_state() if (self.backend.soccfg is not None or fabric) else {'image_loaded': False}
         st.update({'image': self._image_summary(), 'loading': self.loading_info,
                    'outputs_idle_at': self.jobs.outputs_idle_at, 'last_idle': self.jobs.last_idle,
                    'monotonic': self.clock(), 'personality': self._personality()})
@@ -586,11 +668,14 @@ class BoardServer:
                    uptime_s=self.clock(),
                    memory={'queued_bytes': self.jobs.total_queued_bytes(), 'bound': self.cfg['max_queue_bytes']},
                    last_error=self.jobs.last_error, outputs_idle_at=self.jobs.outputs_idle_at,
-                   image=self._image_summary(), loading=self.loading_info, personality=self._personality())
+                   image=self._image_summary(), loading=self.loading_info, personality=self._personality(),
+                   load_history=list(self.load_history)[-20:], run=self._run_summary(self.active_run),
+                   recent_runs=list(self.run_history), busy=self.jobs.exclusive, calls=dict(self.call_counts))
 
     # --- programs and jobs ---
 
     def h_put_prog(self, conn, req, body):
+        self._need_tproc('put_prog')
         self._need_image()
         h, progdict = self._receive_prog(req, body)
         self._make_prog(progdict)
@@ -692,7 +777,12 @@ class BoardServer:
         limits = self._norm_limits(req.get('limits'))
         to_load = self._resolve_job_image(run['image'])
         if to_load is None:
+            self._need_tproc('submit (a tProc program job)')
             self._need_image()
+        elif to_load.get('kind', IM.DEFAULT_KIND) != 'tproc':
+            raise RequestError('wrong_image_kind', 'job names image %s of kind %r; tProc jobs need a tproc image'
+                               % (to_load['name'], to_load.get('kind')), image=to_load['name'],
+                               kind=to_load.get('kind'), needed='tproc')
         if req.get('prog_ref') is not None:
             with self.prog_lock:
                 progdict = self.prog_cache.get(req['prog_ref'])
@@ -777,6 +867,12 @@ class BoardServer:
 
     def h_cancel(self, conn, req, body):
         jid = req.get('job')
+        r = self.active_run
+        if r is not None and jid == r['run']:
+            r['cancel'].set()
+            log.info('run %s cancelled by %s', jid, conn.label)
+            conn.reply(req, 'cancelling', job=jid, was='running')
+            return
         was = self.jobs.cancel(jid)
         log.info('job %s cancelled by %s (was %s)', jid, conn.label, was)
         conn.reply(req, 'cancelling', job=jid, was=was)
@@ -899,14 +995,17 @@ class BoardServer:
         if phase == 'begin':
             up = self.images.begin_upload(req.get('name'), req.get('bit_sha256'), req.get('hwh_sha256'),
                                           req.get('bit_size'), req.get('hwh_size'), added_by=conn.label,
-                                          owner=conn.id, replace=bool(req.get('replace')), note=req.get('note'))
+                                          owner=conn.id, replace=bool(req.get('replace')), note=req.get('note'),
+                                          kind=req.get('kind'), entries=req.get('entries'),
+                                          bundle_sha256=req.get('bundle_sha256'), bundle_size=req.get('bundle_size'))
             conn.reply(req, 'upload', upload=up, max_chunk=P.MAX_BODY)
         elif phase == 'data':
             n = self.images.write_upload(req.get('upload'), conn.id, req.get('file'), req.get('offset'), body)
             conn.reply(req, 'upload', upload=req.get('upload'), file=req.get('file'), written=n)
         elif phase == 'commit':
             meta = self.images.commit_upload(req.get('upload'), conn.id)
-            log.info('image %s (%s) stored by %s', meta['name'], meta['hash'][:12], conn.label)
+            log.info('image %s (%s, kind %s%s) stored by %s', meta['name'], meta['hash'][:12], meta['kind'],
+                     ', with bundle' if meta.get('bundle_sha256') else '', conn.label)
             conn.reply(req, 'image_stored', image=meta)
         elif phase == 'abort':
             self.images.abort_upload(req.get('upload'), conn.id)
@@ -935,6 +1034,9 @@ class BoardServer:
         skip_rf = req.get('skip_rf_safe', False)
         if not isinstance(skip_rf, bool):
             raise RequestError('bad_request', 'skip_rf_safe must be true or false', field='skip_rf_safe')
+        allow_avtt = req.get('allow_avtt', False)
+        if not isinstance(allow_avtt, bool):
+            raise RequestError('bad_request', 'allow_avtt must be true or false', field='allow_avtt')
         if not self.rf_lock.acquire(blocking=False):
             raise RequestError('board_loading', 'an RF change or image load is in progress')
         try:
@@ -949,9 +1051,9 @@ class BoardServer:
                 if kind == 'riscq':
                     rec = self._switch_to_riscq(bundle, conn.label, skip_rf_safe=skip_rf)
                 elif self._pers['kind'] == 'riscq':
-                    rec = self._switch_to_qick(meta, conn.label, skip_rf_safe=skip_rf)
+                    rec = self._switch_to_qick(meta, conn.label, skip_rf_safe=skip_rf, allow_avtt=allow_avtt)
                 else:
-                    rec = self._do_load(meta, conn.label, 'load_image', skip_rf_safe=skip_rf)
+                    rec = self._do_load(meta, conn.label, 'load_image', skip_rf_safe=skip_rf, allow_avtt=allow_avtt)
             finally:
                 self.jobs.end_exclusive()
         finally:
@@ -976,8 +1078,64 @@ class BoardServer:
         return {'enabled': bool(self.cfg['rf_safe_on_load']), 'skip_before': bool(skip_rf_safe),
                 'safe_items': items, 'settle_s': settle}, problem
 
-    def _do_load(self, meta, label, reason, skip_rf_safe=False):
-        """Load an image; the caller holds the board exclusively (no job running)."""
+    def _read_avtt(self):
+        fn = getattr(self.backend, 'read_avtt', None)
+        if fn is None:
+            return None
+        try:
+            v = fn()
+            return None if v is None else round(float(v), 3)
+        except Exception as e:
+            log.warning('DAC_AVTT could not be read: %s: %s', type(e).__name__, e)
+            return None
+
+    def _check_avtt(self, meta, label, reason, allow_avtt):
+        """The DAC_AVTT check before a load. Returns {'avtt_before', 'avtt_needed'}, or raises
+        avtt_pinned / avtt_change (recorded in load_history; nothing is touched)."""
+        kind = meta.get('kind', IM.DEFAULT_KIND)
+        fabric = kind != 'tproc'
+        bit, hwh = self.images.paths(meta)
+        try:
+            needed = IM.avtt_needed(hwh)
+        except OSError as e:
+            log.error('DAC_AVTT need of %s unknown: %s', meta['name'], e)
+            needed = None
+        now = self._read_avtt()
+        pin = self.cfg['dac_avtt_V']
+        code = msg = None
+        if needed is not None and pin is not None and abs(needed - pin) > 0.1:
+            code = 'avtt_pinned'
+            msg = ('image %s needs DAC_AVTT %.1f V, but this server pins the rail at %.2f V (dac_avtt_V); not loaded'
+                   % (meta['name'], needed, pin))
+        elif needed is not None and now is not None and abs(now - needed) > 0.1:
+            if fabric:
+                code = 'avtt_change'
+                msg = ('image %s (kind %s) needs DAC_AVTT %.1f V, the rail is %.3f V, and a fabric-only load does not '
+                       'change the rail (load a tproc image that needs %.1f V first); not loaded'
+                       % (meta['name'], kind, needed, now, needed))
+            elif not allow_avtt:
+                code = 'avtt_change'
+                msg = ('image %s needs DAC_AVTT %.1f V, the rail is %.3f V: loading it would change the rail '
+                       '(pass allow_avtt to load it anyway); not loaded' % (meta['name'], needed, now))
+        if code is None:
+            return {'avtt_before': now, 'avtt_needed': needed}
+        self._nload += 1
+        load_id = 'L%d-%s' % (self._nload, secrets.token_hex(4))
+        self.load_history.append({'state': 'refused', 'name': meta['name'], 'hash': meta['hash'], 'kind': kind,
+                                  'requested_by': label, 'reason': reason, 't': self.clock(),
+                                  'wall_time': time.time(), 'load_id': load_id, 'allow_avtt': bool(allow_avtt),
+                                  'avtt_before': now, 'avtt_needed': needed, 'avtt_after': None,
+                                  'dac_avtt_V': pin, 'error': {'code': code, 'message': msg}})
+        log.warning('load %s refused (%s) for %s: %s', load_id, code, label, msg)
+        raise RequestError(code, msg, image=meta['hash'], image_name=meta['name'], kind=kind, load_id=load_id,
+                           avtt_now=now, avtt_needed=needed, dac_avtt_V=pin, fabric_only=fabric)
+
+    def _do_load(self, meta, label, reason, skip_rf_safe=False, allow_avtt=False, avtt=None):
+        """Load an image; the caller holds the board exclusively (no job running).
+        avtt: the result of a _check_avtt the caller already made."""
+        if avtt is None:
+            avtt = self._check_avtt(meta, label, reason, allow_avtt)
+        kind = meta.get('kind', IM.DEFAULT_KIND)
         bit, hwh = self.images.paths(meta)
         t_req = self.clock()
         self._nload += 1
@@ -987,12 +1145,21 @@ class BoardServer:
                                                                       'hwh_sha256', 'load_id', 'assumed')}
         self.loading_info = {'image': meta['name'], 'hash': meta['hash'], 'requested_by': label, 'since': t_req,
                              'load_id': load_id}
-        log.info('load %s: loading image %s (%s) for %s (%s)', load_id, meta['name'], meta['hash'][:12], label,
-                 reason)
+        log.info('load %s: loading image %s (%s, kind %s) for %s (%s); DAC_AVTT %s V, image needs %s V', load_id,
+                 meta['name'], meta['hash'][:12], kind, label, reason, avtt['avtt_before'], avtt['avtt_needed'])
         policy, safe_problem = self._rf_policy(meta, skip_rf_safe)
         try:
             try:
-                res = self.backend.load_image(bit, hwh, rf_policy=policy)
+                if kind == 'tproc':
+                    res = self.backend.load_image(bit, hwh, rf_policy=policy)
+                else:
+                    try:
+                        desc = self.images.description(meta)
+                    except Exception as e:
+                        desc = None
+                        log.error('load %s: description of %s unreadable (soccfg will be {}): %s', load_id,
+                                  meta['name'], e)
+                    res = self.backend.load_fabric(bit, hwh, rf_policy=policy, description=desc)
             except RF.RfSafeFailed as e:
                 # nothing was loaded: the previous image is still there
                 log.error('load %s refused: %s', load_id, e)
@@ -1005,9 +1172,11 @@ class BoardServer:
                 self.backend.generation += 1
                 with self.prog_lock:
                     self.prog_cache.clear()
-                self.current_image = {'state': 'failed', 'name': meta['name'], 'hash': meta['hash'],
+                self.current_image = {'state': 'failed', 'name': meta['name'], 'hash': meta['hash'], 'kind': kind,
                                       'requested_by': label, 't': t_req, 'error': '%s: %s' % (type(e).__name__, e),
-                                      'load_id': load_id, 'previous': previous}
+                                      'load_id': load_id, 'previous': previous,
+                                      'avtt_before': avtt['avtt_before'], 'avtt_needed': avtt['avtt_needed'],
+                                      'avtt_after': self._read_avtt()}
                 self.load_history.append(self.current_image)
                 self._set_pers('qick', 'failed', image=meta['name'], by=label,
                                error='loading %s failed: %s: %s' % (meta['name'], type(e).__name__, e))
@@ -1020,26 +1189,35 @@ class BoardServer:
         self.backend.image_hash = meta['hash']
         with self.prog_lock:
             self.prog_cache.clear()
-        self.images.save_soccfg(meta['name'], res['soccfg'])
+        if kind == 'tproc':
+            self.images.save_soccfg(meta['name'], res['soccfg'])
         reset = res['reset']
         if reset.get('rf') is not None and safe_problem:
             reset['rf']['safe_file_problem'] = safe_problem
+        avtt_after = self._read_avtt()
         rec = {'state': 'loaded', 'name': meta['name'], 'hash': meta['hash'], 'bit_sha256': meta['bit_sha256'],
-               'hwh_sha256': meta['hwh_sha256'], 'soccfg': res['soccfg'], 'duration_s': res['duration_s'],
+               'hwh_sha256': meta['hwh_sha256'], 'kind': kind, 'bundle_sha256': meta.get('bundle_sha256'),
+               'entries': meta.get('entries') or {},
+               'soccfg': res['soccfg'], 'duration_s': res['duration_s'],
                'requested_by': label, 'reason': reason, 't': t_req, 'wall_time': time.time(), 'reset': reset,
-               'load_id': load_id, 'previous': previous}
+               'load_id': load_id, 'previous': previous, 'allow_avtt': bool(allow_avtt),
+               'avtt_before': avtt['avtt_before'], 'avtt_needed': avtt['avtt_needed'], 'avtt_after': avtt_after}
         self.current_image = rec
         self.load_history.append({k: v for k, v in rec.items() if k != 'soccfg'})
         self._set_pers('qick', 'running', image=meta['name'], by=label)
         rfr = reset.get('rf')
-        log.info('load %s: image %s loaded in %.2f s for %s (previous %s; clocks reprogrammed: %s; RF: %s)',
+        log.info('load %s: image %s loaded in %.2f s for %s (previous %s; clocks reprogrammed: %s; RF: %s; '
+                 'DAC_AVTT after %s V)',
                  load_id, meta['name'], res['duration_s'], label, (previous or {}).get('name'),
                  reset.get('clocks_reprogrammed'),
                  'none' if rfr is None else 'procedure %s, safe state ok %s'
-                 % (rfr.get('procedure'), (rfr.get('after') or {}).get('ok')))
+                 % (rfr.get('procedure'), (rfr.get('after') or {}).get('ok')), avtt_after)
         if rfr is not None and rfr.get('after') is not None and not rfr['after'].get('ok'):
             log.error('load %s: RF safe state not confirmed: %s', load_id,
                       rfr['after'].get('problems') or rfr['after'].get('error'))
+        if avtt['avtt_needed'] is not None and avtt_after is not None and abs(avtt_after - avtt['avtt_needed']) > 0.1:
+            log.error('load %s: DAC_AVTT is %.3f V after the load, the image needs %.1f V', load_id, avtt_after,
+                      avtt['avtt_needed'])
         return rec
 
     def _prepare_job_image(self, job):
@@ -1060,6 +1238,347 @@ class BoardServer:
             log.info('load %s for job %s: cancelled queued job %s (%s, ref %r): it names no image',
                      rec['load_id'], job.id, c['job'], c['submitter'], c['ref'])
         return rec
+
+    # --- run: an image's named commands (entries) ---
+
+    def _run_root(self):
+        d = self.cfg['run_dir'] or os.path.join(tempfile.gettempdir(), 'qick-boardserver-runs')
+        os.makedirs(d, exist_ok=True)
+        return d
+
+    def _prune_runs(self, root):
+        try:
+            dirs = [os.path.join(root, d) for d in os.listdir(root) if re.match(r'^r\d+-[0-9a-f]+$', d)]
+            dirs = [d for d in dirs if os.path.isdir(d)]
+            dirs.sort(key=os.path.getmtime)
+            keep = max(1, int(self.cfg['run_keep']))
+            active = (self.active_run or {}).get('dir')
+            for d in dirs[:-keep]:
+                if d != active:
+                    shutil.rmtree(d, ignore_errors=True)
+        except OSError as e:
+            log.warning('pruning run directories in %s: %s', root, e)
+
+    @staticmethod
+    def _run_summary(r):
+        if r is None:
+            return None
+        return {k: r.get(k) for k in ('run', 'entry', 'image', 'hash', 'by', 'started', 'timeout_s', 'pid', 'args')}
+
+    def h_run(self, conn, req, body):
+        self._need_store()
+        entry = req.get('entry')
+        if not isinstance(entry, str) or not entry:
+            raise RequestError('bad_request', 'entry (the name of one of the image\'s entries) is required',
+                               field='entry')
+        args = req.get('args', [])
+        if (not isinstance(args, list) or len(args) > 1000 or
+                any(isinstance(a, bool) or not isinstance(a, (str, int, float)) for a in args)):
+            raise RequestError('bad_request', 'args must be a list of strings and numbers', field='args')
+        loaded = self.backend.image_hash
+        loaded_name = (self.current_image or {}).get('name') if loaded else None
+        want = req.get('image')
+        if want is not None:
+            meta = self.images.resolve(want)
+            if meta['hash'] != loaded:
+                raise RequestError('image_mismatch', 'run wants image %s (%s) but %s (%s) is loaded; load it first'
+                                   % (meta['name'], meta['hash'][:12], loaded_name, (loaded or 'none')[:12]),
+                                   wanted=meta['hash'], wanted_name=meta['name'], loaded=loaded,
+                                   loaded_name=loaded_name)
+        else:
+            if not loaded:
+                raise RequestError('no_image', 'no store image is loaded (load_image first)')
+            meta = self.images.resolve(loaded)
+        entries = meta.get('entries') or {}
+        if entry not in entries:
+            raise RequestError('unknown_entry', 'image %s has no entry %r (it has: %s)'
+                               % (meta['name'], entry, ', '.join(sorted(entries)) or 'none'),
+                               entry=entry, entries=sorted(entries), image=meta['name'])
+        ent = entries[entry]
+        timeout = ent['timeout_s']
+        t = req.get('timeout_s')
+        if t is not None:
+            if isinstance(t, bool) or not isinstance(t, (int, float)) or not 0 < t <= timeout:
+                raise RequestError('bad_request', 'timeout_s must be a number in (0, %s] (the entry\'s timeout)'
+                                   % timeout, field='timeout_s')
+            timeout = t
+        cwd = self.images.bundle_dir(meta) or self.images.image_dir(meta)
+        root = self._run_root()
+        info = {'what': 'run', 'entry': entry, 'image': meta['name'], 'by': conn.label, 'since': self.clock()}
+        if not self.rf_lock.acquire(blocking=False):
+            raise RequestError('board_loading', 'an image load or an RF change is in progress')
+        try:
+            self._nrun += 1
+            rid = 'r%d' % self._nrun
+            info['run'] = rid
+            info['text'] = 'run %s (entry %s of image %s) by %s' % (rid, entry, meta['name'], conn.label)
+            self.jobs.begin_exclusive(False, info=info, ignore_label=conn.label)
+        finally:
+            self.rf_lock.release()
+        try:
+            if self.backend.image_hash != meta['hash']:
+                raise RequestError('image_mismatch', 'the image changed before the run could start',
+                                   wanted=meta['hash'], wanted_name=meta['name'], loaded=self.backend.image_hash,
+                                   loaded_name=(self.current_image or {}).get('name'))
+            rdir = os.path.join(root, '%s-%s' % (rid, secrets.token_hex(4)))
+            out = os.path.join(rdir, 'out')
+            os.makedirs(out)
+            subst = (('{image}', cwd), ('{out}', out), ('{python}', sys.executable))
+            cmd = []
+            for tok in ent['cmd']:
+                for k, v in subst:
+                    tok = tok.replace(k, v)
+                cmd.append(tok)
+            cmd += [a if isinstance(a, str) else repr(a) for a in args]
+            r = {'run': rid, 'entry': entry, 'image': meta['name'], 'hash': meta['hash'], 'by': conn.label,
+                 'started': self.clock(), 'timeout_s': timeout, 'cmd': cmd, 'cwd': cwd, 'out': out, 'dir': rdir,
+                 'cancel': threading.Event(), 'pid': None, 'outputs': list(ent['outputs']), 'req_id': req.get('id'),
+                 'args': list(args)}
+            self.active_run = r
+        except Exception:
+            self.jobs.end_exclusive()
+            raise
+        log.info('run %s: entry %s of image %s for %s: %s (timeout %s s, cwd %s)', rid, entry, meta['name'],
+                 conn.label, cmd, timeout, cwd)
+        conn.reply(req, 'run_started', run=rid, entry=entry, image=meta['name'], hash=meta['hash'], cmd=cmd,
+                   cwd=cwd, out_dir=out, timeout_s=timeout, t=r['started'])
+        threading.Thread(target=self._run_worker, args=(conn, r), name='bs-run-%s' % rid, daemon=True).start()
+
+    @staticmethod
+    def _killpg(pgid, sig):
+        try:
+            os.killpg(pgid, sig)
+        except OSError:
+            pass
+
+    def _stop_group(self, proc):
+        """SIGTERM to the run's process group, SIGKILL 5 s later if it has not ended."""
+        self._killpg(proc.pid, signal.SIGTERM)
+        try:
+            proc.wait(timeout=5.0)
+        except subprocess.TimeoutExpired:
+            self._killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
+        return proc.returncode
+
+    @staticmethod
+    def _tail(path):
+        try:
+            size = os.path.getsize(path)
+            with open(path, 'rb') as f:
+                if size > RUN_TAIL_BYTES:
+                    f.seek(size - RUN_TAIL_BYTES)
+                return f.read().decode('utf-8', errors='replace'), size
+        except OSError:
+            return '', 0
+
+    @staticmethod
+    def _wait_outq(conn, depth=8):
+        """Flow control for run output: wait while the connection has many frames unsent."""
+        while not conn.closed.is_set():
+            with conn.outlock:
+                n = len(conn.outq)
+            if n < depth:
+                return True
+            time.sleep(0.01)
+        return False
+
+    def _run_worker(self, conn, r):
+        t0 = time.monotonic()
+        rc, timed_out, cancelled, error = None, False, False, None
+        fo = fe = None
+        try:
+            fo = open(os.path.join(r['dir'], 'stdout.txt'), 'wb')
+            fe = open(os.path.join(r['dir'], 'stderr.txt'), 'wb')
+            env = dict(os.environ)
+            env.update({'QICK_SERVE_IMAGE': r['image'], 'QICK_SERVE_RUN': r['run'], 'QICK_SERVE_OUT': r['out']})
+            try:
+                proc = subprocess.Popen(r['cmd'], cwd=r['cwd'], env=env, stdin=subprocess.DEVNULL, stdout=fo,
+                                        stderr=fe, start_new_session=True)
+            except OSError as e:
+                proc = None
+                error = 'could not start %r: %s: %s' % (r['cmd'][0], type(e).__name__, e)
+                log.error('run %s: %s', r['run'], error)
+            if proc is not None:
+                r['pid'] = proc.pid
+                deadline = t0 + r['timeout_s']
+                while True:
+                    try:
+                        rc = proc.wait(timeout=0.1)
+                        break
+                    except subprocess.TimeoutExpired:
+                        pass
+                    if r['cancel'].is_set():
+                        cancelled = True
+                    elif time.monotonic() >= deadline:
+                        timed_out = True
+                    else:
+                        continue
+                    log.warning('run %s: %s: stopping its process group', r['run'],
+                                'cancelled' if cancelled else 'timed out after %s s' % r['timeout_s'])
+                    rc = self._stop_group(proc)
+                    break
+                # the run ends with its command: whatever it left behind in its group goes too
+                self._killpg(proc.pid, signal.SIGKILL)
+        except Exception as e:
+            error = 'run failed: %s: %s' % (type(e).__name__, e)
+            log.exception('run %s failed', r['run'])
+        finally:
+            for f in (fo, fe):
+                if f is not None:
+                    f.close()
+            self.active_run = None
+            self.jobs.end_exclusive()
+        duration = time.monotonic() - t0
+        # outputs: regular files inside the output directory that match the entry's patterns
+        real_out = os.path.realpath(r['out'])
+        found, seen = [], set()
+        for pat in r['outputs']:
+            for path in sorted(glob.glob(os.path.join(glob.escape(r['out']), pat), recursive=True)):
+                if os.path.islink(path) or not os.path.isfile(path):
+                    continue
+                if not os.path.realpath(path).startswith(real_out + os.sep):
+                    continue
+                name = os.path.relpath(path, r['out']).replace(os.sep, '/')
+                if name not in seen:
+                    seen.add(name)
+                    found.append((name, path))
+        listed, total, seq = [], 0, 0
+        cap = int(self.cfg['run_max_output_bytes'])
+        for name, path in found:
+            size = os.path.getsize(path)
+            if total + size > cap:
+                listed.append({'name': name, 'size': size, 'sha256': None,
+                               'skipped': 'over run_max_output_bytes (%d)' % cap})
+                continue
+            total += size
+            h = hashlib.sha256()
+            off = 0
+            with open(path, 'rb') as f:
+                while True:
+                    data = f.read(RUN_CHUNK_BYTES)
+                    if not data and off > 0:
+                        break
+                    h.update(data)
+                    if self._wait_outq(conn):
+                        conn.enqueue({'type': 'run_output', 'run': r['run'], 'request_id': r['req_id'], 'seq': seq,
+                                      'name': name, 'offset': off, 'nbytes': len(data), 'size': size}, data)
+                    seq += 1
+                    off += len(data)
+                    if not data:
+                        break
+            listed.append({'name': name, 'size': off, 'sha256': h.hexdigest()})
+        out_tail, out_n = self._tail(os.path.join(r['dir'], 'stdout.txt'))
+        err_tail, err_n = self._tail(os.path.join(r['dir'], 'stderr.txt'))
+        done = {'type': 'run_done', 'run': r['run'], 'request_id': r['req_id'], 'entry': r['entry'],
+                'image': r['image'], 'hash': r['hash'], 'by': r['by'], 'returncode': rc, 'timed_out': timed_out,
+                'cancelled': cancelled, 'duration_s': duration, 'stdout': out_tail, 'stderr': err_tail,
+                'stdout_bytes': out_n, 'stderr_bytes': err_n, 'outputs': listed, 'chunks': seq, 'error': error}
+        log.info('run %s: ended for %s: returncode %s%s%s in %.1f s; %d output file(s)', r['run'], r['by'], rc,
+                 ', timed out' if timed_out else '', ', cancelled' if cancelled else '', duration, len(listed))
+        hist = {k: v for k, v in done.items() if k not in ('type', 'stdout', 'stderr', 'request_id')}
+        hist['t'] = r['started']
+        self.run_history.append(hist)
+        if conn.closed.is_set():
+            log.info('run %s: client gone; outputs stay in %s', r['run'], r['out'])
+        else:
+            conn.enqueue(done)
+        self._prune_runs(os.path.dirname(r['dir']))
+
+    # --- call: allow-listed methods on the board object (for old Pyro-style scripts) ---
+
+    def _invoke(self, obj, target, method, args, kwargs):
+        try:
+            o = obj
+            for part in target.split('.')[1:]:
+                o = getattr(o, part)
+            fn = getattr(o, method, None)
+            if fn is None and target == 'soc' and method.startswith('rfbox_'):
+                # the rfbox driver's methods, as a served soc class (RfBoxSocMixin) has them
+                from .. import rfbox
+                base = getattr(rfbox.RfBoxSocMixin, method, None)
+                if base is not None:
+                    fn = functools.partial(base, o)
+            if fn is None or not callable(fn):
+                raise AttributeError('%s has no method %s' % (type(o).__name__, method))
+            lock = getattr(self.backend, 'hw_lock', None) or threading.RLock()
+            with lock:
+                return fn(*args, **kwargs)
+        except RequestError:
+            raise
+        except Exception as e:
+            self.call_counts['failed'] += 1
+            raise RequestError('call_failed', '%s.%s raised %s: %s' % (target, method, type(e).__name__, e),
+                               exc_type=type(e).__name__, traceback=traceback.format_exc(), target=target,
+                               method=method)
+
+    def h_call(self, conn, req, body):
+        target = req.get('target', 'soc')
+        method = req.get('method')
+        if not isinstance(target, str) or not (target == 'soc' or (
+                target.startswith('soc.') and all(_IDENT_RE.match(p) for p in target.split('.')[1:]))):
+            raise RequestError('bad_request', 'target must be "soc" or "soc.<attr>"', field='target')
+        if not isinstance(method, str) or not _IDENT_RE.match(method):
+            raise RequestError('bad_request', 'method must be a method name', field='method')
+        spec = self.allow.get(target)
+        access = None
+        if spec is not None:
+            access = 'read' if method in spec['read'] else 'change' if method in spec['change'] else None
+        if access is None:
+            self.call_counts['refused'] += 1
+            raise RequestError('not_allowed', '%s.%s is not on the allow-list' % (target, method), target=target,
+                               method=method)
+        args = req.get('args', [])
+        kwargs = req.get('kwargs', {})
+        if args is None:
+            args = []
+        if kwargs is None:
+            kwargs = {}
+        if not isinstance(args, list):
+            raise RequestError('bad_request', 'args must be a list', field='args')
+        if not isinstance(kwargs, dict):
+            raise RequestError('bad_request', 'kwargs must be an object', field='kwargs')
+        arrays = P.unpack_arrays(req.get('arrays', []), body)
+        args = P.unpack_value(args, arrays)
+        kwargs = P.unpack_value(kwargs, arrays)
+        obj = getattr(self.backend, 'proxy_object', self.backend.soc)
+        if obj is None:
+            raise RequestError('no_image', 'no firmware image is loaded (load_image first)')
+        if access == 'change':
+            info = {'what': 'call', 'method': '%s.%s' % (target, method), 'by': conn.label, 'since': self.clock(),
+                    'text': 'call %s.%s by %s' % (target, method, conn.label)}
+            if not self.rf_lock.acquire(blocking=False):
+                self.call_counts['refused'] += 1
+                raise RequestError('board_loading', 'an image load or an RF change is in progress')
+            try:
+                try:
+                    self.jobs.begin_exclusive(False, info=info, ignore_label=conn.label)
+                except RequestError:
+                    self.call_counts['refused'] += 1
+                    raise
+            finally:
+                self.rf_lock.release()
+            try:
+                value = self._invoke(obj, target, method, args, kwargs)
+            finally:
+                self.jobs.end_exclusive()
+            log.debug('call %s.%s by %s (change)', target, method, conn.label)
+        else:
+            value = self._invoke(obj, target, method, args, kwargs)
+        self.call_counts[access] += 1
+        try:
+            tree, named = P.pack_value(value)
+            descs, parts = P.pack_arrays(named)
+        except (TypeError, ValueError) as e:
+            raise RequestError('unsupported_value', '%s.%s returned a value that is not plain data: %s'
+                               % (target, method, e), value_type=str(e), field='value', target=target, method=method)
+        if len(json.dumps(tree)) > P.MAX_HEADER - (64 << 10):
+            raise RequestError('limit_exceeded', 'result of %s.%s does not fit in a header (%d bytes); return a '
+                               'numpy array for bulk data' % (target, method, P.MAX_HEADER), limit='max_header')
+        if sum(d['nbytes'] for d in descs) > P.MAX_BODY:
+            raise RequestError('limit_exceeded', 'result of %s.%s is larger than the body cap %d'
+                               % (target, method, P.MAX_BODY), limit='max_body')
+        conn.reply(req, 'result', parts, value=tree, arrays=descs, target=target, method=method, access=access)
 
     # --- personality: QICK or RISC-Q (riscq.py; opt-in, lab change) ---
 
@@ -1230,14 +1749,16 @@ class BoardServer:
                 self._ns_remove_riscq()
                 return
 
-    def _switch_to_qick(self, meta, label, skip_rf_safe=False):
+    def _switch_to_qick(self, meta, label, skip_rf_safe=False, allow_avtt=False):
         """RISC-Q -> QICK: stop the child (SIGTERM, wait, SIGKILL), remove its entry, load the
         QICK image as load_image always does (RF safe state after it), register the QICK entry.
-        A failed load leaves kind qick, state failed (as any failed load): load again."""
+        A failed load leaves kind qick, state failed (as any failed load): load again.
+        The DAC_AVTT check comes first: a refusal leaves RISC-Q running."""
+        avtt = self._check_avtt(meta, label, 'load_image (back from RISC-Q)', allow_avtt)
         rec_stop = self._stop_child()
         prev = self._personality()
         self._set_pers('qick', 'switching', image=meta['name'], by=label)
-        rec = self._do_load(meta, label, 'load_image (back from RISC-Q)', skip_rf_safe=skip_rf_safe)
+        rec = self._do_load(meta, label, 'load_image (back from RISC-Q)', skip_rf_safe=skip_rf_safe, avtt=avtt)
         rec = dict(rec)
         rec['riscq_stopped'] = rec_stop
         rec['previous_personality'] = {k: prev.get(k) for k in ('kind', 'state', 'bundle', 'since', 'error')}
@@ -1246,9 +1767,9 @@ class BoardServer:
 
     # --- startup helpers (used by __main__) ---
 
-    def load_at_start(self, ref, label='server start'):
+    def load_at_start(self, ref, label='server start', allow_avtt=False):
         meta = self.images.resolve(ref)
-        return self._do_load(meta, label, 'server start')
+        return self._do_load(meta, label, 'server start', allow_avtt=allow_avtt)
 
     def attach_at_start(self, ref):
         """Use whatever the FPGA runs, assuming it is this store image (not checked)."""

@@ -1,0 +1,15 @@
+{
+ "_doc": "Allow-list of the board server's `call` request (proxy for scripts written against a Pyro soc). Per target, the methods a client may call: 'read' calls never change the board and are allowed at any time; 'change' calls are refused while a job or run is running, a load is in progress, or another client has jobs queued. A method not on this list is refused with not_allowed; a listed name the loaded object does not have fails with call_failed. rfbox_* methods are taken from qick.rfbox.RfBoxSocMixin when the soc does not have them. List from the lab's engine client (labdev).",
+ "_sections": "QICK acquire path; RF cards (rfb_*); rfbox driver (rfbox_*)",
+ "soc": {
+  "read": ["get_cfg", "get_tproc_counter", "poll_data", "get_accumulated", "get_decimated",
+           "rfb_get_bias",
+           "rfbox_get", "rfbox_check", "rfbox_identity", "rfbox_layout"],
+  "change": ["load_bin_program", "reload_mem", "start_src", "start_tproc", "stop_tproc", "clear_tproc_counter",
+             "configure_readout", "config_mux_readout", "config_mux_gen", "set_nyquist", "set_mixer_freq",
+             "load_envelope", "load_weights", "config_avg", "config_buf", "enable_buf", "start_readout",
+             "prepare_round", "cleanup_round",
+             "rfb_set_gen_rf", "rfb_set_gen_filter", "rfb_set_ro_rf", "rfb_set_ro_filter", "rfb_set_bias",
+             "rfbox_apply", "rfbox_set", "rfbox_apply_safe", "rfbox_clear_flags", "rfbox_limits"]
+ }
+}
