@@ -907,9 +907,16 @@ def gen_xdc(c, P):
             "# the player wrapper's own bus-skew bounds (lab/qick2-player-build), one pair per player: the",
             "# bound is within one wrapper's crossing. A single pattern over every u_playerN made Vivado",
             "# compare player 2's crossing with player 0's (build s4ap: -0.930 ns, a false violation).",
+            "# The staged word, SEL and ADDR are written (AXI) before the COMMIT toggle and held until",
+            "# the acknowledge; the commit is taken CDLY = 4 G cycles after the toggle's two-flop",
+            "# synchroniser (qick2_player_axi.sv). So the bits need only settle within 4 G cycles of one",
+            "# another: >= 6.68 ns at the fastest plan (N = 39, 599.04 MHz). 4.0 ns keeps 2.7 ns of that;",
+            "# every bit is also bounded absolutely by the 5.0 ns datapath max delay above. (It was 1.6 ns,",
+            "# one G period, carried over from the tProc v2 graft without this derivation; s4ap's routed",
+            "# design had real within-player skews up to 2.22 ns.)",
             ] + [x for t in P["tones"] for x in (
             f"set_bus_skew -from [get_cells -hier -regexp -filter {{NAME =~ \".*/u_player{t['index']}/(data_r|sel_r|addr_r)_reg.*\" && IS_SEQUENTIAL}}] "
-            f"-to [get_cells -hier -regexp -filter {{NAME =~ \".*/u_player{t['index']}/(wd|wa|pt_we|st_we|bt_we|tt_we|sp_we|dp_we)_reg.*\" && IS_SEQUENTIAL}}] 1.6",
+            f"-to [get_cells -hier -regexp -filter {{NAME =~ \".*/u_player{t['index']}/(wd|wa|pt_we|st_we|bt_we|tt_we|sp_we|dp_we)_reg.*\" && IS_SEQUENTIAL}}] 4.0",
             f"set_bus_skew -from [get_cells -hier -regexp -filter {{NAME =~ \".*/u_player{t['index']}/snap_r_reg.*\" && IS_SEQUENTIAL}}] "
             f"-to [get_cells -hier -regexp -filter {{NAME =~ \".*/u_player{t['index']}/s_axi_rdata_reg.*\" && IS_SEQUENTIAL}}] 5.0",
             )] + [
