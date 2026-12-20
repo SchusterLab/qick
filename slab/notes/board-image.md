@@ -59,6 +59,27 @@ qickserve etc". A board flashed with it comes up serving QICK with no manual ste
   two root partitions (A/B), boot the new one once, fall back to the old one if qick-serve does not
   come up.
 
+## Set-up partition and configurator (lab head, 12-20)
+
+"a configurator that runs from a separate partition on the [SD] card image that writes a config
+file to set up the networking etc so that the setup process is easier."
+
+- The image has a small FAT partition (`QICKSETUP`) that any PC can open when the card is
+  plugged in, as a camera card would be. It holds `qick-setup.toml` and the configurator.
+- The configurator is one self-contained HTML page on that partition that runs offline in a
+  browser on Windows, macOS or Linux. It asks for hostname, network (DHCP, or static address,
+  gateway, DNS; Wi-Fi where the board has it), time server, the board's role (bench or which
+  setup), a one-time claim link for the qick-serve token, the default firmware image, and
+  optionally an SSH public key. It checks the values and writes `qick-setup.toml` back to the
+  partition. A plain text editor works too, and the file is commented.
+- On boot, a first-boot service on the board reads the file, applies it (network, hostname, NTP,
+  token claim, default image), records what it applied and any errors to
+  `QICKSETUP/qick-setup-result.txt`, so the person can read the outcome on a PC if the board
+  never appears on the network. Secrets (claim link, keys) are removed from the file once used.
+- Re-running set-up is editing the file and rebooting. A board's identity (serial, MAC
+  addresses, board type) is written to the partition on first boot so the configurator shows
+  which board the card belongs to.
+
 ## Ways to build it, by risk
 
 1. **PYNQ's own build flow (sdbuild) with our changes**: same kernel, device trees and xrfdc as now,
@@ -71,6 +92,15 @@ qickserve etc". A board flashed with it comes up serving QICK with no manual ste
    RFdc binding and MTS have to be carried over and checked against today's behaviour, board by board.
 3. **A minimal Yocto/PetaLinux image**: smallest and fully reproducible, read-only root by design.
    Highest risk and the most to build and keep up (cross-built Python and numpy, every driver).
+
+**Found 12-20:** PYNQ 4.0 ("Verona") already moved its build to AMD's Yocto-based Embedded
+Development Framework 2025.2, with an Ubuntu 24.04 root and Python 3.12, and no PetaLinux. The
+build runs in Docker and needs Vivado and Vitis 2025.2 on the host, with about 100 GB of disk.
+A board needs `<BOARD>.spec` and `edf.env`, and its device tree is generated from an XSA. ZCU216
+and ZCU208 are not official 4.0 boards. A third-party ZCU216 port of 4.0 (Seguar/ZCU216-PYNQ)
+reports booting on a ZCU216 with CLK104 and passing RF tile and multi-tile-sync checks
+(not verified by us; its licence still to read before using anything from it). So option 1 on
+4.0 gives most of option 3 (a Yocto-built kernel and boot) with PYNQ's board support kept.
 
 Recommendation: start with 1 to get the reproducible image, the service, CMA, stable names and the
 A/B update in place on one idle board. Move to 2 only if PYNQ's layer itself gets in the way. The
