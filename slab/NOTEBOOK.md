@@ -1124,3 +1124,9 @@ Follow-up, 21:57Z: labdev relayed the upgrade to bfg1 as urgent (labdev notebook
 22:15Z: phase 1 on BFG1 is complete on a8b386eed (venv /opt/qick-venvs/qick-serve-a8b386e; images rollback + g1-bfg1; RISC-Q bits and software in place; Pyro kernel untouched; AVTT 2.475 V). Phase 2 runs the server under systemd on port 8788 with --attach rollback --dac-avtt 2.5 and RISC-Q enabled, and waits on hf-readout's stock reference.
 
 22:52Z: BFG1 phase 2 is up (qick-serve on port 8788, systemd unit not enabled at boot, Pyro kernel stopped, engine venv on a8b386eed). --attach failed on PYNQ 2.7 ('Overlay not currently loaded': PYNQ accepts download=False only under the path it downloaded from), so bfg1 used --load rollback instead (15.7 s, AVTT steady, board description identical to the Pyro one). Attach fix is 804cdcf34. Next: labdev imports the backend config, hf-readout runs post2, then phase 3.
+
+23:30Z: hf-readout's post2 stock set on the board server matches pre2 within scatter (readout amplitudes within 0.2-3 %), so phase 2 is verified. Sent bfg1 the phase 3 run list (yap #3991): q2t00, then q2t06 rspec/qspec/rabi/t1/ramsey on q2, each dry-run on the delivered g1 image first. The dry runs caught three problems:
+- Without --drive-tone/--read-tone the readout fell on the drive tone.
+- rspec takes at most 15 rows; the other sweeps 48.
+- The drive pulse is capped at 1.9 us.
+The emulator also stops predicting counts past about 630 us of T1 wait, so the T1 sweep stops at 600 us.
