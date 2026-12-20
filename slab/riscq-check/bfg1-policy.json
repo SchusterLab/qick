@@ -1,0 +1,94 @@
+{
+  "name": "BFG1 (ZCU216 without an RF board; external chain), RISC-Q images",
+  "version": 1,
+  "vivado_version": [
+    "2024.1",
+    "2026.2"
+  ],
+  "part": "xczu49dr-ffvf1760-2-e",
+  "dac": {
+    "_numbering": "box DAC port n = RFDC DAC tile 228 + n//4, block n%4 = RFDAC_X0Y{n//4} pin DATA_DAC{n%4}",
+    "tile_base": 228,
+    "forbidden": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15
+    ],
+    "_forbidden_why": "BFG1 wiring (measurement side, 2026-12-20): DAC 0 = box DAC 00 readout tone, DAC 6 = DAC 12 qubit drive; every other DAC is uncabled or unknown and must stay off",
+    "allowed": [
+      0,
+      6
+    ],
+    "tiles_enabled": [
+      0,
+      1,
+      2,
+      3
+    ],
+    "sampling_rate_gsps": 8.0,
+    "pll_tile": 2,
+    "refclk_mhz": 500.0
+  },
+  "adc": {
+    "_numbering": "ADC n = RFDC ADC tile 224 + n//4, block n%4 = rf_data_converter m{n//4}{n%4}_axis",
+    "tile_base": 224,
+    "allowed_tiles": [
+      226
+    ],
+    "tiles_enabled": [
+      0,
+      1,
+      2,
+      3
+    ],
+    "sampling_rate_gsps": 2.0,
+    "pll_tile": 2,
+    "refclk_mhz": 500.0,
+    "_allowed_why": "readout on ADC 20 (tile 226) only"
+  },
+  "config": {
+    "dac_lanes": 16,
+    "adc_lanes": 4
+  },
+  "timing": {
+    "wns_min_ns": 0.0,
+    "whs_min_ns": 0.0,
+    "wpws_min_ns": 0.0,
+    "check_timing_must_be_zero": [
+      "no_clock",
+      "constant_clock",
+      "pulse_width_clock",
+      "unconstrained_internal_endpoints",
+      "multiple_clock",
+      "generated_clocks",
+      "loops",
+      "partial_input_delay",
+      "partial_output_delay",
+      "latch_loops"
+    ],
+    "_check_timing_allowed": "no_input_delay / no_output_delay: the RF-board pins and resets are asynchronous",
+    "clocks": {
+      "dspClk_clk_p": 2.0,
+      "hostClk_clk_p": 10.0,
+      "dac_clk_clk_p": 2.0,
+      "adc_clk_clk_p": 2.0
+    },
+    "_clocks_why": "port clocks must keep these periods, so timing cannot be met by relaxing them; dac_clk/adc_clk are the 500 MHz RFDC references"
+  },
+  "rfb_pins": {
+    "_rule": "no lab RF board on BFG1: no RF-board pins in the design",
+    "iostandard": "LVCMOS18",
+    "pins": {}
+  }
+}
