@@ -4,6 +4,9 @@ The server only talks to a backend object with this interface:
 
     soccfg                     -> dict or None (None: no image loaded)
     load_image(bit, hwh)       -> {'soccfg', 'reset', 'duration_s'}; programs the FPGA
+    load_fabric(bit, hwh, description) -> the same record for a non-tProc image: programs
+                                  the fabric only (pynq.Overlay), no QickSoc; soccfg = description
+    read_avtt()                -> DAC_AVTT rail in volts, or None when it cannot be read
     attach(bit, hwh)           -> the same record; uses whatever the FPGA runs, no download
     make_program(progdict)     -> program object (raises ProgramError on a bad dictionary)
     layout(prog, run)          -> description of the result arrays
@@ -61,6 +64,22 @@ def _plain(obj):
     return json.loads(json.dumps(obj, cls=NpEncoder))
 
 
+def default_read_avtt():
+    """The board's DAC_AVTT rail (qick.board_utils.read_dac_avtt), None if it cannot be read
+    (no sensor, BOARD not set, not on a board)."""
+    try:
+        from ..board_utils import read_dac_avtt
+        return round(float(read_dac_avtt()), 3)
+    except Exception:
+        return None
+
+
+def pynq_overlay(bit_path):
+    """Program the fabric with this bitstream and nothing else (non-tProc images)."""
+    from pynq import Overlay  # only on the board
+    return Overlay(bit_path)
+
+
 class QickSocBackend:
     """Backend holding a QickSoc. UNTESTED ON HARDWARE: see the module docstring.
 
@@ -71,8 +90,13 @@ class QickSocBackend:
     """
     is_fake = False
 
-    def __init__(self, soc_factory=None, soc_kwargs=None, poll_interval=0.0005, soc_class='auto'):
+    def __init__(self, soc_factory=None, soc_kwargs=None, poll_interval=0.0005, soc_class='auto',
+                 overlay_factory=None, read_avtt=None):
         self._factory = soc_factory or self._qicksoc_factory
+        self._overlay_factory = overlay_factory or pynq_overlay
+        self._read_avtt = read_avtt or default_read_avtt
+        self.overlay = None       # fabric-only image (kind qick2/riscq/other): the pynq Overlay
+        self.description = None   # its description (QICK II *.q2.json), or None
         self.soc_kwargs = dict(soc_kwargs or {})
         self.poll_interval = poll_interval
         if soc_class not in ('auto', 'QickSoc', 'RFQickSoc216V1'):
@@ -129,6 +153,34 @@ class QickSocBackend:
     def soccfg(self):
         return None if self.soc is None else self.soc.get_cfg()
 
+    def read_avtt(self):
+        return self._read_avtt()
+
+    @property
+    def proxy_object(self):
+        """What a `call` with target "soc" reaches: the QickSoc, or the Overlay of a fabric-only image."""
+        return self.soc if self.soc is not None else self.overlay
+
+    def load_fabric(self, bit_path, hwh_path, rf_policy=None, description=None):
+        """Program the fabric with a non-tProc image (kind qick2/riscq/other): the RF
+        before-half of load_image on the current image (readout amplifiers off and read
+        back; RfSafeFailed and nothing loaded if that fails, unless skip_before), the
+        QickSoc dropped, then overlay_factory(bit_path) (pynq.Overlay). No QickSoc is built,
+        so DAC_AVTT and the clocks are not touched. soccfg in the record is the description."""
+        rel = self.release(rf_policy)
+        t0 = time.monotonic()
+        with self.hw_lock:
+            ov = self._overlay_factory(bit_path)
+            duration = time.monotonic() - t0
+            self.overlay = ov
+            self.description = description
+        rf = None if rel['rf_before'] is None else {'procedure': 'before only (fabric-only image)',
+                                                     'before': rel['rf_before']}
+        return {'soccfg': _plain(description if description is not None else {}), 'duration_s': duration,
+                'reset': {'pl_reconfigured': True, 'clocks_reprogrammed': False, 'converters_restarted': True,
+                          'tproc_memories_cleared': True, 'envelopes_cleared': True, 'program_cache_cleared': True,
+                          'fabric_only': True, 'rf': _plain(rf)}}
+
     def load_image(self, bit_path, hwh_path, rf_policy=None):
         """Program the FPGA with this bit/hwh pair and construct a new QickSoc.
         The .hwh must sit beside the .bit with the same stem (PYNQ finds it that way).
@@ -162,6 +214,8 @@ class QickSocBackend:
             # drop the old object first: after the download its IP handles are stale
             self.soc = None
             self.rf = None
+            self.overlay = None
+            self.description = None
             t0 = time.monotonic()
             soc = self._factory(bit_path, True)
             duration = time.monotonic() - t0
@@ -226,6 +280,8 @@ class QickSocBackend:
                     rec = self.rf.before_load()       # raises RfSafeFailed: nothing released
             self.soc = None
             self.rf = None
+            self.overlay = None
+            self.description = None
         # the QickSoc's DMA buffers are CMA memory the RISC-Q driver needs too
         import gc
         gc.collect()
@@ -237,6 +293,8 @@ class QickSocBackend:
         with self.hw_lock:
             self.soc = None
             self.rf = None
+            self.overlay = None
+            self.description = None
             t0 = time.monotonic()
             soc = self._factory(bit_path, False)
             duration = time.monotonic() - t0
@@ -441,6 +499,8 @@ class QickSocBackend:
 
     def get_state(self):
         if self.soc is None:
+            if self.overlay is not None:
+                return {'image_loaded': True, 'fabric_only': True, 'tproc': None, 'rf': None}
             return {'image_loaded': False}
         soc = self.soc
         st = {'image_loaded': True, 'board': soc['board'], 'fw_timestamp': soc['fw_timestamp']}
@@ -718,7 +778,9 @@ def fake_soc_factory_from_hwh(inject=None, rf_hardware=None):
     def factory(bitfile, download):
         hwh = os.path.splitext(bitfile)[0] + '.hwh'
         with open(hwh) as f:
-            doc = json.load(f)
+            # the JSON document; anything after it (e.g. .hwh parameter text for the
+            # DAC_AVTT rule) is ignored
+            doc = json.JSONDecoder().raw_decode(f.read())[0]
         soc = FakeSoc(doc['fake_soccfg'], **(inject or {}))
         soc._bs_clocks_reprogrammed = bool(doc.get('fake_clocks_reprogrammed', False))
         delay = float(doc.get('fake_load_delay_s', 0.05))
@@ -742,17 +804,54 @@ def fake_soc_factory_from_hwh(inject=None, rf_hardware=None):
     return factory
 
 
+class FakeOverlay:
+    """Stands for pynq.Overlay of a fabric-only image: records the bitstream. Any method
+    a `call` names is accepted and recorded (like FakeSoc), except names starting with
+    'fake_missing' (to test a missing method)."""
+
+    def __init__(self, bitfile):
+        self.bitfile = bitfile
+        self.calls = []
+
+    def __getattr__(self, name):
+        if name.startswith('_') or name.startswith('fake_missing'):
+            raise AttributeError(name)
+
+        def recorder(*args, **kwargs):
+            self.calls.append(name)
+        return recorder
+
+
 class FakeBackend(QickSocBackend):
     """QickSocBackend over FakeSoc. Fake images: the .hwh is JSON with 'fake_soccfg'
     (and optionally 'fake_clocks_reprogrammed', 'fake_load_delay_s', 'fake_rf'); the
     .bit is any bytes. Per-job injections come from run['fake']. The fake RF cards
-    (qick.rfbox_fake.FakeQickBox) are self.rf_hardware and keep their state across loads."""
+    (qick.rfbox_fake.FakeQickBox) are self.rf_hardware and keep their state across loads.
+
+    DAC_AVTT: fake_avtt is the rail (None: cannot be read, the default). A tProc load
+    sets it to what the image needs, as QickSoc does; a fabric-only load leaves it.
+    Fabric-only loads construct FakeOverlay (self.overlays lists them)."""
     is_fake = True
 
-    def __init__(self, inject=None, poll_interval=0.0002, rf_threshold_db=10.0):
+    def __init__(self, inject=None, poll_interval=0.0002, rf_threshold_db=10.0, avtt=None):
         from ..rfbox_fake import FakeQickBox
         self.rf_hardware = FakeQickBox(layout=FAKE_RF_LAYOUT, threshold_db=rf_threshold_db)
-        super().__init__(soc_factory=fake_soc_factory_from_hwh(inject, self.rf_hardware), poll_interval=poll_interval)
+        self.fake_avtt = avtt
+        self.overlays = []
+
+        def overlay(bit_path):
+            ov = FakeOverlay(bit_path)
+            self.overlays.append(ov)
+            return ov
+        super().__init__(soc_factory=fake_soc_factory_from_hwh(inject, self.rf_hardware), poll_interval=poll_interval,
+                         overlay_factory=overlay, read_avtt=lambda: self.fake_avtt)
+
+    def load_image(self, bit_path, hwh_path, rf_policy=None):
+        rec = super().load_image(bit_path, hwh_path, rf_policy=rf_policy)
+        if self.fake_avtt is not None:
+            from .images import avtt_needed
+            self.fake_avtt = avtt_needed(hwh_path)
+        return rec
 
     def _make_rf(self, soc):
         from .rf import RfFrontEnd
