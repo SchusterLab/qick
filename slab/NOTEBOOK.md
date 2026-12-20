@@ -1118,3 +1118,5 @@ One more fix: a job that follows an `idle_after: false` job now idles the output
 The fixes are on lab/qick-serve-v1 (7c19df5c5, install a8b386eed). BFG1 was told not to start phase 2 on 9f4510b1f and to upgrade first.
 
 Follow-up, 21:57Z: labdev relayed the upgrade to bfg1 as urgent (labdev notebook entry N20261220-78d60b). Phase 2 had not started, and labdev's engine tests pass against a8b386eed.
+
+22:00Z: bfg1 is now on yap (dave/bfg1). It is putting a8b386eed into a new venv /opt/qick-venvs/qick-serve-a8b386e, removing the 9f4510b one, and importing g1-bfg1 and the RISC-Q files (files only). The engine PC venv moves at the phase 2 cutover, which waits on hf-readout's stock reference and Jiayi's client being idle.
