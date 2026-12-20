@@ -1130,3 +1130,5 @@ Follow-up, 21:57Z: labdev relayed the upgrade to bfg1 as urgent (labdev notebook
 - rspec takes at most 15 rows; the other sweeps 48.
 - The drive pulse is capped at 1.9 us.
 The emulator also stops predicting counts past about 630 us of T1 wait, so the T1 sweep stops at 600 us.
+
+RISC-Q q2 client kit (prebuilt programs, runs on Windows) sent to bfg1 (labdev file F20261220-317223, sha256 9bf5cf06...). Script: .work/riscq-bf1/pulse-test/riscq_q2_char.py.
