@@ -31,6 +31,19 @@ Status: first plan, nothing built. The lab head (2026-12-20): "I actually think 
 
 ## What a lab image would be
 
+The goal (lab head, 12-20): "set up to work out of the box with qick having the bit files, drivers,
+qickserve etc". A board flashed with it comes up serving QICK with no manual steps:
+
+- the lab's firmware images for that board type already in qick-serve's registry (stock tProc, lab
+  line 2, and the QICK II / RISC-Q images as they are delivered), each with its manifest and sha256,
+  and a default image loaded at boot;
+- the drivers (RFdc, clocks, the RF board, sensors) and the QICK library installed and matched to
+  those images;
+- qick-serve running at boot. A first-boot step sets the hostname, takes the board's token by the
+  lab's claim-link convention, and announces the board (type, image version, firmware list) to the
+  lab platform, which then lists it as available.
+
+
 - One image per board type, built reproducibly from a recipe in this repository, versioned, with a
   manifest (kernel, device tree, Python, numpy, xrfdc/libmetal, QICK library commit) that qick-serve
   reports in its `welcome`.
