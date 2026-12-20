@@ -2449,3 +2449,14 @@ A tone player with PIPE 13 and its AXI wrapper is 11.4k LUT, against the estimat
 out of context without PIPE 13). At 11.4k, x16-ref would be about 78 % LUT, not 70 %: inside the
 80 % test limit, but with little room. The x16-ref build will give its own figure; the player is
 the block to slim.
+
+s4ap on BF1 (measurement side, 2026-12-20 19:51-20:00 UTC, warm fridge, U2 arguments plus higher
+amplitude): identify, feedback (q2t04), averager (q2t05), tone (q2t01 at amp 0.5, 1024 pulses),
+overlap and conductor (q2t02/q2t03 at --freq1 6750) all PASS. Every late, overlap, lost-command,
+clip and system flag is clear in every run. The only failures are signal-to-noise on the warm
+feedline, which is about 10-15 dB weaker than on 12-06: q2t01 at U2's amp 0.1; q2t02/03 at 3586 MHz,
+outside the RF In bandpass; and q2t08's single-pulse calibration shot at 5.3 sigma against 6, while
+all its slip checks pass. q0flux (DAC 10) was held in every run; the RF/DC board read-back after the
+runs matches the one before. As on U2, loading the library set DAC_AVTT to 3.0 V and the stock
+reload restored 2.482 V. s4ap behaves on the board as in simulation. Repeat q2t01/q2t08 at U2
+amplitudes when the fridge is cold.
