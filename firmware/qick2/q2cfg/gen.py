@@ -904,11 +904,15 @@ def gen_xdc(c, P):
             "set_max_delay -datapath_only -from $clk_axi -to $clk_r 5.0",
             "set_max_delay -datapath_only -from $clk_g -to $clk_axi 10.0",
             "set_max_delay -datapath_only -from $clk_r -to $clk_axi 10.0",
-            "# the player wrapper's own bus-skew bounds (lab/qick2-player-build)",
-            "set_bus_skew -from [get_cells -hier -regexp -filter {NAME =~ \".*u_player[0-9]+/(data_r|sel_r|addr_r)_reg.*\" && IS_SEQUENTIAL}] "
-            "-to [get_cells -hier -regexp -filter {NAME =~ \".*u_player[0-9]+/(wd|wa|pt_we|st_we|bt_we|tt_we|sp_we|dp_we)_reg.*\" && IS_SEQUENTIAL}] 1.6",
-            "set_bus_skew -from [get_cells -hier -regexp -filter {NAME =~ \".*u_player[0-9]+/snap_r_reg.*\" && IS_SEQUENTIAL}] "
-            "-to [get_cells -hier -regexp -filter {NAME =~ \".*u_player[0-9]+/s_axi_rdata_reg.*\" && IS_SEQUENTIAL}] 5.0",
+            "# the player wrapper's own bus-skew bounds (lab/qick2-player-build), one pair per player: the",
+            "# bound is within one wrapper's crossing. A single pattern over every u_playerN made Vivado",
+            "# compare player 2's crossing with player 0's (build s4ap: -0.930 ns, a false violation).",
+            ] + [x for t in P["tones"] for x in (
+            f"set_bus_skew -from [get_cells -hier -regexp -filter {{NAME =~ \".*/u_player{t['index']}/(data_r|sel_r|addr_r)_reg.*\" && IS_SEQUENTIAL}}] "
+            f"-to [get_cells -hier -regexp -filter {{NAME =~ \".*/u_player{t['index']}/(wd|wa|pt_we|st_we|bt_we|tt_we|sp_we|dp_we)_reg.*\" && IS_SEQUENTIAL}}] 1.6",
+            f"set_bus_skew -from [get_cells -hier -regexp -filter {{NAME =~ \".*/u_player{t['index']}/snap_r_reg.*\" && IS_SEQUENTIAL}}] "
+            f"-to [get_cells -hier -regexp -filter {{NAME =~ \".*/u_player{t['index']}/s_axi_rdata_reg.*\" && IS_SEQUENTIAL}}] 5.0",
+            )] + [
             "# PS pl_clk1 (2 MHz) drives only the gated TWOMHZ output: no timed path",
             "set_false_path -to [get_ports TWOMHZ_1V8_PWR_SYNC]" if rfb else "",
             ] + ([
