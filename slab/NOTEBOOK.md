@@ -3,6 +3,28 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-12-20: step 4 (BF1 box) on the AWS Vivado engine; per-player bus-skew bounds
+
+Branch `lab/qick2-top`. First QICK II builds off the lab build machine, Vivado 2026.2 on the
+lab's AWS engine (one build per instance, about 2 h each, run in parallel). Configurations in
+`firmware/qick2/configs/s4*-bf1-box.toml`.
+
+- s4a (U2 + drive and readout tones on DAC 01 and 02, full-band readouts on ADC 22 and 21; the six
+  chip-1 averagers moved to block RAM, aw 12, to free UltraRAM; estimate 48 % LUT, 80 % URAM):
+  WNS -0.012 ns, WHS +0.009 (measured). Failing paths in a tone player (u_player5).
+- s4b (s4a + six drive tones on DAC 00 as a full-band multi-tone block; estimate 61 % LUT):
+  WNS -0.127 ns.
+- s4a variants: place ExtraNetDelay_high: implementation failed; AltSpreadLogic_high: -0.080 ns;
+  player PIPE 13 (s4ap): WNS +0.015, WHS +0.007 ns, met.
+- s4ap's bus-skew report: -0.930 ns on the player wrapper's AXI-to-G bound. The violating pair
+  compared player 2's crossing with player 0's: one `set_bus_skew` pattern matched every
+  u_playerN, so Vivado took them as one bus. The bound is meant within one wrapper. Earlier
+  images (3 players) happened to meet it. Fixed in q2cfg/gen.py: one pair of bounds per player.
+  Not delivered; s4ap rebuilt with the fix.
+- Scaling estimate (configurator, not built): all 16 DACs x (drive + readout) + 16 readouts:
+  150 % LUT and 109 % block RAM with 512-word envelopes; with 4096-word envelopes only 10 full-band
+  tones fit the 80 UltraRAMs. Each full-band tone is ~20 k LUT (generator 10.5 k + player 9.1 k).
+
 ## 2026-12-06: image U2 on BF1 -- causes of the two faults, script and library fixes (no build)
 
 Build U2 met timing (RFDAC0_CLK WNS +0.015 / WHS +0.007 ns, rclk +0.029, AXI +0.540; crossings
