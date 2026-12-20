@@ -21,13 +21,13 @@
 #include "q2_build.h"
 
 #ifndef DRIVE
-#define DRIVE Q2_TONE_Q0_DRIVE
+#define DRIVE Q2_DEF_DRIVE
 #endif
 #ifndef READ
-#define READ Q2_TONE_Q0_READOUT
+#define READ Q2_DEF_READ
 #endif
 #ifndef RO
-#define RO Q2_RO_RO0
+#define RO Q2_DEF_RO
 #endif
 #define LEAD   400   /* G cycles from the first time read to round 0 */
 /* defaults (the simulation's loopback): */

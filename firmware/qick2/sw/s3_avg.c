@@ -27,10 +27,10 @@
 #include "q2_build.h"
 
 #ifndef READ
-#define READ Q2_TONE_Q0_READOUT
+#define READ Q2_DEF_READ
 #endif
 #ifndef RO
-#define RO Q2_RO_RO0
+#define RO Q2_DEF_AVG_RO
 #endif
 #define LEAD   1000  /* G cycles from the time read to the repetition's first shot */
 #define PERIOD 400

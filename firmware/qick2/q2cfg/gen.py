@@ -1305,6 +1305,18 @@ def gen_c_header(c, P):
                      f"its commands need this much more notice (same T, same DAC time) */")
     for r in P["readouts"]:
         L.append(f"#define Q2_RO_{ident(r['name'])} {r['target']}   /* command target of readout {r['index']}, ADC {r['adc']} */")
+    # Defaults the conductor programs use, chosen by position as the board-test scripts choose them
+    # (channel 0's first and last tones, readout 0, the first averager's readout), not by name: on a
+    # build whose readout 0 is not called ro0 a name-chosen default drives a different readout.
+    ch0 = [t for t in P["tones"] if t["channel"] == 0]
+    if ch0:
+        L.append(f"#define Q2_DEF_DRIVE {ch0[0]['index']}   /* channel 0's first tone */")
+        L.append(f"#define Q2_DEF_READ {ch0[-1]['index']}   /* channel 0's last tone */")
+    if P["readouts"]:
+        L.append(f"#define Q2_DEF_RO {P['readouts'][0]['target']}   /* readout 0 */")
+        av = [i for i, r in enumerate(c["readouts"]) if r.get("averager")]
+        if av:
+            L.append(f"#define Q2_DEF_AVG_RO {P['readouts'][av[0]]['target']}   /* the first averager's readout */")
     L.append("#endif")
     return "\n".join(L) + "\n"
 

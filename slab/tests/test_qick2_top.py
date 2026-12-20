@@ -4,6 +4,7 @@ pass. Mutation check of the configurator: slab/tests/qick2_top_mutants.py."""
 import copy
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -1142,3 +1143,19 @@ def test_reference_target_fits():
     pct = dict(zip(e["names"], e["percent"]))
     assert pct["LUT"] <= 80, pct
     assert all(p <= 100 for p in pct.values()), pct
+
+
+def test_program_defaults_follow_position(tmp_path):
+    # The board-test scripts drive channel 0's tones, readout 0 and the first averager's readout;
+    # the conductor programs' defaults must name the same blocks. s4ap's readout 0 is ro_p15, and
+    # its readout called ro0 is readout 2: a name-chosen default sent the windows there.
+    c, _ = schema.normalize(schema.load(os.path.join(Q2, "configs", "s4ap-bf1-box.toml")))
+    gen.generate(c, str(tmp_path), uid=0x12345678)
+    h = dict(re.findall(r"#define (Q2_\w+) (\d+)", open(tmp_path / "q2_build.h").read()))
+    d = json.load(open(tmp_path / ("%s.q2.json" % c["name"])))
+    assert c["readouts"][0]["name"] != "ro0"
+    assert int(h["Q2_DEF_RO"]) == int(h["Q2_RO_" + c["readouts"][0]["name"].upper()])
+    av_ro = d["averagers"][0]["readout"]
+    assert int(h["Q2_DEF_AVG_RO"]) == int(h["Q2_RO_" + d["readouts"][av_ro]["name"].upper()])
+    ch = d["channels"][0]
+    assert int(h["Q2_DEF_DRIVE"]) == ch["tones"][0] and int(h["Q2_DEF_READ"]) == ch["tones"][-1]

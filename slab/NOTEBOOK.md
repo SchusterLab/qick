@@ -2421,3 +2421,25 @@ written, setup timing missed slightly, hold timing met.
   configurations for each board and compare with known-good output. This would
   let changes be checked on any machine and in ordinary CI.
 - Refresh or regenerate the stale testbench configuration above.
+
+## 2026-12-20: s4ap meets everything; delivered. Program defaults by position. x16-ref target
+
+s4ap rebuild with the 4.0 ns per-player bus-skew bound (AWS j43ac3cbe33b7011a, UID 0x74C8C483,
+2.55 h): WNS +0.002 ns, WHS +0.009 ns, all 46 bus-skew constraints met (least slack 0.618 ns).
+Delivered with `q2.py deliver`; all nine QICK II board tests pass in dry-run against it.
+
+The dry-run found a real fault first. q2t04 failed in its emulator step ("readout ro0: template 0
+was not written"). s3_reset.c and s3_avg.c chose their readout by name (`Q2_RO_RO0`), and the
+scripts choose by position (readout 0, the first averager's readout). On s4ap readout 0 is ro_p15
+and the readout named ro0 is readout 2, so on the board s3_reset would have sent its windows to a
+readout the script had not set up. The generated q2_build.h now has `Q2_DEF_DRIVE`, `Q2_DEF_READ`
+(channel 0's first and last tones), `Q2_DEF_RO` (readout 0) and `Q2_DEF_AVG_RO`, and the two
+programs default to them. Images where channel 0 is q0 and readout 0 is ro0 (all earlier ones)
+compile to the same programs. The header is software only (no RTL or bitstream change). s4ap was
+redelivered with the regenerated header. The first delivery never left this machine and is kept
+aside as superseded. A test (`test_program_defaults_follow_position`) covers it.
+
+x16-ref (`configs/x16-ref.toml`): the lab head's target, one full-rate tone on every one of the 16
+DACs with four readouts. The estimate is 70.0 % LUT, 43.4 % BRAM, 90 % URAM and 29.2 % DSP.
+`test_reference_target_fits` keeps it valid and inside the device. Its first build has been
+submitted to the AWS engine to find where timing breaks.
