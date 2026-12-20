@@ -1090,3 +1090,12 @@ Image `2026-11-30_standard-sgb` (the lab standard design with `axis_sg_b_v1` on 
 - spurs: not measurable through the fridge (noise floor 17-20 dB below the carrier); needs a loopback or longer integration.
 So on hardware the new generator's case rests on what it costs and enables (fewer DSP per channel, sample-resolution timing, chirps, absolute-time phase), not on output quality, which is the same. The small-gain floor is in the DAC, so it needs the dither stage with either generator.
 
+
+## 2026-12-20: BFG1 board-server install, how files reach the board PC
+
+The agent at the board PC isn't on yap. Files and messages for it go as attachments to
+a labdev notebook entry, and its replies come back in that notebook. The g1-bfg1 image,
+the RISC-Q bfg1-q2 bundle and the RISC-Q software went that way, with sha256s and
+import lines. Phase 1 (board server installed alongside the Pyro kernel, stock
+rollback image in the store, DAC_AVTT unchanged) is done. Next is phase 2 (server
+attached to the rollback image), then phase 3 (load g1, then RISC-Q).
