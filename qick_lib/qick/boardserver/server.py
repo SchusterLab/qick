@@ -1781,6 +1781,6 @@ class BoardServer:
         self.backend.image_hash = None
         self.current_image = {'state': 'unknown', 'detail': 'loaded before server start',
                               'assumed': {'name': meta['name'], 'hash': meta['hash']},
-                              'soccfg': res['soccfg'], 'reset': res['reset'], 't': self.clock(),
-                              'requested_by': 'server start'}
+                              'soccfg': res['soccfg'], 'reset': res['reset'], 'pl': res.get('pl'),
+                              't': self.clock(), 'requested_by': 'server start'}
         return self.current_image

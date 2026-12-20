@@ -84,6 +84,24 @@ def _ensure_event_loop():
         asyncio.set_event_loop(asyncio.new_event_loop())
 
 
+def default_pl_bitfile():
+    """The path PYNQ recorded for the bitstream it last downloaded, or None (no pynq, no record)."""
+    try:
+        from pynq import PL
+        name = PL.bitfile_name
+    except Exception:
+        return None
+    return name or None
+
+
+def _same_file_content(a, b):
+    from .images import file_sha256
+    try:
+        return file_sha256(a) == file_sha256(b)
+    except OSError:
+        return False
+
+
 def pynq_overlay(bit_path):
     """Program the fabric with this bitstream and nothing else (non-tProc images)."""
     _ensure_event_loop()
@@ -102,8 +120,9 @@ class QickSocBackend:
     is_fake = False
 
     def __init__(self, soc_factory=None, soc_kwargs=None, poll_interval=0.0005, soc_class='auto',
-                 overlay_factory=None, read_avtt=None):
+                 overlay_factory=None, read_avtt=None, pl_bitfile=None):
         self._factory = soc_factory or self._qicksoc_factory
+        self._pl_bitfile = pl_bitfile or default_pl_bitfile
         self._overlay_factory = overlay_factory or pynq_overlay
         self._read_avtt = read_avtt or default_read_avtt
         self.overlay = None       # fabric-only image (kind qick2/riscq/other): the pynq Overlay
@@ -307,8 +326,24 @@ class QickSocBackend:
             self.rf = None
             self.overlay = None
             self.description = None
+            # PYNQ 2.7 accepts download=False only under the path it downloaded the bitstream from
+            # (BFG1, 2026-12-20: 'Overlay not currently loaded' for the store's copy). Use that path when
+            # its .bit and .hwh have the same content as the store image; refuse when they differ.
+            pl = self._pl_bitfile()
+            use = bit_path
+            pl_rec = {'pl_bitfile': pl, 'matches_image': None}
+            if pl and os.path.abspath(pl) != os.path.abspath(bit_path):
+                pl_hwh = os.path.splitext(pl)[0] + '.hwh'
+                if _same_file_content(pl, bit_path) and _same_file_content(pl_hwh, hwh_path):
+                    use = pl
+                    pl_rec['matches_image'] = True
+                else:
+                    raise RuntimeError('attach: PYNQ records %s as the loaded bitstream, and it (or its .hwh) '
+                                       'differs from the store image %s; start with --load instead' % (pl, bit_path))
+            elif pl:
+                pl_rec['matches_image'] = True
             t0 = time.monotonic()
-            soc = self._factory(bit_path, False)
+            soc = self._factory(use, False)
             duration = time.monotonic() - t0
             self.soc = soc
             self.rf = self._make_rf(soc)
@@ -317,7 +352,8 @@ class QickSocBackend:
                 'reset': {'pl_reconfigured': False,
                           'clocks_reprogrammed': bool(getattr(soc, '_bs_clocks_reprogrammed', False)),
                           'converters_restarted': False, 'tproc_memories_cleared': False,
-                          'envelopes_cleared': False, 'program_cache_cleared': True, 'rf': _plain(rf)}}
+                          'envelopes_cleared': False, 'program_cache_cleared': True, 'rf': _plain(rf)},
+                'pl': pl_rec}
 
     # --- RF front end ------------------------------------------------------
 
@@ -851,6 +887,7 @@ class FakeBackend(QickSocBackend):
         from ..rfbox_fake import FakeQickBox
         self.rf_hardware = FakeQickBox(layout=FAKE_RF_LAYOUT, threshold_db=rf_threshold_db)
         self.fake_avtt = avtt
+        self.fake_pl_bitfile = None   # what PYNQ would record as loaded (attach checks it)
         self.overlays = []
 
         def overlay(bit_path):
@@ -858,7 +895,8 @@ class FakeBackend(QickSocBackend):
             self.overlays.append(ov)
             return ov
         super().__init__(soc_factory=fake_soc_factory_from_hwh(inject, self.rf_hardware), poll_interval=poll_interval,
-                         overlay_factory=overlay, read_avtt=lambda: self.fake_avtt)
+                         overlay_factory=overlay, read_avtt=lambda: self.fake_avtt,
+                         pl_bitfile=lambda: self.fake_pl_bitfile)
 
     def load_image(self, bit_path, hwh_path, rf_policy=None):
         rec = super().load_image(bit_path, hwh_path, rf_policy=rf_policy)

@@ -2110,3 +2110,45 @@ def test_event_loop_in_worker_thread():
     t.start()
     t.join()
     assert out == [True]
+
+
+def _copy_pair(src_bit, src_hwh, d):
+    import shutil
+    os.makedirs(d, exist_ok=True)
+    b, h = os.path.join(d, 'stock.bit'), os.path.join(d, 'stock.hwh')
+    shutil.copy(src_bit, b)
+    shutil.copy(src_hwh, h)
+    return b, h
+
+
+def test_attach_uses_pynq_recorded_path(board_factory, tmp_path):
+    # PYNQ 2.7 accepts download=False only under the path it downloaded from (BFG1, 2026-12-20)
+    b = board_factory(load=None)
+    meta = b.images.resolve('fake-a')
+    bit, hwh = b.images.paths(meta)
+    pl_bit, _ = _copy_pair(bit, hwh, str(tmp_path / 'jupyter'))
+    used = []
+    orig = b.backend._factory
+    b.backend._factory = lambda path, download: used.append((path, download)) or orig(path, download)
+    b.backend.fake_pl_bitfile = pl_bit
+    cur = b.srv.attach_at_start('fake-a')
+    assert used == [(pl_bit, False)]
+    assert cur['pl'] == {'pl_bitfile': pl_bit, 'matches_image': True}
+    assert cur['state'] == 'unknown'
+
+
+def test_attach_refuses_other_loaded_bitstream(board_factory, tmp_path):
+    b = board_factory(load=None)
+    bit, hwh = b.images.paths(b.images.resolve('fake-a'))
+    pl_bit, pl_hwh = _copy_pair(bit, hwh, str(tmp_path / 'other'))
+    with open(pl_bit, 'ab') as f:
+        f.write(b'different')
+    b.backend.fake_pl_bitfile = pl_bit
+    with pytest.raises(RuntimeError, match='start with --load'):
+        b.srv.attach_at_start('fake-a')
+
+
+def test_attach_without_pynq_record(board_factory):
+    b = board_factory(load=None)
+    cur = b.srv.attach_at_start('fake-a')
+    assert cur['pl'] == {'pl_bitfile': None, 'matches_image': None}
