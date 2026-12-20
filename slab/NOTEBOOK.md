@@ -739,3 +739,28 @@ written, setup timing missed slightly, hold timing met.
   clear low and asserting two chip selects. Details and the read-back list in
   the note. Nothing run on a board.
 
+
+## 2026-12-20: qick-serve: AVTT check, image kinds, bundles and run entries, proxy
+
+- Branch `lab/qick-serve-v1` (from `lab/riscq-switch`). Features ported as
+  ideas from the abandoned `qick.serve` package (`lab/qick-serve`) into
+  `qick.boardserver`; nothing of the old package is imported. Protocol: the
+  "qick-serve additions" section of `slab/notes/board-server-protocol.md`.
+- DAC_AVTT: refusal before anything is touched (no RF procedure, no idle);
+  `allow_avtt` lets `QickSoc` change the rail as before. Choice: a
+  fabric-only image (kind not `tproc`) whose rail differs is refused even with
+  `allow_avtt`, because `pynq.Overlay` never changes the rail.
+- Image kinds: every non-tproc kind (including `riscq`) is programmed as plain
+  fabric; the RISC-Q personality switch stays as it was and separate.
+- Runs: one subprocess per request, exclusive like a load (`begin_exclusive`
+  gained `info` and `ignore_label`: the caller's own queued jobs do not block
+  and run after). Output files are sent after the board is released, as
+  numbered `run_output` frames (4 MiB), then `run_done`. `cancel` with the run
+  id stops a run. The job queue and chunk stores were not reused (built
+  around tProc rounds and acks).
+- Proxy: `call` with an allow-list file; changing calls take the board
+  exclusively for the call. "Held by another client" = another client's
+  queued job, a running job, a run, a load; no reservation request.
+- Measured here (offline, fake board only): `test_boardserver.py` 81 -> 116
+  tests, `test_riscq_switch.py` 18 unchanged, all pass. Nothing run on a
+  board; `read_dac_avtt()` and the `pynq.Overlay` path are untested.

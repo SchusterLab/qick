@@ -42,6 +42,34 @@ pair is in the installed package, e.g. `.../site-packages/qick/qick_216.bit`.
 More images can be imported the same way or uploaded by a client with
 `BoardClient.put_image()`.
 
+**Image kind, bundle and entries** (2026-12-20). A QICK tProc image needs
+none of these (`--kind tproc` is the default). For anything else:
+
+    python -m qick.boardserver import-image --image-dir /home/xilinx/qick-images \
+        --name q2-test --bit /path/to/top.bit --kind qick2 \
+        --bundle /path/to/q2-test-bundle.tar.gz --entries /path/to/entries.json
+
+- `--kind tproc|qick2|riscq|other`: anything but `tproc` is programmed as
+  plain fabric (`pynq.Overlay`), no `QickSoc`; tProc jobs are refused while it
+  is loaded (`wrong_image_kind`).
+- `--bundle`: a tar.gz of extra files, extracted into
+  `<image dir>/<name>/bundle/` (links, devices, absolute paths and `..` are
+  refused). For `qick2`, the first `*.q2.json` in it is what `get_config`
+  returns while the image is loaded. With a bundle the image hash includes
+  the bundle's SHA-256.
+- `--entries FILE.json`: the image's named commands for the `run` request,
+  e.g.
+
+      {"selftest": {"cmd": ["{python}", "selftest.py", "--out", "{out}"],
+                    "timeout_s": 600, "outputs": ["*.json"]}}
+
+  `{image}` is the bundle directory, `{out}` a fresh output directory per
+  run, `{python}` the server's interpreter. Entries run **as the server's
+  user (root on a board)**, with the bundle directory as cwd: only import
+  bundles and entries you would run by hand as root.
+- Re-importing the same files with another kind or other entries needs
+  `--replace`.
+
 ## 4. Start
 
     python -m qick.boardserver --token-file /home/xilinx/.qick/board.token \
@@ -58,6 +86,18 @@ More images can be imported the same way or uploaded by a client with
 - `--soc-kwargs '{"external_clk": true}'` passes options to `QickSoc`.
 - `--allow-job-image-load` lets a job that names another image load it
   (default: refused with `image_mismatch`).
+- `--dac-avtt 2.5` pins the DAC_AVTT rail: an image that needs another value
+  (3.0 V for VOP or 32 mA output mode in its `.hwh`) is never loaded
+  (`avtt_pinned`), whatever the client asks. Use it on a board whose external
+  chain is calibrated at 2.5 V. Without a pin, a load that would change the
+  rail is refused (`avtt_change`) unless the request has `allow_avtt: true`;
+  `--allow-avtt-at-start` allows it for `--load`. The rail is read with
+  `qick.board_utils.read_dac_avtt()` (needs `BOARD` set, as for `QickSoc`);
+  if it cannot be read only the pin is checked. Config file: `dac_avtt_V`.
+- `run_dir` (config file; default `<tmp>/qick-boardserver-runs`) holds the
+  output directories of `run` requests, the last 20 kept (`run_keep`).
+- `call_allow_file` (config file) replaces the `call` allow-list shipped in
+  the package (`qick/boardserver/call_allow.json`).
 - `--soc-class auto|QickSoc|RFQickSoc216V1` (default `auto`: the RF class when
   the `.hwh` has the `rfb_control` block). `--no-rf-safe-on-load` turns off
   the RF procedure around image loads (section 6); it is on by default.

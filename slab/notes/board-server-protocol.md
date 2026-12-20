@@ -52,6 +52,13 @@ A third round added: `capabilities` in every reply that follows a load
 (`image_loaded`, `config`, `state`), structured ADC flags, `rf_clear_flags`,
 decoded filters, per-image RF limits (`rf_limit`), DC Out power-down, and the
 fakes made consistent with the firmware.
+A fourth round (2026-12-20, "qick-serve") added, again only fields and
+requests: the DAC_AVTT check on loads (`allow_avtt`, `avtt_*` in the load
+record, `avtt_change`/`avtt_pinned`), image kinds (`kind`: `tproc`, `qick2`,
+`riscq`, `other`; non-tproc images are programmed as plain fabric), image
+bundles and entries with the `run` request, the `call` proxy for scripts
+written against a Pyro soc, and `load_history`/`run`/`busy`/`calls` in
+`status`. Section "qick-serve additions" below has all of it.
 
 ## Why
 
@@ -126,11 +133,13 @@ Unknown header fields are ignored; an unknown message type is answered with
 `welcome.firmware.image` (also `config.image`, `state.image`, `status.image`,
 `list_images.current_image`) is null before any load, else exactly
 {`state` (`loaded`, `failed` or `unknown`), `name`, `hash`, `bit_sha256`,
-`hwh_sha256`, `detail` (only for `unknown`: why), `load_id`}; keys that do
+`hwh_sha256`, `detail` (only for `unknown`: why), `load_id`, `kind` (the
+image kind, see "qick-serve additions"; null when unknown)}; keys that do
 not apply are null. The full record is `current_image`.
 
 Requests carry a client-chosen `id`; the direct reply carries `reply_to` with
-that id. Pushed messages (`chunk`, `event`, `done`) have no `reply_to`.
+that id. Pushed messages (`chunk`, `event`, `done`, `run_output`, `run_done`)
+have no `reply_to`.
 
 **Program dictionaries** (`dump_prog()`) travel as JSON in the header with
 every numpy array (envelopes, readout weights) replaced by
@@ -201,12 +210,14 @@ Client to board:
 | `cancel` | stop a queued or running job (any `run` client; logged) | `job` | `cancelling` {`job`, `was`: the job's state before (`queued`: finished now; `running`: stop requested, `done` follows; `done`: nothing happened)} |
 | `list_images` | the image store | | `images` {`images`, `current`, `current_image`} |
 | `put_image` | upload an image in chunks | `phase` = `begin` / `data` / `commit` / `abort` (below) | `upload` or `image_stored` |
-| `load_image` | program the FPGA with a store image | `image` (name or hash), `force`, `skip_rf_safe` | `image_loaded` |
+| `load_image` | program the FPGA with a store image | `image` (name or hash), `force`, `skip_rf_safe`, `allow_avtt` | `image_loaded` |
 | `current_image` | the record of the last load | | `current_image` {`image`} |
 | `rf_get` | everything readable about the RF cards | | `rf` {`rf`, `image`} |
 | `rf_set` | apply RF settings in the safe order (`run` role, logged) | `settings`, `settle_s` | `rf_applied` |
 | `put_rf_safe` | store (or with `settings` and `limits` null remove) an image's RF safe state and limits | `image`, `settings`, `limits`, `settle_s` | `rf_safe_stored` |
 | `rf_clear_flags` | read and clear the ADC flags only (`run` role, logged) | `settle_s` (default 0) | `rf_flags_cleared` {`flags_before`, `flags_after`, `settle_s`, `by`} |
+| `run` | run one of the loaded image's entries (`run` role) | `entry`, `args`, `image`, `timeout_s` | `run_started`, then pushed `run_output`..., `run_done` |
+| `call` | call an allow-listed method on the board object (`run` role) | `target`, `method`, `args`, `kwargs`, `arrays` + body | `result` {`value`, `arrays`} + body |
 | `bye` | close | | `bye` |
 
 Board to client:
@@ -220,6 +231,10 @@ Board to client:
 | `event` | pushed | `job`, `eseq`, `kind`, `t`, and per kind (below) |
 | `done` | pushed after the last chunk | `job`, `ref`, `outcome`, `reason`, `error`, `totals`, `outputs_idle`, `outputs_idle_reason`, `idle`, `times`, `subscriber` |
 | `error` | a refused request | `reply_to`, `code`, `message`, `request_type`, and fields per code |
+| `run_started` | reply to `run` | `run`, `entry`, `image`, `hash`, `cmd`, `cwd`, `out_dir`, `timeout_s`, `t` |
+| `run_output` | pushed, one per piece of an output file | `run`, `request_id`, `seq`, `name`, `offset`, `nbytes`, `size` + body |
+| `run_done` | pushed after the last `run_output` | `run`, `request_id`, `returncode`, `timed_out`, `cancelled`, `duration_s`, `stdout`, `stderr`, `outputs`, ... |
+| `result` | reply to `call` | `value`, `arrays`, `target`, `method`, `access` + body |
 
 ### submit
 
@@ -309,15 +324,20 @@ configuration written), `finished`, `drained` (last chunk stored), `sent`
 ### Images
 
 - `put_image` `begin` {`name`, `bit_sha256`, `hwh_sha256`, `bit_size`,
-  `hwh_size`, `replace`, `note`} -> `upload` {`upload`, `max_chunk`};
-  `data` {`upload`, `file` (`bit`/`hwh`), `offset`} + body, in order ->
+  `hwh_size`, `replace`, `note`, and optionally `kind`, `entries`,
+  `bundle_sha256`, `bundle_size` (see "qick-serve additions")} -> `upload`
+  {`upload`, `max_chunk`};
+  `data` {`upload`, `file` (`bit`/`hwh`, or `bundle` when announced), `offset`} + body, in order ->
   `upload` {`written`}; `commit` {`upload`} -> `image_stored` {`image`}, or
   `hash_mismatch` (upload discarded); `abort`. An upload whose connection
   closes is discarded. Same name and same content: returns the existing entry;
   same name, other content: `name_exists` unless `replace`.
-- An image's `hash` is SHA-256 of (bit SHA-256 hex + hwh SHA-256 hex);
-  `image` arguments accept a name or a hash prefix of 8+ hex digits.
-- `load_image` {`image`, `force`, `skip_rf_safe`}: refused with `job_running`
+- An image's `hash` is SHA-256 of (bit SHA-256 hex + hwh SHA-256 hex), with
+  the bundle SHA-256 hex appended when the image has a bundle (images without
+  one keep their hash); `image` arguments accept a name or a hash prefix of
+  8+ hex digits.
+- `load_image` {`image`, `force`, `skip_rf_safe`, `allow_avtt`}: refused with
+  `avtt_pinned`/`avtt_change` before anything else (below); refused with `job_running`
   while a job runs (even with `force`: cancel it first); refused with
   `jobs_queued` while jobs are queued, listing each {`job`, `submitter`, `ref`,
   `state`, `image`}, unless `force`, which cancels them: each gets a `done`
@@ -334,7 +354,9 @@ configuration written), `finished`, `drained` (last chunk stored), `sent`
   locked or clock options are given), `converters_restarted`,
   `tproc_memories_cleared`, `envelopes_cleared`, `program_cache_cleared`,
   `rf` (null without RF cards before or after; else the RF record, below)},
-  `cancelled_jobs` [{`job`, `submitter`, `ref`}]. Every load is logged with
+  `cancelled_jobs` [{`job`, `submitter`, `ref`}], and (qick-serve) `kind`,
+  `bundle_sha256`, `entries`, `allow_avtt`, `avtt_before`, `avtt_needed`,
+  `avtt_after`. Every load is logged with
   who asked and its `load_id`. After a load the program cache is empty.
   Queued jobs are **not** recompiled: see `run.image`.
 - `current_image`: the same record for the last load; `{"state": "unknown",
@@ -360,7 +382,14 @@ images without RF cards).
 
 `status` without a job: `clients` (labels, roles, sessions), `running`,
 `queue` (each job's submitter and `ref`), `recent`, `uptime_s`, `memory`
-{`queued_bytes`, `bound`}, `last_error`, `outputs_idle_at`, `image`, `loading`.
+{`queued_bytes`, `bound`}, `last_error`, `outputs_idle_at`, `image`, `loading`,
+and (qick-serve) `load_history` (the last 20 load records without `soccfg`,
+oldest first, including refused and failed attempts), `run` (the run in
+progress: {`run`, `entry`, `image`, `hash`, `by`, `started`, `timeout_s`,
+`pid`, `args`}, or null), `recent_runs` (the last 20 `run_done` records
+without `stdout`/`stderr`, each with `t`), `busy` (what holds the board
+exclusively: null, or {`what` (`image load`, `run`, `call`), `by`, `since`,
+...}), `calls` {`read`, `change`, `refused`, `failed`} (counts since start).
 With `job`: that job's full record.
 
 ### Decimated results and weights
@@ -594,6 +623,202 @@ and the RF-ADC attenuator are not forced. A safe-state file can set the bias
 back (`{"bias": n, "volts": v}`, within its limits) right after the load.
 
 
+## qick-serve additions (2026-12-20)
+
+All of this is new fields and requests; nothing that existed changed name or
+meaning. Tested only against the fake board (`slab/tests/test_boardserver.py`).
+
+### DAC_AVTT check on image loads
+
+The RF-DAC rail an image needs follows its output mode in the `.hwh`: 3.0 V if
+`NAME="C_DAC_VOP_Mode" VALUE="1"` or `NAME="C_DAC_Output_Current" VALUE="1"`
+appears, else 2.5 V (the rule `QickSoc` uses before a download). Before every
+load (a `load_image`, a job's `run.image` load, the start image) the server
+reads the rail (`qick.board_utils.read_dac_avtt()`; null when it cannot be
+read) and:
+
+- refuses with `avtt_pinned` when the server pins the rail (config
+  `dac_avtt_V`, command line `--dac-avtt 2.5`) and the image needs another
+  value (|difference| > 0.1 V). `allow_avtt` does not override a pin. The pin
+  is checked even when the rail cannot be read.
+- refuses with `avtt_change` when the image needs another value than the rail
+  has now, unless the request has `allow_avtt: true` (then `QickSoc` changes
+  the rail as part of the load, as it always did). A fabric-only image
+  (kind not `tproc`) is refused even with `allow_avtt`: no `QickSoc` is built,
+  so nothing would change the rail; load a tproc image that needs the value
+  first.
+- with an unreadable rail and no pin there is nothing to compare: the load
+  goes ahead.
+
+A refusal changes nothing (no RF procedure, no idle, the image stays) and is
+recorded in `status.load_history` as {`state`: `refused`, `name`, `hash`,
+`kind`, `requested_by`, `reason`, `t`, `wall_time`, `load_id`, `allow_avtt`,
+`avtt_before`, `avtt_needed`, `avtt_after` (null), `dac_avtt_V`, `error`
+{`code`, `message`}}. Every load record (`image_loaded`, `current_image`,
+`load_history`, the `image_loaded` event, failed loads) carries
+`avtt_before` (V or null), `avtt_needed` (2.5 or 3.0, null if the `.hwh`
+could not be read) and `avtt_after` (read after the load, null if
+unreadable). A rail that does not match after a load is logged as an error.
+`--allow-avtt-at-start` lets `--load` change the rail.
+
+### Image kinds
+
+Image metadata has `kind`: `tproc` (default; every image stored before kinds
+existed reads as `tproc`), `qick2`, `riscq`, `other`. Given at import
+(`--kind`) or in `put_image` `begin` (`kind`, optional). Shown in
+`list_images` (each image), in the image summary (`welcome.firmware.image`,
+`list_images.current_image`, ...), in `current_image` and every load record,
+and in `capabilities.image_kind` (with `capabilities.image_kinds` the list).
+
+- Loading a `tproc` image is what it always was (`QickSoc`).
+- Loading any other kind programs the fabric only: the RF before-half on the
+  current image (readout amplifiers off, as for any load), the `QickSoc`
+  dropped, then `pynq.Overlay(bit)`. `soccfg` in the reply, and `get_config`'s
+  `soccfg` while it is loaded, is the image's description: the first
+  `*.q2.json` in its bundle (by sorted path), else `{}`.
+  `reset.fabric_only` is true, `reset.clocks_reprogrammed` false. The soccfg
+  is not cached beside the image.
+- `submit` and `put_prog` while a non-tproc image is loaded (or a job naming a
+  non-tproc image) are refused with `wrong_image_kind`. `get_state` returns
+  {`image_loaded`: true, `fabric_only`: true, `tproc`: null, `rf`: null}.
+- This is separate from the RISC-Q personality (`load_image` `kind: "riscq"`
+  with a RISC-Q `bundle`, `riscq-switch.md`): that hands the board to another
+  server; an image of kind `riscq` is only a bitstream (plus bundle and
+  entries) this server programs and runs entries for.
+
+### Bundles and entries
+
+An image may carry a **bundle**: a tar.gz of extra files (QICK II
+description, conductor programs, board-test scripts). Upload it as a third
+file: `put_image` `begin` with `bundle_sha256` (64 hex) and `bundle_size`,
+then `data` frames with `file: "bundle"`; `commit` checks its SHA-256 like
+bit and hwh (`hash_mismatch` with `files: ["bundle"]`). Or `import-image
+--bundle PATH`. It is stored as `bundle.tar.gz` and extracted into
+`<image dir>/bundle/`. Extraction refuses (`bad_image_bundle`, naming the
+`member`; nothing stored) absolute paths, `..` components, symbolic and hard
+links, devices, FIFOs, anything that would land outside, more than 20000
+members or more than 2 GiB extracted. Files get mode 0644, or 0755 if any
+execute bit was set. Image metadata gains `bundle_sha256`, `bundle_size`
+(null without) and `has_bundle`.
+
+An image may carry **entries**, its named commands (`entries` in `begin`, or
+`import-image --entries FILE.json`):
+
+    {"selftest": {"cmd": ["{python}", "selftest.py", "--out", "{out}"],
+                  "timeout_s": 600,
+                  "outputs": ["*.json", "plots/*.png"],
+                  "note": "optional text"}}
+
+Names match the image name rule (`[A-Za-z0-9][A-Za-z0-9._-]{0,63}`); `cmd` is
+a non-empty list of strings; `timeout_s` 1..86400 (default 3600); `outputs`
+glob patterns relative to the output directory, without `..` and not
+starting with `/` (default none); no other keys (`bad_request` with `field`
+such as `entries.selftest.timeout_s`). In `cmd`, `{image}` becomes the bundle
+directory (the image directory when there is no bundle), `{out}` a fresh
+per-run output directory, `{python}` the server's interpreter. Same name and
+same files but another `kind` or other `entries`: `name_exists` unless
+`replace` (which keeps the cached soccfg and RF safe state).
+
+### run
+
+    {"type": "run", "entry": "selftest", "args": ["--fast", 3, 0.5],
+     "image": "<name or hash, optional: default the loaded one>",
+     "timeout_s": 120}                               optional, <= the entry's
+
+- Refused with `image_mismatch` {`wanted`, `wanted_name`, `loaded`,
+  `loaded_name`} unless that image is the loaded one (with no `image`, the
+  loaded store image; `no_image` if none), `unknown_entry` {`entry`,
+  `entries`, `image`}, `bad_request` (`args` must be strings and numbers, not
+  booleans; `timeout_s` in (0, entry's]); `forbidden` for the `read` role.
+- A run takes the board exclusively, the way a load does: refused with
+  `job_running` while any job runs (also the caller's own), `jobs_queued`
+  while another client has jobs queued (the caller's own queued jobs do not
+  block; they run after the run), `board_loading` {`busy`} during a load,
+  another run or a changing `call`. While it runs, jobs queue and wait, loads,
+  RF changes, other runs and changing calls are refused (`board_loading`,
+  with `busy` {`what`: `run`, `run`, `entry`, `image`, `by`, `since`,
+  `text`}). A run and a job never overlap.
+- The command runs as the server's user (root on a board) with cwd = the
+  bundle directory, the environment of the server plus `QICK_SERVE_IMAGE`
+  (image name), `QICK_SERVE_RUN` (run id), `QICK_SERVE_OUT` (output
+  directory), the args appended (numbers as Python's `repr`), stdin empty,
+  stdout/stderr to files, in its own process group. At the timeout, or on
+  `cancel` {`job`: <run id>} (reply `cancelling` {`job`, `was`: `running`}),
+  the group gets SIGTERM and SIGKILL 5 s later. When the command ends, any
+  process it left in its group is killed.
+- Reply `run_started` {`run` (id, `r<n>`), `entry`, `image`, `hash`, `cmd`
+  (after substitution, args appended), `cwd`, `out_dir`, `timeout_s`, `t`}.
+  When the command has ended the board is released, then each output file
+  (regular files in the output directory matching the entry's `outputs`;
+  symbolic links and anything resolving outside are skipped) is sent as
+  pushed `run_output` frames {`run`, `request_id` (the `id` of the `run`
+  request), `seq` (0, 1, ... over the whole run), `name` (path relative to
+  the output directory, `/`-separated), `offset`, `nbytes`, `size` (the
+  file's size)} with the raw bytes in the body (at most 4 MiB per frame; an
+  empty file is one frame with an empty body), then `run_done` {`run`,
+  `request_id`, `entry`, `image`, `hash`, `by`, `returncode` (null if the
+  command could not start; negative: killed by that signal), `timed_out`,
+  `cancelled`, `duration_s`, `stdout`, `stderr` (the last 20000 bytes of each,
+  UTF-8 with replacement), `stdout_bytes`, `stderr_bytes` (full sizes),
+  `outputs` [{`name`, `size`, `sha256`}, or {`name`, `size`, `sha256`: null,
+  `skipped`} beyond the 1 GiB per-run cap `run_max_output_bytes`], `chunks`
+  (number of `run_output` frames), `error` (null, or why the command could
+  not start)}.
+- Output goes only to the requesting connection; if it closed, the run still
+  finishes and its files stay in `out_dir` (the last `run_keep` = 20 run
+  directories are kept under `run_dir`, default `<tmp>/qick-boardserver-runs`).
+- Choice: runs do not use the job queue and its chunk stores (those are built
+  around tProc rounds and acks). A run is one subprocess per request, one at a
+  time per board, with plain numbered frames; the exclusion uses the same
+  mechanism as `load_image` (`begin_exclusive`).
+
+### call
+
+    {"type": "call", "target": "soc", "method": "get_accumulated",
+     "args": [0], "kwargs": {"length": 100, "address": {"$array": "a0"}},
+     "arrays": [...]} + body
+
+-> `result` {`value`, `arrays`, `target`, `method`, `access` (`read` or
+`change`)} + body.
+
+- `target` is `soc` (the `QickSoc`; for a fabric-only image, its
+  `pynq.Overlay`) or `soc.<attr>[.<attr>]` (attributes, no leading `_`).
+- Only methods on the allow-list are callable (`not_allowed` otherwise). The
+  list is `qick_lib/qick/boardserver/call_allow.json` in the package
+  (`call_allow_file` in the config replaces it): per target `read` and
+  `change` method names. `rfbox_*` methods the soc does not have come from
+  `qick.rfbox.RfBoxSocMixin` (the methods a served soc class has). A listed
+  name the object lacks fails with `call_failed` (`exc_type`
+  `AttributeError`); an exception in the method is `call_failed` with
+  `exc_type` and `traceback`.
+- `read` calls run at any time (serialised with the drain by the hardware
+  lock). `change` calls take the board exclusively for the duration of the
+  call: refused with `job_running` while a job runs, `jobs_queued` while
+  another client has jobs queued, `board_loading` {`busy`} during a load, a
+  run or another changing call. "Held by another client" means exactly
+  these; there is no separate reservation.
+- Arguments and results are plain data: JSON types, numpy arrays (bool, int,
+  uint, float, complex) as `{"$array": "a<n>"}` with the data in the body
+  (the program dictionaries' encoding), bytes as `{"$bytes": "a<n>"}` (a
+  uint8 array in the body). Tuples become lists, numpy scalars numbers, dict
+  keys strings (int/float/bool keys as their JSON text). Any other result is
+  refused with `unsupported_value` {`value_type` (module.class)}. A result
+  that does not fit in a header (1 MiB, less 64 KiB) or body (64 MiB) is
+  `limit_exceeded`.
+- `run` role only (`forbidden` for `read`). Refused in RISC-Q mode
+  (`riscq_mode`) like the other QICK requests. `status.calls` counts them;
+  changing calls are logged at debug level (acquisition loops make many).
+
+The allow-list as shipped (from the engine client, labdev):
+
+| `read` | `get_cfg`, `get_tproc_counter`, `poll_data`, `get_accumulated`, `get_decimated`, `rfb_get_bias`, `rfbox_get`, `rfbox_check`, `rfbox_identity`, `rfbox_layout` |
+|---|---|
+| `change` | `load_bin_program`, `reload_mem`, `start_src`, `start_tproc`, `stop_tproc`, `clear_tproc_counter`, `configure_readout`, `config_mux_readout`, `config_mux_gen`, `set_nyquist`, `set_mixer_freq`, `load_envelope`, `load_weights`, `config_avg`, `config_buf`, `enable_buf`, `start_readout`, `prepare_round`, `cleanup_round`, `rfb_set_gen_rf`, `rfb_set_gen_filter`, `rfb_set_ro_rf`, `rfb_set_ro_filter`, `rfb_set_bias`, `rfbox_apply`, `rfbox_set`, `rfbox_apply_safe`, `rfbox_clear_flags`, `rfbox_limits` |
+
+`prepare_round` is a change (it clears the ADC interrupts), `poll_data` a read
+(it consumes the streamer's queue but changes nothing on the board),
+`rfbox_limits` a change (it can replace the table).
+
 ## Error codes
 
 Every refusal is an `error` with a stable `code` and a human `message`.
@@ -630,6 +855,14 @@ Every refusal is an `error` with a stable `code` and a human `message`.
 | `adc_flags` | `rf_set` applied, but an ADC is over range / over voltage at idle | `flags`, `flagged`, `flags_latched_before`, `record` |
 | `rf_failed` | an `rf_set` step raised; the later steps were not applied | `record` |
 | `rf_limit` | an `rf_set` (or safe-state) setting is outside the image's limits table; nothing applied | `output`, `limit`, `value` |
+| `avtt_change` | `load_image` refused, nothing loaded: the image needs another DAC_AVTT than the rail has now and `allow_avtt` was not given (a fabric-only image: refused even with `allow_avtt`) | `image`, `image_name`, `kind`, `load_id`, `avtt_now`, `avtt_needed`, `dac_avtt_V`, `fabric_only` |
+| `avtt_pinned` | `load_image` refused, nothing loaded: the server pins DAC_AVTT (`dac_avtt_V`) and the image needs another value | same as `avtt_change` |
+| `wrong_image_kind` | `submit` or `put_prog` while the loaded image (or the image a job names) is not of kind `tproc` | `image`, `kind`, `needed` (`tproc`) |
+| `bad_image_bundle` | an image bundle is not a readable tar(.gz), or has an unsafe member; nothing stored | `field` (`bundle`), `member` |
+| `unknown_entry` | `run` names an entry the image does not have | `entry`, `entries`, `image` |
+| `not_allowed` | `call` names a target or method not on the allow-list | `target`, `method` |
+| `call_failed` | the called method raised, or the object has no such method | `exc_type`, `traceback`, `target`, `method` |
+| `unsupported_value` | a `call` result is not plain data | `value_type`, `field` (`value`), `target`, `method` |
 | `internal` | unexpected server error | `traceback` |
 
 In `done.error.code` only: `job_exception` (any Python exception in the job;
@@ -699,9 +932,10 @@ also fail with `image_mismatch`, `image_load_failed`, `no_image`,
 
 ## Open questions
 
-- **Pyro compatibility front.** Not built. Existing experiment code that calls
-  `soc.something()` through Pyro would need either porting to the client or a
-  small shim; whether the lab wants one, and for which calls, is open.
+- **Pyro compatibility front.** The `call` request (2026-12-20) is the
+  server half: allow-listed methods only. The client-side shim that makes it
+  look like a Pyro soc lives with the engine client (labdev), not here.
+  Whether more methods should be listed is open; the list is a data file.
 - Behaviour of the real backend on hardware: everything in
   `board-server-install.md`'s measurement list.
 - tProc v1 programs: the code path exists (`AcquireProgram` + `load_prog`) but
