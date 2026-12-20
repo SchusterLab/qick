@@ -262,7 +262,7 @@ to 27 dB and leaves the amplifiers off.
 - On PYNQ 3.x the board's `pynq` lives in a venv (`/usr/local/share/pynq-venv`), not in
   the base Python, so `--system-site-packages` doesn't reach it. Add a `.pth` file in
   the new venv's site-packages that points at the PYNQ venv's site-packages.
-- Commit 9f4510b1f has two bugs that break it on hardware, both fixed in 9c2f… (see
+- Commit 9f4510b1f has two bugs that break it on hardware, both fixed in 7c19df5c5 (see
   CHANGES): the first acquire dropped the connection (numpy.uint32 from the tProc counter
   in the JSON header), and every client `load_image` failed (no asyncio loop in the
   connection thread). Don't install 9f4510b1f.
