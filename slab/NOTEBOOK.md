@@ -2491,3 +2491,12 @@ g1-bfg1 built (AWS j81ecff438545df8e, UID 0x573538B0): WNS +0.020 ns, WHS +0.009
 constraints met, DAC_VOP_Mode 0 in the .hwh (20 mA). Delivered (`.work/qick2-box/deliver-g1`).
 q2t00 and q2t06 (rspec, qspec, rabi, t1, ramsey with q2's numbers) pass in dry-run against the delivery.
 Waiting for BFG1 board access (Dave, the bfg1 session).
+
+## 2026-12-20: QICK II g1-bfg1 on qubit q2 (BFG1), first runs
+
+Run by the bfg1 agent through labdev's board_run:
+- q2t00 passes every check except "QICK box detected", which is expected because BFG1 has no RF board.
+- rspec, qspec and rabi PASS on every fabric check. q2 is weak, as it is with stock (no fit there either): no clear dip or line, and the rabi minimum is near amplitude 0.63, which matches stock's pi gain.
+- T1 to 600 us seemed to hang. It was the emulator self-check after the shots (31 rows x 322k G cycles in Python on the ARM cores). Fixed: q2t06 `--emulate auto` skips it above 1.5 M cycles, and the harness now line-buffers stdout (95ba6090c). This goes into the next g1 bundle.
+
+Open: in the x86 dry run the emulator predicted zero counts for T1 rows with waits beyond about 630 us, so check the emulator's run horizon ('until') for long waits.
