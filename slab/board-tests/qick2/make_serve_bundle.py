@@ -1,0 +1,58 @@
+#!/usr/bin/env python3
+"""Make a qick-serve image (bit, hwh, bundle.tgz, entries.json) from a delivered QICK II build.
+
+    make_serve_bundle.py DELIVERY OUTDIR
+
+The bundle holds the delivery (img/), this branch's board tests (board-tests/) and its QICK library
+without the stock bitstreams (lib/qick), so the tests run on a board whatever library it has
+installed. Import on the board with:
+
+    python3 -m qick.boardserver import-image NAME --bit OUTDIR/image.bit --hwh OUTDIR/image.hwh \
+        --kind qick2 --bundle OUTDIR/bundle.tgz --entries OUTDIR/entries.json
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tarfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
+TESTS = ["q2t00_identify", "q2t01_tone", "q2t02_overlap", "q2t03_conductor", "q2t04_feedback",
+         "q2t05_avg", "q2t06_sweep", "q2t07_floor", "q2t08_startslip"]
+OUTPUTS = ["*.json", "*.npz", "*.png"]
+
+
+def main(delivery, out):
+    info = json.load(open(os.path.join(delivery, "build.json")))
+    os.makedirs(out, exist_ok=True)
+    shutil.copy2(os.path.join(delivery, info["files"]["bit"]), os.path.join(out, "image.bit"))
+    shutil.copy2(os.path.join(delivery, info["files"]["hwh"]), os.path.join(out, "image.hwh"))
+    skip_lib = lambda p: p.endswith((".bit", ".hwh", ".pyc")) or "__pycache__" in p or "/docs/" in p
+    commit = subprocess.run(["git", "-C", REPO, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    with tarfile.open(os.path.join(out, "bundle.tgz"), "w:gz") as t:
+        t.add(delivery, "img")
+        for d, arc in ((os.path.join(REPO, "slab", "board-tests"), "board-tests"),
+                       (os.path.join(REPO, "qick_lib", "qick"), "lib/qick")):
+            for root, dirs, files in os.walk(d):
+                dirs[:] = [x for x in dirs if x not in ("__pycache__", "docs", "board-test-results", "mock")]
+                for f in files:
+                    p = os.path.join(root, f)
+                    if not skip_lib(p) and not os.path.islink(p):
+                        t.add(p, os.path.join(arc, os.path.relpath(p, d)), recursive=False)
+    entries = {}
+    for name in TESTS:
+        entries[name] = {"cmd": ["env", "PYTHONPATH={image}/lib", "BOARD=ZCU216", "{python}",
+                                 "{image}/board-tests/qick2/%s.py" % name, "--image", "{image}/img", "--out", "{out}"],
+                         "timeout_s": 3600, "outputs": OUTPUTS,
+                         "note": "QICK II board test %s (lab/qick2-top %s); add its arguments" % (name, commit[:9])}
+    json.dump(entries, open(os.path.join(out, "entries.json"), "w"), indent=1)
+    print("wrote %s: image.bit, image.hwh, bundle.tgz (%d bytes), entries.json (%d entries)"
+          % (out, os.path.getsize(os.path.join(out, "bundle.tgz")), len(entries)))
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 3:
+        sys.exit(__doc__)
+    main(sys.argv[1], sys.argv[2])
