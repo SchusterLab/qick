@@ -154,7 +154,8 @@ def test_configs_generate(cfgfile, tmp_path):
     assert core.count("qick2_player_axi #(") == sum(len(ch["tones"]) for ch in c["channels"])
     assert ("q2_cond #(" in core) == bool(c.get("conductor"))
     shell = open(tmp_path / ("shell_%s.tcl" % c["name"].replace("-", "_"))).read()
-    assert "create_hier_cell_rfb_control" in shell and "M_AXI_Q2/Reg" in shell
+    assert "M_AXI_Q2/Reg" in shell
+    assert ("create_hier_cell_rfb_control" in shell) == bool(c.get("rf_board", {}).get("present"))
     for f in open(tmp_path / ("sources_%s.f" % c["name"].replace("-", "_"))).read().split():
         assert os.path.exists(tmp_path / f), f
 
