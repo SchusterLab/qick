@@ -247,3 +247,14 @@ An optional per-image safe state (`put_rf_safe`, or `import-image --rf-safe
 FILE` with `{"settings": [...], "settle_s": 0.2}`) is applied right after
 each load of that image; without one the server sets every RF-ADC attenuator
 to 27 dB and leaves the amplifiers off.
+
+## Lessons from the first install on a PYNQ 2.x board (2026-12-20)
+
+- The board's pip (20.x) can't resolve against the system packages. Install with
+  `pip install --no-deps --ignore-installed <wheel or checkout>` into a venv made
+  with `include-system-site-packages = true`, so pynq and xrfdc come from the system.
+- Start the server from cwd `/`. `/home/xilinx/pynq` on the default cwd shadows the
+  real `pynq` package.
+- The RISC-Q personality also needs `Pyro5` and `serpent` in the same venv. When you
+  unpack a RISC-Q bundle, keep the mtimes (`tar xzpf`): the driver re-extracts bit and
+  hwh from the xsa whenever the xsa is newer.
