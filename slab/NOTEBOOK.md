@@ -1120,3 +1120,5 @@ The fixes are on lab/qick-serve-v1 (7c19df5c5, install a8b386eed). BFG1 was told
 Follow-up, 21:57Z: labdev relayed the upgrade to bfg1 as urgent (labdev notebook entry N20261220-78d60b). Phase 2 had not started, and labdev's engine tests pass against a8b386eed.
 
 22:00Z: bfg1 is now on yap (dave/bfg1). It is putting a8b386eed into a new venv /opt/qick-venvs/qick-serve-a8b386e, removing the 9f4510b one, and importing g1-bfg1 and the RISC-Q files (files only). The engine PC venv moves at the phase 2 cutover, which waits on hf-readout's stock reference and Jiayi's client being idle.
+
+22:15Z: phase 1 on BFG1 is complete on a8b386eed (venv /opt/qick-venvs/qick-serve-a8b386e; images rollback + g1-bfg1; RISC-Q bits and software in place; Pyro kernel untouched; AVTT 2.475 V). Phase 2 runs the server under systemd on port 8788 with --attach rollback --dac-avtt 2.5 and RISC-Q enabled, and waits on hf-readout's stock reference.
