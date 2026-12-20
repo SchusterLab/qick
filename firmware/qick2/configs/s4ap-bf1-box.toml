@@ -1,0 +1,130 @@
+# Variant of s4a (player.pipe 13); s4a missed by -0.012 ns in a player.
+# Chip-1 averagers in block RAM (aw 12) to leave UltraRAM for the new channels' envelopes.
+# Step 4 candidate A (BF1 box): build U2 plus single drive+readout channels on DAC 01 and 02, readouts on ADC 22 and 21 (no averager)
+name = "s4ap-bf1-box"
+description = "U2 + DAC 01, 02 drive+readout, readouts ADC 22, 21"
+floorplan = "none"
+place_directive = "ExtraTimingOpt"
+
+[generator]
+pipe_in = 1
+pipe_ph = 1
+pipe_out = 1
+pipe_dsp = 2
+
+[player]
+start_queue = 16
+pipe = 13
+
+[clocks]
+N = 35
+
+[rf_board]
+present = true
+dac_slots = ["rf_out", "dc_out", "rf_out", "none"]
+adc_slots = ["rf_in", "none", "rf_in", "rf_in"]
+
+[[channels]]
+name = "q0"
+dac = "00"
+output_options = true
+  [[channels.tones]]
+  name = "drive"
+  [[channels.tones]]
+  name = "readout"
+  kind = "multi"
+  count = 6
+  sets = 16
+  band = "limited"
+  envelope_words = 4096
+
+[[channels]]
+name = "q0flux"
+dac = "10"
+output_options = true
+  [[channels.tones]]
+  name = "bias"
+
+[[channels]]
+name = "p15"
+dac = "01"
+  [[channels.tones]]
+  name = "p15.drive"
+  [[channels.tones]]
+  name = "p15.readout"
+
+[[channels]]
+name = "l002"
+dac = "02"
+  [[channels.tones]]
+  name = "l002.drive"
+  [[channels.tones]]
+  name = "l002.readout"
+
+[[readouts]]
+name = "ro_p15"
+adc = "22"
+window_queue = 16
+
+[[readouts]]
+name = "ro_l002"
+adc = "21"
+window_queue = 16
+
+[[readouts]]
+name = "ro0"
+adc = "20"
+window_queue = 16
+  [readouts.averager]
+  aw = 12
+  rb = 12
+  mem = "block"
+[[readouts]]
+name = "ro1"
+adc = "20"
+window_queue = 16
+  [readouts.averager]
+  aw = 12
+  rb = 12
+  mem = "block"
+[[readouts]]
+name = "ro2"
+adc = "20"
+window_queue = 16
+  [readouts.averager]
+  aw = 12
+  rb = 12
+  mem = "block"
+[[readouts]]
+name = "ro3"
+adc = "20"
+window_queue = 16
+  [readouts.averager]
+  aw = 12
+  rb = 12
+  mem = "block"
+[[readouts]]
+name = "ro4"
+adc = "20"
+window_queue = 16
+  [readouts.averager]
+  aw = 12
+  rb = 12
+  mem = "block"
+[[readouts]]
+name = "ro5"
+adc = "20"
+window_queue = 16
+  [readouts.averager]
+  aw = 12
+  rb = 12
+  mem = "block"
+
+[[captures]]
+name = "cap0"
+adc = "20"
+type = "q2_rawcap"
+words = 32768
+
+[conductor]
+memory_kb = 16
