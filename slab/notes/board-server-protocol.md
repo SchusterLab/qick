@@ -1,7 +1,6 @@
-# QICK board server: protocol sketch (draft, nothing built)
+# qick-serve: the QICK board server (replaces Pyro)
 
-Status: a first sketch for discussion with the measurement-platform side. No
-code exists. Message names and fields are proposals.
+Status: 12-07 sketch, now being built (12-20, the lab head: "a dedicated qick-serve ... a better job with both the proxying but also with various caching ... as well as being able to switch firmwares"). Branch `lab/qick-serve`, package `qick.serve`. The section "Version 1 additions" at the end supersedes the open points it covers.
 
 ## Why
 
@@ -148,3 +147,85 @@ Board to client:
 - Loading bitstreams through the server (RISC-Q does this with "bundles").
 - TLS, or token over a trusted lab network only.
 - Decimated and DDR4/MR captures: same chunk mechanism, sizes to be checked.
+
+## Version 1 additions (12-20)
+
+### Proxy mode
+
+Existing code (the engines, notebooks, `qickinst`) calls the board method by method. To move it
+off Pyro without rewriting it, the server also answers `call` requests:
+
+| Type | Fields | Reply |
+|---|---|---|
+| `call` | `target` (`"soc"`, or a named driver object such as `"soc.rf"`), `method`, `args`, `kwargs` | `result` with the return value, or `error` with the exception type, message and traceback text |
+| `getattr` | `target`, `name` | `result` |
+
+- Only names on an allow-list are callable. The list is a data file shipped with the server and
+  versioned with it: the `QickSoc` and RF data converter methods the lab's code uses (taken from
+  the engines' call list), plus whatever an image's own driver declares. Anything else is
+  `error: not allowed`, so a client cannot reach `os.system` through a stray attribute.
+- Values are plain data: JSON types, numpy arrays (sent in the body, as in the job path), and
+  tuples/lists/dicts of those. No pickle; an object that is not plain data is refused with its
+  type named. This is the main behavioural difference from Pyro, and the reason it is safe.
+- The client side (`qick.serve.client.RemoteSoc`) is an object whose attribute access becomes
+  `call`/`getattr`, so `soc.set_nyquist(0, 2)` reads as before. `soccfg` is fetched once and
+  served locally (see caching), so the common read-only accesses do not cross the network.
+- Calls from several clients are serialised by one lock on the board. A `call` that changes the
+  board while another client owns a running job is refused (same rule as `board_change`).
+
+### Caching
+
+- **Configuration**: `soccfg` is computed once per loaded image and served from memory; the
+  `welcome` carries its hash, and the client keeps its copy across reconnects while the hash is
+  unchanged. A firmware switch changes the hash and every client is told.
+- **Programs**: by content hash, as before (`put_prog`, `prog_ref`), with a stated memory bound
+  and least-recently-used eviction.
+- **Envelopes and weights**: by content hash within a program, so a program that changes only
+  its sweep parameters does not resend its waveforms.
+- **Settings read back**: the server keeps what it last set (NCO frequencies, Nyquist zones,
+  attenuators, DAC currents) and answers `get_state` from that, re-reading the hardware only on
+  request (`refresh`). Writes that would not change a value are skipped and counted.
+
+### Firmware switching
+
+- **Registry**: images live under one directory on the board, each a directory with the bit,
+  the hwh, an optional description (QICK II `.q2.json`, RISC-Q bundle), and a manifest
+  (`image.json`: name, kind = `tproc` | `qick2` | `riscq` | `other`, sha256 of each file, the
+  DAC output mode, who added it and when). `list_images` returns the registry; `add_image`
+  receives the files (chunked, sha256-checked) and needs the `admin` role.
+- **`load_image`** (`admin` or `run` role, configurable per board): refused while another
+  client's job is queued or running, unless `force` (logged). Steps: make the outputs idle; check
+  the files against the manifest; compare the DAC_AVTT the image needs with the rail now and
+  refuse if they differ unless `allow_avtt` (a board can pin it in its limits file: BFG1 must
+  stay at 2.5 V); run an optional pre-load hook (a board-local script, e.g. to switch an LO off
+  where a site asks for it); load; build the right driver for the kind (`QickSoc`, `Qick2Soc`,
+  RISC-Q's board object); verify identity (QICK II: UID and configuration hash; tProc: the hwh
+  hash); run the post-load hook; then send every connected client `event: image_changed` with the
+  new identity and configuration hash. The previous image's name is kept so `load_image
+  {"name": "@previous"}` returns to it, and `default` names the image loaded at server start.
+- Every load is logged on the board (who, when, from what to what, outcome, DAC_AVTT before and
+  after) and the log is readable with `status`.
+- A failed load leaves the board on the default image if that can be reloaded, and says so.
+
+### Job kinds beyond tProc programs
+
+`submit` with `kind`:
+- `qick_prog` as before (tProc v1/v2 images);
+- `script`: run a registered script (a file inside an image directory, by name, never sent code)
+  with JSON arguments, returning its JSON result and any files it lists. This is how the QICK II
+  board tests run (`q2t06_sweep.py` and the others write JSON results already), and needs the
+  `run` role and an image that registers the script.
+
+RISC-Q keeps its own host protocol for now; under qick-serve its image registers a script that
+starts its board server, so loading and returning to stock go through the same `load_image`.
+
+### Deployment
+
+- One process, started by a systemd unit (`qick-serve.service`) as root, with `BOARD` set
+  (the 11-26 lesson: a plain root shell does not have it). Python 3.8 (PYNQ 2.7) and 3.10
+  (PYNQ 3.0), standard library and numpy only on the board.
+- Port 8765 by default, token file `/etc/qick-serve/tokens` (hashed), limits file
+  `/etc/qick-serve/limits.json`, image registry `/opt/qick-serve/images`, log
+  `/var/log/qick-serve/`.
+- Runs beside the Pyro server during the transition (different port); the engines switch board
+  by board.
