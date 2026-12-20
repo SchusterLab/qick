@@ -2486,3 +2486,8 @@ Builds on the AWS engine: g1-bfg1 (j81ecff438545df8e, UID 0x573538B0, about 12 %
 bfg1-q2 (one core, j7a80a3cb3c447795). The board side goes through the bfg1 Remote Control session
 on the BFG1 PC (asked via qubit-measurement, yap #3898). hf-readout runs the stock reference set before
 and after.
+
+g1-bfg1 built (AWS j81ecff438545df8e, UID 0x573538B0): WNS +0.020 ns, WHS +0.009 ns, all 12 bus-skew
+constraints met, DAC_VOP_Mode 0 in the .hwh (20 mA). Delivered (`.work/qick2-box/deliver-g1`).
+q2t00 and q2t06 (rspec, qspec, rabi, t1, ramsey with q2's numbers) pass in dry-run against the delivery.
+Waiting for BFG1 board access (Dave, the bfg1 session).
