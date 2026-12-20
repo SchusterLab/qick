@@ -2443,3 +2443,9 @@ x16-ref (`configs/x16-ref.toml`): the lab head's target, one full-rate tone on e
 DACs with four readouts. The estimate is 70.0 % LUT, 43.4 % BRAM, 90 % URAM and 29.2 % DSP.
 `test_reference_target_fits` keeps it valid and inside the device. Its first build has been
 submitted to the AWS engine to find where timing breaks.
+
+Measured in the routed s4ap (utilization_hier): a candidate-B generator is 10.4k LUT, as estimated.
+A tone player with PIPE 13 and its AXI wrapper is 11.4k LUT, against the estimate's 9.4k (measured
+out of context without PIPE 13). At 11.4k, x16-ref would be about 78 % LUT, not 70 %: inside the
+80 % test limit, but with little room. The x16-ref build will give its own figure; the player is
+the block to slim.
