@@ -1159,3 +1159,48 @@ def test_program_defaults_follow_position(tmp_path):
     assert int(h["Q2_DEF_AVG_RO"]) == int(h["Q2_RO_" + d["readouts"][av_ro]["name"].upper()])
     ch = d["channels"][0]
     assert int(h["Q2_DEF_DRIVE"]) == ch["tones"][0] and int(h["Q2_DEF_READ"]) == ch["tones"][-1]
+
+
+def test_sweep_separate_dacs_no_rf_board(tmp_path):
+    # BFG1 (g1-bfg1): drive and readout tones on different DACs, no RF board. q2t06 picks the
+    # tones by name, gives each DAC its own Nyquist zone, and sets no card (recorded).
+    c, _ = schema.normalize(schema.load(os.path.join(Q2, "configs", "g1-bfg1.toml")))
+    img = tmp_path / "img"
+    gen.generate(c, str(img), uid=0x12345678)
+    subprocess.run([os.path.join(Q2, "sw", "build.sh"), str(img / "s3_sweep"), os.path.join(Q2, "sw", "s3_sweep.c"),
+                    "16", f"-I{img}"], check=True)
+    env = dict(os.environ, PYTHONPATH=os.path.join(REPO, "qick_lib"))
+    base = [sys.executable, os.path.join(REPO, "slab", "board-tests", "qick2", "q2t06_sweep.py"), "--image", str(img),
+            "--dry-run", "--out", str(tmp_path / "out"), "--steps", "3", "--shots", "1", "--reps", "1",
+            "--freq-q", "805.74", "--freq-r", "5801.98"]
+    r = subprocess.run(base + ["--exp", "rspec", "--drive-tone", "drive", "--read-tone", "readout",
+                               "--amp-r", "0.15", "--max-amp", "0.8"], capture_output=True, text=True, env=env, timeout=300)
+    assert r.returncode == 0, r.stdout + r.stderr
+    res = json.load(open(sorted((tmp_path / "out").glob("*.json"))[-1]))
+    txt = json.dumps(res)
+    assert '"DAC 00 Nyquist zone": {"value": 2' in txt and '"DAC 12 Nyquist zone": {"value": 1' in txt
+    assert "image without an RF board" in txt
+    # an unknown tone name, and an amplitude over the default limit without --max-amp, stop it
+    r = subprocess.run(base + ["--exp", "rspec", "--drive-tone", "nope"], capture_output=True, text=True, env=env, timeout=300)
+    assert r.returncode != 0 and "not in this image" in r.stdout + r.stderr
+    r = subprocess.run(base + ["--exp", "rspec", "--amp-r", "0.15"], capture_output=True, text=True, env=env, timeout=300)
+    assert r.returncode != 0 and "limit" in r.stdout + r.stderr
+
+
+def test_dac_power_mode(tmp_path):
+    # Before 12-20 every image took the RFDC IP's default, VOP (the library raises DAC_AVTT to 3.0 V);
+    # the stock and lab designs set DAC_VOP_Mode 0 (20 mA, 2.5 V). dac_power = "20mA" matches stock;
+    # leaving it out keeps VOP and the configuration's hash (s4ap: 0x9436B00C, as read on BF1).
+    c, _ = schema.normalize(schema.load(os.path.join(Q2, "configs", "s4ap-bf1-box.toml")))
+    assert "dac_power" not in c and gen.cfg_hash(c) == 0x9436B00C
+    assert "DAC_VOP_Mode" not in gen.gen_shell(c, gen.plan(c))[0]
+    g, _ = schema.normalize(schema.load(os.path.join(Q2, "configs", "g1-bfg1.toml")))
+    assert g["dac_power"] == "20mA" and "CONFIG.DAC_VOP_Mode {0}" in gen.gen_shell(g, gen.plan(g))[0]
+    with pytest.raises(Exception):
+        schema.normalize(dict(schema.load(os.path.join(Q2, "configs", "g1-bfg1.toml")), dac_power="40mA"))
+    sys.path.insert(0, os.path.join(REPO, "slab", "board-tests", "qick2"))
+    import q2_harness
+    for vop, cur, need in (("1", "0", 3.0), ("0", "0", 2.5), ("0", "1", 3.0)):
+        h = tmp_path / f"x{vop}{cur}.hwh"
+        h.write_text(f'<P NAME="C_DAC_VOP_Mode" VALUE="{vop}"/><P NAME="C_DAC_Output_Current" VALUE="{cur}"/>')
+        assert q2_harness.avtt_needed(str(h)) == need

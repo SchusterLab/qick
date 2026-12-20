@@ -55,6 +55,8 @@ def add_args(p):
     p.add_argument('--values', type=float, nargs='+', default=None, help='the rows (units: see --exp)')
     p.add_argument('--shots', type=int, default=1, help='shots per row in a row')
     p.add_argument('--reps', type=int, default=100, help='round-robin repetitions of the sweep')
+    p.add_argument('--drive-tone', default=None, help="drive tone by name (as in the description, e.g. 'q.drive'); default channel 0's first tone")
+    p.add_argument('--read-tone', default=None, help="readout tone by name; default channel 0's last tone")
     p.add_argument('--freq-q', type=float, default=None, help='drive frequency, MHz')
     p.add_argument('--freq-r', type=float, default=None, help='readout frequency, MHz')
     p.add_argument('--amp-q', type=float, default=0.01, help='drive amplitude (Ramsey: each pulse --amp-q / 2)')
@@ -92,6 +94,21 @@ def drive_envelope(args, g_per_ns):
     return env, len(env)
 
 
+def pick_tones(d, drive, read):
+    """(drive tone, readout tone) descriptions: by name, else channel 0's first and last tones."""
+    by = dict((t['name'], t) for t in d['tones'])
+    ch = d['channels'][0]
+    out = []
+    for name, dflt in ((drive, ch['tones'][0]), (read, ch['tones'][-1])):
+        if name is None:
+            out.append(d['tones'][dflt])
+        elif name in by:
+            out.append(by[name])
+        else:
+            raise Q.Abort('tone %r is not in this image (tones: %s)' % (name, ', '.join(sorted(by))))
+    return out
+
+
 def body(board, args, res):
     from qick.qick2 import sweep as SW, top
     q2, d = board.q2, board.desc
@@ -111,8 +128,9 @@ def body(board, args, res):
     g = d['clocks']['G_MHz'] / 1000.0                 # G cycles per ns
     fs_dac = d['clocks']['dac_fs_MSps'] / 1000.0      # DAC samples per ns
     fs_adc = d['clocks']['adc_fs_MSps']
-    ch = d['channels'][0]
-    t_drv, t_read = d['tones'][ch['tones'][0]], d['tones'][ch['tones'][-1]]
+    t_drv, t_read = pick_tones(d, args.drive_tone, args.read_tone)
+    res.measure('drive tone', t_drv['name'])
+    res.measure('readout tone', t_read['name'])
     av = d['averagers'][0]
     ro = d['readouts'][av['readout']]
     amp_q = args.amp_q / 2 if kind == 'ramsey' else args.amp_q
@@ -144,10 +162,19 @@ def body(board, args, res):
     if not os.path.exists(prog):
         raise Q.Abort('%s not found: deliver the image with q2.py deliver (or --add-programs)' % prog)
     words = top.read_hex(prog)
-    board.set_dac_card(0, args.dac_att[0], args.dac_att[1], filt(args.dac_filter))
+    c_drv, c_read = t_drv['channel'], t_read['channel']
+    board.set_dac_card(c_read, args.dac_att[0], args.dac_att[1], filt(args.dac_filter))
+    if c_drv != c_read:
+        board.set_dac_card(c_drv, args.dac_att[0], args.dac_att[1], filt(args.dac_filter))
     board.set_ro_card(ro['index'], args.adc_att, filt(args.adc_filter))
-    fl_all = [args.freq_r, args.freq_q] + (list(args.values) if kind in ('readout_freq', 'drive_freq') else [])
-    board.dac_zone(0, fl_all, args.zone)
+    fl_r = [args.freq_r] + (list(args.values) if kind == 'readout_freq' else [])
+    fl_q = [args.freq_q] + (list(args.values) if kind == 'drive_freq' else [])
+    if c_drv == c_read:
+        board.dac_zone(c_read, fl_r + fl_q, args.zone)
+    else:
+        # separate DACs: each its own zone (--zone, if given, applies to the readout DAC)
+        board.dac_zone(c_read, fl_r, args.zone)
+        board.dac_zone(c_drv, fl_q, None)
     nr, args.woff_ns, args.window_ns = Q.fit_readout(board, t_read['index'], args.read_us * 1000, args.woff_ns,
                                                      args.window_ns, res)
     sw.load(kind, Q.pulse_freq_word(board, t_drv['index'], args.freq_q), f_r_words[0], max_len, nr,

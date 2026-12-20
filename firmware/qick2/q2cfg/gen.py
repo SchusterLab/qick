@@ -662,6 +662,8 @@ def rfdc_props(c, P):
             pr[f"DAC{t}_Clock_Dist"] = "1"
         else:
             pr[f"DAC{t}_Clock_Source"] = "6"
+    if c.get("dac_power", "VOP") == "20mA":
+        pr["DAC_VOP_Mode"] = "0"      # as the stock design (20 mA, the IP's default current)
     for d in P["dac_blocks"] + P["filler_dac"]:
         # as the stock design's full-speed DACs (00-03): real data, 16 samples per clock,
         # no interpolation, coarse mixer bypassed (datapath mode 4 at this rate)

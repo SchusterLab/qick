@@ -90,6 +90,27 @@ def find_build(image_dir, need_files=True):
     return info, files
 
 
+def avtt_needed(hwh):
+    """DAC_AVTT (V) the image's RF-DAC output mode needs, from its .hwh (as QickSoc decides it):
+    3.0 for VOP or 32 mA, 2.5 for 20 mA."""
+    import re
+    t = open(hwh, errors='replace').read()
+    vop = re.search(r'NAME="C_DAC_VOP_Mode" VALUE="(\d)"', t)
+    cur = re.search(r'NAME="C_DAC_Output_Current" VALUE="(\d)"', t)
+    if (vop and vop.group(1) == '1') or (cur and cur.group(1) == '1'):
+        return 3.0
+    return 2.5
+
+
+def read_avtt():
+    """DAC_AVTT (V) from the board's sensor, or None where it cannot be read."""
+    try:
+        from qick.board_utils import read_dac_avtt
+        return round(float(read_dac_avtt()), 3)
+    except Exception:
+        return None
+
+
 class Q2Board:
     """The loaded QICK II image and the guard rails."""
 
@@ -116,8 +137,16 @@ class Q2Board:
                     raise Abort('sha256 of %s is %s, build.json says %s' % (self.files[key], got[:16],
                                                                              self.info['sha256'][key][:16]))
                 res.firmware[key + '_sha256'] = got
+            need = avtt_needed(self.files['hwh'])
+            now = read_avtt()
+            res.measure('DAC_AVTT before load', now, 'V')
+            res.measure('DAC_AVTT the image needs', need, 'V')
+            if args.keep_avtt and now is not None and abs(now - need) > 0.1:
+                raise Abort('--keep-avtt: DAC_AVTT is %.3f V and this image needs %.1f V (its DAC output mode); '
+                            'nothing loaded' % (now, need))
             print('loading %s ...' % self.info['name'])
             self.soc = top.Qick2Soc(self.files['bit'], description=self.files['desc'])
+            res.measure('DAC_AVTT after load', read_avtt(), 'V')
             self.q2 = self.soc.q2
         self.verify()
         # what one register access costs from this host (on the board about 90 us): leads follow it
@@ -175,7 +204,22 @@ class Q2Board:
               % (self.info['name'], self.info['uid'], self.info['cfg_hash']))
 
     # ---- RF board: explicit settings within SAFE
+    def no_rf_board(self, what):
+        """True (and a note, once) on an image built without an RF board (rf_board.present false):
+        the converters connect straight to the lab's own chain, so card attenuators, filters, RF In
+        amplifiers and the ADC step attenuators are left as the image load set them."""
+        if (self.desc.get('rf_board') or {}).get('present', True):
+            return False
+        if not getattr(self, '_noted_no_rfb', False):
+            self.res.note('image without an RF board: no card attenuation, filter or ADC step attenuator set '
+                          '(the external chain is the lab\'s own)')
+            self._noted_no_rfb = True
+        self.res.measure('%s: RF board' % what, 'none')
+        return True
+
     def set_dac_card(self, channel, att1, att2, filt):
+        if self.no_rf_board('DAC %s' % self.desc['channels'][channel]['dac']):
+            return
         ch = self.desc['channels'][channel]
         rb = ch['rf_board']
         if rb is None or rb['card'] != 'rf_out':
@@ -192,6 +236,8 @@ class Q2Board:
         self._filter(chain, filt)
 
     def set_adc_card(self, capture, att, filt):
+        if self.no_rf_board('capture %s' % self.desc['captures'][capture]['name']):
+            return
         cp = self.desc['captures'][capture]
         rb = cp['rf_board']
         if rb is None or rb['card'] != 'rf_in':
@@ -211,6 +257,8 @@ class Q2Board:
 
     def set_ro_card(self, readout, att, filt):
         """The RF In card of readout `readout` (as set_adc_card for a capture)."""
+        if self.no_rf_board('readout %s' % self.desc['readouts'][readout]['name']):
+            return
         rd = self.desc['readouts'][readout]
         rb = rd['rf_board']
         if rb is None or rb['card'] != 'rf_in':
@@ -346,6 +394,10 @@ def parser(test, doc):
                    help='RFSoC ADC step attenuator, dB (0 .. 27; default %.0f; %.0f on exit)' % (DSA_DEFAULT_DB, DSA_SAFE_DB))
     p.add_argument('--lead-ms', type=float, default=None,
                    help='schedule starts this far ahead (default: from the measured register-access cost)')
+    p.add_argument('--keep-avtt', action='store_true',
+                   help='stop before loading if the image would change DAC_AVTT (its DAC output mode differs)')
+    p.add_argument('--max-amp', type=float, default=None,
+                   help='amplitude limit, fraction of full scale (default %.2f; at most 1), recorded' % SAFE['max_gain'])
     p.add_argument('--unsafe-limits', action='store_true',
                    help='allow amplitudes and attenuations outside the cold-sample limits (recorded in the result)')
     return p
@@ -367,6 +419,11 @@ def main(test, doc, add_args, body, argv=None):
         if args.unsafe_limits:
             board.limits.update(max_gain=1.0, min_dac_att_db=0.0, min_adc_att_db=0.0)
             res.note('--unsafe-limits: cold-sample limits off')
+        if args.max_amp is not None:
+            if not 0 < args.max_amp <= 1:
+                raise Abort('--max-amp %r: 0 .. 1' % args.max_amp)
+            board.limits['max_gain'] = args.max_amp
+            res.note('--max-amp %.3f: amplitude limit set to it' % args.max_amp)
         body(board, args, res)
         res.finish()
     except Abort as e:

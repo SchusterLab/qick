@@ -39,6 +39,7 @@ SCHEMA = {
     "floorplan": dict(type="str", default="tone-rows", choices=("tone-rows", "none", "pairs"), doc="placement: tone-rows puts each tone's player and generator in one clock-region row by its UltraRAM (up to 5 tones); pairs gives each tone's player and generator two clock-region rows X0..X3 near its DAC tile, readouts and captures and the summing stages the columns beside the converters (up to 4 tones, 3 with UltraRAM envelopes; nothing else constrained); none leaves placement to Vivado"),
     "player.pipe": dict(type="int", default=12, doc="12 or 13: the tone player's PIPE (lab/qick2-player-build c657644e). 13 adds an emitter stage after the pulse RAM (a record emitted at t reaches the dispatcher's FIFO at t + 13): the same pulses at the same times; which programs raise late / underrun flags follows the model's Cfg.pipe, carried in the description (timing.player_pipe) for the emulator. Left out of the normalized configuration at 12"),
     "player.start_queue": dict(type="int", default=8, doc="startAt commands each tone player holds before their times (8, 16, 32; power of two; 64 needs a redesign of the queue). One more is dropped and sets the player's cmd_lost flag. Each slot has its own time comparators: see the cost in slab/notes/qick2-top.md, \"Queue depths\". Left out of the normalized configuration at 8"),
+    "dac_power": dict(type="str", default="VOP", doc="RF-DAC output current mode: \"20mA\" as the stock and lab tProc designs (DAC_AVTT stays 2.5 V) or \"VOP\" (variable output power; the library raises DAC_AVTT to 3.0 V on load). Left out of the normalized configuration when VOP, which every image before 12-20 used, so existing configurations keep their hash"),
     "place_directive": dict(type="str", default="EarlyBlockPlacement", doc="Vivado place_design directive of the build: " + ", ".join(PLACE_DIRECTIVES) + " (left out of the normalized configuration when it is the default, so existing configurations keep their hash)"),
     "board": dict(type="str", default="zcu216-rfbv2", choices=BOARDS, doc="the hardware: ZCU216 with the QICK-box RF board v2"),
     "clocks.plan": dict(type="str", default="integer", choices=("integer",), doc="clock plan (slab/notes/clock-plan.md); only the integer plan"),
@@ -199,7 +200,7 @@ def normalize(raw):
         raise ConfigErrors(["the configuration must be a table of fields (see `q2cfg.py schema`)"])
     c = copy.deepcopy(raw)
     known_top = {"name", "description", "board", "clocks", "rf_board", "channels", "captures", "readouts",
-                 "conductor", "schema", "floorplan", "place_directive", "zone_guard_MHz", "generator", "player"}
+                 "conductor", "schema", "floorplan", "place_directive", "dac_power", "zone_guard_MHz", "generator", "player"}
     for k in c:
         if k not in known_top:
             p.append(f"'{k}': not a field of the configuration. Known fields: {', '.join(sorted(known_top))}.")
@@ -239,6 +240,10 @@ def normalize(raw):
                          "relies on it.")
             if not pl:
                 del c["player"]
+    if c.get("dac_power") == "VOP":
+        del c["dac_power"]
+    elif "dac_power" in c and c["dac_power"] != "20mA":
+        p.append(f"dac_power = {c['dac_power']!r}: \"20mA\" or \"VOP\".")
     if c.get("place_directive") == "EarlyBlockPlacement":
         del c["place_directive"]
     elif "place_directive" in c and c["place_directive"] not in PLACE_DIRECTIVES:
