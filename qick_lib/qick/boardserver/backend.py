@@ -74,8 +74,19 @@ def default_read_avtt():
         return None
 
 
+def _ensure_event_loop():
+    # PYNQ (Overlay download, interrupts) calls asyncio.get_event_loop(), which raises in a thread that has
+    # none: loads requested by a client run in the connection reader thread (bf1-measurement, 2026-12-20)
+    import asyncio
+    try:
+        asyncio.get_event_loop()
+    except RuntimeError:
+        asyncio.set_event_loop(asyncio.new_event_loop())
+
+
 def pynq_overlay(bit_path):
     """Program the fabric with this bitstream and nothing else (non-tProc images)."""
+    _ensure_event_loop()
     from pynq import Overlay  # only on the board
     return Overlay(bit_path)
 
@@ -118,6 +129,7 @@ class QickSocBackend:
             return b'rfb_control' in f.read()
 
     def _qicksoc_factory(self, bitfile, download):
+        _ensure_event_loop()
         from .. import QickSoc  # needs pynq: only importable on the board
         base = QickSoc
         cls = self.soc_class
@@ -672,8 +684,10 @@ class FakeSoc(QickConfig):
         return min(n, self._total)
 
     def get_tproc_counter(self, addr):
-        # like tProc v2: holds its last value until the next reset
-        return self._count_now()
+        # like tProc v2: holds its last value until the next reset. numpy.uint32 as on hardware
+        # (a plain int here hid a JSON encoding bug until BF1, 2026-12-20)
+        import numpy as np
+        return np.uint32(self._count_now())
 
     def clocks_locked(self):
         return True

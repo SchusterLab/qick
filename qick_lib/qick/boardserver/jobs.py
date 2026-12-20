@@ -394,6 +394,19 @@ class JobManager:
                 job.prog = be.make_program(job.progdict)
                 job.prog_gen = getattr(be, 'generation', 0)
                 job.layout = be.layout(job.prog, job.run)
+            prev = self.last_idle
+            if prev is not None and prev.get('skipped'):
+                # the previous job ended with run.idle_after false: its outputs are still playing.
+                # Make them idle before this job's program starts (found on BF1, 2026-12-20: the
+                # tone played through the whole next job and was only reset when that job ended)
+                idle = be.idle()
+                idle['reason'] = 'before job %s: the previous job left its outputs playing' % job.id
+                idle['t'] = self.clock()
+                with self.lock:
+                    self.last_idle = idle
+                    if idle.get('done'):
+                        self.outputs_idle_at = idle['t']
+                self._event(job, 'outputs_idled', idle=idle)
             self._event(job, 'started', image=getattr(be, 'image_hash', None), layout=job.layout)
             tl = job.run.get('time_limit_s')
             deadline = time.monotonic() + float(tl) if tl else None

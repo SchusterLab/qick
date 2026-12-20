@@ -2069,3 +2069,44 @@ def test_call_on_fabric_image_custom_allow(board_factory, tmp_path):
     allow.write_text(json.dumps({'soc': {'read': ['x'], 'change': ['x']}}))
     with pytest.raises(ValueError):
         load_allow_list(str(allow))
+
+
+# --- first hardware contact (BF1, 2026-12-20) --------------------------------
+
+def test_idle_before_next_job_after_idle_after_false(board):
+    # the previous job's tone must not play during the next job
+    c = board.client()
+    calls = board.backend.soc.calls
+    prog = make_prog(c.get_config(), reps=20, loop=2)
+    done = c.submit(prog, idle_after=False).wait(10)
+    assert done['idle']['skipped']
+    n0 = calls.count('reset_gens')
+    done = c.submit(prog).wait(10)
+    assert done['outcome'] == 'complete' and done['outputs_idle'] is True
+    assert calls.count('reset_gens') == n0 + 2      # once before the program, once at the end
+    # an ordinary job after an idle one does not reset first
+    n1 = calls.count('reset_gens')
+    c.submit(prog).wait(10)
+    assert calls.count('reset_gens') == n1 + 1
+
+
+def test_header_numpy_scalars():
+    import numpy as np
+    from qick.boardserver import protocol
+    h = protocol.encode_header({'first': np.uint32(7), 'x': np.float32(0.5), 'b': np.bool_(True),
+                                'a': np.arange(2)})
+    assert json.loads(h) == {'first': 7, 'x': 0.5, 'b': True, 'a': [0, 1]}
+
+
+def test_event_loop_in_worker_thread():
+    import asyncio, threading
+    from qick.boardserver.backend import _ensure_event_loop
+    out = []
+
+    def work():
+        _ensure_event_loop()
+        out.append(asyncio.get_event_loop() is not None)
+    t = threading.Thread(target=work)
+    t.start()
+    t.join()
+    assert out == [True]

@@ -107,8 +107,22 @@ class RequestError(Exception):
 
 # --- framing ---------------------------------------------------------------
 
+def _json_default(o):
+    # numpy scalars/arrays from hardware reads (e.g. get_tproc_counter returns numpy.uint32)
+    import numpy as _np
+    if isinstance(o, _np.integer):
+        return int(o)
+    if isinstance(o, _np.floating):
+        return float(o)
+    if isinstance(o, _np.bool_):
+        return bool(o)
+    if isinstance(o, _np.ndarray):
+        return o.tolist()
+    raise TypeError('Object of type %s is not JSON serializable' % type(o).__name__)
+
+
 def encode_header(header):
-    data = json.dumps(header, separators=(',', ':'), allow_nan=True).encode('utf-8')
+    data = json.dumps(header, separators=(',', ':'), allow_nan=True, default=_json_default).encode('utf-8')
     if len(data) > MAX_HEADER:
         raise ProtocolError('frame_too_large', 'header of %d bytes exceeds %d' % (len(data), MAX_HEADER))
     return data

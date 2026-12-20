@@ -158,7 +158,8 @@ the results in `slab/NOTEBOOK.md`.
     `fetch` after reconnect resumes with no gap.
 11. **`idle_after: false`.** With a scope on a DAC output, a job that ends
     with a tone still playing and `idle_after: false` leaves it playing; the
-    next job (or an error, cancel or time limit) makes it idle.
+    next job makes it idle before its program starts (an error, cancel or time
+    limit makes it idle at once).
 
 ## 6. QICK box with RF cards (ZCU216, `qick_tprocv2_216_rfbv2`)
 
@@ -258,3 +259,10 @@ to 27 dB and leaves the amplifiers off.
 - The RISC-Q personality also needs `Pyro5` and `serpent` in the same venv. When you
   unpack a RISC-Q bundle, keep the mtimes (`tar xzpf`): the driver re-extracts bit and
   hwh from the xsa whenever the xsa is newer.
+- On PYNQ 3.x the board's `pynq` lives in a venv (`/usr/local/share/pynq-venv`), not in
+  the base Python, so `--system-site-packages` doesn't reach it. Add a `.pth` file in
+  the new venv's site-packages that points at the PYNQ venv's site-packages.
+- Commit 9f4510b1f has two bugs that break it on hardware, both fixed in 9c2f… (see
+  CHANGES): the first acquire dropped the connection (numpy.uint32 from the tProc counter
+  in the JSON header), and every client `load_image` failed (no asyncio loop in the
+  connection thread). Don't install 9f4510b1f.

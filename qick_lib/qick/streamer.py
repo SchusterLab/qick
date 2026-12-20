@@ -195,7 +195,7 @@ def iter_accumulated(soc, total_shots, counter_addr, ch_list, reads_per_shot, st
                 yield ('stopped', last)
                 return
             with lock:
-                shots = soc.get_tproc_counter(addr=counter_addr)
+                shots = int(soc.get_tproc_counter(addr=counter_addr))
             if shots < min(last + stride, total_shots):
                 if poll_interval:
                     time.sleep(poll_interval)
@@ -218,7 +218,7 @@ def iter_accumulated(soc, total_shots, counter_addr, ch_list, reads_per_shot, st
                 for ch, n in zip(ch_list, reads_per_shot):
                     addr = (last * n) % soc['readouts'][ch]['avg_maxlen']
                     bufs.append(soc.get_accumulated(ch=ch, address=addr, length=(end - last) * n))
-                after = soc.get_tproc_counter(addr=counter_addr) if end < total_shots else total_shots
+                after = int(soc.get_tproc_counter(addr=counter_addr)) if end < total_shots else total_shots
             # shots that may have been overwritten while the transfer ran (the program may
             # have finished meanwhile: then it wrote up to total_shots and stopped)
             first_ok = _overwritten_before(min(after, total_shots - 1), reads_per_shot, maxlens)
