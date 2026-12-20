@@ -1116,3 +1116,5 @@ With both fixed:
 One more fix: a job that follows an `idle_after: false` job now idles the outputs before its program starts. Previously the tone played through the next job.
 
 The fixes are on lab/qick-serve-v1 (7c19df5c5, install a8b386eed). BFG1 was told not to start phase 2 on 9f4510b1f and to upgrade first.
+
+Follow-up, 21:57Z: labdev relayed the upgrade to bfg1 as urgent (labdev notebook entry N20261220-78d60b). Phase 2 had not started, and labdev's engine tests pass against a8b386eed.
