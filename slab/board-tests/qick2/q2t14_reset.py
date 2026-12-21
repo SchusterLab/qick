@@ -169,6 +169,9 @@ def run_shots(board, args, res, st, sh, words, name, gains, nshots, nrounds=1, f
         bits = [r['bit'] for r in rr]
         plan = sh.plan(bits, 0)
         tags = [r['tag'] for r in rr]
+        if not board.fake:                       # the late flag also when not checking (the latency scan reads it)
+            snap = q2.player(st.t_drv['index']).snapshot()
+            late.append(bool(snap.get('late')))
         if check:
             ok_n = len(rr) == n * nrounds
             res.check('%s run %d: a result per round (%d shots x %d rounds)' % (name, nrun, n, nrounds), ok_n, len(rr),
@@ -185,9 +188,7 @@ def run_shots(board, args, res, st, sh, words, name, gains, nshots, nrounds=1, f
             if not board.fake:
                 res.check('%s run %d: conductor pushes (one drive start per bit that asks for one)' % (name, nrun),
                           cs['npush'] == want, cs['npush'], want)
-                snap = q2.player(st.t_drv['index']).snapshot()
                 bad = [k for k in ('late', 'overlap', 'stale', 'underrun', 'cmd_lost', 'slot_late') if snap.get(k)]
-                late.append(bool(snap.get('late')))
                 res.check('%s run %d: drive player never late (feedback met TFB), no overlap or lost command'
                           % (name, nrun), not bad, bad, 'none')
             if emulate and nrun == 0 and args.emulate != 'off':
@@ -197,7 +198,9 @@ def run_shots(board, args, res, st, sh, words, name, gains, nshots, nrounds=1, f
                 sh.p[1] = short
                 plan_m = sh.plan(bits, cs['mark'] if cs['nmark'] else 100000)[:m * nrounds]
                 sh.p = sv
+                t_emu = time.time()
                 pr = sh.emulate(words, cs['mark'] if cs['nmark'] else 100000, bits, nshots=m, period=short)
+                print('  time: %s emulator: %.1f s' % (name, time.time() - t_emu))
                 off = board.desc['timing']['player_time_offset']
                 want_t = sorted([pl['t_prep'] + off for pl in plan_m if pl['t_prep'] is not None]
                                 + [pl['t_feedback'] + off for pl in plan_m if pl['t_feedback'] is not None])
@@ -210,6 +213,19 @@ def run_shots(board, args, res, st, sh, words, name, gains, nshots, nrounds=1, f
                           1 + m + n_prep_m + 2 * m * nrounds + n_fb_m)
                 res.check('%s: emulator puts the prep and conditional pulses where the bits say' % name,
                           got_t == want_t, len(got_t), len(want_t))
+                if not board.fake and (got_t != want_t or len(pr.pushes) != 1 + m + n_prep_m + 2 * m * nrounds + n_fb_m):
+                    try:
+                        k = name.replace(' ', '_')               # the emulator's inputs, to replay the mismatch off the board
+                        res.arrays['emu_%s_params' % k] = np.array(sh.p, np.int64)
+                        res.arrays['emu_%s_bits' % k] = np.array(bits, np.int64)
+                        res.arrays['emu_%s_scalars' % k] = np.array([cs['mark'], cs['nmark'], m, short, sh.thr, sh.phase,
+                                                                      sh.pinc, sh.nsamp], np.int64)
+                        res.arrays['emu_%s_pushes' % k] = np.array([[t, tg, w] for t, tg, w in pr.pushes], np.int64) \
+                            if pr.pushes and len(pr.pushes[0]) == 3 else np.zeros((0, 3), np.int64)
+                        print('  emulator mismatch kept for replay: mark %s nmark %s thr %s, pushes %s' %
+                              (cs['mark'], cs['nmark'], sh.thr, pr.pushes[:8]))
+                    except Exception as e:   # noqa: BLE001  (a replay dump never fails the test)
+                        print('  emulator mismatch: replay inputs not kept: %r' % e)
                 res.check('%s: emulator: no player flag' % name, not any(any(v.values()) for v in pr.flags.values()),
                           pr.flags, 'none')
         for r_, pl in zip(rr, plan):
@@ -222,6 +238,7 @@ def run_shots(board, args, res, st, sh, words, name, gains, nshots, nrounds=1, f
         nrun += 1
     secs = time.time() - t_begin
     res.measure('%s: runs, seconds' % name, [nrun, round(secs, 2)])
+    print('  time: %s: %d runs, %.1f s' % (name, nrun, secs))
     return dict(I=np.array(I, float), Q=np.array(Qv, float), bit=np.array(B, int), row=np.array(R, int),
                 round=np.array(J, int), late=late)
 
@@ -290,13 +307,29 @@ def body(board, args, res):
         found = None
         thr_save = sh.thr
         sh.template(st.pinc, nsamp, 0, -(1 << 47))          # every bit 1
-        for tfb in range(wend, wend + 1200, args.scan_step_g):
+        def late_at(tfb):
             sh.q2.load_tables(st.t_drv['index'], sh.dtb)     # clears the player's sticky flags
             st.tfb, st.rspace = tfb, even(tfb + st.pi_g + 16)
-            d = run_shots(board, args, res, st, sh, words, 'latency scan tfb %d' % tfb, [0], 20, 1, 1, 1, check=False)
-            if not any(d['late']) and len(d['late']):
-                found = tfb
-                break
+            d = run_shots(board, args, res, st, sh, words, 'latency scan tfb %d' % tfb, [0], 20, 1, 1, 1, check=False,
+                          emulate=False)
+            print('  latency scan: TFB %d G (%d G after the window end): %s' % (tfb, tfb - wend,
+                  'late' if any(d['late']) else ('not late' if d['late'] else 'no flag read')))
+            return any(d['late']) or not d['late']
+        step = max(2, even(args.scan_step_g))
+        lo, hi = wend, wend + even(1200)                    # bisection on a monotonic flag: late below, on time above
+        if late_at(lo):
+            if not late_at(hi):
+                while hi - lo > step:
+                    mid = even((lo + hi) // 2)
+                    if mid in (lo, hi):
+                        break
+                    if late_at(mid):
+                        lo = mid
+                    else:
+                        hi = mid
+                found = hi
+        else:
+            found = lo
         sh.template(st.pinc, nsamp, 0, thr_save)
         sh.q2.load_tables(st.t_drv['index'], sh.dtb)
         if found is not None:
