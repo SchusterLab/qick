@@ -371,7 +371,7 @@ class Shots(_DriveTables):
                 i += 1
         return out
 
-    def emulate(self, words, mark, bits, nshots=None, period=None):
+    def emulate(self, words, mark, bits, nshots=None, period=None, max_instr=2_000_000):
         """top_emu run with the given bits (per window, in order); optionally fewer shots and a
         shorter period (the emulator spins through the waits). Returns the emulator's Result."""
         p = list(self.p)
@@ -383,4 +383,4 @@ class Shots(_DriveTables):
         name = self.desc["readouts"][self.ro]["name"]
         em.template(name, 0, self.pinc, self.phase, self.nsamp - 1, thr=self.thr)
         em.measure_with(lambda w: bits[w.seq] if w.seq < len(bits) else 0)
-        return em.run_aligned(words, 0, mark, params=p)
+        return em.run_aligned(words, 0, mark, params=p, max_instr=max_instr)

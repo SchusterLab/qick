@@ -199,8 +199,8 @@ def run_shots(board, args, res, st, sh, words, name, gains, nshots, nrounds=1, f
                 plan_m = sh.plan(bits, cs['mark'] if cs['nmark'] else 100000)[:m * nrounds]
                 sh.p = sv
                 t_emu = time.time()
-                pr = sh.emulate(words, cs['mark'] if cs['nmark'] else 100000, bits, nshots=m, period=short)
-                print('  time: %s emulator: %.1f s' % (name, time.time() - t_emu))
+                pr = sh.emulate(words, cs['mark'] if cs['nmark'] else 100000, bits, nshots=m, period=short, max_instr=20_000)
+                print('  time: %s emulator: %.1f s, %s instructions' % (name, time.time() - t_emu, getattr(pr, 'ninstr', '?')))
                 off = board.desc['timing']['player_time_offset']
                 want_t = sorted([pl['t_prep'] + off for pl in plan_m if pl['t_prep'] is not None]
                                 + [pl['t_feedback'] + off for pl in plan_m if pl['t_feedback'] is not None])
@@ -218,10 +218,11 @@ def run_shots(board, args, res, st, sh, words, name, gains, nshots, nrounds=1, f
                         k = name.replace(' ', '_')               # the emulator's inputs, to replay the mismatch off the board
                         res.arrays['emu_%s_params' % k] = np.array(sh.p, np.int64)
                         res.arrays['emu_%s_bits' % k] = np.array(bits, np.int64)
-                        res.arrays['emu_%s_scalars' % k] = np.array([cs['mark'], cs['nmark'], m, short, sh.thr, sh.phase,
-                                                                      sh.pinc, sh.nsamp], np.int64)
-                        res.arrays['emu_%s_pushes' % k] = np.array([[t, tg, w] for t, tg, w in pr.pushes], np.int64) \
-                            if pr.pushes and len(pr.pushes[0]) == 3 else np.zeros((0, 3), np.int64)
+                        res.arrays['emu_%s_scalars' % k] = np.array([int(cs['mark']), int(cs['nmark']), m, short, int(sh.thr),
+                                                                      int(sh.phase), int(sh.pinc), int(sh.nsamp)], object).astype(str)
+                        res.arrays['emu_%s_pushes' % k] = np.array(['%d %d %x' % (t, tg, w) for t, tg, w in pr.pushes])
+                        res.arrays['emu_%s_words' % k] = np.array([int(x) & 0xFFFFFFFF for x in words], np.uint32)
+                        res.arrays['emu_%s_ninstr' % k] = np.array([getattr(pr, 'ninstr', -1)], np.int64)
                         print('  emulator mismatch kept for replay: mark %s nmark %s thr %s, pushes %s' %
                               (cs['mark'], cs['nmark'], sh.thr, pr.pushes[:8]))
                     except Exception as e:   # noqa: BLE001  (a replay dump never fails the test)
