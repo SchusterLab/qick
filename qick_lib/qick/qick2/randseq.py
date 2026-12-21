@@ -1,36 +1,41 @@
 """Random gate sequences played by the tone player itself (host side of the player's PRNG).
 
-The player draws random bits for pulses whose entry asks for them (``rph``, ``rinc``; see
-player_emu "random gates"), so a block of a few X/2 pulses repeated ``reps`` times plays a
-random walk over {+X/2, +Y/2, -X/2, -Y/2} (and random virtual Z by quarter turns) at one gate
-per pulse length, with nothing streamed. Software that knows the seed replays the walk
-(``walk``), finds the unitary and loads one recovery pulse (an XY-axis rotation that takes the
-final Bloch vector back to |0>) into two slots before the shot. This module has:
+A schedule entry with ``rsel = k`` plays one pulse, drawn by the player's generator, from an
+aligned group of 2^k consecutive pulse-table entries (player_emu "random gates"). Each entry of
+the group is a complete pulse, calibrated on its own: +X/2, -X/2, +Y/2, -Y/2 need not be phase
+copies of one another (they are not the same gate beyond the rotating-wave approximation, or
+with IQ imbalance, two-photon or sideband drives: slab/notes/qick2-randseq.md). A body block of
+a few random entries repeated ``reps`` times plays a random walk over the group at one gate per
+pulse length, nothing streamed; software that knows the seed replays the walk with the actual
+entries' unitaries and loads one recovery pulse into two slots before the shot.
 
+* ``gate_group``: the four X/2-type entries (or 16, with a quarter-turn virtual Z each), from
+  per-entry gains and phases (so one can be deliberately off);
 * ``rb_tables``: the blocks of one sequence of m gates (body x reps, tail with the recovery);
-* ``walk`` / ``walk_unitary``: the gate axes of a seed's sequence and their product;
+* ``walk``: the group offsets of a seed's m gates;
+* ``sequence_unitary``: the ideal qubit's unitary for those entries as defined (gain, phase,
+  frame increment), and the final frame;
 * ``recovery``: the recovery pulse (gain word, phase word) for a final unitary and frame;
-* ``unitary_of_pulses``: the qubit as an ideal SU(2) driven by the emulated pulse list
-  (angle from gain, axis from frame + phase), for checking the player end to end;
-* ``clifford_tables``: the 24-element Clifford group with a next-element table per gate axis
-  (what a conductor program tracks instead of matrices; see sw/rb_track.c).
+* ``unitary_of_pulses``: the same model driven by an emulated pulse list (player_emu Ev);
+* ``clifford_tables``: the 24 Cliffords with a next-element table per X/2 axis (what a
+  conductor program tracks for a nominal group; sw/rb_track.c).
 
-Conventions (the emulator's): a pulse of phase word ph0 and frame fb rotates the qubit by
-angle theta = (pi/2) gain / g90 about the axis at azimuth 2 pi (fb + ph0) / 2^32 in the frame
-of the carrier; a frame increment by a quarter turn is a virtual Z.
+Model (the emulator's conventions): a pulse of gain g, phase word ph0 and frame fb rotates the
+qubit by (pi/2) g / g90 about the axis at azimuth 2 pi (fb + ph0) / 2^32 in the carrier's frame;
+a frame increment by a quarter turn is a virtual Z. This is the rotating-wave picture; the
+note's transmon check measures where it stops holding for short pulses.
 """
 import math
 
 import numpy as np
 
-from .player_emu import Fixed, Slot, Stop, Tables, rand_draws, seed_state, xorshift32, rand_split
+from .player_emu import Fixed, Slot, Stop, Tables, seed_state, xorshift32
 
 Q = 1 << 30                 # a quarter turn in 32-bit phase words
 TURN = 1 << 32
 I2 = np.eye(2, dtype=complex)
 SX = np.array([[0, 1], [1, 0]], dtype=complex)
 SY = np.array([[0, -1j], [1j, 0]], dtype=complex)
-SZ = np.array([[1, 0], [0, -1]], dtype=complex)
 
 
 def rot(phi, theta):
@@ -44,50 +49,88 @@ def bloch(u):
     return np.array([2 * (np.conj(a) * b).real, 2 * (np.conj(a) * b).imag, abs(a) ** 2 - abs(b) ** 2])
 
 
-def rb_tables(m, freq, g90, dur=32, rph=2, rinc=0, phase0=0, cfg=None, body=3):
-    """Tables for one sequence of m random X/2 gates (m >= 1) and its recovery: the body block
-    (``body`` gates back to back, one per len_g(dur) cycles) repeated m // body times, then the
-    tail (the m % body remaining gates and the recovery pulse, gain from slot 0 and phase from
-    slot 1). Returns (tables, first block, gate cycles)."""
+def gate_group(freq, g90, dur=32, gains=None, phases=None, virtual_z=False):
+    """Pulse definitions (dicts for Tables.pulse) of a random group: entry k = the X/2-type gate
+    about axis k * 90 deg (+X/2, +Y/2, -X/2, -Y/2), each with its own gain (``gains``, default
+    g90 for all) and phase word (``phases``, default k quarter turns). With ``virtual_z``, 16
+    entries: entry k = axis k & 3 after a frame increment of (k >> 2) quarter turns (when =
+    'before'), i.e. a random virtual Z then a random X/2-type gate."""
+    gains = list(gains) if gains is not None else [g90] * 4
+    phases = list(phases) if phases is not None else [k * Q for k in range(4)]
+    out = []
+    for k in range(16 if virtual_z else 4):
+        a = k & 3
+        d = dict(freq=freq, phase=phases[a] % TURN, gain=gains[a], dur=dur)
+        if virtual_z:
+            d.update(inc=(k >> 2) * Q, when="before")
+        out.append(d)
+    return out
+
+
+def rb_tables(m, group, freq, dur=32, cfg=None, body=3):
+    """Tables for one sequence of m random gates from ``group`` (2, 4, 8 or 16 pulse dicts) and
+    its recovery: the group at pulse indices 0 .. len-1, the recovery pulse after it (gain from
+    slot 0, phase from slot 1); the body block (``body`` random entries back to back, one per
+    len_g(dur) cycles) repeated m // body times, then the tail (the m % body remaining random
+    entries and the recovery). Returns (tables, first block, gate cycles)."""
+    n = len(group)
+    rsel = n.bit_length() - 1
+    if n not in (2, 4, 8, 16):
+        raise ValueError("a random group has 2, 4, 8 or 16 pulses")
     tb = Tables(cfg) if cfg is not None else Tables()
     gc = (dur + 15) // 16
-    when = "before" if rinc else "none"
-    g = tb.pulse(freq=freq, phase=phase0, gain=g90, dur=dur, rph=rph, rinc=rinc, when=when)
+    for d in group:
+        tb.pulse(**d)
     rec = tb.pulse(freq=freq, phase=Slot(1), gain=Slot(0), dur=dur)
     reps, tail = divmod(m, body)
     if body * gc < tb.cfg.lmin:
         raise ValueError("a body of %d gates of %d cycles is shorter than lmin" % (body, gc))
-    tail_blk = tb.block([(g, gc * k) for k in range(tail)] + [(rec, gc * tail)], length=gc * (tail + 1), next=Stop())
+    tail_blk = tb.block([(0, gc * k, 0, rsel) for k in range(tail)] + [(rec, gc * tail)],
+                        length=gc * (tail + 1), next=Stop())
     first = tail_blk
     if reps:
-        first = tb.block([(g, gc * k) for k in range(body)], length=gc * body, reps=reps, next=Fixed(tail_blk))
+        first = tb.block([(0, gc * k, 0, rsel) for k in range(body)], length=gc * body, reps=reps,
+                         next=Fixed(tail_blk))
     return tb, first, gc
 
 
-def walk(seed, m, rph=2, rinc=0, phase0=0, frame0=0):
-    """The axis words (frame + phase, mod 2^32) of a seed's m gates, the final frame and the
-    draws, as the player plays them (one draw per gate)."""
-    frame, axes = frame0 % TURN, []
-    x = seed_state(seed)
+def walk(seed, m, rsel):
+    """Group offsets of a seed's first m random entries (one draw each), as the player draws."""
+    x, out, mask = seed_state(seed), [], (1 << rsel) - 1
     for _ in range(m):
         x = xorshift32(x)
-        r, ri = rand_split(x, rph, rinc)
-        if rinc:
-            frame = (frame + (ri << (32 - rinc))) % TURN
-        axes.append((frame + phase0 + ((r << (32 - rph)) if rph else 0)) % TURN)
-    return axes, frame
+        out.append(x & mask)
+    return out
 
 
-def walk_unitary(axes, theta=math.pi / 2):
+def _pulse_gate(d, frame, g90):
+    inc = d.get("inc", 0)
+    when = d.get("when", "none")
+    fb = (frame + inc) % TURN if when == "before" else frame
+    fa = (fb + inc) % TURN if when == "after" else fb
+    u = rot(2 * math.pi * ((fb + d.get("phase", 0)) % TURN) / TURN, (math.pi / 2) * d["gain"] / g90)
+    return u, fa
+
+
+def sequence_unitary(group, idx, g90, frame0=0):
+    """(unitary, final frame) of the group entries ``idx`` played in order, as defined."""
+    frame = frame0 % TURN
+    # the gate of entry k depends on the frame: cache per (k, frame)
+    cache = {}
     u = I2.copy()
-    for a in axes:
-        u = rot(2 * math.pi * a / TURN, theta) @ u
-    return u
+    for k in idx:
+        key = (k, frame)
+        if key not in cache:
+            cache[key] = _pulse_gate(group[k], frame, g90)
+        g, frame = cache[key]
+        u = g @ u
+    return u, frame
 
 
 def recovery(u, frame, g90):
     """(gain word, phase word, theta, phi) of the XY rotation that takes u|0> to |0>, played
-    with the frame ``frame`` (the player adds it to the phase word)."""
+    with the frame ``frame`` (the player adds it to the phase word). A final Z rotation does not
+    matter before a Z measurement."""
     n = bloch(u)
     theta = math.acos(max(-1.0, min(1.0, n[2])))
     if abs(n[0]) < 1e-12 and abs(n[1]) < 1e-12:

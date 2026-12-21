@@ -33,7 +33,7 @@ __all__ = [
     "Cfg", "Slot", "Pulse", "Entry", "Block", "Stop", "Fixed", "Lookup", "Loop",
     "Tables", "Cmd", "Inp", "Ev", "Fault", "Flags", "Result", "Player", "tri", "to_signed",
     "tables_from_json", "inputs_from_json", "cfg_from_json", "played", "owner", "Bounds",
-    "static_check", "xorshift32", "seed_state", "rand_split", "rand_draws", "RND_MAX", "SEED_ZERO",
+    "static_check", "xorshift32", "seed_state", "rand_draws", "RSEL_MAX", "SEED_ZERO",
 ]
 
 
@@ -110,14 +110,17 @@ def _get(snap: Sequence[int], nS: int, src: Src) -> int:
 # ----------------------------------------------------------------------------- random gates
 #
 # Each player has a 32-bit xorshift generator (Marsaglia 13/17/5; period 2^32 - 1, state never
-# 0). A pulse whose entry asks for random bits (rph, rinc) draws once when the emitter hands
-# its record to the FIFO: the state steps and its low rph bits (then the next rinc bits) give
-# r and r'. In a fault-free run that is once per played drawing pulse, in schedule order, so
-# software that knows the seed replays the gate sequence exactly (rand_draws) and computes
-# the recovery pulse; nothing is streamed. Cmd.seed writes the state (0 is replaced by
-# SEED_ZERO) for records emitted after it: send it before the start command of the shot.
+# 0). A schedule entry with rsel = k > 0 names an aligned group of 2^k consecutive pulse-table
+# entries (its pulse index a multiple of 2^k): when the emitter reads the entry, the state
+# steps once and the record plays pulse (pulse | (state & (2^k - 1))). Each pulse of the group
+# is a complete pulse (gain, phase, envelope, duration, frame increment, ramps), so the random
+# gates can be calibrated separately (+X/2 and -X/2 need not be phase copies). In a fault-free
+# run the state steps once per played random entry, in schedule order, so software that knows
+# the seed replays the gate sequence exactly (rand_draws) and computes the recovery pulse;
+# nothing is streamed. Cmd.seed writes the state (0 is replaced by SEED_ZERO) for entries read
+# after it: send it before the start command of the shot.
 
-RND_MAX = 4                  # bits per field
+RSEL_MAX = 4                 # groups of up to 16 pulses
 SEED_ZERO = 0x9E3779B9       # the state a seed of 0 gives (xorshift must not be 0)
 
 
@@ -134,17 +137,12 @@ def seed_state(v: int) -> int:
     return v if v else SEED_ZERO
 
 
-def rand_split(x: int, rph: int, rinc: int) -> Tuple[int, int]:
-    """The (r, r') a draw of state x gives a pulse with rph, rinc random bits."""
-    return x & ((1 << rph) - 1), (x >> rph) & ((1 << rinc) - 1)
-
-
-def rand_draws(seed: int, n: int, rph: int, rinc: int = 0) -> List[Tuple[int, int]]:
-    """The first n draws (r, r') after Cmd.seed(seed), for pulses that all ask rph, rinc."""
+def rand_draws(seed: int, n: int, rsel: int) -> List[int]:
+    """The group offsets (0 .. 2^rsel - 1) of the first n random entries after Cmd.seed(seed)."""
     x, out = seed_state(seed), []
     for _ in range(n):
         x = xorshift32(x)
-        out.append(rand_split(x, rph, rinc))
+        out.append(x & ((1 << rsel) - 1))
     return out
 
 
@@ -163,8 +161,6 @@ class Pulse:
     frate: Src = 0          # frequency rate per sample, rf fractional bits, mod 2^(pw+rf)
     grate: Src = 0          # gain rate per sample, rf fractional bits, signed (gw+rf) bits
     rampEnd: str = "coherent"  # 'coherent' | 'toFrame' (final freq) | 'toFrameStart' (start freq)
-    rph: int = 0            # random phase bits (0..RND_MAX): ph0 += r << (pw - rph), r from the player's PRNG
-    rinc: int = 0           # random frame-increment bits (0..RND_MAX): inc += r' << (pw - rinc); needs 'when'
 
 
 @dataclass(frozen=True)
@@ -172,6 +168,7 @@ class Entry:
     pulse: int
     dt: int        # cycles from the block iteration's start
     sub: int = 0   # sub-clock offset in samples
+    rsel: int = 0  # random pulse: one of the 2^rsel pulses from ``pulse`` (aligned), by the PRNG
 
 
 @dataclass(frozen=True)
@@ -235,12 +232,7 @@ class Tables:
     # builder
     def pulse(self, **kw) -> int:
         """Add a pulse-table entry; returns its index."""
-        p = Pulse(**kw)
-        if not (0 <= p.rph <= RND_MAX and 0 <= p.rinc <= RND_MAX):
-            raise ValueError("rph and rinc: 0..%d random bits" % RND_MAX)
-        if p.rinc and p.when == "none":
-            raise ValueError("a random frame increment (rinc) needs when='before' or 'after'")
-        self.pulses.append(p)
+        self.pulses.append(Pulse(**kw))
         return len(self.pulses) - 1
 
     def block(self, entries: Sequence[Tuple], length: int, reps: int = 1,
@@ -254,6 +246,14 @@ class Tables:
         least dlead - kE when it is a lookup (decided when the last iteration is entered at
         the latest)."""
         es = [Entry(*e) for e in entries]
+        for e in es:
+            if not 0 <= e.rsel <= RSEL_MAX:
+                raise ValueError("rsel: 0..%d (groups of up to %d pulses)" % (RSEL_MAX, 1 << RSEL_MAX))
+            if e.pulse % (1 << e.rsel):
+                raise ValueError("a random entry's pulse index must be a multiple of its group size 2^rsel")
+            grp = self.pulses[e.pulse:e.pulse + (1 << e.rsel)] if e.rsel else []
+            if len({q.toff for q in grp}) > 1:
+                raise ValueError("the pulses of a random group must share their time offset (toff)")
         for a, b in zip(es, es[1:]):
             if b.dt <= a.dt:
                 raise ValueError("schedule times must strictly increase within a block")
@@ -490,6 +490,7 @@ class _Tok:
     ep: Optional[Tuple[Entry, Pulse]]
     snap: List[int]
     rnd: int = 0
+    pidx: int = -1     # the pulse played (the entry's, or the drawn one of its group)
 
 
 class Player:
@@ -748,15 +749,22 @@ class Player:
         e = self.tb.get_entry(a)
         if e is None:
             return [("miss", "entry", a, self.t, d.b)]
-        p = self.tb.get_pulse(e.pulse)
-        if p is None:
-            return [("miss", "pulse", e.pulse, self.t, d.b)]
-        toff = 0 if p.toff is None else d.snap[p.toff % c.nSlots]
-        S = d.base + e.dt + toff
-        tk.S, tk.ep = S, (e, p)
-        if p.rph or p.rinc:
+        pi = e.pulse
+        if e.rsel:                     # random entry: one draw when the entry is read
             self.prng = xorshift32(self.prng)
             tk.rnd = self.prng
+            pi = e.pulse | (self.prng & ((1 << e.rsel) - 1))
+        tk.pidx = pi
+        p = self.tb.get_pulse(pi)
+        if p is None:
+            return [("miss", "pulse", pi, self.t, d.b)]
+        # the time offset comes from the entry's copy of its (base) pulse's field (the RTL's
+        # entry word): a random group shares it (Tables.block checks what it can)
+        pb = self.tb.get_pulse(e.pulse) if e.rsel else p
+        tf = p.toff if pb is None else pb.toff
+        toff = 0 if tf is None else d.snap[tf % c.nSlots]
+        S = d.base + e.dt + toff
+        tk.S, tk.ep = S, (e, p)
         bad = (self.lastS is not None and S <= self.lastS) or d.dend <= S
         self.lastS = S
         return [("order", d.b, a, S, self.t)] if bad else []
@@ -776,9 +784,6 @@ class Player:
         snap, nS = tk.snap, c.nSlots
         fi = p.frame % c.nFrames
         inc = _get(snap, nS, p.inc)
-        r_ph, r_inc = rand_split(tk.rnd, p.rph, p.rinc) if tk.rnd else (0, 0)
-        if p.rinc:
-            inc = (inc + (r_inc << (c.pw - p.rinc))) % c.mask
         f0 = self.frames.get(fi, 0)
         fb = (f0 + inc) % c.mask if p.when == "before" else f0
         fa = (fb + inc) % c.mask if p.when == "after" else fb
@@ -796,9 +801,7 @@ class Player:
              qa % c.mask if p.rampEnd == "toFrameStart" else 0)
         fr = _get(snap, nS, p.freq) % c.mask
         ph0 = _get(snap, nS, p.phase)
-        if p.rph:
-            ph0 = (ph0 + (r_ph << (c.pw - p.rph))) % c.mask
-        ev = Ev(self.t, tk.S, sub, tk.blk, tk.addr, e.pulse, fr, (fr * tAbs + fb + ph0) % c.mask,
+        ev = Ev(self.t, tk.S, sub, tk.blk, tk.addr, tk.pidx if tk.pidx >= 0 else e.pulse, fr, (fr * tAbs + fb + ph0) % c.mask,
                 _get(snap, nS, p.gain), p.env, dur, frate,
                 to_signed(c.gw + c.rf, _get(snap, nS, p.grate)), q, fb, ph0, tAbs, self.busy, tk.rnd)
         self.frames[fi] = (fa + q) % c.mask
@@ -1030,9 +1033,8 @@ def tables_from_json(case: dict) -> Tables:
         tb.pulses.append(Pulse(freq=_src(p["freq"]), phase=_src(p["phase"]), gain=_src(p["gain"]),
                                env=p["env"], dur=_src(p["dur"]), frame=p["frame"], inc=_src(p["inc"]),
                                when=p["when"], toff=p["toff"], frate=_src(p["frate"]),
-                               grate=_src(p["grate"]), rampEnd=p["rampEnd"],
-                               rph=p.get("rph", 0), rinc=p.get("rinc", 0)))
-    tb.sched = [Entry(e["pulse"], e["dt"], e["sub"]) for e in case["sched"]]
+                               grate=_src(p["grate"]), rampEnd=p["rampEnd"]))
+    tb.sched = [Entry(e["pulse"], e["dt"], e["sub"], e.get("rsel", 0)) for e in case["sched"]]
     tb.blocks = [Block(b["start"], b["n"], b["len"], b["reps"], b["lvl"], _next(b["next"]))
                  for b in case["blocks"]]
     for i, row in enumerate(case.get("steps", [])):

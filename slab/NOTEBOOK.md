@@ -2655,12 +2655,18 @@ bundle (first attempt refused on the bundle hash).
 
 2026-12-21, random gate sequences in the player (branch lab/qick2-randseq; design
 slab/notes/qick2-randseq.md). Requirement from the lab head: RB with 1e4-1e5 gates at 4 ns per
-gate on every channel at once, no per-gate streaming, recovery computed. Recommended: a
-per-player xorshift32 PRNG as a pulse-field source (random quarter-turn phase and frame
-increment per pulse), drawn in the emitter; recovery = one XY rotation from the seed's walk,
-loaded into two slots. Emulator implementation (player_emu rph/rinc, Cmd.seed, OP_SEED 7,
-qick.qick2.randseq) and emulation: 1e5 gates at 2 G per gate on 1 and on 16 players, no flag,
-gate for gate equal to the seed's walk, ideal qubit back in |0> after the recovery (P0 to 1e-9),
-uniform axes; RB on this walk recovers a 1 % over-rotation's 1 - F_avg within 4 %; the conductor
-tracks a sequence in 25 clocks per gate (top_emu RV32 model). RTL not changed (sketch in the note:
-~80 LUT, 40 FF per player, emitter only).
+gate on every channel at once, no per-gate streaming, recovery computed; and (his point) a
+phase-shifted X/2 is not always a Y/2. Recommended: a per-player xorshift32 PRNG that selects
+the pulse entry: a schedule entry with rsel = k plays one of an aligned group of 2^k complete
+pulse-table entries (each calibrated on its own), drawn in the emitter before the pulse read;
+recovery = one XY rotation from the seed's walk with the entries' own unitaries, loaded into
+two slots. (A first version with random phase bits was replaced the same day.) Emulator
+(Entry.rsel, Cmd.seed, OP_SEED 7, qick.qick2.randseq) and emulation: 1e5 gates at 2 G per gate
+on 1 and 16 players with separately defined +-X/2, +-Y/2 (also x 4 virtual Z, and -X/2 1 %
+off): no flag, gate for gate the seed's walk, ideal qubit back in |0> (P0 > 1 - 3e-9); a
+recovery that assumed phase copies gives P0 0.06-0.97. RB on the walk recovers a 1 %
+over-rotation's 1 - F_avg within 4 %. Transmon without RWA driven by the emulated samples:
+phase-only Y/2 penalty 8e-6 at 3.7 ns, 4e-8 at 7.4 ns (DRAG; gate error 5e-3 and 2.4e-4 from
+leakage), so phase-only holds for this drive and the entry select is for chains and drive types
+the model lacks. Conductor tracks a nominal group in 22 clocks per gate. RTL not changed
+(sketch: OR of the low pulse-address bits in the emitter, ~75 LUT, 35 FF per player).

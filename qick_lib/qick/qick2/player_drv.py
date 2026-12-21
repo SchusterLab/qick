@@ -107,7 +107,7 @@ def compile_pulses(pulses: Sequence[dict], cfg: Optional[Cfg] = None, reps: int 
     ents = []
     end = 2
     for p in sorted(pulses, key=lambda p: (p["t"], p.get("sub", 0))):
-        kw = {k: p[k] for k in ("freq", "phase", "gain", "env", "dur", "frame", "inc", "when", "rph", "rinc",
+        kw = {k: p[k] for k in ("freq", "phase", "gain", "env", "dur", "frame", "inc", "when",
                                          "frate", "grate", "rampEnd", "toff") if k in p}
         i = tb.pulse(**kw)
         dur = p["dur"] if isinstance(p["dur"], int) else 16
