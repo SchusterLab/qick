@@ -1132,3 +1132,8 @@ Follow-up, 21:57Z: labdev relayed the upgrade to bfg1 as urgent (labdev notebook
 The emulator also stops predicting counts past about 630 us of T1 wait, so the T1 sweep stops at 600 us.
 
 RISC-Q q2 client kit (prebuilt programs, runs on Windows) sent to bfg1 (labdev file F20261220-317223, sha256 9bf5cf06...). Script: .work/riscq-bf1/pulse-test/riscq_q2_char.py.
+
+2026-12-21: BFG1 phase 3 finished. QICK II g1-bfg1 and RISC-Q bfg1-q2 both ran single-qubit sweeps on a real qubit through the board server and labdev (board_run, board_mode), and the board went back to stock with DAC_AVTT steady. Found along the way:
+- RISC-Q's drive amplitude scale differs from QICK's by about 10 dB (cause under study).
+- The RISC-Q server advertises the board's hostname in its URI.
+- Long q2t06 sweeps needed the emulator check made optional (95ba6090c on lab/qick2-top).
