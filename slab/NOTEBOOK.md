@@ -2583,3 +2583,36 @@ go on without a significant fit.
   words disagreed and rows read as +-2^32 / n (the dry-run rows were garbage, not just noise). Now
   one draw per entry, and `plant_rows` adds a planted response; q2t06's `fake_qubit` plants a
   resonator, qubit line, Rabi, T1 and Ramsey so `q2t09 --dry-run` exercises the whole chain.
+
+## 2026-12-20: qubit tests across the QICK II features (q2t11..q2t14)
+
+The lab head asked to exercise the firmware on a qubit beyond Rabi/T1/Ramsey. Four board tests,
+each with fits and a physics check, dry-run capable (all pass on deliver-g1 with the BFG1 qubit's
+parameters):
+- Two new conductor programs. `s3_rows.c`: every row of an averaged sweep names its drive block,
+  up to four slot values, a frame reset and its readout time, so one run interleaves different
+  sequences with reference rows g/e (rows become populations). Shots start on multiples of 2^ALIGN
+  G cycles (1024), so a ramp's toFrame update repeats exactly from shot to shot. Rows are packed in
+  6 words: the stack shares the top 2 KB of the conductor RAM with the parameter block, and 60 rows
+  of 8 words would have been overwritten (the emulator showed a window with template 0).
+  `s3_shots.c`: single shots with up to 15 readout rounds and conditional pulses, tones and times
+  from the parameter block (s3_reset.c takes channel 0's tones at build time, which on g1 are both
+  the drive, and at most 255 rounds). Host side `qick.qick2.rows` (RowSweep, Shots); deliver.py adds
+  both programs; `deliver-g1-qubit` = deliver-g1 + the two programs (`q2.py deliver --add-programs`).
+- q2t11_envelopes: Rabi for Gaussian, flat, Hann, DRAG and gain-ramp triangle; rotation area (pi
+  amplitude x envelope area) equal across shapes; DRAG pair X90-Y180 / Y90-X180 crossing in beta.
+- q2t12_chirp: adiabatic passage plateau vs Rabi oscillation; phase after a far chirp with rampEnd
+  coherent (unchanged) and toFrame (the player model's shift, 101.8 deg at the defaults).
+- q2t13_frames: virtual-Z phase sweep (frame increment = pulse phase, period 360 deg); frame-made
+  detuning = physical detuning in Ramsey.
+- q2t14_reset: feedback latency from the emulator (170 G = 316 ns from the end of integration to
+  the earliest conditional pulse on g1, conductor at G/2) and optionally from the board's late flag;
+  single-shot histogram with a two-Gaussian fit and the template rotated onto I; active reset with
+  1..3 rounds; conditional pi.
+- Dry runs: `q2_qubit.QubitSim`, a three-level transmon driven by the pulses as the player model
+  resolves them (`block_events`, checked equal to `player_emu.Player`), through q2t06's dispersive
+  readout; `top_fake.FakeWindow.ro_model` plants single-shot results.
+- Image limits found: g1's players are built with CHIRP = 0 (frequency and gain ramps are not
+  passed to the v6 wave word): q2t12 SKIPs on g1 and the triangle in q2t11 comes from a table. The
+  readout tone is a single generator (no tone sets: no multi-tone readout) and its player has
+  CHIRP = 0 too (no readout chirp; the readout window's demodulation word is fixed per template).

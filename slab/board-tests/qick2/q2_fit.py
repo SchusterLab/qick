@@ -377,6 +377,183 @@ def ramsey(x_us, y, detune_mhz, freq_q_mhz=None, sigma_row=None):
     return d
 
 
+def cos_phase(x_deg, y, sigma_row=None, free_period=True, kind='phase', period0=360.0):
+    """y = c + A cos(2 pi x / P - phi0) against a phase x in degrees (a virtual-Z or pulse-phase sweep).
+    The fringe's phase phi0 (degrees, -180..180: where it peaks) and contrast 2|A| from the fit with
+    the period fixed at period0; with free_period also the period searched near period0 (0.5 .. 2 x),
+    which must come out as period0 (the frame / phase word has the scale it claims). Params phase,
+    contrast, offset, and period (free fit)."""
+    x, y, bad = _pre(kind, x_deg, y, 5)
+    if bad:
+        return bad
+    n = len(x)
+    w0 = 2 * np.pi / period0
+    A = np.stack([np.ones_like(x), np.cos(w0 * x), np.sin(w0 * x)], axis=1)
+    coef, ss = _solve(A, y)
+    if coef is None:
+        return _result(kind, n, 'singular')
+    ss0 = float(np.sum((y - y.mean()) ** 2))
+    dof = max(n - 3, 1)
+    sig2 = ss / dof
+    if sigma_row is not None and np.isfinite(sigma_row) and sigma_row > 0:
+        sig2 = max(sig2, float(sigma_row) ** 2)
+    sig2 = max(sig2, 1e-30)
+    cov = sig2 * np.linalg.inv(A.T.dot(A))
+    c, a, b = coef
+    amp = float(np.hypot(a, b))
+    phi = float(np.degrees(np.arctan2(b, a)))
+    # error of atan2(b, a): (a db - b da) / (a^2 + b^2)
+    J = np.array([0.0, -b, a]) / max(amp ** 2, 1e-30)
+    ephi = float(np.degrees(np.sqrt(max(J.dot(cov).dot(J), 0.0))))
+    Ja = np.array([0.0, a, b]) / max(amp, 1e-30)
+    eamp = float(np.sqrt(max(Ja.dot(cov).dot(Ja), 0.0)))
+    params = dict(phase=[phi, ephi], contrast=[2 * amp, 2 * eamp], offset=[float(c), float(np.sqrt(cov[0, 0]))])
+    fit = dict(dchi2=float((ss0 - ss) / sig2), sigma=float(np.sqrt(sig2)))
+    model = lambda xx: np.stack([np.ones_like(np.asarray(xx, float)), np.cos(w0 * np.asarray(xx, float)),   # noqa: E731
+                                 np.sin(w0 * np.asarray(xx, float))], axis=1).dot(coef)
+    checks = [(np.ptp(x) >= 0.9 * period0, 'the phases span less than a period')]
+    if free_period:
+        cols = lambda th, xx: np.stack([np.ones_like(xx), np.cos(2 * np.pi * xx / th[0]),   # noqa: E731
+                                        np.sin(2 * np.pi * xx / th[0])], axis=1)
+        g = np.geomspace(0.5 * period0, 2.0 * period0, 120)
+        vf = vp_fit(x, y, cols, [g], [0.4 * period0], [2.5 * period0], sigma_row)
+        if vf is not None:
+            params['period'] = [float(vf['theta'][0]), _f(vf['theta_err'][0])]
+    d = _finish(kind, x, fit, params, model, checks, 'phase %s deg, contrast %s%s' % (
+        _pm(phi, ephi), _pm(2 * amp, 2 * eamp),
+        (', period %s deg' % _pm(*params['period'])) if 'period' in params and params['period'][1] else ''))
+    return d
+
+
+def line_crossing(x, y1, y2, sigma1=None, sigma2=None, kind='crossing'):
+    """Straight lines through two signals against the same x (e.g. the DRAG pair against beta) and where
+    they cross: x* = (a2 - a1) / (b1 - b2), its error from the fits' covariances. Significant when the
+    slopes differ by >= 5 standard errors and x* lies inside the rows. Params crossing, slope_diff, and
+    each line's intercept and slope."""
+    x = np.asarray(x, float)
+    y1, y2 = np.asarray(y1, float), np.asarray(y2, float)
+    good = np.isfinite(x) & np.isfinite(y1) & np.isfinite(y2)
+    x, y1, y2 = x[good], y1[good], y2[good]
+    n = len(x)
+    if n < 4 or np.ptp(x) <= 0:
+        return _result(kind, n, 'need 4 rows over a range of x')
+    A = np.stack([np.ones_like(x), x], axis=1)
+    out = []
+    for y, s in ((y1, sigma1), (y2, sigma2)):
+        coef, ss = _solve(A, y)
+        sig2 = ss / max(n - 2, 1)
+        if s is not None and np.isfinite(s) and s > 0:
+            sig2 = max(sig2, float(s) ** 2)
+        out.append((coef, max(sig2, 1e-30) * np.linalg.inv(A.T.dot(A)), sig2))
+    (c1, C1, s1), (c2, C2, s2) = out
+    db = c1[1] - c2[1]
+    edb = float(np.sqrt(C1[1, 1] + C2[1, 1]))
+    xs = (c2[0] - c1[0]) / db if db != 0 else np.nan
+    # x* = (a2 - a1) / (b1 - b2): gradient in (a1, b1) and (a2, b2)
+    g1 = np.array([-1.0 / db, -xs / db]) if db != 0 else np.array([np.nan, np.nan])
+    g2 = np.array([1.0 / db, xs / db]) if db != 0 else np.array([np.nan, np.nan])
+    exs = float(np.sqrt(max(g1.dot(C1).dot(g1) + g2.dot(C2).dot(g2), 0.0))) if db != 0 else np.nan
+    d = _result(kind, n)
+    params = dict(crossing=[_f(xs), _f(exs)], slope_diff=[float(db), edb], intercept1=[float(c1[0]), None],
+                  slope1=[float(c1[1]), None], intercept2=[float(c2[0]), None], slope2=[float(c2[1]), None])
+    bad = []
+    if not abs(db) >= 5 * edb:
+        bad.append('slopes differ by %.1f standard errors (< 5)' % (abs(db) / edb if edb > 0 else 0))
+    if not (np.isfinite(xs) and x.min() <= xs <= x.max()):
+        bad.append('crossing %s outside the rows (%.4g .. %.4g)' % (_f(xs), x.min(), x.max()))
+    d.update(ok=True, params=params, sigma=float(np.sqrt(max(s1, s2))), significant=not bad, reason='; '.join(bad),
+             _model=(lambda xx, c=c1: c[0] + c[1] * np.asarray(xx, float),
+                     lambda xx, c=c2: c[0] + c[1] * np.asarray(xx, float)))
+    main = 'crossing at %s' % _pm(xs, exs) if np.isfinite(xs) else 'parallel lines'
+    d['summary'] = '%s: %s%s' % (kind, main, ' (significant)' if not bad else ' (not significant: %s)' % d['reason'])
+    return d
+
+
+def gauss2_hist(xg, xe, iters=200):
+    """Two Gaussians with common centres and widths behind two sets of single-shot values (xg: the
+    qubit prepared in g, xe: in e), each set its own mixture weight: EM on both sets together.
+    Returns ok, params mu_g, mu_e, sigma_g, sigma_e, w_e_given_g (excited fraction of the g set:
+    thermal + preparation), w_g_given_e (decay and pi error), threshold (where the two Gaussians
+    are equal, between the centres), snr (|mu_e - mu_g| / mean sigma), and the assignment errors
+    at the threshold: from the counts (err_g: g shots above, err_e: e shots below) and from the
+    Gaussians alone (overlap error); fidelity = 1 - (err_g + err_e) / 2 from the counts."""
+    xg, xe = np.asarray(xg, float), np.asarray(xe, float)
+    xg, xe = xg[np.isfinite(xg)], xe[np.isfinite(xe)]
+    if len(xg) < 20 or len(xe) < 20:
+        return _result('histogram', len(xg) + len(xe), 'need at least 20 shots in each set')
+    mg, me = np.median(xg), np.median(xe)
+    if me == mg:
+        return _result('histogram', len(xg) + len(xe), 'the two sets have the same median')
+    s0 = 0.5 * (np.std(xg) + np.std(xe))
+    mu = np.array([mg, me], float)
+    sd = np.array([s0, s0], float)
+    w = np.array([0.05, 0.9])                          # excited weight of each set
+    sets = (xg, xe)
+    for _ in range(iters):
+        num = np.zeros(2)
+        den = np.zeros(2)
+        var = np.zeros(2)
+        rs = []
+        for k, xs in enumerate(sets):
+            pg = (1 - w[k]) * np.exp(-0.5 * ((xs - mu[0]) / sd[0]) ** 2) / sd[0]
+            pe = w[k] * np.exp(-0.5 * ((xs - mu[1]) / sd[1]) ** 2) / sd[1]
+            r = pe / np.maximum(pg + pe, 1e-300)
+            rs.append(r)
+            w[k] = float(np.clip(np.mean(r), 1e-6, 1 - 1e-6))
+            num += [np.sum((1 - r) * xs), np.sum(r * xs)]
+            den += [np.sum(1 - r), np.sum(r)]
+        mu_new = num / np.maximum(den, 1e-12)
+        for k, xs in enumerate(sets):
+            var += [np.sum((1 - rs[k]) * (xs - mu_new[0]) ** 2), np.sum(rs[k] * (xs - mu_new[1]) ** 2)]
+        sd_new = np.sqrt(np.maximum(var / np.maximum(den, 1e-12), 1e-30))
+        conv = np.allclose(mu_new, mu, rtol=0, atol=1e-6 * s0) and np.allclose(sd_new, sd, rtol=1e-6)
+        mu, sd = mu_new, sd_new
+        if conv:
+            break
+    lo, hi = sorted(mu)
+    grid = np.linspace(lo, hi, 2001)
+    dgauss = np.exp(-0.5 * ((grid - mu[0]) / sd[0]) ** 2) / sd[0] - np.exp(-0.5 * ((grid - mu[1]) / sd[1]) ** 2) / sd[1]
+    thr = float(grid[np.argmin(np.abs(dgauss))])
+    up = mu[1] > mu[0]
+    from math import erf, sqrt
+    tail = lambda m, s: 0.5 * (1 - erf(abs(thr - m) / (s * sqrt(2))))   # noqa: E731
+    err_g = float(np.mean(xg >= thr) if up else np.mean(xg < thr))
+    err_e = float(np.mean(xe < thr) if up else np.mean(xe >= thr))
+    snr = float(abs(mu[1] - mu[0]) / np.mean(sd))
+    d = _result('histogram', len(xg) + len(xe))
+    params = dict(mu_g=[float(mu[0]), float(sd[0] / np.sqrt(max(len(xg), 1)))],
+                  mu_e=[float(mu[1]), float(sd[1] / np.sqrt(max(len(xe), 1)))], sigma_g=[float(sd[0]), None],
+                  sigma_e=[float(sd[1]), None], w_e_given_g=[w[0], None], w_g_given_e=[1 - w[1], None],
+                  threshold=[thr, None], snr=[snr, None], err_g=[err_g, None], err_e=[err_e, None],
+                  overlap_error=[float(tail(mu[0], sd[0]) + tail(mu[1], sd[1])) / 2, None],
+                  fidelity=[1 - (err_g + err_e) / 2, None], e_above=[bool(up), None])
+    d.update(ok=True, significant=snr >= 2.0, params=params,
+             reason='' if snr >= 2.0 else 'separation %.2f sigma (< 2)' % snr,
+             summary='histogram: separation %.2f sigma, threshold %.6g, fidelity %.4f (g above %.4f, e below %.4f), '
+                     'excited in g %.4f' % (snr, thr, 1 - (err_g + err_e) / 2, err_g, err_e, w[0]))
+    return d
+
+
+def lz_fit(a, p, sigma_row=None, kind='arp'):
+    """Adiabatic passage against amplitude: p = c + A (1 - exp(-(a / a0)^2)) (Landau-Zener with the peak
+    Rabi rate proportional to a). Params a0 (the amplitude scale), plateau (c + A), offset."""
+    x, y, bad = _pre(kind, a, p, 5)
+    if bad:
+        return bad
+    st = _steps(x)
+    cols = lambda th, xx: np.stack([np.ones_like(xx), 1 - np.exp(-(xx / th[0]) ** 2)], axis=1)   # noqa: E731
+    g = np.geomspace(max(0.3 * st, 1e-6), 2 * max(abs(x[-1]), 1e-6), 60)
+    fit = vp_fit(x, y, cols, [g], [0.1 * st], [5 * max(abs(x[-1]), 1e-6)], sigma_row)
+    if fit is None:
+        return _result(kind, len(x), 'no finite model')
+    a0, ea0 = float(fit['theta'][0]), fit['theta_err'][0]
+    c, A = fit['coef']
+    params = dict(a0=[a0, _f(ea0)], plateau=[float(c + A), None], offset=[float(c), None])
+    model = lambda xx: cols(fit['theta'], np.asarray(xx, float)).dot(fit['coef'])   # noqa: E731
+    checks = [(a0 <= 0.5 * x[-1], 'a0 %.3g: the plateau is not reached (rows to %.3g)' % (a0, x[-1]))]
+    return _finish(kind, x, fit, params, model, checks, 'a0 %s, plateau %.3f' % (_pm(a0, ea0), c + A))
+
+
 def readout_separation(x, z):
     """roamp: no model; the distance of each row's point from the first row's (the readout
     signal growing with amplitude). Returns ok, params with the row of the largest step."""

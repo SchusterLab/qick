@@ -1745,3 +1745,190 @@ def test_qubit_chain_dry_run(tmp_path):
 def test_serve_bundle_lists_q2t09():
     src = open(os.path.join(REPO, "slab", "board-tests", "qick2", "make_serve_bundle.py")).read()
     assert '"q2t09_qubit"' in src
+
+
+# ---------------------------------------------------------------- qubit tests q2t11..q2t14 (s3_rows, s3_shots)
+def _q2qubit():
+    sys.path.insert(0, os.path.join(REPO, "slab", "board-tests", "qick2"))
+    sys.path.insert(0, os.path.join(REPO, "slab", "board-tests"))
+    import q2_qubit
+    return q2_qubit
+
+
+def test_new_fits_recover_planted_values():
+    F = _q2fit()
+    rng = np.random.default_rng(3)
+    x = np.arange(0, 721, 30.0)
+    y = 0.5 + 0.45 * np.cos(np.radians(x - 37.0)) + rng.normal(0, 0.01, len(x))
+    f = F.cos_phase(x, y, 0.01)
+    assert f["significant"] and abs(f["params"]["phase"][0] - 37) < 3 and abs(f["params"]["period"][0] - 360) < 5
+    assert abs(f["params"]["contrast"][0] - 0.9) < 0.03
+    assert not F.cos_phase(x, rng.normal(0, 0.01, len(x)), 0.01)["significant"]
+    b = np.linspace(-3, 3, 11)
+    c = F.line_crossing(b, 0.5 + 0.05 * (b - 0.7), 0.5 - 0.04 * (b - 0.7) + rng.normal(0, 0.002, 11), 0.002, 0.002)
+    assert c["significant"] and abs(c["params"]["crossing"][0] - 0.7) < 0.1
+    assert not F.line_crossing(b, 0.5 + 0 * b + rng.normal(0, 0.01, 11), 0.5 + 0 * b + rng.normal(0, 0.01, 11),
+                               0.01, 0.01)["significant"]
+    xg = np.concatenate([rng.normal(0, 1, 1900), rng.normal(5, 1, 100)])
+    xe = np.concatenate([rng.normal(5, 1, 1850), rng.normal(0, 1, 150)])
+    h = F.gauss2_hist(xg, xe)
+    p = h["params"]
+    assert h["significant"] and abs(p["threshold"][0] - 2.5) < 0.3 and abs(p["w_e_given_g"][0] - 0.05) < 0.02
+    assert abs(p["w_g_given_e"][0] - 0.075) < 0.02 and 4.5 < p["snr"][0] < 5.5 and p["e_above"][0]
+    a = np.linspace(0, 0.5, 29)
+    lz = F.lz_fit(a, 0.02 + 0.95 * (1 - np.exp(-(a / 0.05) ** 2)) + rng.normal(0, 0.01, 29), 0.01)
+    assert lz["significant"] and abs(lz["params"]["a0"][0] - 0.05) < 0.005
+
+
+def _g1_desc(tmp_path, programs=()):
+    c, _ = schema.normalize(schema.load(os.path.join(Q2, "configs", "g1-bfg1.toml")))
+    img = tmp_path / "img"
+    gen.generate(c, str(img), uid=0x12345678)
+    for p in programs:
+        subprocess.run([os.path.join(Q2, "sw", "build.sh"), str(img / p), os.path.join(Q2, "sw", p + ".c"), "16",
+                        f"-I{img}"], check=True, stdout=subprocess.DEVNULL)
+    from qick.qick2 import top
+    return img, top.load_description(str(img / "g1-bfg1.q2.json"))
+
+
+def test_block_events_match_player_model(tmp_path):
+    """q2_qubit.block_events (the dry run's pulse resolver) against player_emu.Player: slots, a frame
+    increment, a toFrame chirp and a slot time offset give the same start times and phases."""
+    QQ = _q2qubit()
+    from qick.qick2 import player_drv as drv
+    from qick.qick2.player_emu import Player, Slot, Tables, Bounds
+    cfg = drv.default_cfg()
+    tb = Tables(cfg)
+    ps = [dict(t=0, freq=123456789, gain=Slot(0), env=0, dur=64, frame=0, inc=Slot(1), when="after"),
+          dict(t=4, freq=987654321, frate=1 << 30, gain=2000, env=0, dur=128, frame=0, rampEnd="toFrame"),
+          dict(t=12, freq=123456789, gain=3000, env=0, dur=64, frame=0, phase=Slot(2), toff=3)]
+    _, b = drv.compile_pulses(ps, cfg=cfg, tables=tb, length=40, bounds=Bounds(lo={3: 0}, hi={3: 20}))
+    slots = [1000, QQ.turns(77), QQ.turns(33), 7]
+    evs = QQ.block_events(tb, b, slots, t_player=200)
+    sched = [(1 + i, drv.cmd_slot(i, v)) for i, v in enumerate(slots)] + [(10, drv.cmd_start_at(b, 200))]
+    got = Player(tb).run(300, drv.cmd_inputs(sched, cfg)).pulses
+    assert [(e["tAbs"], e["phase"], e["frate"], e["q"]) for e in evs] == [(g.tAbs, g.phase, g.frate, g.q) for g in got]
+
+
+def test_qubit_sim_rotations():
+    QQ = _q2qubit()
+    from qick.qick2 import player_drv as drv
+    from qick.qick2.player_emu import Slot, Tables
+    fs = 8.6016
+    e = QQ.gauss_env(20, fs)
+    area = QQ.area_ns(e, fs)
+    tb = Tables(drv.default_cfg())
+    _, b = drv.compile_pulses([dict(t=0, freq=int(1924.0 / 8601.6 * 2 ** 32), gain=Slot(0), env=0, dur=len(e))],
+                              tables=tb)
+    fq = dict(f_q=1924.0 / 8601.6 * 2 ** 32 * 8601.6 / 2 ** 32, T1=250.0, T2=60.0, alpha=-200.0, thermal=0.0,
+              omega=np.pi / (0.2 * area))
+    sim = QQ.QubitSim(fq, tb.cfg, fs, np.concatenate([e, np.zeros(16)]))
+    pe = [sim.run(QQ.block_events(tb, b, [int(a * 32767), 0, 0, 0], t_player=15)) for a in (0.1, 0.2, 0.4)]
+    assert abs(pe[0] - 0.5) < 0.02 and pe[1] > 0.98 and pe[2] < 0.03
+
+
+def test_rows_and_shots_programs_in_emulator(tmp_path):
+    """s3_rows: per-row blocks, slot values and frame resets as RowSweep plans them (emulator counts,
+    pulse times and phases); the parameter block stays below the stack. s3_shots: pushes and the
+    conditional pulses as Shots.plan says for given bits."""
+    if not os.path.exists(GCC):
+        pytest.skip("no RISC-V GCC to build the conductor programs")
+    img, desc = _g1_desc(tmp_path, ["s3_rows", "s3_shots"])
+    QQ = _q2qubit()
+    from qick.qick2 import rows as RW, top, top_fake
+    from qick.qick2.player_emu import Slot
+    q2 = top.Qick2Core(top_fake.FakeWindow(desc), desc)
+    rs = RW.RowSweep(q2, "drive", "readout", 0)
+    a = rs.envelope("g", QQ.gauss_env(20, 8.6016))
+    fw = q2.freq_word(1924.0)
+    b = rs.block("pair", [dict(t=0, freq=fw, gain=8000, env=a, dur=704, frame=0, inc=Slot(1), when="after"),
+                          dict(t=44, freq=fw, gain=Slot(0), env=a, dur=704, frame=0, phase=Slot(2))])
+    rs.load(q2.matched_freq_words(5800.0)[0], 1024)
+    rows = [RW.Row(None, 100, label="g"), RW.Row(b, 100, {0: 1000, 1: QQ.turns(90), 2: 0}),
+            RW.Row(b, 100, {0: 2000, 1: 0, 2: QQ.turns(45)})]
+    rs.configure(rows, 512, q2.matched_freq_words(5800.0)[1], reps=3, period=4096, woff=60, rgain=5000, presum=4)
+    words = top.read_hex(str(img / "s3_rows.hex"))
+    pr = rs.emulate(words, 100000, short=True)
+    assert pr.avg["ro0"]["count"] == [1, 1, 1] and not any(any(v.values()) for v in pr.flags.values())
+    dp = pr.tones["drive"].pulses
+    assert len(dp) == 4 and [e.gain for e in dp] == [8000, 1000, 8000, 2000]
+    # frames start at 0 every shot: the second pulse sees the first's increment (row 1) or its own phase (row 2)
+    fr = lambda e: (e.phase - e.freq * e.tAbs) % 2 ** 32   # noqa: E731
+    assert [fr(e) for e in dp] == [0, QQ.turns(90), 0, QQ.turns(45)]
+    with pytest.raises(ValueError):
+        RW.row_params([RW.Row(None, 10)] * 61)
+    assert len(RW.row_params([RW.Row(None, 10)] * 60)) * 4 <= 2048 - RW.STACK_BYTES
+    sh = RW.Shots(q2, "drive", "readout", 0)
+    a = sh.envelope("g", QQ.gauss_env(20, 8.6016))
+    bp = sh.block("prep", [dict(t=0, freq=fw, gain=Slot(0), env=a, dur=704)])
+    bf = sh.block("pi", [dict(t=0, freq=fw, gain=7000, env=a, dur=704)])
+    sh.load(q2.matched_freq_words(5800.0)[0], 1024)
+    sh.template(q2.matched_freq_words(5800.0)[1], 512, 0, 0)
+    sh.configure(4, [0, 7000], 4000, 60, 50, 600, nrounds=2, fbmask=1, fbpol=1, tfb=500, rgain=5000, prep=bp, fb=bf)
+    bits = [1, 0, 0, 1, 1, 1, 0, 0]
+    pr = sh.emulate(top.read_hex(str(img / "s3_shots.hex")), 100000, bits)
+    plan = sh.plan(bits, 100000)
+    want = sorted([p["t_prep"] + 15 for p in plan if p["t_prep"] is not None] +
+                  [p["t_feedback"] + 15 for p in plan if p["t_feedback"] is not None])
+    assert sorted(e.t + pr.tones["drive"].t0 for e in pr.tones["drive"].pulses) == want
+    assert len(pr.pushes) == 1 + 4 + 2 + 2 * 8 + 2 and not any(any(v.values()) for v in pr.flags.values())
+    with pytest.raises(ValueError):
+        sh.configure(600, [0], 4000, 60, 50, 600, nrounds=2, tfb=500, prep=bp, fb=bf)   # FIFO
+
+
+QUBIT = ["--freq-q", "1924", "--freq-r", "5797", "--amp-r", "0.2", "--read-us", "5", "--woff-ns", "1000",
+         "--window-ns", "3500", "--period-us", "4500", "--pi-amp", "0.225", "--sigma-ns", "20", "--max-amp", "0.5"]
+
+
+@pytest.mark.parametrize("script,extra,want", [
+    ("q2t11_envelopes", ["--reps", "200", "--reps-drag", "300", "--rows", "15", "--shapes", "gauss", "flat", "drag",
+                         "tri", "--assume-ramps"], ["drag: the pair crosses inside the betas", "rotation area equals"]),
+    ("q2t12_chirp", ["--reps", "200", "--amps", "17", "--phase-step-deg", "60"],
+     ["arp: the inversion is flat", "toFrame shifts the fringe as the player model says"]),
+    ("q2t13_frames", ["--reps", "200", "--t2-guess-us", "70", "--waits", "21"],
+     ["frame increment and pulse phase give the same fringe phase", "give the same fringe frequency"]),
+    ("q2t14_reset", ["--shots-hist", "600", "--shots", "300", "--max-rounds", "2"],
+     ["reset: residual excitation after one round", "condpi: row pi/2 ends in e"]),
+])
+def test_qubit_tests_dry_run(tmp_path, script, extra, want):
+    """q2t11..q2t14 on the g1 image, dry run with the planted transmon: every check passes and the
+    physics checks are among them (s3_rows / s3_shots built here by the test itself: not in the image)."""
+    if not os.path.exists(GCC):
+        pytest.skip("no RISC-V GCC to build the conductor programs")
+    img, _ = _g1_desc(tmp_path)
+    env = dict(os.environ, PYTHONPATH=os.path.join(REPO, "qick_lib"))
+    out = tmp_path / "out"
+    r = subprocess.run([sys.executable, os.path.join(REPO, "slab", "board-tests", "qick2", script + ".py"), "--image",
+                        str(img), "--dry-run", "--out", str(out)] + QUBIT + extra, capture_output=True, text=True,
+                       env=env, timeout=600)
+    assert r.returncode == 0, r.stdout[-4000:] + r.stderr[-2000:]
+    res = json.load(open(sorted(out.glob("*.json"))[-1]))
+    names = [c["name"] for c in res["checks"]]
+    for w in want:
+        assert any(w in n for n in names), w
+    assert "built from firmware/qick2/sw" in r.stdout
+
+
+def test_qubit_tests_refuse_what_they_cannot(tmp_path):
+    """q2t12 SKIPs on a board image without ramps; a 2.5 us drive pulse is refused; the readout tone
+    defaults to the tone named 'readout' (q2t04 took channel 0's last tone, the drive on g1)."""
+    QQ = _q2qubit()
+    img, desc = _g1_desc(tmp_path)
+    d, r = QQ.pick_tones(desc, None, None)
+    assert (d["name"], r["name"]) == ("drive", "readout") and not QQ.has_ramps(d)
+    if not os.path.exists(GCC):
+        pytest.skip("no RISC-V GCC")
+    env = dict(os.environ, PYTHONPATH=os.path.join(REPO, "qick_lib"))
+    r = subprocess.run([sys.executable, os.path.join(REPO, "slab", "board-tests", "qick2", "q2t12_chirp.py"), "--image",
+                        str(img), "--dry-run", "--out", str(tmp_path / "o"), "--parts", "arp", "--chirp-ns", "2500"]
+                       + QUBIT, capture_output=True, text=True, env=env, timeout=300)
+    assert r.returncode != 0 and "envelope memory" in r.stdout, r.stdout[-3000:]
+
+
+def test_deliver_and_bundle_list_the_qubit_programs_and_tests():
+    from q2cfg import deliver
+    names = [p for p, _ in deliver.programs(dict(conductor=dict(memory_kb=16), readouts=[1], averagers=[1]), "/x")]
+    assert "s3_rows" in names and "s3_shots" in names
+    src = open(os.path.join(REPO, "slab", "board-tests", "qick2", "make_serve_bundle.py")).read()
+    for t in ("q2t11_envelopes", "q2t12_chirp", "q2t13_frames", "q2t14_reset"):
+        assert '"%s"' % t in src

@@ -4,8 +4,8 @@
 
 Copies the bitstream, .hwh, description, C header, constraints and reports from a build
 directory (one `generate` wrote and Vivado finished), builds the conductor programs against
-the build's q2_build.h (s2_test.hex when there is a conductor, s3_reset.hex when there is also
-a readout, s3_avg.hex and s3_sweep.hex when there is an averager), and writes build.json with the `files` and `sha256` entries that
+the build's q2_build.h (s2_test.hex when there is a conductor, s3_reset.hex and s3_shots.hex when
+there is also a readout, s3_avg.hex, s3_sweep.hex and s3_rows.hex when there is an averager), and writes build.json with the `files` and `sha256` entries that
 slab/board-tests/qick2/q2_harness.py checks before loading, plus the timing result. Refuses a
 build whose timing was not met (BUILD_TIMING ... met in build.log) unless forced; a forced
 delivery records it.
@@ -62,9 +62,11 @@ def programs(desc, out_dir):
     progs = [("s2_test", [])]
     if desc.get("readouts"):
         progs.append(("s3_reset", [f"-I{out_dir}"]))
+        progs.append(("s3_shots", [f"-I{out_dir}"]))
     if desc.get("averagers"):
         progs.append(("s3_avg", [f"-I{out_dir}"]))
         progs.append(("s3_sweep", [f"-I{out_dir}"]))
+        progs.append(("s3_rows", [f"-I{out_dir}"]))
     return progs
 
 

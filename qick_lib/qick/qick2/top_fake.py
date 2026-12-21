@@ -33,6 +33,7 @@ class FakeWindow:
         self.writes = []
         self.ro = {}              # per readout: queued fake results (seven words each)
         self.ro_bits = None       # fake bits for windows, cycled (see push_window)
+        self.ro_model = None      # or a callable (readout, tag) -> (I, Q, bit): a planted single-shot response
         self.page = {}            # q2_rawcap PAGE per capture
         self.avg = {}             # per averager: registers, rows' window counts
         self.dacopt = {}          # per channel: q2_dacopt registers (written values; APPLY counts)
@@ -237,8 +238,12 @@ class FakeWindow:
         bit = 0
         if self.ro_bits:
             bit = self.ro_bits[(q['n'] - 1) % len(self.ro_bits)]
-        I = int(self.rng.normal(0, 1e4)) & ((1 << 48) - 1)
-        Q = int(self.rng.normal(0, 1e4)) & ((1 << 48) - 1)
+        if self.ro_model is not None:
+            i_, q_, bit = self.ro_model(k, (d0 >> 16) & 0xFFFF)
+            I, Q = int(round(i_)) & ((1 << 48) - 1), int(round(q_)) & ((1 << 48) - 1)
+        else:
+            I = int(self.rng.normal(0, 1e4)) & ((1 << 48) - 1)
+            Q = int(self.rng.normal(0, 1e4)) & ((1 << 48) - 1)
         q['res'].append([(d0 >> 16) | (bit << 31), q['n'] - 1, 0, (I & 0xFFFF) << 16, I >> 16, Q & 0xFFFFFFFF, Q >> 32])
 
 
