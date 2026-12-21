@@ -741,7 +741,16 @@ same files but another `kind` or other `entries`: `name_exists` unless
 - The command runs as the server's user (root on a board) with cwd = the
   bundle directory, the environment of the server plus `QICK_SERVE_IMAGE`
   (image name), `QICK_SERVE_RUN` (run id), `QICK_SERVE_OUT` (output
-  directory), the args appended (numbers as Python's `repr`), stdin empty,
+  directory), and, when this server itself loaded the run's image (not for
+  an image assumed at `--attach`), `QICK_SERVE_LOADED_BIT` and
+  `QICK_SERVE_LOADED_HWH` (the store paths it loaded),
+  `QICK_SERVE_LOADED_BIT_SHA256`, `QICK_SERVE_LOADED_HWH_SHA256` and
+  `QICK_SERVE_LOAD_ID` (these five are never inherited from the server's own
+  environment). They exist because PYNQ 2.7 records a download only in the
+  process that made it: a test may attach (no download, converter tiles not
+  restarted) when the sha256 match its own build, and should check the
+  image's identity on the FPGA after attaching. The args are appended
+  (numbers as Python's `repr`), stdin empty,
   stdout/stderr to files, in its own process group. At the timeout, or on
   `cancel` {`job`: <run id>} (reply `cancelling` {`job`, `was`: `running`}),
   the group gets SIGTERM and SIGKILL 5 s later. When the command ends, any

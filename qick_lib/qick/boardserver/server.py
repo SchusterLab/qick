@@ -56,6 +56,9 @@ ALLOW_FILE = os.path.join(_HERE, 'call_allow.json')
 _IDENT_RE = re.compile(r'^[A-Za-z][A-Za-z0-9_]{0,99}$')
 RUN_TAIL_BYTES = 20000
 RUN_CHUNK_BYTES = 4 << 20
+# what a run's process is told about the bitstream on the FPGA (Server._loaded_env); never inherited
+LOADED_ENV_KEYS = ('QICK_SERVE_LOADED_BIT', 'QICK_SERVE_LOADED_HWH', 'QICK_SERVE_LOADED_BIT_SHA256',
+                   'QICK_SERVE_LOADED_HWH_SHA256', 'QICK_SERVE_LOAD_ID')
 
 
 def load_allow_list(path=None):
@@ -1334,7 +1337,7 @@ class BoardServer:
             r = {'run': rid, 'entry': entry, 'image': meta['name'], 'hash': meta['hash'], 'by': conn.label,
                  'started': self.clock(), 'timeout_s': timeout, 'cmd': cmd, 'cwd': cwd, 'out': out, 'dir': rdir,
                  'cancel': threading.Event(), 'pid': None, 'outputs': list(ent['outputs']), 'req_id': req.get('id'),
-                 'args': list(args)}
+                 'args': list(args), 'loaded_env': self._loaded_env(meta)}
             self.active_run = r
         except Exception:
             self.jobs.end_exclusive()
@@ -1344,6 +1347,23 @@ class BoardServer:
         conn.reply(req, 'run_started', run=rid, entry=entry, image=meta['name'], hash=meta['hash'], cmd=cmd,
                    cwd=cwd, out_dir=out, timeout_s=timeout, t=r['started'])
         threading.Thread(target=self._run_worker, args=(conn, r), name='bs-run-%s' % rid, daemon=True).start()
+
+    def _loaded_env(self, meta):
+        """What a run's process is told about the bitstream on the FPGA (QICK_SERVE_LOADED_*), or {} when
+        this server cannot vouch for it. Only when this server itself loaded image meta (state 'loaded',
+        same hash; not an image assumed at --attach): its store paths, the sha256 of its .bit and .hwh, and
+        the load id. PYNQ 2.7 keeps the record of a download in the downloading process only (each process
+        has its own PL server), so a test cannot see the load and would download again, restarting every
+        converter tile; with these it can attach after comparing the sha256 with its own build."""
+        ci = self.current_image or {}
+        if ci.get('state') != 'loaded' or ci.get('hash') != meta['hash'] or self.backend.image_hash != meta['hash']:
+            return {}
+        if not ci.get('bit_sha256') or not ci.get('hwh_sha256') or not ci.get('load_id'):
+            return {}
+        bit, hwh = self.images.paths(meta)
+        return {'QICK_SERVE_LOADED_BIT': bit, 'QICK_SERVE_LOADED_HWH': hwh,
+                'QICK_SERVE_LOADED_BIT_SHA256': ci['bit_sha256'], 'QICK_SERVE_LOADED_HWH_SHA256': ci['hwh_sha256'],
+                'QICK_SERVE_LOAD_ID': ci['load_id']}
 
     @staticmethod
     def _killpg(pgid, sig):
@@ -1391,8 +1411,9 @@ class BoardServer:
         try:
             fo = open(os.path.join(r['dir'], 'stdout.txt'), 'wb')
             fe = open(os.path.join(r['dir'], 'stderr.txt'), 'wb')
-            env = dict(os.environ)
+            env = {k: v for k, v in os.environ.items() if k not in LOADED_ENV_KEYS}
             env.update({'QICK_SERVE_IMAGE': r['image'], 'QICK_SERVE_RUN': r['run'], 'QICK_SERVE_OUT': r['out']})
+            env.update(r.get('loaded_env') or {})
             try:
                 proc = subprocess.Popen(r['cmd'], cwd=r['cwd'], env=env, stdin=subprocess.DEVNULL, stdout=fo,
                                         stderr=fe, start_new_session=True)

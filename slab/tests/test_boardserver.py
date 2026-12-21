@@ -1771,7 +1771,8 @@ import json, os, sys
 out = sys.argv[sys.argv.index('--out') + 1]
 args = sys.argv[sys.argv.index('--out') + 2:]
 os.makedirs(os.path.join(out, 'data'), exist_ok=True)
-json.dump({'args': args, 'image': os.environ['QICK_SERVE_IMAGE'], 'cwd': os.getcwd()},
+json.dump({'args': args, 'image': os.environ['QICK_SERVE_IMAGE'], 'cwd': os.getcwd(),
+           'loaded': {k: v for k, v in os.environ.items() if k.startswith(('QICK_SERVE_LOAD'))}},
           open(os.path.join(out, 'result.json'), 'w'))
 open(os.path.join(out, 'data', 'big.bin'), 'wb').write(bytes(range(256)) * (5 * 4096 + 7))
 open(os.path.join(out, 'not-listed.txt'), 'w').write('x')
@@ -1828,7 +1829,14 @@ def test_run_entry(board_factory, tmp_path):
     assert 'hello from the entry' in r['stdout'] and 'to stderr' in r['stderr']
     res = json.load(open(r['files']['result.json']))
     bdir = b.images.bundle_dir(meta)
+    loaded = res.pop('loaded')
     assert res == {'args': ['x y', '3', '1.5'], 'image': 'runimg', 'cwd': bdir}
+    # the server vouches for the bitstream it loaded: store paths, sha256, load id (the test can attach)
+    bit, hwh = b.images.paths(meta)
+    ci = c.request('current_image')
+    assert loaded == {'QICK_SERVE_LOADED_BIT': bit, 'QICK_SERVE_LOADED_HWH': hwh,
+                      'QICK_SERVE_LOADED_BIT_SHA256': meta['bit_sha256'],
+                      'QICK_SERVE_LOADED_HWH_SHA256': meta['hwh_sha256'], 'QICK_SERVE_LOAD_ID': b.srv.current_image['load_id']}
     assert r['started']['cmd'][:2] == [sys.executable, 'script.py'] and r['started']['cwd'] == bdir
     names = sorted(o['name'] for o in r['outputs'])
     assert names == ['data/big.bin', 'result.json']        # not-listed.txt and the symlink are not sent
@@ -1844,6 +1852,27 @@ def test_run_entry(board_factory, tmp_path):
     assert r3['returncode'] is None and 'could not start' in r3['error']
     st = c.status()
     assert st['run'] is None and [x['entry'] for x in st['recent_runs']][-2:] == ['fail', 'missing']
+
+
+def test_run_loaded_env_only_for_own_load(board_factory, tmp_path, monkeypatch):
+    """QICK_SERVE_LOADED_* is never inherited from the server's environment, and is given only when this
+    server loaded the run's image itself (not for an image it merely assumes is on the FPGA)."""
+    monkeypatch.setenv('QICK_SERVE_LOADED_BIT', '/stale.bit')
+    monkeypatch.setenv('QICK_SERVE_LOAD_ID', 'stale')
+    b = board_factory(cfg={'run_dir': str(tmp_path / 'runs')})
+    meta = _run_image(b)
+    c = b.client('runner')
+    c.load_image('runimg')
+    first = json.loads(c.run('hello')['files']['result.json'])['loaded']
+    assert first['QICK_SERVE_LOADED_BIT'] == b.images.paths(meta)[0] and first['QICK_SERVE_LOAD_ID'] != 'stale'
+    c.load_image('runimg')          # a new load: a new load id
+    second = json.loads(c.run('hello')['files']['result.json'])['loaded']
+    assert second['QICK_SERVE_LOAD_ID'] != first['QICK_SERVE_LOAD_ID']
+    # the record says something else is loaded (cannot happen through the API; guards the check itself)
+    b.srv.current_image = dict(b.srv.current_image, state='unknown')
+    assert b.srv._loaded_env(meta) == {}
+    b.srv.current_image = dict(b.srv.current_image, state='loaded', hash='0' * 64)
+    assert b.srv._loaded_env(meta) == {}
 
 
 def test_run_timeout_cancel_and_exclusion(board_factory, tmp_path):

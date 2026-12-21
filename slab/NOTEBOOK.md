@@ -1357,6 +1357,19 @@ written, setup timing missed slightly, hold timing met.
 - Measured here (offline, fake board only): `test_boardserver.py` 81 -> 116
   tests, `test_riscq_switch.py` 18 unchanged, all pass. Nothing run on a
   board; `read_dac_avtt()` and the `pynq.Overlay` path are untested.
+- Later the same day: on PYNQ 2.7 a run's process could not see the server's
+  load. PYNQ 2.7's `Device` falls back to a private PL server per process
+  when no global one serves the device (`pynq/pl_server/device.py`
+  `Device.__init__`; the stock `pl_server` service serves only the XRT
+  device), so `PL.bitfile_name` is empty in the child and a test downloads
+  again (new converter latencies, new readout phase). The server now passes
+  `QICK_SERVE_LOADED_*` (store paths, sha256, load id) in the run's
+  environment when it loaded the image itself; the test compares sha256 with
+  its build and sets its own process's PL record (`Device.reset`) before
+  constructing with `download=False`. Chosen over a shared PL server (would
+  change PYNQ's behaviour for every process on the board, and a stale socket
+  breaks later ones) and over bypassing `Overlay.is_loaded` (would leave the
+  record empty for drivers that read `PL.*`). 389 -> 390 tests, all pass.
 ## 2026-12-06: first board run of the line-2 candidate image (standard-zc)
 
 - Start-slip fix (upstream log B29) and DAC dither stage (B9) both pass on a board in the candidate next line-2 default: no slipped start in 112, floor gone with 9-bit dither, noise unchanged, an ordinary resonator sweep equal in shape to stock.
