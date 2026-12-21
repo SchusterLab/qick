@@ -2500,3 +2500,5 @@ Run by the bfg1 agent through labdev's board_run:
 - T1 to 600 us seemed to hang. It was the emulator self-check after the shots (31 rows x 322k G cycles in Python on the ARM cores). Fixed: q2t06 `--emulate auto` skips it above 1.5 M cycles, and the harness now line-buffers stdout (95ba6090c). This goes into the next g1 bundle.
 
 Open: in the x86 dry run the emulator predicted zero counts for T1 rows with waits beyond about 630 us, so check the emulator's run horizon ('until') for long waits.
+
+x16-ref AWS build (j55ac9dedbfe5008d, on lanthanum's engine) is still running after 6 h, now in post-route phys_opt at WNS -0.064 ns (TNS -23.6, WHS +0.006); the worst path is in player 3 (RFDAC0_CLK). I'm leaving it to finish (up to 3 more hours) for the utilization and timing picture of the full 16-channel target. At -0.064 ns it won't be delivered; next is player pipelining or floorplanning for the 16-channel case.
