@@ -5,7 +5,7 @@
 # Single-qubit experiments with s3_sweep (q2t06): the averager on ro0, the raw burst for traces.
 # g1-bfg1-chirp: g1-bfg1 plus [player] chirp = true, so both tones play frequency and gain ramps
 # (q2t12 adiabatic rapid passage and phase continuity, q2t11's gain-ramp triangle). The ramped
-# generator cores add 2 G to the DAC latency (54 + 5 pipeline + 2 = 61 G).
+# generator cores add 2 G to the DAC latency (54 + 4 pipeline + 2 = 60 G).
 name = "g1-bfg1-chirp"
 description = "BFG1 with chirps: g1-bfg1 plus frequency and gain ramps on both tones ([player] chirp = true)"
 floorplan = "pairs"
