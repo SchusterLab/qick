@@ -2652,3 +2652,14 @@ bits gives far fewer pushes than the board (4 vs 22) while the fake run agrees, 
 wrap; the test now keeps the emulator inputs on a mismatch. Images now go on the board through labdev's
 notebook route (board_put file=... sha256=...); the manifest's sha256 block must be regenerated with a new
 bundle (first attempt refused on the bundle hash).
+
+2026-12-21, use cases against the QICK II architecture (`slab/notes/qick2-usecases.md`, branch
+lab/qick2-usecases): 24 use-case families with requirements on rate, granularity, length,
+channels, decision latency, per-gate data, waveform memory, result bandwidth, coordination and
+sync; verdicts against the player/conductor architecture; seven emulator checks
+(`slab/sim/usecases/usecases.py`, all pass: QEC-like cycle with conditional reset on 4 ancillas,
+cross-channel feed-forward from 47 G, 16 independent Ramsey sweeps, 10^4-pulse XY-4 at 2 G,
+a sweep inside a 1000-gate sequence, 16 tones a pulse every cycle, random sequence limited by
+the 4096-entry schedule). Main finding: the built images do not wire readout bits to the
+players' result bus, so feedback goes through the conductor (374-435 ns measured) instead of
+the model's ~90 ns. Gaps G1-G15 and seven decisions for the lab head listed.
