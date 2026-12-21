@@ -2523,3 +2523,5 @@ timing and hash as before (all 19 compared; s4ap 0x9436B00C). Set in x16-ref onl
   checks push-to-arrival (players) and push-to-record (readouts) against it.
 - Estimate x16-ref: 70.0 -> 70.2 % LUT, 40.7 -> 41.2 % FF (+0.8k LUT, +4.1k FF).
 - x16-ref generates, checks, and its q2_core compiles in xvlog. Rebuild is Dave's.
+
+x16-ref rebuild with command slices (a81859ad5, config hash 0x7035DC1A, UID 0xD2B5BACB) submitted as AWS job j5b69e0782dd0ae7d. The previous build took 6.6 h; this one is expected to be similar, since a full-chip place and route at 77 % LUT takes that long.
