@@ -2638,3 +2638,5 @@ parameters):
   No Vivado run yet: full-design timing with ramped generators is the open risk.
 
 2026-12-21: g1-bfg1-chirp built (AWS j1ea6bdbcf923be36): WNS +0.017 ns, WHS +0.010 ns, bus skew met, 20 mA. Delivered with programs s3_rows and s3_shots; q2t00 and q2t11-q2t14 dry-runs pass. It's the first QICK II image with frequency and gain ramps reaching the DAC. Waiting for it to be put in BFG1's image store.
+
+x16-ref rebuild with command slices (j5b69e0782dd0ae7d, 6.1 h): the fan-out path is gone, but WNS is -0.167 ns (WHS +0.010). The worst path is now inside a tone player (u_player11: aF_r -> rAhz_r, 4 LUT levels, 79 % route) at about 77 % LUT, so this is congestion. Next: an analysis of the worst paths across players (player pipe 13, per-player placement) before another 6 h build.
