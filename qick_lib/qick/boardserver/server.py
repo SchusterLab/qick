@@ -568,6 +568,7 @@ class BoardServer:
             return
         conn.authed = True
         log.info('connection %s: %s authenticated as %s', conn.id, conn.label, conn.role)
+        self._last_peer = conn.peer[0] if conn.peer else None
         cfg = self.backend.soccfg
         tp = cfg['tprocs'][0] if cfg else {}
         conn.reply(req, 'welcome',
@@ -1606,7 +1607,10 @@ class BoardServer:
         if self.riscq_cfg is None:
             return None
         if getattr(self, '_adv_host', None) is None:
-            self._adv_host = RQ.advertise_host(self.ns_cfg)
+            host, fixed = RQ.advertise_host(self.ns_cfg, getattr(self, '_last_peer', None))
+            if not fixed:
+                return 'PYRO:riscq.board@%s:%d' % (host, self.riscq_cfg['port'])
+            self._adv_host = host
         return 'PYRO:riscq.board@%s:%d' % (self._adv_host, self.riscq_cfg['port'])
 
     def _personality(self):

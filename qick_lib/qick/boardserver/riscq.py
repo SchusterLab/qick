@@ -290,20 +290,32 @@ def make_registry(ns_cfg):
     return PyroNameRegistry(c['host'], c['port'], c['pyro']), c
 
 
-def advertise_host(ns_cfg):
-    """Address other machines reach the child at: the configured one, else the local
-    address of the interface that routes to the name server (no packet is sent)."""
+def _route_addr(host, port):
+    """Local address of the interface that routes to host (no packet is sent), or None."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect((host, int(port)))
+        addr = s.getsockname()[0]
+        return None if addr.startswith('127.') or addr == '0.0.0.0' else addr
+    except (OSError, ValueError):
+        return None
+    finally:
+        s.close()
+
+
+def advertise_host(ns_cfg, client_ip=None):
+    """(address other machines reach the child at, fixed). In order: the configured one; the
+    local address of the interface that routes to the name server; that of the interface that
+    routes to the last authenticated client (not cached: fixed False); the hostname (BFG1,
+    2026-12-20: 'pynq', which the lab PC could not resolve)."""
     if ns_cfg.get('advertise_host'):
-        return ns_cfg['advertise_host']
+        return ns_cfg['advertise_host'], True
     if ns_cfg.get('host'):
-        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        try:
-            s.connect((ns_cfg['host'], int(ns_cfg.get('port') or 8888)))
-            addr = s.getsockname()[0]
-            if not addr.startswith('127.'):
-                return addr
-        except OSError:
-            pass
-        finally:
-            s.close()
-    return socket.gethostname()
+        addr = _route_addr(ns_cfg['host'], ns_cfg.get('port') or 8888)
+        if addr:
+            return addr, True
+    if client_ip:
+        addr = _route_addr(client_ip, 9)
+        if addr:
+            return addr, False
+    return socket.gethostname(), False

@@ -493,3 +493,13 @@ def test_real_child_crash_seen_by_server(standin, tmp_path):
         assert c.load_image('fake-a')['personality']['kind'] == 'qick'
     finally:
         b.close()
+
+
+def test_advertise_host_order():
+    from qick.boardserver import riscq as RQ
+    assert RQ.advertise_host({'advertise_host': '10.0.0.5'}, '127.0.0.1') == ('10.0.0.5', True)
+    # the client is on loopback here: routing to it gives 127.x, so no usable address; hostname, not cached
+    host, fixed = RQ.advertise_host({}, '127.0.0.1')
+    assert fixed is False and host == __import__('socket').gethostname()
+    host, fixed = RQ.advertise_host({}, None)
+    assert fixed is False
