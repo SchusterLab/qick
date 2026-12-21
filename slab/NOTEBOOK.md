@@ -2502,3 +2502,5 @@ Run by the bfg1 agent through labdev's board_run:
 Open: in the x86 dry run the emulator predicted zero counts for T1 rows with waits beyond about 630 us, so check the emulator's run horizon ('until') for long waits.
 
 x16-ref AWS build (j55ac9dedbfe5008d, on lanthanum's engine) is still running after 6 h, now in post-route phys_opt at WNS -0.064 ns (TNS -23.6, WHS +0.006); the worst path is in player 3 (RFDAC0_CLK). I'm leaving it to finish (up to 3 more hours) for the utilization and timing picture of the full 16-channel target. At -0.064 ns it won't be delivered; next is player pipelining or floorplanning for the 16-channel case.
+
+x16-ref result (j55ac9dedbfe5008d, 6.6 h on lanthanum's engine): WNS -0.064 ns (1079 failing endpoints), WHS +0.006, bus skew met. LUT 76.9 %, FF 54.1 %, BRAM 38.4 %, URAM 90 %, DSP 21.4 %. The whole 16-channel target places and routes and comes within 64 ps. The worst path is the conductor command after the CDC fanning out to every player (u_ccdc seen -> u_player3 cw, 1 LUT, 92 % route). Fix under way: an optional per-target AXI-Stream register slice after the merge. Not delivered.
