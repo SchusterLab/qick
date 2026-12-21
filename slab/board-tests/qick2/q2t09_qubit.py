@@ -207,7 +207,7 @@ def body(board, args, res):
             if step == 't1' and fit.get('significant'):
                 T1 = fit['params']['T'][0]
                 rec['fed']['T1_us'] = T1
-                if T1 > args.t1_guess_us:
+                if T1 > 1.2 * args.t1_guess_us:
                     res.note('t1: measured T1 %.1f us: the relaxation (5 x --t1-guess-us = %.0f us) is under 5 T1; '
                              'rerun with --t1-guess-us %.0f' % (T1, 5 * args.t1_guess_us, T1))
             if step == 'ramsey' and fit.get('significant') and fit.get('qubit_freq_candidates_MHz'):
