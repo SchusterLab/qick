@@ -1780,15 +1780,15 @@ def test_new_fits_recover_planted_values():
     assert lz["significant"] and abs(lz["params"]["a0"][0] - 0.05) < 0.005
 
 
-def _g1_desc(tmp_path, programs=()):
-    c, _ = schema.normalize(schema.load(os.path.join(Q2, "configs", "g1-bfg1.toml")))
+def _g1_desc(tmp_path, programs=(), cfg="g1-bfg1"):
+    c, _ = schema.normalize(schema.load(os.path.join(Q2, "configs", cfg + ".toml")))
     img = tmp_path / "img"
     gen.generate(c, str(img), uid=0x12345678)
     for p in programs:
         subprocess.run([os.path.join(Q2, "sw", "build.sh"), str(img / p), os.path.join(Q2, "sw", p + ".c"), "16",
                         f"-I{img}"], check=True, stdout=subprocess.DEVNULL)
     from qick.qick2 import top
-    return img, top.load_description(str(img / "g1-bfg1.q2.json"))
+    return img, top.load_description(str(img / (cfg + ".q2.json")))
 
 
 def test_block_events_match_player_model(tmp_path):
@@ -1959,3 +1959,165 @@ def test_deliver_and_bundle_list_the_qubit_programs_and_tests():
     src = open(os.path.join(REPO, "slab", "board-tests", "qick2", "make_serve_bundle.py")).read()
     for t in ("q2t11_envelopes", "q2t12_chirp", "q2t13_frames", "q2t14_reset"):
         assert '"%s"' % t in src
+
+
+# ---------------------------------------------------------------- [player] chirp: ramps end to end
+def test_player_chirp_absent_keeps_hash_and_hdl(tmp_path):
+    """[player] chirp absent or false: the normalized configuration, its hash (s4ap 0x9436B00C as read
+    on BF1, g1-bfg1 0x4AA78AED as built) and every generated file are those without the option; no
+    player gets CHIRP = 1 or the ramp word, no generator RAMPS, and the description has no ramp keys."""
+    for f, h in (("s4ap-bf1-box.toml", 0x9436B00C), ("g1-bfg1.toml", 0x4AA78AED)):
+        raw = schema.load(os.path.join(Q2, "configs", f))
+        c0, _ = schema.normalize(raw)
+        assert "chirp" not in (c0.get("player") or {}) and gen.cfg_hash(c0) == h and not schema.player_chirp(c0)
+        r0 = copy.deepcopy(raw)
+        r0.setdefault("player", {})["chirp"] = False
+        cf, _ = schema.normalize(r0)
+        assert cf == c0 and gen.cfg_hash(cf) == h
+        o0 = gen.generate(c0, str(tmp_path / (f + "0")), uid=1)
+        of = gen.generate(cf, str(tmp_path / (f + "f")), uid=1)
+        assert o0["desc"] == of["desc"]
+        for name in os.listdir(tmp_path / (f + "0")):
+            p0 = tmp_path / (f + "0") / name
+            if p0.is_file() and name != "build.json":
+                assert p0.read_bytes() == (tmp_path / (f + "f") / name).read_bytes(), name
+        core = gen.gen_core(c0, gen.plan(c0))
+        assert ".CHIRP(0)" in core and ".CHIRP(1)" not in core and "RAMP_WORD" not in core and ".RAMPS(" not in core
+        assert "[239:0] wave" not in core
+        assert "gen_ramp_clocks" not in o0["desc"]["timing"]
+        assert all("ramps" not in t["generator"] and t["player"]["params"]["CHIRP"] == 0 for t in o0["desc"]["tones"])
+        assert "Q2_GEN_RAMPS" not in open(tmp_path / (f + "0") / "q2_build.h").read()
+
+
+def test_player_chirp_sets_ramps_in_core_and_description(tmp_path):
+    """g1-bfg1-chirp = g1-bfg1 + [player] chirp: every player CHIRP = 1 with the 240-bit ramp word,
+    every generator RAMPS = 1; the DAC latency 2 G more (q2_build.h, description); the description
+    says ramps per tone, so q2_qubit.has_ramps is true and q2t12 runs instead of skipping."""
+    c1, w = schema.normalize(schema.load(os.path.join(Q2, "configs", "g1-bfg1-chirp.toml")))
+    c0, _ = schema.normalize(schema.load(os.path.join(Q2, "configs", "g1-bfg1.toml")))
+    assert c1["player"] == {"chirp": True} and gen.cfg_hash(c1) != gen.cfg_hash(c0)
+    assert {k: v for k, v in c1.items() if k not in ("player", "name", "description")} == \
+        {k: v for k, v in c0.items() if k not in ("name", "description")}
+    assert "chirp" in c1["description"]
+    P = gen.plan(c1)
+    core = gen.gen_core(c1, P)
+    for t in P["tones"]:
+        i = t["index"]
+        assert t["ramps"] and t["lead"] == 0
+        pl = next(ln for ln in core.splitlines() if f") u_player{i} (" in ln)
+        assert pl.startswith("qick2_player_axi #(.CHIRP(1), ") and pl.endswith(f".RAMP_WORD(1)) u_player{i} (")
+        assert f"wire [239:0] wave{i}_tdata;" in core
+        gl = next(ln for ln in core.splitlines() if f") u_gen{i} (" in ln)
+        assert gl.startswith("axis_sg_b_v1 #(") and gl.endswith(f".RAMPS(1)) u_gen{i} (")
+    assert core.count(".CHIRP(1)") == len(P["tones"]) and ".CHIRP(0)" not in core
+    out = gen.generate(c1, str(tmp_path / "g1c"), uid=1)
+    d = out["desc"]
+    t0 = gen.timing(c0)
+    assert d["timing"]["gen_ramp_clocks"] == schema.RAMP_CLOCKS == 2
+    assert d["timing"]["dac_latency"] == t0["dac_latency"] + 2
+    hdr = open(tmp_path / "g1c" / "q2_build.h").read()
+    assert f"#define Q2_DAC_LATENCY {t0['dac_latency'] + 2} " in hdr and "#define Q2_GEN_RAMPS 2 " in hdr
+    QQ = _q2qubit()
+    sys.path.insert(0, os.path.join(REPO, "slab", "board-tests", "qick2"))
+    import q2t12_chirp as T12
+    for t in d["tones"]:
+        assert t["player"]["params"]["CHIRP"] == 1 and t["player"]["params"]["RAMP_WORD"] == 1
+        assert t["generator"]["ramps"] == 1 and QQ.has_ramps(t) and not QQ.ramps_raise_unsupported(t)
+
+    class R:
+        def note(self, m):
+            raise AssertionError("no note expected: " + m)
+    drive = [t for t in d["tones"] if t["name"] == "drive"][0]
+    assert T12.ramp_plan(drive, False, False, R()) == (False, True)     # a board run runs, no skip
+    # the estimate counts the ramped players and generators and names the risk
+    e = estimate.estimate(c1)
+    names = [r[0] for r in e["rows"]]
+    assert "tone player with ramps (CHIRP = 1)" in names and "tone player" not in names
+    assert sum(1 for n in names if n.strip().startswith("ramps on generator")) == 2
+    assert any(r[0].startswith("ramps") for r in e["risks"])
+    e0 = estimate.estimate(c0)
+    assert "tone player with ramps (CHIRP = 1)" not in [r[0] for r in e0["rows"]]
+    assert e["total"][4] - e0["total"][4] == 2 * 18
+
+
+def test_player_chirp_multi_tone_blocks_have_no_ramps(tmp_path):
+    """The rule: a multi-tone block has no ramps. With [player] chirp the schema warns, the block's
+    player stays CHIRP = 0 (no ramp word) and its description says ramps = 0; it leads RAMP_CLOCKS
+    less, so its output still meets the ramped single tones at the (2 G later) DAC latency."""
+    raw = schema.load(os.path.join(Q2, "configs", "s3-bf1-chip-n35-mtbl6.toml"))
+    c0, _ = schema.normalize(raw)
+    r1 = copy.deepcopy(raw)
+    r1["player"] = {"chirp": True}
+    c1, w = schema.normalize(r1)
+    assert any("player.chirp" in x and "no ramps" in x for x in w)
+    P0, P1 = gen.plan(c0), gen.plan(c1)
+    core = gen.gen_core(c1, P1)
+    d = gen.generate(c1, str(tmp_path), uid=1)["desc"]
+    for t0_, t1_, td in zip(P0["tones"], P1["tones"], d["tones"]):
+        i = t1_["index"]
+        if t1_["multi"]:
+            assert not t1_["ramps"] and t1_["lead"] == t0_["lead"] - 2 > 0
+            assert f"wire [159:0] wave{i}_tdata;" in core
+            pl = next(ln for ln in core.splitlines() if f") u_player{i} (" in ln)
+            assert pl.startswith("qick2_player_axi #(.CHIRP(0), ") and "RAMP_WORD" not in pl
+            assert td["generator"]["ramps"] == 0 and td["player"]["params"]["CHIRP"] == 0
+            assert td["player"]["lead"] == t1_["lead"]
+        else:
+            assert t1_["ramps"] and t1_["lead"] == 0 and td["generator"]["ramps"] == 1
+    assert d["timing"]["max_player_lead"] == gen.timing(c0)["max_player_lead"] - 2
+    assert d["timing"]["dac_latency"] == gen.timing(c0)["dac_latency"] + 2
+    r2 = copy.deepcopy(raw)
+    r2["player"] = {"chirp": "yes"}
+    with pytest.raises(schema.ConfigErrors):
+        schema.normalize(r2)
+
+
+def test_emulator_follows_the_tone_ramps(tmp_path):
+    """top_emu plays what the hardware plays: both ramps (CHIRP = 1, generator ramps) keep frate and
+    grate; a CHIRP = 0 player drops them (and a toFrame ramp end: later frames as without it) with no
+    flag; CHIRP = 1 before a generator without ramps keeps the frames, plays flat, sets 'unsupported'."""
+    sys.path.insert(0, os.path.join(REPO, "qick_lib"))
+    from qick.qick2 import top_emu, player_drv as drv
+    c, _ = schema.normalize(schema.load(os.path.join(Q2, "configs", "g1-bfg1-chirp.toml")))
+    desc = gen.generate(c, str(tmp_path), uid=1)["desc"]
+    cfg = drv.default_cfg()
+    tb = drv.compile_pulses([dict(t=0, freq=0x10000000, gain=9000, env=0, dur=64, frate=1 << 30, grate=1 << 16,
+                                  rampEnd="toFrame"),
+                             dict(t=8, freq=0x10000000, gain=9000, env=0, dur=32)], cfg, length=12)
+
+    def run(chirp, ramps):
+        d = copy.deepcopy(desc)
+        for t in d["tones"]:
+            t["player"]["params"]["CHIRP"] = chirp
+            t["generator"]["ramps"] = ramps
+        em = top_emu.Q2Emu(d)
+        em.tables("drive", (cfg, tb))
+        T = 1000 + top_emu.CMD_DELAY + d["timing"]["player_time_offset"] + 100
+        em.ps_push(1000, 0, drv.cmd_start_at(tb[1], T))
+        r = em.run_conductor([0x0000006F], until=3000)
+        return r.tones["drive"].pulses, r.unsupported["drive"]
+    both, u_both = run(1, 1)
+    none, u_none = run(0, 0)
+    v6, u_v6 = run(1, 0)
+    assert (both[0].frate, both[0].grate) == (1 << 30, 1 << 16) and not u_both
+    assert (none[0].frate, none[0].grate) == (0, 0) and not u_none and none[1].frame == 0
+    assert (v6[0].frate, v6[0].grate) == (0, 0) and u_v6 and v6[1].frame == both[1].frame != 0
+
+
+def test_q2t12_dry_run_on_the_chirp_image(tmp_path):
+    """q2t12 on g1-bfg1-chirp's description: the drive tone plays ramps (recorded), so no 'no ramps' note,
+    and the dry run's physics checks pass as on g1."""
+    if not os.path.exists(GCC):
+        pytest.skip("no RISC-V GCC to build the conductor programs")
+    img, desc = _g1_desc(tmp_path, cfg="g1-bfg1-chirp")
+    env = dict(os.environ, PYTHONPATH=os.path.join(REPO, "qick_lib"))
+    out = tmp_path / "out"
+    r = subprocess.run([sys.executable, os.path.join(REPO, "slab", "board-tests", "qick2", "q2t12_chirp.py"), "--image",
+                        str(img), "--dry-run", "--out", str(out), "--reps", "200", "--amps", "17",
+                        "--phase-step-deg", "60"] + QUBIT, capture_output=True, text=True, env=env, timeout=600)
+    assert r.returncode == 0, r.stdout[-4000:] + r.stderr[-2000:]
+    res = json.load(open(sorted(out.glob("*.json"))[-1]))
+    assert "has no ramps" not in json.dumps(res["notes"])
+    assert res["measured"]["drive tone plays ramps (player CHIRP and generator ramps)"]["value"] is True
+    names = [c["name"] for c in res["checks"]]
+    assert any("toFrame shifts the fringe" in n for n in names)

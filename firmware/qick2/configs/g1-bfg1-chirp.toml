@@ -1,0 +1,59 @@
+# BFG1 (ZCU216 without an RF board; external amplifiers, mixers and filters). Wiring from the
+# measurement side (2026-12-20): readout tone on DAC 00 (zone 2, IF about 5.8 GHz, up-mixed to K
+# band), qubit drive on DAC 12 (through a 6 GHz low-pass and a diplexer into the same line),
+# readout on ADC 20 after the down-mixer. Every other DAC is uncabled or unknown: not in the image.
+# Single-qubit experiments with s3_sweep (q2t06): the averager on ro0, the raw burst for traces.
+# g1-bfg1-chirp: g1-bfg1 plus [player] chirp = true, so both tones play frequency and gain ramps
+# (q2t12 adiabatic rapid passage and phase continuity, q2t11's gain-ramp triangle). The ramped
+# generator cores add 2 G to the DAC latency (54 + 5 pipeline + 2 = 61 G).
+name = "g1-bfg1-chirp"
+description = "BFG1 with chirps: g1-bfg1 plus frequency and gain ramps on both tones ([player] chirp = true)"
+floorplan = "pairs"
+place_directive = "ExtraTimingOpt"
+dac_power = "20mA"   # as the stock image on BFG1: DAC_AVTT stays 2.5 V, output levels match its calibration
+
+[player]
+chirp = true
+
+[generator]
+pipe_in = 1
+pipe_ph = 1
+pipe_out = 1
+pipe_dsp = 2
+
+[clocks]
+N = 35
+
+[rf_board]
+present = false
+
+[[channels]]
+name = "q"
+dac = "12"
+  [[channels.tones]]
+  name = "drive"
+  envelope_words = 1024
+
+[[channels]]
+name = "r"
+dac = "00"
+  [[channels.tones]]
+  name = "readout"
+  envelope_words = 4096
+
+[[readouts]]
+name = "ro0"
+adc = "20"
+  [readouts.averager]
+  aw = 15
+  rb = 12
+  mem = "ultra"
+
+[[captures]]
+name = "cap0"
+adc = "20"
+type = "q2_rawcap"
+words = 32768
+
+[conductor]
+memory_kb = 16

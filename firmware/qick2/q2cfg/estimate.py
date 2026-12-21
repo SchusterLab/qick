@@ -21,10 +21,24 @@ BLOCKS = {
     "shell": dict(res=(6000, 8000, 0, 0, 0), src="est: PS interconnect, RF-data-converter AXI, RF-board SPI/GPIO",
                   clock="AXI 100 MHz", slack=None),
     "sys": dict(res=(600, 900, 0, 0, 0), src="est (q2_sys, splitter, command port)", clock="G", slack=None),
-    "player": dict(res=(9444, 10859, 12.5, 0, 21),
-                   src="measured, routed OOC, CHIRP=1 (slab/notes/qick2-player-rtl.md)", clock="G", slack=0.053),
+    # tone player with its AXI wrapper: CHIRP = 1 ([player] chirp) measured routed; CHIRP = 0 (every
+    # image without the option) = that run less the synthesis difference CHIRP 1 -> 0 of the same RTL
+    # (qick2-player-rtl.md, seventh round: -994 LUT, -1005 FF, -1 RAMB18, -18 DSP)
+    "player": dict(res=(9444 - 994, 10859 - 1005, 12.0, 0, 21 - 18),
+                   src="est: the CHIRP=1 routed run less the measured synthesis difference to CHIRP=0 "
+                       "(slab/notes/qick2-player-rtl.md, seventh round)", clock="G", slack=0.053),
+    "player_chirp": dict(res=(9444, 10859, 12.5, 0, 21),
+                         src="measured, routed OOC, CHIRP=1 (slab/notes/qick2-player-rtl.md)", clock="G", slack=0.053),
     "generator": dict(res=(7239, 8399, 10, 8, 51),
                       src="measured, routed OOC, N=12 (slab/notes/qick2-generator.md, fourth run)", clock="G", slack=0.169),
+    # [player] chirp: the generator core with RAMPS = 1, gain order 1 (48-bit lane phase, 54-bit lane
+    # gain, one more prepare stage). By difference of the generator's 4th and 5th OOC runs (ramps
+    # alone ~ +8.5 k LUT, +11.5 k FF, +8 DSP, the 8 DSP being the ramp-end report, which QICK II
+    # leaves unconnected: the player computes it); +80 bits of wave FIFO (16 deep, LUT RAM)
+    "generator_ramps": dict(res=(8500 + 40, 11500 + 80, 0, 0, 0),
+                            src="est: ramps alone by difference of the generator's OOC runs 4 and 5 "
+                                "(slab/notes/qick2-generator.md 9.4); ramp-end report DSPs trimmed (unconnected)",
+                            clock="G", slack=0.090),
     "generator_in_design": dict(res=None, src="measured in the tProc v2 lab design: +0.003 ns (box-firmware)",
                                 clock="G", slack=0.003),
     # multi-tone block (q2_mtone): fixed part (issue stage, FIFO, write path, tone table) and per
@@ -84,7 +98,12 @@ def estimate(c):
     rows.append(("system registers, AXI split, command port", 1, BLOCKS["sys"]["res"]))
     ntone = sum(len(ch["tones"]) for ch in c["channels"])
     if ntone:
-        rows.append(("tone player", ntone, BLOCKS["player"]["res"]))
+        from . import schema as _s
+        nramp = sum(1 for ch in c["channels"] for tn in ch["tones"] if _s.tone_ramps(tn, c))
+        if ntone - nramp:
+            rows.append(("tone player", ntone - nramp, BLOCKS["player"]["res"]))
+        if nramp:
+            rows.append(("tone player with ramps (CHIRP = 1)", nramp, BLOCKS["player_chirp"]["res"]))
         g = BLOCKS["generator"]["res"]
         mf, mp = BLOCKS["multitone_fixed"]["res"], BLOCKS["multitone_per_tone"]["res"]
         for ch in c["channels"]:
@@ -108,6 +127,8 @@ def estimate(c):
                     continue
                 rows.append((f"generator {tn['name']} ({tn['envelope_words']} env words, {mem})", 1,
                              (g[0] + el, g[1], g[2] + eb, eu, g[4])))
+                if _s.tone_ramps(tn, c):
+                    rows.append((f"   ramps on generator {tn['name']} (RAMPS = 1)", 1, BLOCKS["generator_ramps"]["res"]))
         from . import schema
         extra = sum(sum(schema.subtones(tn) for tn in ch["tones"]) - 1 for ch in c["channels"])
         if extra:
@@ -161,6 +182,13 @@ def estimate(c):
         risks.append(("generator", gl, hi,
                       "+0.169 ns out of context; +0.003 ns in the tProc v2 lab design (measured)"))
         risks.append(("player", gl, hi, "+0.053 ns out of context with its AXI wrapper; at 599.04 MHz the full step-3 builds missed by -0.04 to -0.17 ns (measured)"))
+        from . import schema as _s
+        if _s.player_chirp(c):
+            risks.append(("ramps ([player] chirp)", gl, hi,
+                          "players CHIRP = 1: +0.053 ns OOC routed at 599.04 MHz is the CHIRP = 1 run (+0.071 ns CHIRP = 0 "
+                          "at synthesis), 18 more DSP each; generator RAMPS = 1: +0.090 ns OOC with sample resolution "
+                          "and ramps together (est. for ramps alone, between that and +0.169 ns); not yet in a full design "
+                          "(the g1 build without ramps closed at +0.020 ns)"))
     if any(tn.get("band") == "limited" for ch in c["channels"] for tn in ch["tones"]):
         risks.append(("band-limited block", gl, "medium" if slow else "high",
                       BL_RISK))

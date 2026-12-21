@@ -38,6 +38,7 @@ SCHEMA = {
     "description": dict(type="str", default="", doc="one line for people"),
     "floorplan": dict(type="str", default="tone-rows", choices=("tone-rows", "none", "pairs"), doc="placement: tone-rows puts each tone's player and generator in one clock-region row by its UltraRAM (up to 5 tones); pairs gives each tone's player and generator two clock-region rows X0..X3 near its DAC tile, readouts and captures and the summing stages the columns beside the converters (up to 4 tones, 3 with UltraRAM envelopes; nothing else constrained); none leaves placement to Vivado"),
     "player.pipe": dict(type="int", default=12, doc="12 or 13: the tone player's PIPE (lab/qick2-player-build c657644e). 13 adds an emitter stage after the pulse RAM (a record emitted at t reaches the dispatcher's FIFO at t + 13): the same pulses at the same times; which programs raise late / underrun flags follows the model's Cfg.pipe, carried in the description (timing.player_pipe) for the emulator. Left out of the normalized configuration at 12"),
+    "player.chirp": dict(type="bool", default=False, doc="frequency and gain ramps (chirps) on every single tone: its player built with CHIRP = 1 and a 240-bit wave word carrying frate and grate (qick2_player_axi RAMP_WORD = 1), its generator with RAMPS = 1 (axis_sg_b_v1, gain order 1). The ramped core is 2 G later (RAMP_CLOCKS): Q2_DAC_LATENCY grows by 2 for the whole image and a multi-tone block's player leads 2 G less, so every tone still meets at the DAC. Multi-tone blocks have no ramps (their players stay CHIRP = 0, which drops ramps silently). The description says per tone (player.params.CHIRP, generator.ramps). Cost per tone: see `q2.py estimate`. Left out of the normalized configuration when false, so existing configurations keep their hash"),
     "player.start_queue": dict(type="int", default=8, doc="startAt commands each tone player holds before their times (8, 16, 32; power of two; 64 needs a redesign of the queue). One more is dropped and sets the player's cmd_lost flag. Each slot has its own time comparators: see the cost in slab/notes/qick2-top.md, \"Queue depths\". Left out of the normalized configuration at 8"),
     "dac_power": dict(type="str", default="VOP", doc="RF-DAC output current mode: \"20mA\" as the stock and lab tProc designs (DAC_AVTT stays 2.5 V) or \"VOP\" (variable output power; the library raises DAC_AVTT to 3.0 V on load). Left out of the normalized configuration when VOP, which every image before 12-20 used, so existing configurations keep their hash"),
     "place_directive": dict(type="str", default="EarlyBlockPlacement", doc="Vivado place_design directive of the build: " + ", ".join(PLACE_DIRECTIVES) + " (left out of the normalized configuration when it is the default, so existing configurations keep their hash)"),
@@ -170,12 +171,35 @@ def cmd_slice_clocks(c):
     return 1 if (c.get("conductor") or {}).get("cmd_slice") else 0
 
 
+RAMP_CLOCKS = 2   # G cycles the ramped generator core (RAMPS = 1) adds: measured, firmware/qick2/sim/run_core.py
+
+
+def player_chirp(c):
+    """[player] chirp: frequency and gain ramps on every single tone (players CHIRP = 1 with the
+    240-bit wave word, generators RAMPS = 1)."""
+    return bool((c.get("player") or {}).get("chirp", False))
+
+
+def tone_ramps(tn, c):
+    """Does this tone entry play ramps? Single tones with [player] chirp; never a multi-tone block."""
+    return player_chirp(c) and tn.get("kind") != "multi"
+
+
+def gen_ramp_clocks(c):
+    """G cycles the ramps add between player and DAC (RAMP_CLOCKS with [player] chirp, else 0): a
+    single tone's generator core is that much later; Q2_DAC_LATENCY follows, like the pipeline options."""
+    return RAMP_CLOCKS if player_chirp(c) else 0
+
+
 def player_lead(tn, c):
     """G cycles a tone entry's player runs ahead of the others (its T_OFF grows by this, its
     generator's TZ_LOAD by 16 x this): the block's added clocks (block_lat), so that its output
     for player time T still leaves q2_core at T + Q2_DAC_LATENCY, like every other tone, and no
-    other generator is delayed. Its commands need this many more cycles of notice."""
-    return block_lat(tn, c)
+    other generator is delayed. Its commands need this many more cycles of notice. With [player]
+    chirp the single tones' cores are RAMP_CLOCKS later (the DAC latency grows by that) and a block,
+    whose cores have no ramps, leads that much less."""
+    lat = block_lat(tn, c)
+    return lat - gen_ramp_clocks(c) if lat else 0
 
 
 def max_player_lead(c):
@@ -231,7 +255,11 @@ def normalize(raw):
         if not isinstance(pl, dict):
             p.append("player: a table, e.g. [player] pipe = 13.")
         else:
-            _unknown(pl, {"pipe", "start_queue"}, "player", p)
+            _unknown(pl, {"pipe", "start_queue", "chirp"}, "player", p)
+            if pl.get("chirp", False) not in (True, False):
+                p.append(f"player.chirp = {pl.get('chirp')!r}: true or false.")
+            elif not pl.get("chirp", False):
+                pl.pop("chirp", None)
             if pl.get("pipe", 12) not in (12, 13):
                 p.append(f"player.pipe = {pl.get('pipe')!r}: 12 or 13.")
             elif pl.get("pipe", 12) == 12:
@@ -384,6 +412,15 @@ def normalize(raw):
                                             for tn in (ch.get("tones") if isinstance(ch.get("tones"), list) else [])):
         w.append(f"floorplan = {c.get('floorplan')!r}: the plan places a multi-tone block like one generator (its "
                  "region is not sized for several cores); floorplan = \"none\" leaves it to Vivado.")
+    if player_chirp(c):
+        mts = [tn.get("name", "?") for ch in chans if isinstance(ch, dict)
+               for tn in (ch.get("tones") if isinstance(ch.get("tones"), list) else [])
+               if isinstance(tn, dict) and tn.get("kind") == "multi"]
+        if mts:
+            # the rule: multi-tone blocks have no ramps (their cores are q2_mtone / q2_mtbl, no ramp inputs)
+            w.append(f"player.chirp: multi-tone blocks ({', '.join(mts)}) have no ramps (their players stay CHIRP = 0 "
+                     "and drop frate, grate and the ramp end; the description says ramps = 0 for them); only the "
+                     "single tones play chirps.")
     nuram = sum(board.tone_env_cost(tn, tn["envelope_words"])[2] for ch in chans if isinstance(ch, dict)
                 for tn in ch.get("tones", []) if isinstance(tn, dict) and tn.get("envelope_words") in board.ENV_SIZES)
     if nuram > board.DEVICE["uram"]:

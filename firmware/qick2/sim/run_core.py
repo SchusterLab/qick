@@ -88,22 +88,37 @@ def is_raw(c, k):
     return c["captures"][k].get("type") == "q2_rawcap"
 
 
-def tone_program(k, big):
+# ramps ([player] chirp): a chirp, a gain ramp and both together, with every ramp end. frate is 48 bits
+# (16 fractional) per sample, grate signed 32 bits (16 fractional) per sample
+CH_FRATE = 0x0003_1234_5678          # +0.012 of the sample rate over 64 samples (about 4 x fb's step)
+CH_GRATE = (-(150 << 16) - 0x1234) % (1 << 32)   # -150.07 gain LSB per sample (a signed 32-bit word)
+CH_GRATE_UP = (400 << 16) + 0x0ABC   # +400.04 per sample: from gain 1000 past full scale (saturates)
+
+
+def tone_program(k, big, ramps=False):
     """Tables of tone k: tone 0 the drive-like program of the player bench (four pulses, a
     virtual Z, the first gain from slot 0); other tones one long readout-like pulse that
-    overlaps them. big: gains near full scale."""
+    overlaps them. big: gains near full scale. ramps (a tone with [player] chirp): the second
+    pulse is a chirp with rampEnd toFrameStart (the fourth pulse, on the same frame, and the next
+    repetition follow it), the fourth a falling chirp with a falling gain ramp (coherent); the
+    readout-like pulse a coherent chirp with a rising gain ramp (saturating in the clip case).
+    (toFrame is left out: its frame step depends on absolute time, and the bench's player model
+    runs from t0; the player bench, slab/sim/qick2_player/chirp_check.py, covers it.)"""
     cfg = drv.default_cfg()
     fa, fb, fd = 0x0A3D70A4, 0x147AE148, 0x2E147AE1
     g = 32000 if big else 1
+    rk = (lambda **kw: kw) if ramps else (lambda **kw: {})
     if k == 0:
         return cfg, drv.compile_pulses([
             dict(t=0, freq=fa, gain=Slot(0), env=0, dur=16),
-            dict(t=1, freq=fb, gain=min(32000, 9000 * g), env=1, dur=32),
+            dict(t=1, freq=fb, gain=min(32000, 9000 * g), env=1, dur=32, **rk(frate=CH_FRATE, rampEnd="toFrameStart")),
             dict(t=3, freq=fa, gain=min(32000, 8000 * g), env=4, dur=16, frame=1, inc=1 << 30, when="before"),
-            dict(t=4, freq=fd, phase=0x40000000, gain=min(32000, 7000 * g), env=5, dur=48),
+            dict(t=4, freq=fd, phase=0x40000000, gain=min(32000, 7000 * g), env=5, dur=48,
+                 **rk(frate=(-CH_FRATE) % (1 << 48), grate=CH_GRATE)),
         ], cfg, reps=2, length=8)
     f = (0x3B000000 + 0x01234567 * k) & 0xFFFFFFFF
-    return cfg, drv.compile_pulses([dict(t=1, freq=f, phase=0x1000 * k, gain=min(32000, 8000 * g), env=0, dur=8 * L)],
+    return cfg, drv.compile_pulses([dict(t=1, freq=f, phase=0x1000 * k, gain=min(32000, 8000 * g), env=0, dur=8 * L,
+                                         **rk(frate=CH_FRATE >> 2, grate=CH_GRATE_UP if big else CH_GRATE_UP >> 4))],
                                    cfg, reps=1, length=10)
 
 
@@ -180,7 +195,7 @@ def main():
     # generator pipeline options delay the loopback by gen_pipe_clocks G (16 RO_F of phase per G):
     # turn the readout template with it so that the bits still follow the gains
     global RO_PHASE
-    RO_PHASE = (RO_PHASE - 16 * RO_F * schema.gen_pipe_clocks(c)) & 0xFFFFFFFF
+    RO_PHASE = (RO_PHASE - 16 * RO_F * (schema.gen_pipe_clocks(c) + schema.gen_ramp_clocks(c))) & 0xFFFFFFFF
     gdir = os.path.join(work, "gen")
     out = gen.generate(c, gdir, uid=UID)
     P, desc = out["plan"], out["desc"]
@@ -217,7 +232,7 @@ def main():
     os.makedirs(work, exist_ok=True)
     progs = {}
     for case in ("overlap", "clip", "cond"):
-        progs[case] = [tone_program(t["k"] if t["k"] == 0 else 1 + t["index"], case == "clip") for t in tones]
+        progs[case] = [tone_program(t["k"] if t["k"] == 0 else 1 + t["index"], case == "clip", t["ramps"]) for t in tones]
     if P["readouts"]:
         # readout cases: tone 0 the drive program, the other tones one readout pulse (gain from
         # slot 0) with a constant envelope, so the looped-back pulse gives a steady I + jQ
@@ -1805,13 +1820,20 @@ def parse(path):
 
 
 def expected_tone(res, t0, env, nclk):
+    """Expected samples of a single tone from its player records. Ramps (frate, grate; 0 without
+    [player] chirp) as the generator's RAMPS = 1, gain order 1 rules (gen_model.py, emu/samples.py):
+    phase(n) = floor(((R ((phase + f n) mod 2^32) + frate tri(n)) mod 2^48) / R),
+    gain(n) = sat16(floor((g R + grate n) / R)), R = 2^16, n samples from the pulse's first."""
+    R = 1 << 16
     exp = np.zeros((nclk, L), dtype=np.int64)
     for e in res.pulses:
         for k in range(e.dur):
             s = (e.t + t0) * L + e.sub + k
-            th = (e.phase + e.freq * L * t0 + e.freq * k) % (1 << 32)
+            base = (e.phase + e.freq * L * t0 + e.freq * k) % (1 << 32)
+            th = ((R * base + (e.frate % (1 << 48)) * (k * (k - 1) // 2)) % (1 << 48)) >> 16
+            gk = max(-32768, min(32767, (e.gain * R + e.grate * k) >> 16))
             w, j = e.env + k // L, k % L
-            exp[s // L, s % L] = gm.cand_rtl_output(np.array([th]), env[w, j, 0], env[w, j, 1], e.gain)[0]
+            exp[s // L, s % L] = gm.cand_rtl_output(np.array([th]), env[w, j, 0], env[w, j, 1], gk)[0]
     return exp
 
 

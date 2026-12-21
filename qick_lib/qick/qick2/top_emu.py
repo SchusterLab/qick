@@ -213,6 +213,7 @@ class Result:
         self.tones = {}           # name -> player_emu result
         self.avg = {}             # readout name -> averager bookkeeping (Q2Emu.averager)
         self.flags = {}
+        self.unsupported = {}     # tone name -> the player's sticky 'unsupported' flag (Q2Emu.tone_ramps)
         self.ninstr = 0
 
     def shift_to(self, mark):
@@ -243,6 +244,23 @@ class Q2Emu:
             return tb
         tb2 = copy.copy(tb)
         tb2.cfg = dataclasses.replace(tb.cfg, pipe=pp)
+        return tb2
+
+    def tone_ramps(self, t):
+        """(player CHIRP, generator ramps) of tone t from the description (missing: 0). A tone plays
+        frequency and gain ramps only with both ([player] chirp = true). CHIRP = 0: the player drops
+        frate, grate and the ramp end at its table read (pulses flat, frames as without the ramp, no
+        flag). CHIRP = 1 before a generator without ramps: frames follow the ramp end, the generator
+        plays flat, and the player sets 'unsupported'."""
+        d = self.desc["tones"][self._tone(t)]
+        return (bool(((d.get("player") or {}).get("params") or {}).get("CHIRP", 0)),
+                bool((d.get("generator") or {}).get("ramps", 0)))
+
+    @staticmethod
+    def _no_ramps(tb):
+        """Tables as a CHIRP = 0 player reads them: frate, grate 0 and the ramp end coherent."""
+        tb2 = copy.copy(tb)
+        tb2.pulses = [dataclasses.replace(p, frate=0, grate=0, rampEnd="coherent") for p in tb.pulses]
         return tb2
 
     def _tone(self, t):
@@ -460,8 +478,19 @@ class Q2Emu:
             if not sched:
                 continue
             t0 = sched[0][0] - 10
-            R.tones[name] = Player(self._with_pipe(tb)).run(until + self.toff + lead - t0, drv.cmd_inputs(sched, cfg, t0))
+            chirp, gramps = self.tone_ramps(i)
+            tbr = self._with_pipe(tb) if chirp else self._no_ramps(self._with_pipe(tb))
+            res = Player(tbr).run(until + self.toff + lead - t0, drv.cmd_inputs(sched, cfg, t0))
+            # 'unsupported': a sub-clock start (the generators play whole clocks), or a ramp the
+            # generator cannot play (then the records it plays are flat)
+            unsup = any(e.sub for e in res.pulses)
+            if chirp and not gramps and any(e.frate or e.grate for e in res.pulses):
+                unsup = True
+                res.log = [(r[0], dataclasses.replace(r[1], frate=0, grate=0)) + tuple(r[2:]) if r[0] == "pulse" else r
+                           for r in res.log]
+            R.tones[name] = res
             R.tones[name].t0 = t0
+            R.unsupported[name] = unsup
         R.flags = {n: dict(late=r.flags.late, overlap=r.flags.overlap, stale=r.flags.stale, underrun=r.flags.underrun)
                    for n, r in R.tones.items()}
         return R

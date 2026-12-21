@@ -73,6 +73,12 @@ def timing(c):
     n = schema.gen_pipe_clocks(c)
     t["gen_pipe_clocks"] = n
     t["dac_latency"] += n
+    if schema.player_chirp(c):
+        # [player] chirp: the single tones' generator cores have ramps, RAMP_CLOCKS later (measured
+        # in run_core.py); like a pipeline option the whole image's DAC latency follows (a multi-tone
+        # block's player leads that much less instead: schema.player_lead)
+        t["gen_ramp_clocks"] = schema.gen_ramp_clocks(c)
+        t["dac_latency"] += t["gen_ramp_clocks"]
     # a multi-tone block adds clocks before its generator core(s) (MT_LAT full-rate, mtbl_lat
     # band-limited); its player runs that far ahead instead (schema.player_lead: T_OFF and the
     # generator's TZ_LOAD), so every tone keeps the DAC latency of a plain generator and no other
@@ -93,9 +99,24 @@ Q2_RANGE = 0x0100_0000
 # by the step-1 simulation (sim/run_s1.py) for this generator: see slab/notes/qick2-top.md
 AVG_PIPE = 2          # R registers between a readout's trace outputs and its averager (all signals alike)
 PLAYER = dict(CHIRP=0, KE=16, D_LEAD=24, CNOTICE=24, FIFO=32, LW=4, T_OFF=20, TIME_ZERO=1, TP_NUM=1, TP_DEN=1)
+# With [player] chirp a single tone's player also gets CHIRP = 1 and RAMP_WORD = 1 (player_params).
 # FIFO: pulse records outstanding at the generator (not a command limit). CMDQ (from the
 # configuration, player_start_queue, default 8): startAt commands a player holds before their
 # times; one more is dropped and sets cmd_lost.
+
+def player_params(t):
+    """qick2_player_axi parameters of plan tone t (T_OFF with its lead; CMDQ apart). A tone with
+    ramps (schema.tone_ramps): CHIRP = 1 and the 240-bit wave word (RAMP_WORD = 1)."""
+    prm = dict(PLAYER, T_OFF=PLAYER["T_OFF"] + t["lead"])
+    if t.get("ramps"):
+        prm.update(CHIRP=1, RAMP_WORD=1)
+    return prm
+
+
+def wave_width(t):
+    """Bits of tone t's wave word: 240 with ramps (frate, grate), else the v6 word's 160."""
+    return 240 if t.get("ramps") else 160
+
 
 SOURCES_CORE = [
     "qick2/hdl/q2_axil_split.sv", "qick2/hdl/q2_sys.sv", "qick2/hdl/q2_cmd_sw.sv",
@@ -155,7 +176,7 @@ def plan(c):
                               multi=(dict(count=tn["count"], sets=tn["sets"], band=tn.get("band", "full"),
                                           lat=schema.block_lat(tn, c))
                                      if tn.get("kind") == "multi" else None),
-                              lead=schema.player_lead(tn, c)))
+                              lead=schema.player_lead(tn, c), ramps=schema.tone_ramps(tn, c)))
     dac_blocks = sorted({ch["dac"] for ch in c["channels"]})
     adc_blocks = sorted({cp["adc"] for cp in c["captures"]} | {ro["adc"] for ro in c.get("readouts", [])})
     # The sample clock goes from the distribution tile to the others through each tile in
@@ -384,12 +405,12 @@ def gen_core(c, P):
         i = t["index"]
         a(f"// ---------------------------------------------------------------- tone {i}: {t['name']} "
           f"(channel {c['channels'][t['channel']]['name']}, DAC {c['channels'][t['channel']]['dac']})")
-        a(f"wire [159:0] wave{i}_tdata; wire wave{i}_tvalid, wave{i}_tready;")
+        a(f"wire [{wave_width(t) - 1}:0] wave{i}_tdata; wire wave{i}_tvalid, wave{i}_tready;")
         nsub = nwords(t)
         a(f"wire [{256 * nsub - 1}:0] tone{i}_tdata; wire tone{i}_tvalid;")
         a(f"wire [31:0] env{i}_tdata; wire env{i}_tvalid, env{i}_tready;")
         # a block's player leads by its block latency (schema.player_lead): T_OFF + lead
-        prm = ", ".join(f".{k}({v + (t['lead'] if k == 'T_OFF' else 0)})" for k, v in PLAYER.items())
+        prm = ", ".join(f".{k}({v})" for k, v in player_params(t).items())
         if schema.player_start_queue(c) != 8:
             prm += f", .CMDQ({schema.player_start_queue(c)})"
         if t["lead"]:
@@ -420,9 +441,11 @@ def gen_core(c, P):
               f".TZ_LOAD({tzl}), .EXTRA_LAT(0), .PIPE_IN({gpp['pipe_in']}), .PIPE_PH({gpp['pipe_ph']}), "
               f".PIPE_DSP({gpp['pipe_dsp']}), .PIPE_OUT({gpp['pipe_out']})" + (", .TZ_FLAG(1)" if tzf else "") + f") u_gen{i} (")
         else:
+            if t["ramps"]:
+                a(f"// frequency and gain ramps ([player] chirp): 240-bit wave word, core {schema.RAMP_CLOCKS} G later")
             a(f"axis_sg_b_v1 #(.N({t['env_log2']}), .COMPAT_HALF(0), .TIME_ZERO(1), .TZ_LOAD(0), .EXTRA_LAT(0), "
               f".PIPE_IN({gpp['pipe_in']}), .PIPE_PH({gpp['pipe_ph']}), .PIPE_DSP({gpp['pipe_dsp']}), .PIPE_OUT({gpp['pipe_out']})"
-              + (", .TZ_FLAG(1)" if tzf else "") + f") u_gen{i} (")
+              + (", .TZ_FLAG(1)" if tzf else "") + (", .RAMPS(1)" if t["ramps"] else "") + f") u_gen{i} (")
         a(f"   .s_axi_aclk(aclk), .s_axi_aresetn(aresetn), {axi(idx['gen%d' % i], aw=6, prot=True)},")
         a(f"   .s0_axis_aclk(aclk), .s0_axis_aresetn(aresetn), .s0_axis_tdata(env{i}_tdata), .s0_axis_tvalid(env{i}_tvalid), .s0_axis_tready(env{i}_tready),")
         a(f"   .aclk(gclk), .aresetn(gr_g{i}), .s1_axis_tdata(wave{i}_tdata), .s1_axis_tvalid(wave{i}_tvalid), .s1_axis_tready(wave{i}_tready),")
@@ -1194,8 +1217,7 @@ def gen_description(c, P, seg, uid):
         ch = c["channels"][t["channel"]]
         tones.append(dict(index=t["index"], name=t["name"], channel=t["channel"], dac=ch["dac"],
                           player=dict(addr=reg[f"player{t['index']}"]["addr"],
-                                      params=dict(PLAYER, T_OFF=PLAYER["T_OFF"] + t["lead"],
-                                                  CMDQ=schema.player_start_queue(c)),
+                                      params=dict(player_params(t), CMDQ=schema.player_start_queue(c)),
                                       # startAt commands it holds before their times (one more: cmd_lost)
                                       start_queue=schema.player_start_queue(c),
                                       # G cycles this player's time runs ahead of the others' (a block's
@@ -1205,7 +1227,10 @@ def gen_description(c, P, seg, uid):
                           generator=dict(addr=reg[f"gen{t['index']}"]["addr"],
                                          type=gen_type(t),
                                          env_words=t["env_words"], samples_per_word=16, compat_half=0,
-                                         time_zero=1),
+                                         time_zero=1,
+                                         # frequency and gain ramps ([player] chirp; absent: none). A
+                                         # tone plays chirps with this and player.params.CHIRP = 1
+                                         **({"ramps": int(t["ramps"])} if schema.player_chirp(c) else {})),
                           kind="multi" if t["multi"] else "single",
                           multi=(dict(count=t["multi"]["count"], sets=t["multi"]["sets"],
                                       # tone table: stream words from sample address table_base (START_ADDR)
@@ -1310,6 +1335,8 @@ def gen_c_header(c, P):
          f"#define Q2_DAC_LATENCY {timing(c)['dac_latency']}     /* player time T leaves q2_core at T + this */",
          f"#define Q2_RES_BITS {schema.result_bits(c)}        /* result word bits: a window's bit index is tag[log2 - 1:0]; bits 31:16 from Q2_RES_HI */",
          f"#define Q2_GEN_PIPE {timing(c)['gen_pipe_clocks']}        /* generator pipeline options: extra G cycles in Q2_DAC_LATENCY */",
+         *([f"#define Q2_GEN_RAMPS {timing(c)['gen_ramp_clocks']}       /* [player] chirp: ramped generator cores, extra G cycles in Q2_DAC_LATENCY */"]
+           if schema.player_chirp(c) else []),
          f"#define Q2_RO_LEAD_G {2 * TIMING['readout_lead_r']}       /* a window must reach its readout this many G cycles ahead */",
          f"#define Q2_NTONE {len(P['tones'])}", f"#define Q2_NREADOUT {len(P['readouts'])}"]
     if c.get("conductor"):
