@@ -2677,3 +2677,18 @@ whether the PS drains during the run). The cmdq part played one pulse for 7..16 
 RB: the player plays 2 G gates from its tables; a conductor start costs 390 ns on the board against 190 ns in
 the emulator (conductor model 2x optimistic: open), so streamed RB at full rate runs late and paced RB still
 shows late flags. This supports in-player random sequencing (lab/qick2-randseq).
+
+## 2026-12-21: QICK II envelope capacity (`slab/notes/qick2-envelopes.md`)
+
+The lab head asked how much envelope time QICK II has against the current firmware. At N = 35 a
+4096-word memory is 7.62 µs, the g1 drive (1024 words) 1.9 µs, x16-ref 75 µs for the board; stock
+on the board is about 260 µs, because int4 stores one sample per 430 MS/s clock. The g1 drive can
+go to 4096 words at no cost (its 512-bit memory already uses 8 URAM). The readout envelope is
+stored flat sample by sample: 5 µs uses 66 % of its memory, 10 µs does not fit. Model results
+(`slab/sim/qick2_envelopes/env_capacity.py`): a constant segment (outsel 1) equals a stored flat
+envelope bit for bit (0 of 12800 samples differ); per-pulse interpolation x4/x8/x16 with cubic
+stays at the 16-bit floor for σ ≥ 4 ns at x8 and σ ≥ 10 ns at x16; time-stretched unit shapes add
+no error beyond the interpolator; DDR streaming fits only a few channels at x8-x16. The stock int4
+FIR's coefficient file models to images near −22 dBc and ±13 % per-phase gain: to check on a board.
+Recommendation: constant segments and 4096-word g1 drive now; then interpolation in DSP slices
+plus unit shapes for x16 (about 44 DSP, 4 RAMB36, 1 k LUT per tone).
