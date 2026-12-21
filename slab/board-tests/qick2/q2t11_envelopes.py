@@ -15,7 +15,7 @@ rabi  one run per shape: rows = drive amplitude (slot 0) from 0 to --rabi-factor
                significant, else --drag-beta)
         tri    a triangle made by gain ramps on a flat envelope (two pulses: grate up from gain 0,
                then grate down from the row's gain; slots 0..2), twice the Gaussian's area in length.
-               A drive player built without ramps (CHIRP = 0, image g1) cannot: the triangle then
+               A drive tone without ramps (image g1: player CHIRP = 0, generator without ramps) cannot: the triangle then
                comes from a table (shape 'tri_table') unless --assume-ramps (the player then plays
                unramped flat pulses and raises its 'unsupported' flag, which the run records).
       Each shape's Rabi fit gives its pi amplitude; pi amplitude x envelope area is the rotation
@@ -61,7 +61,7 @@ def add_args(p):
     p.add_argument('--beta-steps', type=int, default=11)
     p.add_argument('--reps-drag', type=int, default=1000, help='repetitions of the DRAG run')
     p.add_argument('--assume-ramps', action='store_true',
-                   help='build the gain-ramp triangle even when the drive player has no ramps (CHIRP = 0)')
+                   help='build the gain-ramp triangle even when the drive tone has no ramps')
 
 
 def drag_part(board, args, res, st, words):
@@ -167,7 +167,8 @@ def rabi_part(board, args, res, st, words, beta):
     shapes = list(args.shapes)
     if 'tri' in shapes and not ramps:
         shapes[shapes.index('tri')] = 'tri_table'
-        res.note('rabi: the drive player has no ramps (CHIRP = 0): the triangle comes from a table (tri_table); '
+        res.note('rabi: the drive tone has no ramps (player CHIRP and generator ramps): the triangle comes from '
+                 'a table (tri_table); '
                  '--assume-ramps builds it from gain ramps anyway')
     limit = board.limits['max_gain']
     _, area_ref = st.ref_pulse()
@@ -189,7 +190,7 @@ def rabi_part(board, args, res, st, words, beta):
         rs.load(st.f_r_gen, st.nr)
         name = 'rabi %s' % shape
         out = QQ.run_rows(board, args, res, st, rs, rows, words, name,
-                          expect_unsupported=(shape == 'tri' and not st.ramps), ramps_sim=st.ramps)
+                          expect_unsupported=(shape == 'tri' and not st.ramps and QQ.ramps_raise_unsupported(st.t_drv)), ramps_sim=st.ramps)
         P = out['P'][2:]
         QQ.store_run(res, 'rabi_%s' % shape, [0, 0] + list(amps), out)
         fit = F.rabi_amp(amps, P, out['sigma_P'], kind=name)

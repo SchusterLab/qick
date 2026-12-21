@@ -1925,6 +1925,33 @@ def test_qubit_tests_refuse_what_they_cannot(tmp_path):
     assert r.returncode != 0 and "envelope memory" in r.stdout, r.stdout[-3000:]
 
 
+def test_has_ramps_needs_player_and_generator():
+    """A tone plays ramps only with CHIRP = 1 on its player and ramps on its generator (the v6 wave word
+    has no ramp fields: a CHIRP = 1 player alone plays ramps flat and sets 'unsupported'); a missing key
+    means none. q2t12 SKIPs on a board without them, runs with them, and dry runs always simulate them."""
+    QQ = _q2qubit()
+    sys.path.insert(0, os.path.join(REPO, "slab", "board-tests", "qick2"))
+    import q2t12_chirp as T12
+    import q2_harness as Q
+    tone = lambda p, g: dict(name="drive", player=dict(params=p), generator=g)   # noqa: E731
+    assert not QQ.has_ramps({}) and not QQ.has_ramps(tone({}, {}))
+    assert not QQ.has_ramps(tone({"CHIRP": 1}, {})) and not QQ.has_ramps(tone({"CHIRP": 1}, {"ramps": 0}))
+    assert not QQ.has_ramps(tone({"CHIRP": 0}, {"ramps": 1})) and not QQ.has_ramps(tone({}, {"ramps": 1}))
+    assert QQ.has_ramps(tone({"CHIRP": 1}, {"ramps": 1}))
+
+    class R:
+        notes = []
+        def note(self, m): self.notes.append(m)   # noqa: E301,E704
+    g1 = tone({"CHIRP": 0}, {"ramps": 0})
+    with pytest.raises(Q.Skip):
+        T12.ramp_plan(g1, False, False, R())
+    assert T12.ramp_plan(tone({"CHIRP": 1}, {"ramps": 1}), False, False, R()) == (False, True)
+    # --assume-ramps: a CHIRP = 0 player drops the ramps silently; CHIRP = 1 before a generator without them flags
+    assert T12.ramp_plan(g1, False, True, R()) == (False, False)
+    assert T12.ramp_plan(tone({"CHIRP": 1}, {}), False, True, R()) == (True, False)
+    assert T12.ramp_plan(g1, True, False, R()) == (False, True)
+
+
 def test_deliver_and_bundle_list_the_qubit_programs_and_tests():
     from q2cfg import deliver
     names = [p for p, _ in deliver.programs(dict(conductor=dict(memory_kb=16), readouts=[1], averagers=[1]), "/x")]

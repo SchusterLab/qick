@@ -89,8 +89,22 @@ def pick_tones(d, drive, read):
 
 
 def has_ramps(tone):
-    """Does this tone's player pass frequency and gain ramps (player parameter CHIRP)?"""
-    return bool(((tone.get('player') or {}).get('params') or {}).get('CHIRP', 1))
+    """Does this tone play frequency and gain ramps? Both ends must have them: the player built with
+    CHIRP = 1 (description tones[].player.params.CHIRP) and a generator that takes the ramp fields
+    (tones[].generator.ramps). A player with CHIRP = 1 in front of a generator without ramps (the v6
+    wave word) plays every ramp flat and raises its 'unsupported' flag. A missing key means no ramps
+    (descriptions written before the field existed)."""
+    chirp = ((tone.get('player') or {}).get('params') or {}).get('CHIRP', 0)
+    gen_ramps = (tone.get('generator') or {}).get('ramps', 0)
+    return bool(chirp) and bool(gen_ramps)
+
+
+def ramps_raise_unsupported(tone):
+    """Does a ramp on this tone set the player's 'unsupported' flag? Only with CHIRP = 1 in front of a
+    generator without ramps (the wrapper sees the rate and cannot pass it on). A CHIRP = 0 player
+    drops frate, grate and the ramp end at its table read: the pulse plays flat and no flag is set."""
+    chirp = ((tone.get('player') or {}).get('params') or {}).get('CHIRP', 0)
+    return bool(chirp) and not (tone.get('generator') or {}).get('ramps', 0)
 
 
 def program(board, args, res, name):
@@ -212,7 +226,7 @@ class Setup:
         board.gain_word(args.pi_amp)
         self.drive_mem = self.t_drv['generator']['env_words'] * 16
         self.ramps = has_ramps(self.t_drv)
-        res.measure('drive player passes ramps (CHIRP)', self.ramps)
+        res.measure('drive tone plays ramps (player CHIRP and generator ramps)', self.ramps)
         c_drv, c_read = self.t_drv['channel'], self.t_read['channel']
         board.set_dac_card(c_read, args.dac_att[0], args.dac_att[1], filt(args.dac_filter))
         if c_drv != c_read:
@@ -493,7 +507,7 @@ def run_rows(board, args, res, st, rs, rows, words, name, expect_unsupported=Fal
             bad = [k for k in ('late', 'overlap', 'stale', 'underrun', 'cmd_lost', 'slot_late') if snap.get(k)]
             res.check('%s: player %s no late, overlap or lost-command flag' % (name, tn['name']), not bad, bad, 'none')
             if tn is st.t_drv:
-                res.check('%s: player %s unsupported flag %s' % (name, tn['name'], 'set (ramps on a CHIRP = 0 player)'
+                res.check('%s: player %s unsupported flag %s' % (name, tn['name'], 'set (ramps on a tone without ramps)'
                                                                  if expect_unsupported else 'clear'),
                           bool(snap.get('unsupported')) == expect_unsupported, snap.get('unsupported'),
                           expect_unsupported, required=not expect_unsupported)

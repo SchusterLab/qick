@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
 """Q2T12 frequency ramps (chirps) on a qubit: adiabatic rapid passage, and phase continuity across a chirp.
 
-Needs a drive player built with ramps (player parameter CHIRP = 1). The g1 images have CHIRP = 0:
-on such a board the test SKIPs (with --assume-ramps it runs anyway and records the player's
-'unsupported' flag: the pulses then play unramped). A dry run on such an image simulates a player
-with ramps and says so.
+Needs a drive tone that plays ramps end to end: the player built with CHIRP = 1 and a generator that
+takes the ramp fields, as the image description says (tones[].player.params.CHIRP and
+tones[].generator.ramps; configuration option [player] chirp = true). A CHIRP = 1 player alone is not
+enough: in front of a generator without ramps it plays every ramp flat and sets its 'unsupported' flag.
+The g1 images have neither: on such a board the test SKIPs (with --assume-ramps it runs anyway and
+records the player's flags: the pulses then play unramped; a CHIRP = 1 player sets 'unsupported',
+a CHIRP = 0 player drops the ramps silently). A dry run on such an image
+simulates a tone with ramps and says so.
 
 The conductor runs s3_rows.hex (as q2t11), reference rows 'g' and 'e' give each row's population P.
 
@@ -213,25 +217,35 @@ def continuity_part(board, args, res, st, words, ramps_sim, expect_unsup):
     res.plot(draw)
 
 
+def ramp_plan(tone, fake, assume_ramps, res):
+    """(expect the player's unsupported flag, simulate ramps) for the drive tone (description entry):
+    with ramps (q2_qubit.has_ramps) or without; raises Q.Skip on a board whose drive tone has none
+    (unless --assume-ramps)."""
+    name = tone['name']
+    if QQ.has_ramps(tone):
+        return False, True
+    if fake:
+        res.note('this image\'s drive tone has no ramps (player CHIRP and generator ramps): a board run SKIPs '
+                 '(or, with --assume-ramps, plays the pulses unramped); this dry run simulates a tone with ramps')
+        return False, True
+    if not assume_ramps:
+        raise Q.Skip('the drive tone %s has no frequency ramps (the description needs player CHIRP = 1 and '
+                     'generator ramps): an image built with [player] chirp = true is needed (--assume-ramps '
+                     'runs anyway)' % name)
+    unsup = QQ.ramps_raise_unsupported(tone)
+    res.note('--assume-ramps on a tone without ramps: the chirps play unramped; the player\'s unsupported '
+             'flag is %s' % ('expected (CHIRP = 1 player, generator without ramps)' if unsup else
+                             'not expected (a CHIRP = 0 player drops the ramps at its table read)'))
+    return unsup, False
+
+
 def body(board, args, res):
     if args.freq_q is None and board.fake:
         args.freq_q = 1500.0
     fq = args.freq_q or 0.0
     st = QQ.Setup(board, args, res, drive_freqs=[fq - args.span_mhz, fq + args.span_mhz, fq + args.far_mhz,
                                                  fq + args.far_mhz + args.far_span_mhz])
-    expect_unsup = False
-    if not st.ramps:
-        if board.fake:
-            res.note('this image\'s drive player has no ramps (CHIRP = 0): a board run SKIPs (or, with '
-                     '--assume-ramps, plays the pulses unramped); this dry run simulates a player with ramps')
-        elif not args.assume_ramps:
-            raise Q.Skip('the drive player %s has no frequency ramps (player parameter CHIRP = 0): an image built '
-                         'with CHIRP = 1 is needed (--assume-ramps runs anyway)' % st.t_drv['name'])
-        else:
-            res.note('--assume-ramps on a CHIRP = 0 player: the chirps play unramped; the player\'s unsupported '
-                     'flag is expected')
-            expect_unsup = True
-    ramps_sim = st.ramps or board.fake
+    expect_unsup, ramps_sim = ramp_plan(st.t_drv, board.fake, args.assume_ramps, res)
     words = QQ.program(board, args, res, 's3_rows')
     for part in args.parts:
         if part == 'arp':
