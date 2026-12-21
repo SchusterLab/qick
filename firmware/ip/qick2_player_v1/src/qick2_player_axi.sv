@@ -44,6 +44,11 @@
 // representable; such pulses set the sticky "unsupported" flag (and are played as whole-clock,
 // unramped pulses).
 //
+// RAMP_WORD = 1 (with CHIRP = 1; QICK II option [player] chirp = true): the wave word is 240
+// bits, the v6 word plus grate [191:160] (ps_grate, signed GW+RF bits) and frate [239:192]
+// (ps_frate, PW+RF bits), for axis_sg_b_v1 built with RAMPS = 1, which plays both ramps.
+// Then only a sub-clock start sets "unsupported". RAMP_WORD = 0: the 160-bit word as above.
+//
 // Register map (32-bit words, byte offsets):
 //   0x00 CTRL    rw  [0] hold the player in reset (1 after aresetn)
 //   0x04 SEL     rw  [2:0] table: 0 pulse, 1 schedule, 2 block, 3 lookup target,
@@ -88,7 +93,9 @@ module qick2_player_axi #(
    parameter int TIME_ZERO = 1,   // 1: follow the tProc time base; 0: time from reset
    parameter int TP_NUM  = 1,     // aclk / t_clk = TP_NUM / TP_DEN (tProc-time commands)
    parameter int TP_DEN  = 1,
-   parameter int CMDQ    = 8      // pending startAt commands (power of two, 8..128); more are dropped (cmd_lost)
+   parameter int CMDQ    = 8,     // pending startAt commands (power of two, 8..128); more are dropped (cmd_lost)
+   parameter int RAMP_WORD = 0,   // 1: 240-bit wave word with frate and grate (above; needs CHIRP = 1)
+   parameter int WW      = RAMP_WORD ? 240 : 160   // wave word width (derived; do not set)
 )(
    input  wire          s_axi_aclk,
    input  wire          s_axi_aresetn,
@@ -117,7 +124,7 @@ module qick2_player_axi #(
    input  wire [167:0]  s_cmd_axis_tdata,
    input  wire          s_cmd_axis_tvalid,
    output wire          s_cmd_axis_tready,
-   output reg  [159:0]  m_wave_axis_tdata,
+   output reg  [WW-1:0] m_wave_axis_tdata,
    output reg           m_wave_axis_tvalid,
    input  wire          m_wave_axis_tready,
 
@@ -328,28 +335,34 @@ qick2_player #(.SPC(SPC), .PW(PW), .RF(RF), .GW(GW), .SW(SW), .NF(NF), .NS(NS), 
 reg wave_lost = 1'b0, unsup = 1'b0;
 reg [31:0] npulse = '0, ncmd = '0;
 wire pass = cv && !pc;                   // today's wave word (sg_translator's mapping)
-always @(posedge aclk) begin
-   m_wave_axis_tvalid <= (ps_valid && !prst) || pass;
-   m_wave_axis_tdata  <= '0;
+always @(posedge aclk) begin : WAVE
+   logic [239:0] w;                      // the 240-bit word; the low WW bits leave
+   w = '0;
    if (ps_valid) begin
-      m_wave_axis_tdata[31:0]    <= ps_freq;
-      m_wave_axis_tdata[63:32]   <= ps_frame + ps_ph0[PW-1:0];
-      m_wave_axis_tdata[79:64]   <= ps_env;
-      m_wave_axis_tdata[111:96]  <= ps_gain[15:0];
-      m_wave_axis_tdata[143:128] <= (ps_dur == 0) ? 16'd1 : 16'((ps_dur + SW'(SPC - 1)) / SPC);
-      m_wave_axis_tdata[147]     <= 1'b1;
+      w[31:0]    = ps_freq;
+      w[63:32]   = ps_frame + ps_ph0[PW-1:0];
+      w[79:64]   = ps_env;
+      w[111:96]  = ps_gain[15:0];
+      w[143:128] = (ps_dur == 0) ? 16'd1 : 16'((ps_dur + SW'(SPC - 1)) / SPC);
+      w[147]     = 1'b1;
+      if (RAMP_WORD) begin
+         w[191:160] = 32'(ps_grate);
+         w[239:192] = 48'(ps_frate);
+      end
    end else begin
-      m_wave_axis_tdata[63:0]    <= cw[63:0];         // freq, phase
-      m_wave_axis_tdata[79:64]   <= cw[79:64];        // addr
-      m_wave_axis_tdata[111:96]  <= cw[103:88];       // gain
-      m_wave_axis_tdata[143:128] <= cw[135:120];      // nsamp
-      m_wave_axis_tdata[148:144] <= cw[156:152];      // phrst, stdysel, mode, outsel
+      w[63:0]    = cw[63:0];              // freq, phase
+      w[79:64]   = cw[79:64];             // addr
+      w[111:96]  = cw[103:88];            // gain
+      w[143:128] = cw[135:120];           // nsamp
+      w[148:144] = cw[156:152];           // phrst, stdysel, mode, outsel
    end
+   m_wave_axis_tvalid <= (ps_valid && !prst) || pass;
+   m_wave_axis_tdata  <= w[WW-1:0];
    if (prst) begin wave_lost <= 1'b0; unsup <= 1'b0; npulse <= '0; ncmd <= '0; end
    else begin
       if (m_wave_axis_tvalid && !m_wave_axis_tready) wave_lost <= 1'b1;
       if (ps_valid && pass) wave_lost <= 1'b1;        // a passed word in a pulse's cycle: dropped
-      if (ps_valid && (ps_sub != 0 || ps_frate != 0 || ps_grate != 0)) unsup <= 1'b1;
+      if (ps_valid && (ps_sub != 0 || (!RAMP_WORD && (ps_frate != 0 || ps_grate != 0)))) unsup <= 1'b1;
       // counts: the valid bit as the enable, not as the adder's carry-in (cv -> ncmd ran
       // through the whole carry chain)
       if (m_wave_axis_tvalid) npulse <= npulse + 1'b1;

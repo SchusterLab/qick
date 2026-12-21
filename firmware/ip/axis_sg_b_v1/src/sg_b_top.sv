@@ -14,6 +14,17 @@
 // aligned to the common period of the two clocks the delay is the same at every reset, and
 // TZ_LOAD (in samples) absorbs it. Time offsets/updates of the tProc (time_init, time_updt)
 // are not followed: only phrst and time zero move this counter.
+//
+// RAMPS = 1 (QICK II, configuration option [player] chirp = true): the wave word is 240 bits,
+// the v6 word plus grate [191:160] (signed, 16 fractional bits, gain LSB per sample) and frate
+// [239:192] (16 fractional bits, frequency LSB per sample), as qick2_player_axi RAMP_WORD = 1
+// writes them, and the core is built with RAMPS = 1, GORD = 1 (the player's linear gain ramp):
+//   phase(n) = floor(((R (f t + phase) + f R n + frate tri(n)) mod 2^48) / R)
+//   gain(n)  = sat16(floor((g R + grate n) / R)),   R = 2^16, tri(n) = n (n - 1) / 2,
+// n samples from the pulse's first (whole-clock starts: SR stays 0). The core is 2 clocks
+// later than with RAMPS = 0 (gen_model LATENCY ramps1 - base; measured again in the QICK II
+// core bench). A periodic replay restarts the ramp. RAMPS = 0: the 160-bit word and the core
+// exactly as before.
 `timescale 1ns/1ps
 module sg_b_top #(
    parameter N           = 12,   // envelope words: 2^N, each 16 samples
@@ -27,7 +38,9 @@ module sg_b_top #(
    parameter PIPE_DSP    = 0,
    parameter PIPE_OUT    = 0,
    parameter FOLD_NEG    = 0,    // carrier fold negations precomputed (area only, same output)
-   parameter TZ_FLAG     = 0     // 1: time zero from t_time_zero_i (registered by the time source) instead of a 48-bit compare
+   parameter TZ_FLAG     = 0,    // 1: time zero from t_time_zero_i (registered by the time source) instead of a 48-bit compare
+   parameter RAMPS       = 0,    // 1: frequency and gain ramps, 240-bit wave word (above)
+   parameter WW          = (RAMPS != 0) ? 240 : 160   // wave word width (derived; do not set)
 )(
    input  wire               aresetn,
    input  wire               aclk,
@@ -36,7 +49,7 @@ module sg_b_top #(
    input  wire [31:0]        s0_axis_tdata_i,
    input  wire               s0_axis_tvalid_i,
    output wire               s0_axis_tready_o,
-   input  wire [159:0]       s1_axis_tdata_i,
+   input  wire [WW-1:0]      s1_axis_tdata_i,
    input  wire               s1_axis_tvalid_i,
    output wire               s1_axis_tready_o,
    input  wire               m_axis_tready_i,
@@ -52,8 +65,8 @@ localparam L = 16;
 
 // ------------------------------------------------------------------ wave FIFO (as v6)
 wire          fifo_rd_en, fifo_full, fifo_empty;
-wire [159:0]  fifo_dout;
-fifo_xpm #(.B(160), .N(16)) fifo_i (
+wire [WW-1:0] fifo_dout;
+fifo_xpm #(.B(WW), .N(16)) fifo_i (
    .rstn(aresetn), .clk(aclk),
    .wr_en(s1_axis_tvalid_i), .din(s1_axis_tdata_i),
    .rd_en(fifo_rd_en), .dout(fifo_dout),
@@ -132,6 +145,16 @@ wire [1:0]  w_outsel = fifo_dout[145:144];
 wire        w_mode   = fifo_dout[146];
 wire        w_stdy   = fifo_dout[147];
 wire        w_phrst  = fifo_dout[148];
+// ramp fields (RAMPS = 1 only; 0 otherwise, so the core's ramp inputs are constant)
+wire [31:0] w_grate;
+wire [47:0] w_frate;
+generate if (RAMPS != 0) begin : G_rw
+   assign w_grate = fifo_dout[191:160];
+   assign w_frate = fifo_dout[239:192];
+end else begin : G_norw
+   assign w_grate = 32'd0;
+   assign w_frate = 48'd0;
+end endgenerate
 
 // act and lastc are kept as NCP identical copies, one per consumer group (one register
 // fanned out to the FIFO read and to every word register was a long route in the full
@@ -146,6 +169,8 @@ reg  [N-1:0] addr0;
 reg  [15:0] nsamp0;
 reg  [31:0] tcnt = 32'd0, pinc_a, phase_a;
 reg  [15:0] gain_a;
+reg  [31:0] grate_a;
+reg  [47:0] frate_a;
 reg  [1:0]  outsel_a;
 reg         mode_a = 1'b0, stdy_a = 1'b0;
 reg         ev_v = 1'b0;           // a word (or a periodic replay) starts in this clock
@@ -200,6 +225,7 @@ always @(posedge aclk) begin
    if (rd2) begin
       addr0 <= w_addr[N-1:0];  nsamp0 <= w_nsamp;  nsamp0m <= w_nsamp - 1;
       pinc_a <= w_pinc;  phase_a <= w_phase;  gain_a <= w_gain;
+      grate_a <= w_grate;  frate_a <= w_frate;
       outsel_a <= w_outsel;
    end
 end
@@ -223,15 +249,16 @@ wire [31:0] t_core = tze ? TZ_LOAD : tcnt;
 
 // ------------------------------------------------------------------ datapath
 // One start event per word: whole clocks, nsamp x 16 samples (nsamp = 0: 65536 clocks).
-// Features of the core that the v6 word cannot express are off (SR, RAMPS, BB = 0).
+// Features of the core that the v6 word cannot express are off (SR, BB = 0; RAMPS only with
+// the 240-bit word, gain order 1: the player's linear ramp).
 // envelope read: ENV_LAT cycles (above)
 wire [255:0] core_dout; wire core_dvalid;
 wire [L*N-1:0] env_raddr_c;
-cand_gen_core #(.L(L), .NE(N), .ENV_LAT(ENV_LAT), .COMPAT_HALF(COMPAT_HALF), .SR(0), .RAMPS(0), .BB(0),
+cand_gen_core #(.L(L), .NE(N), .ENV_LAT(ENV_LAT), .COMPAT_HALF(COMPAT_HALF), .SR(0), .RAMPS(RAMPS), .BB(0), .GORD(1),
               .PIPE_IN(PIPE_IN), .PIPE_PH(PIPE_PH), .PIPE_DSP(PIPE_DSP), .PIPE_OUT(PIPE_OUT), .FOLD_NEG(FOLD_NEG)) core (
    .clk(aclk), .t(t_core), .ev_valid(ev_v), .ev_sub(4'd0),
    .ev_dur({(nsamp0 == 16'd0), nsamp0, 4'd0}), .ev_pinc(pinc_a), .ev_phase(phase_a),
-   .ev_gain(gain_a), .ev_grate(32'd0), .ev_gacc(28'd0), .mod_freq(32'd0), .mod_phase(32'd0), .mod_amp(16'd0), .ev_frate(48'd0), .ev_dc(16'd0), .ev_addr(addr0),
+   .ev_gain(gain_a), .ev_grate(grate_a), .ev_gacc(28'd0), .mod_freq(32'd0), .mod_phase(32'd0), .mod_amp(16'd0), .ev_frate(frate_a), .ev_dc(16'd0), .ev_addr(addr0),
    .ev_outsel(outsel_a), .ev_hold(~stdy_a), .ev_toframe(1'b0),
    .env_raddr_c(env_raddr_c), .env_rdata_c(env_rdata), .env_raddr_n(), .env_rdata_n({L*32{1'b0}}),
    .dout(core_dout), .dvalid(core_dvalid), .q_valid(), .q());
