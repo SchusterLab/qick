@@ -1146,3 +1146,5 @@ RISC-Q analysis: on q2, QICK II, RISC-Q and stock all agree (pi, f_ge, T1, and o
 - RISC-Q's 122 kHz frequency grid puts the drive 56 kHz off.
 
 12-21: QICK II agrees with stock on qubit q1 (BFG1), same readout settings, unheralded. The fitted calibration chain (q2t09) ran in one pass: Rabi, T1 and Ramsey fits all significant. T1 and T2* agree with stock within error, the qubit frequency within about 1 kHz, and the pi amplitude is consistent with stock's pulse area once stock's mixer, maxv and arb-envelope factors are counted. Per-run bitstream re-download (no PYNQ record after a server load) is still open.
+
+12-21: QICK II phase on BFG1, measured with q2t10 off resonance. Within one load the readout phase holds to a few degrees. Across bitstream downloads it falls into at least 4 discrete states in 7 loads, matching whole-sample changes in DAC and ADC latency. So the fix splits in two: attach instead of download (in progress) gives one phase per load, and multi-tile sync (slab/notes/qick2-phase.md) gives the same phase across loads.
