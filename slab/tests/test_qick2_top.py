@@ -98,6 +98,7 @@ CASES = [
     (bad(conductor={"memory_kb": 12}), "4, 8, 16, 32 or 64"),
     (bad(conductor={"cache": 1}), "conductor.cache: not a field"),
     (bad(channels=[], conductor={}), "needs at least one tone"),
+    (bad(conductor={"cmd_slice": 1}), "conductor.cmd_slice = 1: true or false"),
 ]
 
 
@@ -1204,3 +1205,93 @@ def test_dac_power_mode(tmp_path):
         h = tmp_path / f"x{vop}{cur}.hwh"
         h.write_text(f'<P NAME="C_DAC_VOP_Mode" VALUE="{vop}"/><P NAME="C_DAC_Output_Current" VALUE="{cur}"/>')
         assert q2_harness.avtt_needed(str(h)) == need
+
+
+def test_cmd_slice(tmp_path):
+    """conductor.cmd_slice (x16-ref, 12-20: the conductor's commands crossed the device combinationally
+    to every target, -0.064 ns on u_ccdc -> player cw): absent or false, the generated HDL, sources and
+    hash stay as they were (s4ap 0x9436B00C, as read on BF1); true, one q2_axis_skid per command target
+    (tones, then readouts) between the merge and the target, each with its own reset copy, and the
+    description and estimate count it."""
+    raw = schema.load(os.path.join(Q2, "configs", "s4ap-bf1-box.toml"))
+    c0, _ = schema.normalize(raw)
+    assert "cmd_slice" not in c0["conductor"] and gen.cfg_hash(c0) == 0x9436B00C
+    r0 = copy.deepcopy(raw)
+    r0["conductor"]["cmd_slice"] = False
+    cf, _ = schema.normalize(r0)
+    assert cf == c0 and gen.cfg_hash(cf) == 0x9436B00C
+    P0 = gen.plan(c0)
+    core0 = gen.gen_core(c0, P0)
+    assert "q2_axis_skid" not in core0 and "mg_t" not in core0 and "cmd_slice_clocks" not in gen.timing(c0)
+    out0 = gen.generate(c0, str(tmp_path / "off"), uid=1)
+    assert "q2_axis_skid.sv" not in open(tmp_path / "off" / "sources_s4ap_bf1_box.f").read()
+    assert "cmd_slice_clocks" not in out0["desc"]["timing"]
+
+    r1 = copy.deepcopy(raw)
+    r1["conductor"]["cmd_slice"] = True
+    c1, _ = schema.normalize(r1)
+    assert c1["conductor"]["cmd_slice"] is True and gen.cfg_hash(c1) != 0x9436B00C
+    P1 = gen.plan(c1)
+    core = gen.gen_core(c1, P1)
+    ntt = len(P1["tones"]) + len(P1["readouts"])
+    assert ntt > 1 and len(re.findall(r"^q2_axis_skid #\(\.W\(168\)\) u_cslice\d+ ", core, re.M)) == ntt
+    for k in range(ntt):
+        assert (f"u_cslice{k} (.clk(gclk), .rstn(gr_k{k}), .s_tdata(mg_tdata[168*{k} +: 168]), "
+                f".s_tvalid(mg_tvalid[{k}]), .s_tready(mg_tready[{k}])") in core
+        assert f".m_tdata(pc_tdata[168*{k} +: 168]), .m_tvalid(pc_tvalid[{k}]), .m_tready(pc_tready[{k}]));" in core
+        assert f"gr_k{k} <= g_rs[3];" in core
+    # the merge feeds the slices only; every target still takes pc_*
+    assert "assign mg_tdata[168*gi +: 168] = c_sel[gi] ? c_tdata : cmd_tdata[168*gi +: 168];" in core
+    assert "assign pc_tdata[168*gi" not in core and "c_tready = |(c_sel & mg_tready)" in core
+    for t in P1["tones"]:
+        assert f".s_cmd_axis_tdata(pc_tdata[168*{t['index']} +: 168])" in core
+    for r in P1["readouts"]:
+        assert f".s_tdata(pc_tdata[168*{r['target']} +: 168])" in core
+    # away from the merge, the slices and the resets, the core is the one without the option
+    keep = lambda ln: not any(x in ln for x in ("u_cslice", ".m_tdata(pc_tdata", "mg_t", "gr_", "cmd_slice",
+                                                "CFG_HASH", "Every output of a slice", "route from the conductor",
+                                                "reset copy. Commands"))
+    ren = core0
+    for a_, b_ in (("pc_tdata[168*gi", "mg_tdata[168*gi"), ("pc_tvalid[gi] =", "mg_tvalid[gi] ="),
+                   ("pc_tready[gi] & ~c_sel", "mg_tready[gi] & ~c_sel"), ("(c_sel & pc_tready)", "(c_sel & mg_tready)")):
+        ren = ren.replace(a_, b_)
+    assert [ln for ln in core.splitlines() if keep(ln)] == [ln for ln in ren.splitlines() if keep(ln)]
+    out1 = gen.generate(c1, str(tmp_path / "on"), uid=1)
+    assert "q2_axis_skid.sv" in open(tmp_path / "on" / "sources_s4ap_bf1_box.f").read()
+    assert os.path.exists(tmp_path / "on" / "src" / "q2_axis_skid.sv")
+    assert out1["desc"]["timing"]["cmd_slice_clocks"] == 1 and out1["desc"]["conductor"]["cmd_slice"] is True
+    e0, e1 = estimate.estimate(c0), estimate.estimate(c1)
+    names = [r[0] for r in e1["rows"]]
+    assert "command slices to players (conductor.cmd_slice)" in names
+    assert e1["total"][1] - e0["total"][1] == len(P1["tones"]) * 170 + len(P1["readouts"]) * 339
+    # x16-ref, the configuration it was made for, sets it (and no other configuration does)
+    for f in sorted(os.listdir(os.path.join(Q2, "configs"))):
+        cx, _ = schema.normalize(schema.load(os.path.join(Q2, "configs", f)))
+        assert bool((cx["conductor"] or {}).get("cmd_slice")) == (f == "x16-ref.toml"), f
+
+
+def test_emulator_cmd_slice(tmp_path):
+    """With conductor.cmd_slice every command reaches its target 1 G later: the emulator's smallest
+    on-time notice of a PS startAt grows by 1 (the pulse still plays at its T)."""
+    sys.path.insert(0, os.path.join(REPO, "qick_lib"))
+    from qick.qick2 import top_emu, player_drv as drv
+    raw = schema.load(os.path.join(Q2, "configs", "s3-bf1-chip.toml"))
+    cfg = drv.default_cfg()
+    tb = drv.compile_pulses([dict(t=0, freq=0, gain=9000, env=0, dur=32)], cfg, length=8)
+    first = {}
+    for sl in (False, True):
+        r = copy.deepcopy(raw)
+        r["conductor"]["cmd_slice"] = sl
+        c, _ = schema.normalize(r)
+        desc = gen.generate(c, str(tmp_path / str(sl)), uid=1)["desc"]
+        for notice in range(0, 80):
+            em = top_emu.Q2Emu(desc)
+            em.tables("drive", (cfg, tb))
+            T = 1000 + top_emu.CMD_DELAY + desc["timing"]["player_time_offset"] + notice
+            em.ps_push(1000, 0, drv.cmd_start_at(tb[1], T))
+            res = em.run_conductor([0x0000006F], until=5000)
+            if not res.flags["drive"]["late"]:
+                assert [e.t + res.tones["drive"].t0 for e in res.tones["drive"].pulses] == [T]
+                first[sl] = notice
+                break
+    assert first[True] == first[False] + 1, first

@@ -88,6 +88,7 @@ SCHEMA = {
     "generator.pipe_ph": dict(type="int", default=0, doc="0 or 1. 1: the phase add split in two with its carry registered (+1 G; F's ph2 -> th paths)"),
     "generator.pipe_dsp": dict(type="int", default=0, doc="0..3. bit 0: second input register of the y multiply, bit 1: of the carrier x envelope multiply (+1 G per bit)"),
     "generator.pipe_out": dict(type="int", default=0, doc="0 or 1. 1: register the saturated sample before the output mux (+1 G; F's y -> dout paths)"),
+    "conductor.cmd_slice": dict(type="bool", default=False, doc="a register slice (q2_axis_skid: two-entry skid buffer, every output a register, full throughput) per command target between the command merge (conductor and PS) and the player or readout, so the conductor's commands no longer cross the device combinationally to every target (x16-ref, 12-20: -0.064 ns on u_ccdc -> player cw). Commands then reach players and readouts 1 G later (the emulator and the description's timing follow). Left out of the normalized configuration when false, so existing configurations keep their hash"),
     "conductor.clock": dict(type="str", default="G/2", choices=("G", "G/2"), doc="the conductor's clock: G/2 (the R clock, 299.52 MHz at N = 39; registered crossings to the players and from the readouts) or G (599.04 MHz: the RISC-Q core met it alone by 12 ps and fails inside the core in a full design)"),
 }
 
@@ -160,6 +161,13 @@ def block_lat(tn, c):
 def player_start_queue(c):
     """startAt commands a tone player holds (qick2_player CMDQ)."""
     return (c.get("player") or {}).get("start_queue", 8)
+
+
+def cmd_slice_clocks(c):
+    """G cycles the command register slices (conductor.cmd_slice) add between the command merge
+    and every player and readout: 1 with the option, else 0. A command from the conductor or the
+    PS reaches its target this much later; command times (startAt T, window S) keep their meaning."""
+    return 1 if (c.get("conductor") or {}).get("cmd_slice") else 0
 
 
 def player_lead(tn, c):
@@ -514,7 +522,7 @@ def normalize(raw):
             p.append("conductor: a table, e.g. [conductor] with core = \"riscq\".")
             cd = None
         else:
-            _unknown(cd, {"core", "memory_kb", "helper", "clock"}, "conductor", p)
+            _unknown(cd, {"core", "memory_kb", "helper", "clock", "cmd_slice"}, "conductor", p)
             cd.setdefault("core", "riscq")
             cd.setdefault("memory_kb", 16)
             cd.setdefault("helper", True)
@@ -523,6 +531,10 @@ def normalize(raw):
                 p.append(f"conductor.clock = {cd['clock']!r}: \"G/2\" (the R clock, the default) or \"G\".")
             if cd["core"] not in CONDUCTOR_CORES:
                 p.append(f"conductor.core = {cd['core']!r}: only \"riscq\" is built.")
+            if cd.get("cmd_slice") is False:
+                del cd["cmd_slice"]                  # the default stays out of the hash
+            elif "cmd_slice" in cd and cd["cmd_slice"] is not True:
+                p.append(f"conductor.cmd_slice = {cd['cmd_slice']!r}: true or false.")
             if cd["memory_kb"] not in (4, 8, 16, 32, 64):
                 p.append(f"conductor.memory_kb = {cd['memory_kb']!r}: 4, 8, 16, 32 or 64.")
             if ntone == 0:

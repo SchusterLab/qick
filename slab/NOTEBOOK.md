@@ -2504,3 +2504,22 @@ Open: in the x86 dry run the emulator predicted zero counts for T1 rows with wai
 x16-ref AWS build (j55ac9dedbfe5008d, on lanthanum's engine) is still running after 6 h, now in post-route phys_opt at WNS -0.064 ns (TNS -23.6, WHS +0.006); the worst path is in player 3 (RFDAC0_CLK). I'm leaving it to finish (up to 3 more hours) for the utilization and timing picture of the full 16-channel target. At -0.064 ns it won't be delivered; next is player pipelining or floorplanning for the 16-channel case.
 
 x16-ref result (j55ac9dedbfe5008d, 6.6 h on lanthanum's engine): WNS -0.064 ns (1079 failing endpoints), WHS +0.006, bus skew met. LUT 76.9 %, FF 54.1 %, BRAM 38.4 %, URAM 90 %, DSP 21.4 %. The whole 16-channel target places and routes and comes within 64 ps. The worst path is the conductor command after the CDC fanning out to every player (u_ccdc seen -> u_player3 cw, 1 LUT, 92 % route). Fix under way: an optional per-target AXI-Stream register slice after the merge. Not delivered.
+
+## 2026-12-20: command register slices for x16-ref (`conductor.cmd_slice`)
+
+The x16-ref failure (-0.064 ns, u_ccdc seen -> u_player3 cw, 92 % route) is the conductor's
+command crossing the device combinationally from q2_cond_cdc through the merge to every
+target. New option `[conductor] cmd_slice = true`: a register slice `q2_axis_skid` (two-entry
+skid buffer, all outputs registered, full throughput) per target after the merge, free-placed,
+own reset copy each. Off (absent or false): every configuration generates the same HDL, XDC,
+timing and hash as before (all 19 compared; s4ap 0x9436B00C). Set in x16-ref only.
+
+- Unit bench `sim/run_axis_skid.sh`: RESULT ok (order, no loss or duplicate, hold, registered
+  ready, full throughput 2000/2000 and after a stall 500/500, reset); three mutants fail it.
+- `sim/run_core.py` on s3-bf1-chip without and with the option: RESULT ok both. Player
+  arrivals exactly +1 G (36/36), readout records +0/+1 R (conductor windows on G/2 always
+  +1 R: fixed R phase out of the crossing). Loop total 234 G unchanged, start - push 38 G
+  (one G of that room now goes to the slice). The emulator models both; run_core.py now
+  checks push-to-arrival (players) and push-to-record (readouts) against it.
+- Estimate x16-ref: 70.0 -> 70.2 % LUT, 40.7 -> 41.2 % FF (+0.8k LUT, +4.1k FF).
+- x16-ref generates, checks, and its q2_core compiles in xvlog. Rebuild is Dave's.

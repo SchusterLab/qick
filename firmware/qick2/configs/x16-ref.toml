@@ -141,3 +141,7 @@ adc = "31"
 
 [conductor]
 memory_kb = 16
+# build 12-20 failed by -0.064 ns (1079 endpoints) on the command stream after q2_cond_cdc fanning out
+# combinationally to all 20 targets (u_ccdc/seen -> u_player3/cw, 92 % route): a register slice per
+# target splits that route (commands reach players and readouts 1 G later)
+cmd_slice = true

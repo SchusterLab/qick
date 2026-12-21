@@ -971,6 +971,47 @@ where the board or the RTL put it, after which a program in the T0 style is exac
 follow the readout's rules; I, Q and the bit come from a measurement model (on the fridge:
 the measured bits; in the bench: the readout's bit model on the logged ADC words).
 
+## Command register slices (`conductor.cmd_slice`, 12-20)
+
+x16-ref (16 tones, 4 readouts, conductor) failed by -0.064 ns (1079 endpoints) on
+`u_ccdc/seen_reg_rep__11 -> u_player3/cw_reg[91]`: 1 LUT, 92 % route. The conductor's
+command after `q2_cond_cdc` (`m_tvalid = tog_r2g != seen`) drives the merge for every target
+combinationally (`c_sel = c_tvalid & c_onehot`, a 168-bit 2:1 mux per target, and the ready
+OR back), and the player's input register `cw` was the first register after it, across the
+device.
+
+`[conductor] cmd_slice = true` puts a `q2_axis_skid` (W = 168) per command target between the
+merge and the target (`mg_*` -> `pc_*`), each with its own reset copy `gr_k<n>`. Every output
+of the slice is a register (m_tvalid, m_tdata and s_tready); m_tready reaches only registers;
+full throughput (one beat per G with m_tready = 1, no bubble after a stall). A player's
+s_cmd_axis_tready is constant 1, so its slice keeps only the output entry (168 + 2 FF);
+a readout's keeps both. The slices are not in any pblock, so Vivado can put each one between
+the crossing and its target: the long route splits in two. No max_fanout or keep hint was
+added: Vivado already replicates `seen` (the `_rep` cells), and the fanout of c_tvalid into
+the merge LUTs is unchanged; the change is that those LUTs now end on a free-placed register.
+
+Latency (measured, `sim/run_core.py` on s3-bf1-chip with and without the option, every check
+ok both ways): every command reaches its player exactly 1 G later (PS and conductor; 36 of 36
+arrivals); a readout window 0 or 1 R later (PS words at either phase), and a conductor (G/2)
+window always 1 R later, because the crossing hands the word over at a fixed R phase and the
+extra G then misses an R edge. Command times keep their meaning: player time offset, DAC
+latency, ro_bit_to_push and the s3_reset loop total (234 G) are unchanged; the room between
+the conditional push and its start (38 G there, 42 G without generator pipeline options)
+shrinks by 1. Programs use leads of 400 G and more. The description carries
+`timing.cmd_slice_clocks = 1` (only with the option) and `conductor.cmd_slice`; the
+emulator adds 1 G to every player arrival and to readout windows (2 G for a conductor on
+G/2). run_core.py now checks both latencies against the emulator (push to arrival, push to
+record). The bench's cpush -> arr is 1 G less than the emulator's push -> arrival on G/2
+(7 against 8 without the slice): a probe convention, harmless while commands are on time.
+
+Estimate: + 16 x (4 LUT, 170 FF) + 4 x (172 LUT, 339 FF) for x16-ref: 297.9k -> 298.7k LUT
+(70.0 -> 70.2 %), 346.1k -> 350.2k FF (40.7 -> 41.2 %). (The estimate is below the build's
+76.9 % LUT and 54.1 % FF; the same increments put the build near 77.1 % and 54.6 %.)
+Unit bench `sim/run_axis_skid.sh` (random stalls on both sides, order, no loss or duplicate,
+hold while stalled, s_tready never following m_tready within a clock, 2000/2000 and 500/500
+beats in the full-throughput phases, reset with words inside; it fails on three mutants:
+combinational ready, skid data dropped, ready not early).
+
 ## Timing practice carried over from the player build (`lab/qick2-player-build`)
 
 - The player RTL is that branch's tip (7c2ef275), file for file: the command countdown split

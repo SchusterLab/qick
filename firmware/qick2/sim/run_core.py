@@ -1694,6 +1694,38 @@ def emu_check(c, P, g, loop, progs, cp, bits, mres, res_all, xd, fails):
         if a != b:
             print(f"   tone {name}: emulator {a[:3]}\n          RTL      {b[:3]}")
         okt &= a == b
+    # readout command latency (push to the readout's record, R clocks), window by window: the emulator's
+    # arrive_r against the RTL's roarr records of the loop (push times differ by the speed model, so
+    # each side relative to its own push; conductor pushes are at R edges, even G times)
+    rk = P["readouts"][0]["index"]
+    lo_m, hi_m = g["marks"].index("loop_run") + 1, g["marks"].index("loop_done") + 1
+    ra = [a["t"] for a, m in zip(g.get("roarr", {}).get(rk, []), g.get("roarr_m", {}).get(rk, [])) if lo_m <= m <= hi_m]
+    rt = [t for (tg, _), t in cp if tg == len(P["tones"]) + rk]
+    et = [t for t, tg, _ in r.pushes if tg == len(P["tones"]) + rk]
+    la_rtl = [a - (t >> 1) for a, t in zip(ra, rt)]
+    la_emu = [w.arrive_r - (t >> 1) for w, t in zip([w for w in r.windows if w.index == rk], et)]
+    okl = len(ra) == len(rt) and la_rtl == la_emu
+    print(f"readout command latency (push to record, R clocks): RTL {sorted(set(la_rtl))}, emulator {sorted(set(la_emu))} "
+          f"over {len(rt)} windows: {'ok' if okl else 'FAIL'}")
+    if not okl:
+        fails.append("emulator readout command latency")
+    # player command latency: the RTL's arrival (first "arr" at or after the push) against the emulator's
+    # CMD_DELAY + crossing + command slice. On G/2 the bench's cpush -> arr is 1 G less than the
+    # emulator's push -> arrival (7 against 8 without the slice, 8 against 9 with it; 12-20): a
+    # convention offset of the probes, harmless while commands are on time (the pulses play at T
+    # either way); checked as that constant, so a change of the real latency still fails here. A
+    # conductor on G has not been measured this way: printed only.
+    ck = c["conductor"]["clock"]
+    want = top_emu.CMD_DELAY + top_emu.CDC_CMD[ck] + desc["timing"].get("cmd_slice_clocks", 0) - (1 if ck == "G/2" else 0)
+    # ("arr" is in player time: system time + player_time_offset + the tone's lead)
+    po = {i: desc["timing"]["player_time_offset"] + desc["tones"][i].get("player", {}).get("lead", 0) for i in range(len(P["tones"]))}
+    pa = sorted({min(a - po[tg] for a in g["arr"].get(tg, []) if a - po[tg] >= t) - t
+                 for (tg, _), t in cp if tg < len(P["tones"])})
+    okd = pa == [want] or ck != "G/2"
+    print(f"player command latency (push to arrival, G): RTL {pa}, emulator {want}: "
+          f"{('ok' if okd else 'FAIL') if ck == 'G/2' else 'not checked (conductor on G)'}")
+    if not okd:
+        fails.append("emulator player command latency")
     dt = [te - tr for (te, _, _), (_, tr) in zip(r.pushes, cp)]
     print(f"emulator (qick.qick2.top_emu, same description, program and templates): {len(emu)} pushes "
           f"{'equal' if okp else 'DIFFER'}, bits and I/Q {'equal' if okb else 'DIFFER'}, every tone's pulses "

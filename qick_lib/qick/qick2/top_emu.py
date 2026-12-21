@@ -14,7 +14,9 @@ What is exact and what is modelled:
   * Tone players: the reference emulator (qick.qick2.player_emu, replayed record for record
     against the RTL; the fast emulator qick.qick2.emu equals it) on the commands the conductor
     and the PS push. Command
-    arrival = push time + CMD_DELAY (measured in the RTL simulation of the generated core).
+    arrival = push time + CMD_DELAY (measured in the RTL simulation of the generated core), plus
+    the description's timing.cmd_slice_clocks (conductor.cmd_slice: a register slice per command
+    target, 1 G) for players and readouts alike.
   * The conductor: a functional RV32IM + Zicond interpreter of the same .hex the image loads,
     with the q2_cond register map. Its speed is modelled (cycles per instruction below,
     calibrated against the RTL simulation); programs that take every time from one start time
@@ -315,6 +317,12 @@ class Q2Emu:
         R = Result()
         ck = cd.get("clock", "G")
         div = 2 if ck == "G/2" else 1
+        # conductor.cmd_slice: a register slice per target, +1 G to every command (players: exactly 1 G,
+        # measured). A readout takes its word at an R edge: a conductor on G/2 hands words to the merge at
+        # a fixed R phase, so the extra G always misses an R edge there (+1 R, measured in run_core.py's
+        # loop case); a PS word (and a conductor on G) arrives at either phase, +0 or +1 R.
+        sl = self.desc.get("timing", {}).get("cmd_slice_clocks", 0)
+        sl_ro = 2 * sl if ck == "G/2" else sl
         st = dict(t=t_run, staged=[0] * 6, res_v=False, res_b=0, mode=mode, nres=[], tlat=0)
         ro_state = {n: dict(queue=[], busy_until=-1, e_prev=None, seq=0) for n in self.ro_names}
         pending = []               # windows whose bit is not yet at the conductor: (t_bit, bits)
@@ -418,7 +426,7 @@ class Q2Emu:
                 word = sum(v << (32 * i) for i, v in enumerate(st["staged"]))
                 R.pushes.append((t, value, word))
                 if value >= nt:
-                    window(value, word, t, CDC_CMD[ck])
+                    window(value, word, t, CDC_CMD[ck] + sl_ro)
             else:
                 raise Halt(f"write of conductor register 0x{o:x} not modelled")
             return 0
@@ -428,7 +436,7 @@ class Q2Emu:
             struct.pack_into("<I", cpu.mem, cd["memory_kb"] * 1024 - PARAMS_OFFSET + 4 * k, wv & 0xFFFFFFFF)
         for (t, tg, w) in self.ps_cmds:
             if tg >= nt:
-                window(tg, w, t)
+                window(tg, w, t, sl)
         try:
             while cpu.ninstr < max_instr:
                 cpu.step()
@@ -438,8 +446,8 @@ class Q2Emu:
         R.ninstr = cpu.ninstr
         # tone players on every command (PS and conductor), from their arrival times
         until = until or (now() + 2000)
-        allcmd = [(t + CMD_DELAY, tg, w) for (t, tg, w) in self.ps_cmds] + \
-                 [(t + CMD_DELAY + CDC_CMD[ck], tg, w) for (t, tg, w) in R.pushes if tg < nt]
+        allcmd = [(t + CMD_DELAY + sl, tg, w) for (t, tg, w) in self.ps_cmds] + \
+                 [(t + CMD_DELAY + CDC_CMD[ck] + sl, tg, w) for (t, tg, w) in R.pushes if tg < nt]
         allcmd = [x for x in allcmd if x[1] < nt]
         for i, name in enumerate(self.tone_names):
             if i not in self._tables:

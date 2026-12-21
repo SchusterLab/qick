@@ -79,6 +79,10 @@ def timing(c):
     # path is delayed; the block's commands need that much more notice
     t["max_player_lead"] = schema.max_player_lead(c)
     t["player_pipe"] = schema.player_pipe(c)   # the model's Cfg.pipe (flags only; no time changes)
+    if schema.cmd_slice_clocks(c):
+        # conductor.cmd_slice: every command (conductor and PS) reaches its player or readout this many
+        # G later; command times keep their meaning, the room between a push and its start shrinks by it
+        t["cmd_slice_clocks"] = schema.cmd_slice_clocks(c)
     return t
 
 
@@ -251,6 +255,9 @@ def gen_core(c, P):
     # every block leaves reset one G later, all together
     grs = ["sys", "cmd", "cond", "core"] + [f"p{t['index']}" for t in P["tones"]] + \
           [f"g{t['index']}" for t in P["tones"]] + [f"ro{r['index']}" for r in P.get("readouts", [])]
+    SL = schema.cmd_slice_clocks(c)     # conductor.cmd_slice: a register slice per command target
+    if SL:
+        grs += [f"k{k}" for k in range(len(P["tones"]) + len(P.get("readouts", [])))]
     a("(* dont_touch = \"true\" *) reg " + ", ".join(f"gr_{x} = 1'b0" for x in grs) + ";")
     a("always @(posedge gclk) begin " + " ".join(f"gr_{x} <= g_rs[3];" for x in grs) + " end")
     a("wire rresetn = r_rs[3];")
@@ -348,14 +355,27 @@ def gen_core(c, P):
                 a("   .gclk(gclk), .gresetn(gr_cond), .t_now(t_now), .res_set_g(res_set_g), .res_bits_g(res_bits_g),")
                 a("   .m_tdata(c_tdata), .m_target(c_target), .m_sel(c_onehot), .m_bad(c_bad), .m_tvalid(c_tvalid), .m_tready(c_tready));")
             a(f"wire [{NTT}-1:0] c_sel;")
+            mg = "mg" if SL else "pc"
+            if SL:
+                a("// conductor.cmd_slice: the merge drives mg_*; a register slice per target (q2_axis_skid) gives pc_*")
+                a(f"wire [{NTT}*168-1:0] mg_tdata;")
+                a(f"wire [{NTT}-1:0] mg_tvalid, mg_tready;")
             a("genvar gi;")
             a(f"generate for (gi = 0; gi < {NTT}; gi++) begin : g_merge")
             a("   assign c_sel[gi] = c_tvalid & c_onehot[gi];")
-            a("   assign pc_tdata[168*gi +: 168] = c_sel[gi] ? c_tdata : cmd_tdata[168*gi +: 168];")
-            a("   assign pc_tvalid[gi] = c_sel[gi] | cmd_tvalid[gi];")
-            a("   assign cmd_tready[gi] = pc_tready[gi] & ~c_sel[gi];")
+            a(f"   assign {mg}_tdata[168*gi +: 168] = c_sel[gi] ? c_tdata : cmd_tdata[168*gi +: 168];")
+            a(f"   assign {mg}_tvalid[gi] = c_sel[gi] | cmd_tvalid[gi];")
+            a(f"   assign cmd_tready[gi] = {mg}_tready[gi] & ~c_sel[gi];")
             a("end endgenerate")
-            a("assign c_tready = |(c_sel & pc_tready) | (c_tvalid & c_bad);   // a bad target is dropped")
+            a(f"assign c_tready = |(c_sel & {mg}_tready) | (c_tvalid & c_bad);   // a bad target is dropped")
+            if SL:
+                a("// Every output of a slice is a register (valid, data, and the ready back to the merge), so the")
+                a("// route from the conductor's crossing to a target splits at the slice; each slice has its own")
+                a("// reset copy. Commands reach the targets 1 G later (description: timing.cmd_slice_clocks).")
+                for k in range(NTT):
+                    a(f"q2_axis_skid #(.W(168)) u_cslice{k} (.clk(gclk), .rstn(gr_k{k}), "
+                      f".s_tdata(mg_tdata[168*{k} +: 168]), .s_tvalid(mg_tvalid[{k}]), .s_tready(mg_tready[{k}]),")
+                    a(f"   .m_tdata(pc_tdata[168*{k} +: 168]), .m_tvalid(pc_tvalid[{k}]), .m_tready(pc_tready[{k}]));")
         else:
             a("assign pc_tdata = cmd_tdata; assign pc_tvalid = cmd_tvalid; assign cmd_tready = pc_tready;")
         a("")
@@ -1386,7 +1406,8 @@ def generate(c, outdir, uid=None, src_at=None):
             (["qick2/hdl/q2_mtbl_coef.svh", "qick2/hdl/q2_hb2x.sv", "qick2/hdl/q2_mtbl_top.sv", "qick2/hdl/q2_mtbl.sv"]
              if schema.has_multi(c, "limited") else []) + \
             (["qick2/hdl/q2_avg.sv"] if any(ro.get("averager") for ro in c.get("readouts", [])) else []) + \
-            (["qick2/hdl/q2_rawcap.sv"] if any(cp.get("type") == "q2_rawcap" for cp in c["captures"]) else [])
+            (["qick2/hdl/q2_rawcap.sv"] if any(cp.get("type") == "q2_rawcap" for cp in c["captures"]) else []) + \
+            (["qick2/hdl/q2_axis_skid.sv"] if schema.cmd_slice_clocks(c) else [])
     pending = dict(src_at or {})
     for s in SOURCES_CORE + extra + (SOURCES_RO if c.get("readouts") else []) + (SOURCES_COND if c.get("conductor") else []) + (SOURCES_TOP if c["rf_board"]["present"] else []):
         dst = os.path.join(outdir, "src", os.path.basename(s))

@@ -61,6 +61,13 @@ BLOCKS = {
     "rawcap": dict(res=(231, 858, 0, 16, 0),
                    src="measured, routed OOC at 299.52 MHz, q2_rawcap AW=15 (slab/notes/qick2-avgcap.md 12.8); URAM scales with words",
                    clock="R", slack=0.886),
+    # conductor.cmd_slice (q2_axis_skid, W = 168): a player's ready is constant 1, so its slice
+    # keeps only the output entry (168 + 2 FF; the input mux is the merge's); a readout's slice
+    # keeps both entries and the output entry's 2:1 mux
+    "cmd_slice_player": dict(res=(4, 170, 0, 0, 0), src="est (q2_axis_skid output entry: 168 data + valid + ready FF)",
+                             clock="G", slack=None),
+    "cmd_slice_readout": dict(res=(172, 339, 0, 0, 0), src="est (q2_axis_skid, both entries: 2 x 168 data FF, 168 mux LUT)",
+                              clock="G", slack=None),
     "readout_port": dict(res=(900, 1400, 0, 0, 0), src="est (q2_ro: templates, loaders, crossings; FIFO counted apart)",
                          clock="R", slack=None),
 }
@@ -133,6 +140,12 @@ def estimate(c):
         r = BLOCKS["conductor"]["res"]
         mem = c["conductor"]["memory_kb"] / 16 * 4.5
         rows.append(("conductor (RISC-Q + helper registers)", 1, (r[0], r[1], mem, 0, r[4])))
+        if c["conductor"].get("cmd_slice"):
+            nt = sum(len(ch["tones"]) for ch in c["channels"])
+            nro = len(c.get("readouts", []))
+            rows.append(("command slices to players (conductor.cmd_slice)", nt, BLOCKS["cmd_slice_player"]["res"]))
+            if nro:
+                rows.append(("command slices to readouts (conductor.cmd_slice)", nro, BLOCKS["cmd_slice_readout"]["res"]))
     total = [0.0] * 5
     for _, n, r in rows:
         for i in range(5):
