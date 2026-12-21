@@ -1139,3 +1139,8 @@ RISC-Q q2 client kit (prebuilt programs, runs on Windows) sent to bfg1 (labdev f
 - Long q2t06 sweeps needed the emulator check made optional (95ba6090c on lab/qick2-top).
 
 Analysis (private, .work/bfg1/q2-qick2-vs-stock.md): QICK II sees the same qubit as stock. Rabi pi is at 0.194 on QICK II and 0.190 on RISC-Q, against 0.63 on stock's interpolating generator (axis_sg_int4_v2 on DAC 12), by pulse area the real difference is about 1.7x (4-5 dB), not 3.3x. Most of the apparent factor is stock's arb-envelope scaling (0.52x a const pulse at the same gain, measured by hf-readout) and the pulse shape. The remaining ~1.6x is stock's path on DAC 12: int4 maxv_scale 0.9, times the RF-DAC fine mixer's 0.7 output scale (qick's set_mixer_freq uses scale 'auto' = 0.7 for the fine mixer unless mixer_fullscale), which gives 1.59x. Still open: why stock arb envelopes come out at 0.52x const. The qspec line agrees with stock to within 0.1 MHz. T1 and Ramsey were run with the wrong pi pulse and are inconclusive.
+
+RISC-Q analysis: on q2, QICK II, RISC-Q and stock all agree (pi, f_ge, T1, and on RISC-Q a Ramsey fringe at the expected frequency). Per-shot readout SNR is 0.25-0.4 on all three, limited by the qubit readout itself, not by firmware. Firmware-specific points:
+- QICK II's readout phase changes on every program load.
+- RISC-Q's readout phase is reproducible to under 1 degree.
+- RISC-Q's 122 kHz frequency grid puts the drive 56 kHz off.
