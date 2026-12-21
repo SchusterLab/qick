@@ -1137,3 +1137,5 @@ RISC-Q q2 client kit (prebuilt programs, runs on Windows) sent to bfg1 (labdev f
 - RISC-Q's drive amplitude scale differs from QICK's by about 10 dB (cause under study).
 - The RISC-Q server advertises the board's hostname in its URI.
 - Long q2t06 sweeps needed the emulator check made optional (95ba6090c on lab/qick2-top).
+
+Analysis (private, .work/bfg1/q2-qick2-vs-stock.md): QICK II sees the same qubit as stock. Rabi pi is at 0.194 on QICK II and 0.190 on RISC-Q, against 0.63 on stock's interpolating generator (axis_sg_int4_v2 on DAC 12), so stock's int4 gain scale is about 10 dB below DAC full scale. The qspec line agrees with stock to within 0.1 MHz. T1 and Ramsey were run with the wrong pi pulse and are inconclusive.
