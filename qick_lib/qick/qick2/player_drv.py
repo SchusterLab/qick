@@ -35,6 +35,7 @@ TBL = {"pulse": 0, "sched": 1, "block": 2, "target": 3, "step": 4, "depths": 5}
 
 # command opcodes
 OP_START, OP_START_AT, OP_SLOT, OP_SLOT_AT, OP_FRAME, OP_BITS = 1, 2, 3, 4, 5, 6
+OP_SEED = 7       # random-gate generator state (emulator only until the RTL has it: slab/notes/qick2-randseq.md)
 TPROC_FLAG = 1 << 11          # idx bit 11 of startAt / slotAt: T is tProc time
 INFO, TPRATIO = 0x18, 0x1C
 # ZCU216 standard clocks: generator 599.04 MHz, tProc time clock 430.08 MHz
@@ -106,7 +107,7 @@ def compile_pulses(pulses: Sequence[dict], cfg: Optional[Cfg] = None, reps: int 
     ents = []
     end = 2
     for p in sorted(pulses, key=lambda p: (p["t"], p.get("sub", 0))):
-        kw = {k: p[k] for k in ("freq", "phase", "gain", "env", "dur", "frame", "inc", "when",
+        kw = {k: p[k] for k in ("freq", "phase", "gain", "env", "dur", "frame", "inc", "when", "rph", "rinc",
                                          "frate", "grate", "rampEnd", "toff") if k in p}
         i = tb.pulse(**kw)
         dur = p["dur"] if isinstance(p["dur"], int) else 16
@@ -195,6 +196,12 @@ def cmd_frame(frame: int, value: int) -> int:
     return _word(OP_FRAME, frame, value)
 
 
+def cmd_seed(value: int) -> int:
+    """Write the player's random-gate generator state (0 gives SEED_ZERO); records emitted
+    after its arrival draw from it. Send it before the shot's start command."""
+    return _word(OP_SEED, 0, value)
+
+
 def cmd_bits(mask: int, values: int) -> int:
     """Write result bits (bit i of ``mask``: write bit i of ``values``)."""
     return _word(OP_BITS, 0, (mask & 0xFFFF) | ((values & 0xFFFF) << 16))
@@ -231,6 +238,8 @@ def decode(word: int, cfg: Cfg, ratio: Tuple[int, int] = (1, 1)) -> Tuple[List[C
         return [Cmd.frame(idx, data)], []
     if op == OP_BITS:
         return [], [(b, bool((data >> (16 + b)) & 1)) for b in range(16) if (data >> b) & 1]
+    if op == OP_SEED:
+        return [Cmd.seed(data)], []
     return [], []
 
 

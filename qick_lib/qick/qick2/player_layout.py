@@ -73,6 +73,9 @@ WHEN = {"none": 0, "before": 1, "after": 2}
 
 
 def pulse_word(p, W):
+    if p.get("rph") or p.get("rinc"):
+        raise ValueError("random gate fields (rph, rinc) are emulator-only: the player RTL has no "
+                         "generator yet (slab/notes/qick2-randseq.md)")
     f = []
     f += _src(p["freq"], W.pw, W)
     f += _src(p["phase"], W.pw, W)
@@ -157,7 +160,7 @@ def tables_dict(tb):
         "pulses": [{"freq": _jsrc(p.freq), "phase": _jsrc(p.phase), "gain": _jsrc(p.gain), "env": p.env,
                     "dur": _jsrc(p.dur), "frame": p.frame, "inc": _jsrc(p.inc), "when": p.when,
                     "toff": p.toff, "frate": _jsrc(p.frate), "grate": _jsrc(p.grate),
-                    "rampEnd": p.rampEnd} for p in tb.pulses],
+                    "rampEnd": p.rampEnd, "rph": p.rph, "rinc": p.rinc} for p in tb.pulses],
         "sched": [{"pulse": e.pulse, "dt": e.dt, "sub": e.sub} for e in tb.sched],
         "blocks": [{"start": b.start, "n": b.n, "len": b.len, "reps": b.reps, "lvl": b.lvl,
                     "next": _jnext(b.next)} for b in tb.blocks],

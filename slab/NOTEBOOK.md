@@ -2652,3 +2652,15 @@ bits gives far fewer pushes than the board (4 vs 22) while the fake run agrees, 
 wrap; the test now keeps the emulator inputs on a mismatch. Images now go on the board through labdev's
 notebook route (board_put file=... sha256=...); the manifest's sha256 block must be regenerated with a new
 bundle (first attempt refused on the bundle hash).
+
+2026-12-21, random gate sequences in the player (branch lab/qick2-randseq; design
+slab/notes/qick2-randseq.md). Requirement from the lab head: RB with 1e4-1e5 gates at 4 ns per
+gate on every channel at once, no per-gate streaming, recovery computed. Recommended: a
+per-player xorshift32 PRNG as a pulse-field source (random quarter-turn phase and frame
+increment per pulse), drawn in the emitter; recovery = one XY rotation from the seed's walk,
+loaded into two slots. Emulator implementation (player_emu rph/rinc, Cmd.seed, OP_SEED 7,
+qick.qick2.randseq) and emulation: 1e5 gates at 2 G per gate on 1 and on 16 players, no flag,
+gate for gate equal to the seed's walk, ideal qubit back in |0> after the recovery (P0 to 1e-9),
+uniform axes; RB on this walk recovers a 1 % over-rotation's 1 - F_avg within 4 %; the conductor
+tracks a sequence in 25 clocks per gate (top_emu RV32 model). RTL not changed (sketch in the note:
+~80 LUT, 40 FF per player, emitter only).
