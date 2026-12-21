@@ -7,6 +7,13 @@ tProc: the image is a delivered build directory (``--image DIR`` holding ``q2_<n
 through fw_uid_gpio and through the QICK II system registers) and the configuration hash
 must match the description, else the test stops (ABORT) before any output is touched.
 
+Loading (--load, default auto): when PYNQ records a loaded bitstream whose .bit and .hwh have this
+build's sha256 (the board server loaded this image, or an earlier test did), the test attaches to it
+without downloading (load_plan). A download reconfigures the fabric and restarts every RF-DAC and
+RF-ADC tile; without multi-tile sync each restart gives the converters a new latency, which turns the
+readout phase by hundreds of degrees (slab/notes/qick2-phase.md). Attaching keeps the phase of the
+load across runs. --load download forces the old behaviour; --load attach refuses to download.
+
 RF safety (the fridge): every script that drives an output sets the RF Out card's two
 attenuators and its filter, and the RF In card's attenuator and filter, explicitly, and
 refuses settings outside SAFE below (generator amplitude, total DAC-card attenuation, ADC
@@ -90,6 +97,48 @@ def find_build(image_dir, need_files=True):
     return info, files
 
 
+def pl_bitfile():
+    """The path PYNQ recorded for the bitstream it last downloaded (any process), or None."""
+    try:
+        from pynq import PL
+        return PL.bitfile_name or None
+    except Exception:
+        return None
+
+
+def load_plan(mode, info, pl_bit, sha=None):
+    """Download the build, or attach to the bitstream on the FPGA? Returns dict(action 'attach' or
+    'download', bit: the .bit path to construct from (attach: the path PYNQ recorded, which PYNQ 2.7
+    needs for download=False), why).
+
+    mode 'download': always download. 'auto': attach when pl_bit (pl_bitfile()) and its .hwh have
+    the sha256 build.json gives for this build, else download. 'attach': as auto, but Abort instead
+    of downloading. A download restarts every converter tile (new latencies, new readout phase
+    without multi-tile sync); attaching leaves the converters as the load left them."""
+    sha = sha or H.sha256
+    if mode not in ('auto', 'download', 'attach'):
+        raise Abort('--load %r: auto, download or attach' % mode)
+    if mode == 'download':
+        return dict(action='download', bit=None, why='--load download')
+    want = info.get('sha256', {})
+    why = None
+    if not pl_bit:
+        why = 'PYNQ records no loaded bitstream'
+    else:
+        hwh = os.path.splitext(pl_bit)[0] + '.hwh'
+        try:
+            same = sha(pl_bit) == want.get('bit') and sha(hwh) == want.get('hwh')
+        except OSError as e:
+            same, why = False, 'the recorded bitstream %s cannot be read (%s)' % (pl_bit, e)
+        if same:
+            return dict(action='attach', bit=pl_bit,
+                        why='PYNQ records %s as loaded and its .bit and .hwh have this build\'s sha256' % pl_bit)
+        why = why or 'the loaded bitstream %s (or its .hwh) is not this build' % pl_bit
+    if mode == 'attach':
+        raise Abort('--load attach: %s; nothing loaded' % why)
+    return dict(action='download', bit=None, why=why)
+
+
 def avtt_needed(hwh):
     """DAC_AVTT (V) the image's RF-DAC output mode needs, from its .hwh (as QickSoc decides it):
     3.0 for VOP or 32 mA, 2.5 for 20 mA."""
@@ -144,15 +193,54 @@ class Q2Board:
             if args.keep_avtt and now is not None and abs(now - need) > 0.1:
                 raise Abort('--keep-avtt: DAC_AVTT is %.3f V and this image needs %.1f V (its DAC output mode); '
                             'nothing loaded' % (now, need))
-            print('loading %s ...' % self.info['name'])
-            self.soc = top.Qick2Soc(self.files['bit'], description=self.files['desc'])
+            plan = load_plan(args.load, self.info, pl_bitfile())
+            res.firmware['load'] = dict(plan)
+            self._construct(plan)
             res.measure('DAC_AVTT after load', read_avtt(), 'V')
-            self.q2 = self.soc.q2
         self.verify()
         # what one register access costs from this host (on the board about 90 us): leads follow it
         self.io = self.q2.io_cost()
         res.measure('register access cost (write, read)', [round(self.io['write'] * 1e6, 1),
                                                            round(self.io['read'] * 1e6, 1)], 'us')
+
+    def _construct(self, plan):
+        """Qick2Soc for this build: downloaded, or attached to the bitstream already on the FPGA
+        (no download: the converter tiles are not restarted, nor the RF-board ADC tiles)."""
+        from qick.qick2 import top
+        attach = plan['action'] == 'attach'
+        print('%s %s ... (%s)' % ('attaching to the loaded' if attach else 'loading', self.info['name'], plan['why']))
+        t0 = time.time()
+        kw = dict(download=False, rfbox={'restart_adc': False}) if attach else {}
+        self.soc = top.Qick2Soc(plan['bit'] if attach else self.files['bit'], description=self.files['desc'], **kw)
+        self.q2 = self.soc.q2
+        self.res.measure('bitstream', 'attached (no download; converter tiles not restarted)' if attach else
+                         'downloaded (fabric reconfigured, every converter tile restarted)')
+        self.res.measure('%s seconds' % ('attach' if attach else 'download'), round(time.time() - t0, 2), 's')
+
+    def reload(self):
+        """Download the build again (fabric reconfigured, every converter tile restarted) and check
+        its identity: q2t10_phase measures what a load does to the readout phase. Dry run: a new
+        simulated window (its tones get new random phases, as a load gives without multi-tile sync)."""
+        if self.fake:
+            from qick.qick2 import top_fake
+            self._fake_loads = getattr(self, '_fake_loads', 0) + 1
+            self.window = top_fake.FakeWindow(self.desc, seed=1 + self._fake_loads)
+            self.q2 = self.top.Qick2Core(self.window, self.desc)
+        else:
+            self.soc = None
+            self._construct(dict(action='download', bit=None, why='reload'))
+        self.verify()
+        self.io = self.q2.io_cost()
+
+    def restart_tiles(self, dac_tiles=(), adc_tiles=()):
+        """StartUp of these RF-DAC and RF-ADC tiles (no fabric reload): re-locks their PLLs and
+        restarts their clock dividers and FIFOs, which without multi-tile sync can change their
+        latency. Nothing in the dry run."""
+        if self.fake:
+            return
+        for kind, tiles in (('dac', dac_tiles), ('adc', adc_tiles)):
+            for t in tiles:
+                self.soc.rf._get_tile(kind, int(t)).StartUp()
 
     def ahead(self, n_access, what='start'):
         """A system time far enough ahead for n_access more register accesses (Qick2Core.lead_cycles,
@@ -394,6 +482,10 @@ def parser(test, doc):
                    help='RFSoC ADC step attenuator, dB (0 .. 27; default %.0f; %.0f on exit)' % (DSA_DEFAULT_DB, DSA_SAFE_DB))
     p.add_argument('--lead-ms', type=float, default=None,
                    help='schedule starts this far ahead (default: from the measured register-access cost)')
+    p.add_argument('--load', default='auto', choices=['auto', 'download', 'attach'],
+                   help='auto (default): attach without downloading when the FPGA already runs this build (PYNQ\'s '
+                        'record, sha256 checked), else download; download: always (restarts the converters: a new '
+                        'readout phase without multi-tile sync); attach: never download')
     p.add_argument('--keep-avtt', action='store_true',
                    help='stop before loading if the image would change DAC_AVTT (its DAC output mode differs)')
     p.add_argument('--max-amp', type=float, default=None,

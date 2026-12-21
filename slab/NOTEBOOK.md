@@ -2525,3 +2525,27 @@ timing and hash as before (all 19 compared; s4ap 0x9436B00C). Set in x16-ref onl
 - x16-ref generates, checks, and its q2_core compiles in xvlog. Rebuild is Dave's.
 
 x16-ref rebuild with command slices (a81859ad5, config hash 0x7035DC1A, UID 0xD2B5BACB) submitted as AWS job j5b69e0782dd0ae7d. The previous build took 6.6 h; this one is expected to be similar, since a full-chip place and route at 77 % LUT takes that long.
+
+## 2026-12-20: QICK II readout phase changed between runs: each run reloaded the bitstream
+
+Every board-test run built `Qick2Soc(bit)` = `QickSoc(download=True)`, so each run downloaded
+the image again, although the board server had loaded it once (its log shows one load; the
+runs' output shows `loading <image> ...` every time). A download restarts every converter tile;
+without multi-tile sync the DAC and ADC latencies change in whole samples, and at 5.8 GHz one DAC
+sample is 243 deg, one ADC sample 251 deg. Generator and readout both take phase from absolute
+time with matched words, so nothing else in the per-run path moves it (time zero, start
+alignment, template phase, conductor clock checked; table in `notes/qick2-phase.md`).
+
+- Harness `--load auto` (default): attach without download when PYNQ's recorded bitstream has the
+  build's sha256; result records `bitstream: attached/downloaded`. One phase per server load now.
+- `QickBoxSoc` rfbox option `restart_adc` (False when attaching): the box set-up's ADC tile
+  restart would otherwise change the ADC latency per run on RF-board images.
+- `q2t10_phase.py`: phase of a continuous tone from raw captures, demodulated against absolute
+  time like a readout window; groups load 0 / zone toggle / tile restart / reloads; `--ref` across
+  runs; `--require-reproducible` for an MTS image. Dry run and tests pass (144).
+- Firmware fix designed, not built: MTS on DAC tiles 0-2 and ADC tile 2, SYSREF 7.68 MHz
+  (integer with every clock), fabric clock from the tile (measure) or PL_CLK via `mts_clk_div`
+  and an integer MMCM (M 35, G /2, R /4), `XRFdc_MultiConverter_Sync` with a fixed target
+  latency. Interim option: a same-frequency loopback reference on spare blocks of the same tiles.
+- Needs a board: q2t10 procedure in `notes/qick2-phase.md` section 7 (run 1 confirms the fix,
+  run 2 the cause). The serve bundle must be rebuilt for the harness change and the new entry.

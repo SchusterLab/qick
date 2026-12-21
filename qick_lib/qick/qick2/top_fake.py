@@ -38,7 +38,10 @@ class FakeWindow:
         self.dacopt = {}          # per channel: q2_dacopt registers (written values; APPLY counts)
 
     def inject(self, tones):
-        """Tones the fake captures will contain: [(f_MHz, amplitude_lsb)]."""
+        """Tones the fake captures will contain: [(f_MHz, amplitude_lsb)] with a new random phase
+        in every capture, or (f_MHz, amplitude_lsb, phase_deg): coherent with system time (phase
+        phase_deg at ADC sample 0 of time zero), as a tone from a generator through converters of
+        fixed latency."""
         self.tones = list(tones)
 
     def _now(self):
@@ -117,8 +120,15 @@ class FakeWindow:
             N = cap['words'] * cap['samples_per_word']
             ts = np.arange(N) / (self.desc['clocks']['adc_fs_MSps'] * 1e6)
             x = self.rng.normal(0, self.noise, N)
-            for f, a in self.tones:
-                x += a * np.cos(2 * np.pi * f * 1e6 * ts + self.rng.uniform(0, 2 * np.pi))
+            fs = self.desc['clocks']['adc_fs_MSps']
+            n0 = self.cap_start.get(k, 0) * int(round(fs / self.desc['clocks']['G_MHz']))   # ADC sample of T0
+            for tone in self.tones:
+                f, a = tone[:2]
+                if len(tone) > 2:
+                    c0 = (f / fs * n0) % 1.0
+                    x += a * np.cos(2 * np.pi * ((c0 + f / fs * np.arange(N)) % 1.0) + np.radians(tone[2]))
+                else:
+                    x += a * np.cos(2 * np.pi * f * 1e6 * ts + self.rng.uniform(0, 2 * np.pi))
             self.mem[key] = np.clip(np.round(x), -32768, 32767).astype(np.int16)
         return self.mem[key]
 

@@ -1295,3 +1295,77 @@ def test_emulator_cmd_slice(tmp_path):
                 first[sl] = notice
                 break
     assert first[True] == first[False] + 1, first
+
+
+def test_harness_load_plan(tmp_path):
+    """q2_harness.load_plan: attach (no download, which would restart the converter tiles and give a
+    new readout phase) only when PYNQ's recorded bitstream and its .hwh are this build by sha256."""
+    sys.path.insert(0, os.path.join(REPO, "slab", "board-tests", "qick2"))
+    sys.path.insert(0, os.path.join(REPO, "slab", "board-tests"))
+    import q2_harness as Q
+    bit, hwh = tmp_path / "x.bit", tmp_path / "x.hwh"
+    bit.write_bytes(b"bit")
+    hwh.write_bytes(b"hwh")
+    info = {"sha256": {"bit": Q.H.sha256(str(bit)), "hwh": Q.H.sha256(str(hwh))}}
+    p = Q.load_plan("auto", info, str(bit))
+    assert p["action"] == "attach" and p["bit"] == str(bit)
+    assert Q.load_plan("attach", info, str(bit))["action"] == "attach"
+    assert Q.load_plan("download", info, str(bit))["action"] == "download"
+    assert Q.load_plan("auto", info, None)["action"] == "download"
+    assert Q.load_plan("auto", info, str(tmp_path / "gone.bit"))["action"] == "download"
+    other = {"sha256": {"bit": info["sha256"]["bit"], "hwh": "0" * 64}}
+    p = Q.load_plan("auto", other, str(bit))
+    assert p["action"] == "download" and "not this build" in p["why"]
+    with pytest.raises(Q.Abort):
+        Q.load_plan("attach", other, str(bit))
+    with pytest.raises(Q.Abort):
+        Q.load_plan("never", info, str(bit))
+
+
+def test_phase_from_absolute_time():
+    """q2t10_phase.abs_phase: a tone coherent with absolute time has the same demodulated phase
+    whatever the capture's start time (the readout's rule: LO = word x absolute sample index); a
+    latency of one DAC sample turns it by 360 f / fs_DAC."""
+    sys.path.insert(0, os.path.join(REPO, "slab", "board-tests", "qick2"))
+    sys.path.insert(0, os.path.join(REPO, "slab", "board-tests"))
+    import q2t10_phase as P
+    from qick.qick2 import top
+    fs_dac, fs_adc, spg = 8601.6, 2150.4, 4
+    gw = int(round(5801.98 / fs_dac * 2 ** 32))
+    rw = top.ro_word_for(gw, fs_dac, fs_adc)
+    f = gw * fs_dac / 2 ** 32
+
+    def tone(t0, lat_dac_samples=0, n=4096):
+        k = spg * t0 + np.arange(n)
+        c = (f / fs_adc * k - f / fs_dac * lat_dac_samples) % 1.0
+        return 300 * np.cos(2 * np.pi * c + 0.7)
+
+    ph = [P.abs_phase(tone(t0), t0, rw, spg)[0] for t0 in (1000, 123457, 2 ** 33 + 5, 3 * 10 ** 10)]
+    assert max(abs(P.wrap(np.array(ph) - ph[0]))) < 0.05
+    d = P.wrap(P.abs_phase(tone(1000, 1), 1000, rw, spg)[0] - ph[0])
+    assert abs(P.wrap(d + (360 * f / fs_dac) % 360)) < 0.05
+
+
+def test_q2t10_phase_dry_run(tmp_path):
+    """q2t10_phase on the BFG1 image, dry run: stationary within each group; reloads give new phases
+    (reported, a failure only with --require-reproducible); --ref compares across runs."""
+    c, _ = schema.normalize(schema.load(os.path.join(Q2, "configs", "g1-bfg1.toml")))
+    img = tmp_path / "img"
+    gen.generate(c, str(img), uid=0x12345678)
+    env = dict(os.environ, PYTHONPATH=os.path.join(REPO, "qick_lib"))
+    base = [sys.executable, os.path.join(REPO, "slab", "board-tests", "qick2", "q2t10_phase.py"), "--image", str(img),
+            "--dry-run", "--freq", "5801.98", "--repeats", "3", "--spacing-s", "0", "--unsafe-limits"]
+    out = tmp_path / "out"
+    r = subprocess.run(base + ["--out", str(out), "--zone-toggle", "--restart-tiles", "--reloads", "2"],
+                       capture_output=True, text=True, env=env, timeout=300)
+    assert r.returncode == 0 and "load 2: phase stationary" in r.stdout, r.stdout + r.stderr
+    res = json.load(open(os.path.join(out, [f for f in os.listdir(out) if f.endswith(".json")][0])))
+    m = res["measured"]
+    assert abs(m["load 1 - load 0"]["value"]) > 3 and "phase per DAC sample of latency at this frequency" in m
+    r = subprocess.run(base + ["--out", str(tmp_path / "o2"), "--reloads", "1", "--require-reproducible"],
+                       capture_output=True, text=True, env=env, timeout=300)
+    assert r.returncode != 0 and "load 1: same phase as load 0" in r.stdout, r.stdout + r.stderr
+    ref = os.path.join(out, [f for f in os.listdir(out) if f.endswith(".json")][0])
+    r = subprocess.run(base + ["--out", str(tmp_path / "o3"), "--ref", ref], capture_output=True, text=True, env=env,
+                       timeout=300)
+    assert r.returncode == 0 and "same load-0 phase as the --ref run" in r.stdout, r.stdout + r.stderr

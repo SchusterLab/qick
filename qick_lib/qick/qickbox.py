@@ -13,6 +13,7 @@ prepare_round / cleanup_round are QickSoc's, and the rfb_* methods that would dr
     QickSoc(..., rfbox=False)                    # skip detection: a plain QickSoc even on an RF-board image
     QickSoc(..., rfbox={'cards': {'adc': {1: 'dc_in'}}})   # declare a card the probe cannot see (see the note)
     QickSoc(..., rfbox={'probe': True})          # probe through the gate's bypass even if the presence lines say no
+    QickSoc(..., rfbox={'restart_adc': False})   # with a box: do not restart the ADC tiles (attaching, download=False)
     QickSoc(..., rfbox={'bare_outputs': True})   # bare board: enable the gated pins (tProc triggers on SPARE0-4)
     QickSoc(..., rfbox={'names': {'gate': ['my_gate_gpio'], 'gate_bit': 0}})   # firmware block names
 
@@ -42,6 +43,12 @@ def rfbox_options(rfbox):
     if isinstance(rfbox, dict):
         return dict(rfbox)
     raise TypeError('rfbox must be None, True, False or a dict of options, not %r' % (rfbox,))
+
+
+def opts_restart_adc(opts):
+    """Whether QickBoxSoc restarts the ADC tiles after detecting the box (rfbox option restart_adc,
+    default True)."""
+    return bool(opts.get('restart_adc', True))
 
 
 class NoBoxError(RuntimeError):
@@ -119,9 +126,12 @@ class QickBoxSoc(_rfbox.RfBoxSocMixin, RFQickSoc216V1Mixin, QickSoc):
                 chains.extend([None] * nch if card is None else card.chains)
         self._link_channels()
 
-        # DC-in ADCs need to be restarted after initial power-up; then clear the ADC interrupts (as the library)
-        for tile in self['rf']['tiles']['adc']:
-            self.rf.restart_adc_tile(tile)
+        # DC-in ADCs need to be restarted after initial power-up; then clear the ADC interrupts (as the library).
+        # rfbox={'restart_adc': False} skips the restart (a test attaching to a loaded image: a tile restart
+        # gives the ADC a new latency without multi-tile sync, so the readout phase would change per run)
+        if opts_restart_adc(self._rfbox_options):
+            for tile in self['rf']['tiles']['adc']:
+                self.rf.restart_adc_tile(tile)
         self.clear_interrupts(error_on_interrupt=False, error_on_persist=False, warn=False)
 
     def _link_channels(self):
