@@ -2636,3 +2636,5 @@ parameters):
   ok at 56 (block lead - 2). Details: `slab/notes/qick2-player-integration.md`, "Ramps to the DAC".
 - New configs: g1-bfg1-chirp (to build), s3-bf1-chip-chirp and s1-bf1ch-mtbl-chirp (bench cases).
   No Vivado run yet: full-design timing with ramped generators is the open risk.
+
+2026-12-21: g1-bfg1-chirp built (AWS j1ea6bdbcf923be36): WNS +0.017 ns, WHS +0.010 ns, bus skew met, 20 mA. Delivered with programs s3_rows and s3_shots; q2t00 and q2t11-q2t14 dry-runs pass. It's the first QICK II image with frequency and gain ramps reaching the DAC. Waiting for it to be put in BFG1's image store.
