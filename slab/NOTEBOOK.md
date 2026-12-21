@@ -1144,3 +1144,5 @@ RISC-Q analysis: on q2, QICK II, RISC-Q and stock all agree (pi, f_ge, T1, and o
 - QICK II's readout phase changes on every program load.
 - RISC-Q's readout phase is reproducible to under 1 degree.
 - RISC-Q's 122 kHz frequency grid puts the drive 56 kHz off.
+
+12-21: QICK II agrees with stock on qubit q1 (BFG1), same readout settings, unheralded. The fitted calibration chain (q2t09) ran in one pass: Rabi, T1 and Ramsey fits all significant. T1 and T2* agree with stock within error, the qubit frequency within about 1 kHz, and the pi amplitude is consistent with stock's pulse area once stock's mixer, maxv and arb-envelope factors are counted. Per-run bitstream re-download (no PYNQ record after a server load) is still open.
