@@ -2652,3 +2652,16 @@ bits gives far fewer pushes than the board (4 vs 22) while the fake run agrees, 
 wrap; the test now keeps the emulator inputs on a mismatch. Images now go on the board through labdev's
 notebook route (board_put file=... sha256=...); the manifest's sha256 block must be regenerated with a new
 bundle (first attempt refused on the bundle hash).
+
+2026-12-21, QICK II RB and stress tests (q2t15_rb, q2t16_stress; dry runs only, nothing on a board yet).
+Conductor-streamed RB (s3_rbseq): no table limit on length (default up to 55000 Cliffords, about 1e5 gates).
+Emulator: one tone pushes a Clifford start every 190 ns against 157 ns needed for back-to-back 80 ns gates
+(short by 1.21x); the smallest clean gap is 31 G (58 ns). Against the 4 ns gate requirement: the player from
+its own tables plays one gate per 2 G (3.7 ns) and even one per G with no fault (player model); one conductor
+start per gate gives one gate per 190 ns (47x short), one start per Clifford one gate per 99 ns (25x short).
+Several tones streamed by the one conductor cost more per push (two tones: about 2.3x the single-tone time
+per push), so per-tone streaming does not reach all channels. The recovery is now the inverse of the net
+rotation as one pulse, computed in fixed point by the conductor (matches the host bit for bit in the
+emulator). Found on the way: the conductor's product table was 8-bit while it holds 32 x index (to 736),
+so its Clifford recovery was wrong for most products; now 16-bit, and the emulator checks the conductor's
+blocks and recovery words against the host's copy.

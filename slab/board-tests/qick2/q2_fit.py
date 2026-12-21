@@ -321,6 +321,33 @@ def exp_decay(x, y, sigma_row=None, kind='t1', unit='us'):
     return _finish(kind, x, fit, params, model, checks, 'T %s' % _pm(T, eT, unit))
 
 
+def rb_decay(m, y, sigma_row=None, kind='rb'):
+    """Randomized benchmarking: y = B + A p^m (m: Cliffords per sequence, y: P(ground) per sequence,
+    several sequences per m). Params p, A, B; error per Clifford r = (1 - p) / 2 (one qubit) is the
+    caller's. Significant when dchi2 >= DCHI2_MIN, 0 < p < 1 and the decay is resolved inside the
+    lengths ((1 - p) x max m >= 0.05)."""
+    x, y, bad = _pre(kind, m, y, 4)
+    if bad:
+        return bad
+    mmax = float(np.max(x))
+    cols = lambda th, xx: np.stack([np.ones_like(xx), np.power(th[0], xx)], axis=1)   # noqa: E731
+    g = 1.0 - np.geomspace(1e-6, 0.6, 90)
+    fit = vp_fit(x, y, cols, [g[::-1]], [0.3], [1.0 - 1e-9], sigma_row)
+    if fit is None:
+        return _result(kind, len(x), 'no finite model')
+    p, ep = float(fit['theta'][0]), fit['theta_err'][0]
+    B, A = fit['coef']
+    params = dict(p=[p, _f(ep)], A=[float(A), None], B=[float(B), None],
+                  r_clifford=[(1 - p) / 2, None if ep is None or not np.isfinite(ep) else float(ep) / 2])
+    model = lambda xx: cols(fit['theta'], np.asarray(xx, float)).dot(fit['coef'])   # noqa: E731
+    checks = [(0 < p < 1, 'p %.6f outside (0, 1)' % p),
+              ((1 - p) * mmax >= 0.05, 'decay not resolved: (1 - p) x max m = %.3g < 0.05 (longer sequences)'
+               % ((1 - p) * mmax)),
+              (A > 0, 'amplitude %.3g not positive (P(ground) should fall with m)' % A)]
+    return _finish(kind, x, fit, params, model, checks, 'p %s, r per Clifford %s' % (
+        _pm(p, ep, digits=5), _pm((1 - p) / 2, None if ep is None else ep / 2, digits=5)))
+
+
 def damped_cos(x, y, sigma_row=None, f_center=None, f_halfwidth=None, kind='ramsey', unit='us'):
     """y = c + exp(-x / T2) (a cos 2 pi f x + b sin 2 pi f x). The frequency is searched in
     [f_center - f_halfwidth, f_center + f_halfwidth] (default: 0 .. the rows' Nyquist frequency).

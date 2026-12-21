@@ -312,8 +312,9 @@ class QubitSim:
     """Three-level transmon driven by a tone's pulse starts (block_events), in the frame of the qubit
     frequency: H = alpha |2><2| + (Omega / 2) (eps a^+ + h.c.), eps = the generator's complex amplitude
     (gain x envelope x exp(j phase), full scale 1) times exp(-j 2 pi f_q t). Free evolution between
-    pulses with T1 (cascade 2 -> 1 -> 0) and T2. fq: dict f_q (MHz), T1, T2 (us), alpha (MHz),
-    omega (rad/ns at full scale), thermal (excited population at the start)."""
+    pulses, and T1 (cascade 2 -> 1 -> 0) and T2 also for each pulse's length after its unitary. fq: dict
+    f_q (MHz), T1, T2 (us), alpha (MHz), omega (rad/ns at full scale), thermal (excited population at
+    the start)."""
 
     def __init__(self, fq, cfg, fs, env_mem, step=4):
         self.fq, self.cfg, self.fs, self.env = fq, cfg, fs, np.asarray(env_mem, dtype=complex)
@@ -340,7 +341,30 @@ class QubitSim:
         ph_q = np.fmod(self.fqw * (ev['tAbs'] - t_ref + np.arange(n, dtype=float)), 2 ** 32)
         return g / 32767.0 * E / 32767.0 * np.exp(2j * np.pi * (th - ph_q) / 2 ** 32)
 
+    def _phi(self, ev, t_ref):
+        """The pulse's constant drive phase in the qubit frame (radians): eps(ev) = eps(phi = 0) x exp(j phi)."""
+        c = int((ev['phase'] - ev['freq'] * t_ref) % (1 << self.cfg.pw))
+        q = np.fmod(self.fqw * float(ev['tAbs'] - t_ref), 2.0 ** 32)
+        return 2 * np.pi * ((c - q) % 2 ** 32) / 2 ** 32
+
     def pulse_unitary(self, ev, t_ref):
+        """The pulse's unitary; pulses without ramps that differ only in their drive phase share one
+        computation: U(phi) = D U(phi0) D^+, D = diag(1, e^{j dphi}, e^{2 j dphi}) (a phase on the drive
+        is a rotation about z of the three levels)."""
+        if ev['frate'] == 0 and ev['grate'] == 0:
+            cache = self.__dict__.setdefault('_ucache', {})
+            key = (ev['gain'], ev['env'], ev['dur'], ev['freq'])
+            phi = self._phi(ev, t_ref)
+            if key in cache:
+                U0, phi0 = cache[key]
+                d = np.exp(1j * (phi - phi0) * np.arange(3))
+                return (d[:, None] * U0) * np.conj(d)[None, :]
+            U = self._pulse_unitary(ev, t_ref)
+            cache[key] = (U, phi)
+            return U
+        return self._pulse_unitary(ev, t_ref)
+
+    def _pulse_unitary(self, ev, t_ref):
         e = self.eps(ev, t_ref)
         s = self.step
         m = len(e) // s
@@ -375,6 +399,23 @@ class QubitSim:
             r[j, i] = np.conj(r[i, j])
         return r
 
+    def decay(self, rho, tau_ns):
+        """T1 and T2 over tau_ns without the free evolution (applied after a pulse's unitary, which holds
+        the evolution during the pulse): decoherence during gates, so back-to-back sequences decay too."""
+        if tau_ns <= 0:
+            return rho
+        g1 = np.exp(-tau_ns / (self.fq['T1'] * 1000.0))
+        d2 = np.exp(-tau_ns / (self.fq['T2'] * 1000.0))
+        r = rho.copy()
+        p1, p2 = rho[1, 1].real, rho[2, 2].real
+        r[2, 2] = p2 * g1 ** 2
+        r[1, 1] = p1 * g1 + 2 * p2 * (g1 - g1 ** 2)
+        r[0, 0] = 1 - r[1, 1] - r[2, 2]
+        for i, j, dec in ((0, 1, d2), (1, 2, d2), (0, 2, d2 ** 2)):
+            r[i, j] = rho[i, j] * dec
+            r[j, i] = np.conj(r[i, j])
+        return r
+
     def run(self, events, t_readout_abs=None):
         """Excited population (levels 1 and 2) after the pulses, at t_readout_abs (DAC samples, the
         events' clock; default the end of the last pulse)."""
@@ -389,6 +430,7 @@ class QubitSim:
                 if ev['gain'] != 0 or ev['grate'] != 0:
                     U = self.pulse_unitary(ev, t_ref)
                     rho = U @ rho @ np.conj(U.T)
+                    rho = self.decay(rho, 16 * ((ev['dur'] + 15) // 16) / self.fs)   # T1, T2 during the pulse
                 t = ev['tAbs'] + 16 * ((ev['dur'] + 15) // 16)
             if t_readout_abs is not None:
                 rho = self.wait(rho, (t_readout_abs - t) / self.fs)
@@ -426,11 +468,23 @@ def simulate_rows(board, args, st, tbl, rows, ramps=True):
     off = board.desc['timing']['player_time_offset']
     pe = []
     for r in rows:
-        if r.block is None:
+        starts = r.info.get('starts') if hasattr(r, 'info') else None
+        if r.block is None and not starts:
             pe.append(fq['thermal'])
             continue
         slots = [r.slots.get(i, 0) for i in range(4)]
-        evs = block_events(tbl.dtb, r.block, slots, t_player=off, ramps=ramps)
+        if starts:                         # several blocks started by the conductor: (block, start in G cycles
+            evs = []                       # [, {slot: value} written for it])
+            for st_ in starts:
+                b, dt = st_[0], st_[1]
+                sl = slots
+                if len(st_) > 2:
+                    sl = list(slots)
+                    for i, v in st_[2].items():
+                        sl[i] = v
+                evs += block_events(tbl.dtb, b, sl, t_player=off + dt, ramps=ramps)
+        else:
+            evs = block_events(tbl.dtb, r.block, slots, t_player=off, ramps=ramps)
         t_ro = 16 * (off + ((r.D + 1) & ~1))
         pe.append(sim.run(evs, t_ro))
     return np.array(pe)
