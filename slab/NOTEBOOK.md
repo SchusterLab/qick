@@ -2549,6 +2549,15 @@ alignment, template phase, conductor clock checked; table in `notes/qick2-phase.
   latency. Interim option: a same-frequency loopback reference on spare blocks of the same tiles.
 - Needs a board: q2t10 procedure in `notes/qick2-phase.md` section 7 (run 1 confirms the fix,
   run 2 the cause). The serve bundle must be rebuilt for the harness change and the new entry.
+- Later, found on the board: in a run started by the board server PYNQ 2.7 records nothing
+  (`PL.bitfile_name` empty): its `Device` falls back to a private PL server per process when no
+  global one serves the device, so the server's download is recorded in the server's process
+  only and auto still downloaded. Fix: the server passes `QICK_SERVE_LOADED_*` (sha256, load id)
+  for its own loads; the harness compares them with `build.json`, records its copy of the build in
+  its own PYNQ state (`Device.reset`, what PYNQ does after a download) and attaches. Rejected: a
+  shared PL server for the device (changes PYNQ for every process on the board; a stale socket
+  breaks later ones) and bypassing `Overlay.is_loaded` (leaves `PL.*` empty for drivers that read
+  it). Tests on a stand-in for PYNQ 2.7 (per-process record, real child process): 150 -> 154 pass.
 
 ## 2026-12-20: fits in q2t06 and a calibration chain (q2t09_qubit)
 

@@ -87,6 +87,18 @@ the measurement `bitstream: attached` or `downloaded`. `QickBoxSoc` takes the ne
 `restart_adc` (default True, unchanged). The PYNQ-path rule is the board server's own attach
 rule: PYNQ 2.7 accepts `download=False` only under the path it downloaded from.
 
+Correction found on the board: on PYNQ 2.7 "any process" does not hold. With no global PL
+server for the embedded device, each process keeps its own PYNQ record (`Device.__init__`
+falls back to a private PL server per process), so a test started by the board server sees
+no loaded bitstream and downloaded again. The board server (`lab/qick-serve-v1`) now passes
+what it loaded in the run's environment: `QICK_SERVE_LOADED_BIT`, `_HWH`, `_BIT_SHA256`,
+`_HWH_SHA256` and `QICK_SERVE_LOAD_ID`, only for a load it made itself. When PYNQ records
+nothing and those sha256 are this build's, the harness records its own copy of the build in
+its process's PYNQ state (`set_pl_record`: `Device.reset(parser, timestamp, path)`, the call
+PYNQ makes after a download; the FPGA is not touched) and attaches on that path. A record PYNQ
+does hold is never overridden. If the record cannot be set, auto downloads and says why. The
+identity check after loading (UID, configuration hash) applies as before.
+
 What this gives: **one phase per server load**, the same for every run until the next load.
 What it does not give: the next load (a different image, a switch to RISC-Q and back, a
 power cycle, a tile restart) still gives a new phase. Sweeps that span loads, or a fixed

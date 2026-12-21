@@ -9,7 +9,10 @@ must match the description, else the test stops (ABORT) before any output is tou
 
 Loading (--load, default auto): when PYNQ records a loaded bitstream whose .bit and .hwh have this
 build's sha256 (the board server loaded this image, or an earlier test did), the test attaches to it
-without downloading (load_plan). A download reconfigures the fabric and restarts every RF-DAC and
+without downloading (load_plan). On PYNQ 2.7 a process sees only its own downloads, so a test started
+by the board server also accepts the server's word (QICK_SERVE_LOADED_*: sha256 of what it loaded,
+load id) when the sha256 match, records the build in its own PYNQ state and attaches (set_pl_record).
+The identity check after loading (UID, configuration hash) holds either way. A download reconfigures the fabric and restarts every RF-DAC and
 RF-ADC tile; without multi-tile sync each restart gives the converters a new latency, which turns the
 readout phase by hundreds of degrees (slab/notes/qick2-phase.md). Attaching keeps the phase of the
 load across runs. --load download forces the old behaviour; --load attach refuses to download.
@@ -106,15 +109,56 @@ def pl_bitfile():
         return None
 
 
-def load_plan(mode, info, pl_bit, sha=None):
+def server_load(environ=None):
+    """What the board server that started this process (qick.boardserver run entry) says it loaded
+    onto the FPGA: dict(bit, hwh (its store paths), bit_sha256, hwh_sha256, load_id), or None when
+    this process was not started by a server that loaded the image itself."""
+    env = os.environ if environ is None else environ
+    got = dict(bit=env.get('QICK_SERVE_LOADED_BIT'), hwh=env.get('QICK_SERVE_LOADED_HWH'),
+               bit_sha256=env.get('QICK_SERVE_LOADED_BIT_SHA256'), hwh_sha256=env.get('QICK_SERVE_LOADED_HWH_SHA256'),
+               load_id=env.get('QICK_SERVE_LOAD_ID'))
+    if not (got['bit_sha256'] and got['hwh_sha256'] and got['load_id']):
+        return None
+    return got
+
+
+def set_pl_record(bit, timestamp, device=None):
+    """Record in this process's PYNQ state that bit (absolute path, its .hwh beside it) is on the FPGA,
+    as a download would (ip, gpio, interrupt and memory dictionaries from its .hwh, the timestamp and the
+    path), without touching the FPGA. Returns 'already' (PYNQ records this path) or 'set'.
+
+    Needed on PYNQ 2.7: Overlay/QickSoc(download=False) works only when PYNQ records this path as loaded
+    (Overlay.is_loaded), and with no global PL server for the embedded device each process has its own,
+    empty, record (pynq/pl_server/device.py Device.__init__, server_type 'fallback'). Device.reset is the
+    call PYNQ itself makes after a download (Device.post_download); it exists with the same signature on
+    PYNQ 2.6 to 3.x. On PYNQ 3.x, Overlay(download=False) sets the path itself, so this changes nothing
+    there. Call it only when the image on the FPGA is known to be this file (the caller compares sha256)."""
+    if device is None:
+        from pynq import Device
+        device = Device.active_device
+    if getattr(device, 'bitfile_name', None) == bit:
+        return 'already'
+    parser = device.get_bitfile_metadata(bit)
+    device.reset(parser, timestamp, bit)
+    got = getattr(device, 'bitfile_name', None)
+    if got != bit:
+        raise RuntimeError('PYNQ still records %r after Device.reset' % (got,))
+    return 'set'
+
+
+def load_plan(mode, info, pl_bit, sha=None, server=None, own_bit=None):
     """Download the build, or attach to the bitstream on the FPGA? Returns dict(action 'attach' or
-    'download', bit: the .bit path to construct from (attach: the path PYNQ recorded, which PYNQ 2.7
-    needs for download=False), why).
+    'download', bit: the .bit path to construct from (attach: a path PYNQ records, or will record,
+    as loaded, which PYNQ 2.7 needs for download=False), why, and for an attach through the board
+    server pl_record: the PYNQ timestamp to record before constructing (set_pl_record)).
 
     mode 'download': always download. 'auto': attach when pl_bit (pl_bitfile()) and its .hwh have
-    the sha256 build.json gives for this build, else download. 'attach': as auto, but Abort instead
-    of downloading. A download restarts every converter tile (new latencies, new readout phase
-    without multi-tile sync); attaching leaves the converters as the load left them."""
+    the sha256 build.json gives for this build; else, when PYNQ records nothing (PYNQ 2.7: the record
+    of the server's load lives in the server's process only) and server (server_load()) says it
+    loaded a .bit and .hwh with this build's sha256, attach on own_bit (this build's .bit, checked
+    by the caller) after recording it; else download. 'attach': as auto, but Abort instead of
+    downloading. A download restarts every converter tile (new latencies, new readout phase without
+    multi-tile sync); attaching leaves the converters as the load left them."""
     sha = sha or H.sha256
     if mode not in ('auto', 'download', 'attach'):
         raise Abort('--load %r: auto, download or attach' % mode)
@@ -124,6 +168,15 @@ def load_plan(mode, info, pl_bit, sha=None):
     why = None
     if not pl_bit:
         why = 'PYNQ records no loaded bitstream'
+        if server is not None:
+            same = bool(want.get('bit') and want.get('hwh') and server['bit_sha256'] == want['bit']
+                        and server['hwh_sha256'] == want['hwh'])
+            if same and own_bit:
+                return dict(action='attach', bit=os.path.abspath(own_bit), pl_record='qick-serve load %s'
+                            % server['load_id'], why='the board server loaded this build (load %s, .bit and .hwh '
+                            'sha256 match); PYNQ records no bitstream in this process' % server['load_id'])
+            why += (' and the board server\'s load %s is not this build (sha256 differ)' % server['load_id']
+                    if not same else ' and no .bit of this build is given')
     else:
         hwh = os.path.splitext(pl_bit)[0] + '.hwh'
         try:
@@ -134,6 +187,9 @@ def load_plan(mode, info, pl_bit, sha=None):
             return dict(action='attach', bit=pl_bit,
                         why='PYNQ records %s as loaded and its .bit and .hwh have this build\'s sha256' % pl_bit)
         why = why or 'the loaded bitstream %s (or its .hwh) is not this build' % pl_bit
+        if server is not None:
+            # PYNQ records something else here: do not override it with the server's word
+            why += ' (the board server says load %s; PYNQ\'s record wins)' % server['load_id']
     if mode == 'attach':
         raise Abort('--load attach: %s; nothing loaded' % why)
     return dict(action='download', bit=None, why=why)
@@ -193,7 +249,15 @@ class Q2Board:
             if args.keep_avtt and now is not None and abs(now - need) > 0.1:
                 raise Abort('--keep-avtt: DAC_AVTT is %.3f V and this image needs %.1f V (its DAC output mode); '
                             'nothing loaded' % (now, need))
-            plan = load_plan(args.load, self.info, pl_bitfile())
+            plan = load_plan(args.load, self.info, pl_bitfile(), server=server_load(), own_bit=self.files['bit'])
+            if plan.get('pl_record'):
+                try:
+                    plan['pl_record_result'] = set_pl_record(plan['bit'], plan['pl_record'])
+                except Exception as e:
+                    why = 'could not record the server\'s load in PYNQ (%s: %s)' % (type(e).__name__, e)
+                    if args.load == 'attach':
+                        raise Abort('--load attach: %s; nothing loaded' % why)
+                    plan = dict(action='download', bit=None, why=why)
             res.firmware['load'] = dict(plan)
             self._construct(plan)
             res.measure('DAC_AVTT after load', read_avtt(), 'V')
@@ -484,8 +548,9 @@ def parser(test, doc):
                    help='schedule starts this far ahead (default: from the measured register-access cost)')
     p.add_argument('--load', default='auto', choices=['auto', 'download', 'attach'],
                    help='auto (default): attach without downloading when the FPGA already runs this build (PYNQ\'s '
-                        'record, sha256 checked), else download; download: always (restarts the converters: a new '
-                        'readout phase without multi-tile sync); attach: never download')
+                        'record, or the board server\'s QICK_SERVE_LOADED_*; sha256 checked), else download; '
+                        'download: always (restarts the converters: a new readout phase without multi-tile sync); '
+                        'attach: never download')
     p.add_argument('--keep-avtt', action='store_true',
                    help='stop before loading if the image would change DAC_AVTT (its DAC output mode differs)')
     p.add_argument('--max-amp', type=float, default=None,

@@ -1322,6 +1322,235 @@ def test_harness_load_plan(tmp_path):
         Q.load_plan("never", info, str(bit))
 
 
+# A stand-in for PYNQ 2.7 on an embedded board: no global PL server for the device, so each process
+# has its own record (module state here), empty until that process downloads (pynq/pl_server/device.py
+# Device.__init__ 'fallback'; Overlay.is_loaded compares the path with the record).
+FAKE_PYNQ = """
+import os
+_record = {'bitfile_name': '', 'timestamp': None, 'ip_dict': {}}
+calls = []
+
+class _Parser:
+    def __init__(self, bit):
+        self.ip_dict = {'fw_uid_gpio': {'phys_addr': 0, 'hwh': os.path.splitext(bit)[0] + '.hwh'}}
+
+class _Device:
+    @property
+    def bitfile_name(self):
+        return _record['bitfile_name']
+    @property
+    def timestamp(self):
+        return _record['timestamp']
+    @property
+    def ip_dict(self):
+        return _record['ip_dict']
+    def get_bitfile_metadata(self, bit):
+        calls.append(('get_bitfile_metadata', bit))
+        return _Parser(bit)
+    def reset(self, parser=None, timestamp=None, bitfile_name=None):
+        calls.append(('reset', timestamp, bitfile_name))
+        if parser is not None:
+            _record['ip_dict'] = parser.ip_dict
+        if timestamp is not None:
+            _record['timestamp'] = timestamp
+        if bitfile_name is not None:
+            _record['bitfile_name'] = bitfile_name
+
+class Device:
+    active_device = _Device()
+
+class _PL:
+    @property
+    def bitfile_name(self):
+        return _record['bitfile_name']
+    @property
+    def timestamp(self):
+        return _record['timestamp']
+PL = _PL()
+
+class Overlay:
+    def __init__(self, bit, download=True):
+        self.bitfile_name = bit if os.path.isabs(bit) else os.path.abspath(bit)
+        self.timestamp = ''
+        if download:
+            calls.append(('download', self.bitfile_name))
+            _record.update(bitfile_name=self.bitfile_name, timestamp='t-download', ip_dict=_Parser(bit).ip_dict)
+            self.timestamp = 't-download'
+    def is_loaded(self):
+        if self.timestamp != '':
+            return self.timestamp == Device.active_device.timestamp
+        return self.bitfile_name == Device.active_device.bitfile_name
+    def __getattr__(self, key):
+        if self.is_loaded():
+            return key
+        raise RuntimeError('Overlay not currently loaded')
+"""
+
+
+def _harness():
+    sys.path.insert(0, os.path.join(REPO, "slab", "board-tests", "qick2"))
+    sys.path.insert(0, os.path.join(REPO, "slab", "board-tests"))
+    import q2_harness as Q
+    return Q
+
+
+def _build_files(tmp_path, tag=b""):
+    d = tmp_path / "img"
+    d.mkdir(exist_ok=True)
+    bit, hwh = d / "q2_x.bit", d / "q2_x.hwh"
+    bit.write_bytes(b"bit" + tag)
+    hwh.write_bytes(b"hwh" + tag)
+    return bit, hwh
+
+
+def test_harness_server_load_env():
+    """q2_harness.server_load reads QICK_SERVE_LOADED_* (set by the board server only for its own
+    load); without the sha256 and load id there is nothing to go on."""
+    Q = _harness()
+    env = {"QICK_SERVE_LOADED_BIT": "/s/image.bit", "QICK_SERVE_LOADED_HWH": "/s/image.hwh",
+           "QICK_SERVE_LOADED_BIT_SHA256": "a" * 64, "QICK_SERVE_LOADED_HWH_SHA256": "b" * 64,
+           "QICK_SERVE_LOAD_ID": "L3-0123abcd"}
+    got = Q.server_load(env)
+    assert got == {"bit": "/s/image.bit", "hwh": "/s/image.hwh", "bit_sha256": "a" * 64, "hwh_sha256": "b" * 64,
+                   "load_id": "L3-0123abcd"}
+    for k in ("QICK_SERVE_LOADED_BIT_SHA256", "QICK_SERVE_LOADED_HWH_SHA256", "QICK_SERVE_LOAD_ID"):
+        assert Q.server_load({x: v for x, v in env.items() if x != k}) is None
+    assert Q.server_load({}) is None
+
+
+def test_harness_load_plan_server_vouches(tmp_path):
+    """load_plan with the board server's word: attach on this build's own .bit (made absolute, with a
+    PYNQ record to set) only when PYNQ records nothing and the server's sha256 are this build's;
+    otherwise download with the reason, and Abort under --load attach. A record PYNQ does hold is
+    never overridden by the server's word."""
+    Q = _harness()
+    bit, hwh = _build_files(tmp_path)
+    info = {"sha256": {"bit": Q.H.sha256(str(bit)), "hwh": Q.H.sha256(str(hwh))}}
+    srv = {"bit": "/store/image.bit", "hwh": "/store/image.hwh", "bit_sha256": info["sha256"]["bit"],
+           "hwh_sha256": info["sha256"]["hwh"], "load_id": "L7-feed"}
+    rel = os.path.relpath(str(bit))
+    p = Q.load_plan("auto", info, None, server=srv, own_bit=rel)
+    assert p["action"] == "attach" and p["bit"] == str(bit) and os.path.isabs(p["bit"])
+    assert p["pl_record"] == "qick-serve load L7-feed" and "L7-feed" in p["why"]
+    assert Q.load_plan("attach", info, None, server=srv, own_bit=str(bit))["action"] == "attach"
+    assert Q.load_plan("download", info, None, server=srv, own_bit=str(bit))["action"] == "download"
+    # PYNQ's own record of this build still wins (global record, PYNQ 3.x, an earlier download here)
+    p = Q.load_plan("auto", info, str(bit), server=srv, own_bit=str(bit))
+    assert p["action"] == "attach" and "pl_record" not in p
+    # the server loaded something else
+    for k in ("bit_sha256", "hwh_sha256"):
+        bad = dict(srv, **{k: "0" * 64})
+        p = Q.load_plan("auto", info, None, server=bad, own_bit=str(bit))
+        assert p["action"] == "download" and "not this build" in p["why"] and "L7-feed" in p["why"]
+        with pytest.raises(Q.Abort):
+            Q.load_plan("attach", info, None, server=bad, own_bit=str(bit))
+    # a build.json without sha256 never matches
+    p = Q.load_plan("auto", {"sha256": {}}, None, server=dict(srv, bit_sha256=None, hwh_sha256=None),
+                    own_bit=str(bit))
+    assert p["action"] == "download"
+    # PYNQ records another bitstream: the server's word does not override it
+    obit, ohwh = tmp_path / "o.bit", tmp_path / "o.hwh"
+    obit.write_bytes(b"other")
+    ohwh.write_bytes(b"other")
+    p = Q.load_plan("auto", info, str(obit), server=srv, own_bit=str(bit))
+    assert p["action"] == "download" and "record wins" in p["why"]
+    # no server: as before
+    assert Q.load_plan("auto", info, None, own_bit=str(bit))["action"] == "download"
+
+
+def test_harness_set_pl_record_fake_pynq27(tmp_path, monkeypatch):
+    """set_pl_record on a stand-in for PYNQ 2.7's per-process record: after it, Overlay(download=False)
+    on that path is loaded (its IPs reachable) with no download; without it, 'Overlay not currently
+    loaded'. A record that already names the path is left alone."""
+    Q = _harness()
+    import types
+    fake = types.ModuleType("pynq")
+    exec(FAKE_PYNQ, fake.__dict__)
+    monkeypatch.setitem(sys.modules, "pynq", fake)
+    bit, _ = _build_files(tmp_path)
+    assert Q.pl_bitfile() is None
+    with pytest.raises(RuntimeError, match="not currently loaded"):
+        fake.Overlay(str(bit), download=False).fw_uid_gpio
+    assert Q.set_pl_record(str(bit), "qick-serve load L1-x") == "set"
+    assert fake.PL.bitfile_name == str(bit) and fake.PL.timestamp == "qick-serve load L1-x"
+    assert fake.Device.active_device.ip_dict["fw_uid_gpio"]["hwh"].endswith("q2_x.hwh")
+    assert fake.Overlay(str(bit), download=False).fw_uid_gpio == "fw_uid_gpio"
+    assert Q.set_pl_record(str(bit), "again") == "already"
+    assert [c[0] for c in fake.calls] == ["get_bitfile_metadata", "reset"]
+    assert not any(c[0] == "download" for c in fake.calls)
+
+    class Stuck:      # a device whose record does not take the path
+        bitfile_name = ""
+        def get_bitfile_metadata(self, b):
+            return None
+        def reset(self, *a):
+            pass
+    with pytest.raises(RuntimeError, match="still records"):
+        Q.set_pl_record(str(bit), "t", device=Stuck())
+
+
+CHILD = r"""
+import json, os, sys
+sys.path[:0] = sys.argv[1:4]
+import pynq
+import q2_harness as Q
+bit = sys.argv[4]
+info = json.load(open(sys.argv[5]))
+before = Q.pl_bitfile()
+plan = Q.load_plan('auto', info, before, server=Q.server_load(), own_bit=bit)
+if plan.get('pl_record'):
+    plan['pl_record_result'] = Q.set_pl_record(plan['bit'], plan['pl_record'])
+ov = pynq.Overlay(plan['bit'] if plan['action'] == 'attach' else bit, download=plan['action'] != 'attach')
+print(json.dumps({'before': before, 'plan': plan, 'ip': ov.fw_uid_gpio, 'calls': pynq.calls}))
+"""
+
+
+def test_harness_attach_in_child_of_server_fake_pynq27(tmp_path):
+    """End to end on the PYNQ 2.7 stand-in: the 'server' process downloads; a child process it starts
+    sees an empty PYNQ record (each process its own) and, given QICK_SERVE_LOADED_* for this build,
+    attaches without downloading. Without the variables, or for another build, the child downloads."""
+    fakedir = tmp_path / "fakepynq"
+    fakedir.mkdir()
+    (fakedir / "pynq.py").write_text(FAKE_PYNQ)
+    bit, hwh = _build_files(tmp_path)
+    Q = _harness()
+    info = {"sha256": {"bit": Q.H.sha256(str(bit)), "hwh": Q.H.sha256(str(hwh))}}
+    (tmp_path / "build.json").write_text(json.dumps(info))
+    store = tmp_path / "store"
+    store.mkdir()
+    (store / "image.bit").write_bytes(b"bit")
+    (store / "image.hwh").write_bytes(b"hwh")
+    # the server (this process): downloads the store copy; the record is in its own process only
+    import types
+    srv_pynq = types.ModuleType("pynq")
+    exec(FAKE_PYNQ, srv_pynq.__dict__)
+    srv_pynq.Overlay(str(store / "image.bit"))
+    assert srv_pynq.PL.bitfile_name == str(store / "image.bit")
+
+    def child(extra_env):
+        env = {k: v for k, v in os.environ.items() if not k.startswith("QICK_SERVE_")}
+        env.update(extra_env)
+        out = subprocess.run([sys.executable, "-c", CHILD, str(fakedir),
+                              os.path.join(REPO, "slab", "board-tests", "qick2"),
+                              os.path.join(REPO, "slab", "board-tests"), str(bit), str(tmp_path / "build.json")],
+                             env=env, capture_output=True, text=True, timeout=60)
+        assert out.returncode == 0, out.stderr
+        return json.loads(out.stdout.strip().splitlines()[-1])
+
+    vouch = {"QICK_SERVE_LOADED_BIT": str(store / "image.bit"), "QICK_SERVE_LOADED_HWH": str(store / "image.hwh"),
+             "QICK_SERVE_LOADED_BIT_SHA256": info["sha256"]["bit"],
+             "QICK_SERVE_LOADED_HWH_SHA256": info["sha256"]["hwh"], "QICK_SERVE_LOAD_ID": "L2-abcd"}
+    r = child(vouch)
+    assert r["before"] is None                                 # the 2.7 fallback: nothing recorded here
+    assert r["plan"]["action"] == "attach" and r["plan"]["pl_record_result"] == "set"
+    assert r["ip"] == "fw_uid_gpio" and not any(c[0] == "download" for c in r["calls"])
+    r = child({})
+    assert r["plan"]["action"] == "download" and r["plan"]["why"] == "PYNQ records no loaded bitstream"
+    assert [c[0] for c in r["calls"]] == ["download"]
+    r = child(dict(vouch, QICK_SERVE_LOADED_HWH_SHA256="0" * 64))
+    assert r["plan"]["action"] == "download" and "not this build" in r["plan"]["why"]
+
+
 def test_phase_from_absolute_time():
     """q2t10_phase.abs_phase: a tone coherent with absolute time has the same demodulated phase
     whatever the capture's start time (the readout's rule: LO = word x absolute sample index); a
