@@ -2616,3 +2616,23 @@ parameters):
   passed to the v6 wave word): q2t12 SKIPs on g1 and the triangle in q2t11 comes from a table. The
   readout tone is a single generator (no tone sets: no multi-tone readout) and its player has
   CHIRP = 0 too (no readout chirp; the readout window's demodulation word is fixed per template).
+
+## 2026-12-20: QICK II chirps end to end (`[player] chirp = true`)
+
+- Found while adding the option: a CHIRP = 1 player alone plays no ramps. qick2_player_axi fed
+  axis_sg_b_v1 the 160-bit v6 word (no ramp fields; the player sets 'unsupported' and plays flat)
+  and sg_b_top built the core with RAMPS = 0. q2_qubit.has_ramps read only CHIRP (a missing key
+  counted as ramps): fixed first (needs `generator.ramps` too; q2t12's skip decision is
+  `ramp_plan`, tested without a board; with --assume-ramps a CHIRP = 0 player raises no flag).
+- The path: 240-bit wave word (v6 + grate [191:160] + frate [239:192]); qick2_player_axi
+  `RAMP_WORD`, axis_sg_b_v1 / sg_b_top `RAMPS` (core RAMPS = 1, GORD = 1), both default 0.
+  Configurator `[player] chirp`: every single tone CHIRP = 1 + RAMP_WORD + generator RAMPS;
+  multi-tone blocks have none (schema warning) and lead 2 G less; DAC latency + 2
+  (`gen_ramp_clocks`, `Q2_GEN_RAMPS`). Description `generator.ramps`; emulator `tone_ramps`.
+  Estimate: ramped players and generators rows (+8.5 k LUT, +11.5 k FF per generator est.; +18
+  DSP per player); CHIRP = 0 players now counted without the ramp DSPs.
+- Benches (xsim): integ_check ramp cases bit-exact, latency + 2, 'unsupported' clear (set on the
+  v6 word); run_core s3-bf1-chip-chirp RESULT ok at 60 (58 without), s1-bf1ch-mtbl-chirp RESULT
+  ok at 56 (block lead - 2). Details: `slab/notes/qick2-player-integration.md`, "Ramps to the DAC".
+- New configs: g1-bfg1-chirp (to build), s3-bf1-chip-chirp and s1-bf1ch-mtbl-chirp (bench cases).
+  No Vivado run yet: full-design timing with ramped generators is the open risk.

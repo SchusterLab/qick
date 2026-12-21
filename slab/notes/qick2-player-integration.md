@@ -121,7 +121,7 @@ or a ramp is played as a whole-clock, unramped pulse, and the sticky *unsupporte
 is set. Duration is rounded up to whole clocks (nsamp = ceil(dur / 16)). The bench
 builds whole-clock pulses only. The generator branch has sample-resolution starts and
 ramps as build options of B, behind a different word; connecting them is the next step
-of this integration.
+of this integration. (Ramps: done for QICK II on 2026-12-20, see "Ramps to the DAC" below.)
 
 ## Bench results (xsim 2024.1, measured)
 
@@ -174,7 +174,9 @@ What the columns mean:
   after its synchroniser, and `timing_standard-sgb-player.xdc` bounds their bus skew
   (1.6 ns, under that margin), and the snapshot's (5 ns).
 - Sample-resolution starts and ramps: the generator branch's build options need a wider
-  word. Then CHIRP = 1 and the sub-clock offset pass through.
+  word. Then CHIRP = 1 and the sub-clock offset pass through. Ramps: done (below, the
+  240-bit word). Sub-clock starts: still open (SR = 1 costs about 4 k LUT per generator
+  and a second envelope read port).
 
 ## What carries over to a QICK II design without the tProc (2026-12-01)
 
@@ -211,3 +213,89 @@ wave port (op/idx in conf, T in phase/env) and the pass-through of today's wave 
 idx bit 11 as the tProc-time flag; `axis_cdcsync_v1` in front of the player and the
 `CMD_LAT` path built around it; `make_bd.py --player` (removing `sg_translator_0` and
 the register slice); the board script's A/B comparison with the tProc.
+
+## Ramps to the DAC: the 240-bit wave word (QICK II, 2026-12-20)
+
+**The gap.** The player has had frequency and gain ramps since the seventh RTL round (CHIRP
+build parameter, three ramp ends), and the generator core has had them as a build option
+(cand_gen_core RAMPS), but nothing connected the two: qick2_player_axi wrote the 160-bit v6
+wave word, which has no ramp fields, into axis_sg_b_v1, whose sg_b_top built the core with
+RAMPS = 0. Every QICK II image had CHIRP = 0 players; a CHIRP = 1 player would only have set
+'unsupported' and played the ramps flat. The board tests trusted the player parameter alone
+(q2_qubit.has_ramps read CHIRP and took a missing key as "ramps"), so a CHIRP = 1 image would
+have run q2t12 and failed it.
+
+**Design.** One opt-in configuration field, `[player] chirp = true` (absent or false: left out
+of the normalized configuration, so every existing configuration keeps its hash and generates
+the same files byte for byte; checked in `test_player_chirp_absent_keeps_hash_and_hdl`):
+
+- **Word.** The wave word grows to 240 bits, the v6 word plus `grate` [191:160] (signed GW+RF
+  = 32 bits, 16 fractional, gain LSB per sample) and `frate` [239:192] (PW+RF = 48 bits, 16
+  fractional, frequency LSB per sample), exactly the player's `ps_grate` and `ps_frate`. The
+  unused v6 bits (43) could not hold the 80 ramp bits. A pass-through tProc word leaves the
+  ramp bits zero.
+- **Player.** `qick2_player_axi` parameter `RAMP_WORD` (0 default; the word width follows):
+  with 1 it writes the ramp fields and only a sub-clock start sets 'unsupported'. The
+  configurator sets `CHIRP = 1, RAMP_WORD = 1` together. The tProc-design wrapper
+  (`axis_qick2_player_v1.v`) is unchanged.
+- **Generator.** `axis_sg_b_v1` / `sg_b_top` parameter `RAMPS` (0 default): the FIFO is 240
+  bits wide, the issue stage registers frate and grate with the other word fields, and the core
+  is built with RAMPS = 1 and gain order 1 (GORD = 1: the player's ramp is linear; order 2
+  would add about 3.5 k LUT for nothing). SR and BB stay 0 (whole-clock starts). The core's
+  ramp-end report (q) is left unconnected: the player computes the frame itself, so its 8
+  DSP are trimmed. The rules are those of the player model and emu/samples.py:
+  phase(n) = floor(((R ((phase + f n) mod 2^32) + frate tri(n)) mod 2^48) / R),
+  gain(n) = sat16(floor((g R + grate n) / R)), R = 2^16.
+- **Latency.** The ramped core is 2 G later (one more prepare stage, one more lane stage;
+  gen_model LATENCY ramps1 - base, measured again below). Treated like a pipeline option:
+  `schema.RAMP_CLOCKS = 2`, `timing.gen_ramp_clocks` in the description and `Q2_GEN_RAMPS`
+  in q2_build.h (both only with the option), Q2_DAC_LATENCY / `timing.dac_latency` + 2 for the
+  whole image. T_OFF and the player time offset do not change (the extra stages sit after the
+  issue stage). The closed loop keeps its numbers as with the pipeline options (window at
+  Q2_DAC_LATENCY + 16; measured 234 G on G/2 with and without ramps).
+- **Multi-tone blocks have no ramps** (the rule): q2_mtone / q2_mtbl have no ramp inputs, so
+  their players stay CHIRP = 0 (frate, grate, ramp end dropped at the table read, no flag),
+  their wave word stays 160 bits, the description says `generator.ramps = 0`, and the schema
+  warns. Their cores are not 2 G later, so their players lead 2 G less
+  (`schema.player_lead`: block latency - RAMP_CLOCKS), and they meet the ramped tones at the
+  DAC.
+- **Description.** Per tone `player.params` has CHIRP and RAMP_WORD, `generator.ramps` is 0
+  or 1 (only in images built with the option; a missing key means no ramps). A tone plays
+  chirps when both say so (`q2_qubit.has_ramps`; `ramps_raise_unsupported` for the CHIRP = 1
+  on the v6 word case). The emulator follows: `Q2Emu.tone_ramps`; a CHIRP = 0 tone runs the
+  player model on tables with the ramps removed (pulses flat, frames as without the ramp end),
+  a CHIRP = 1 tone before a generator without ramps keeps the frames, plays flat and records
+  `Result.unsupported`.
+- **Cost (estimate).** Per tone: player CHIRP = 1 (+994 LUT, +1005 FF, +18 DSP, +1 RAMB18
+  over CHIRP = 0, measured at synthesis) and the generator's ramps (about +8.5 k LUT, +11.5 k
+  FF, by difference of the generator's 4th and 5th out-of-context runs). The estimate used the
+  CHIRP = 1 player numbers for every image until now; CHIRP = 0 players are now counted as that
+  run less the synthesis difference.
+
+**Benches (xsim 2024.1, measured).**
+
+- `slab/sim/qick2_player/integ_check.py WORK` (tProc port -> qick2_player_axi -> sg_b_top),
+  new ramp cases: the bench's program with a chirp (toFrameStart), a falling chirp with a
+  falling gain ramp and a rising gain ramp into saturation, 18 of 24 pulses ramped:
+  integ_seq_ramps and integ_late_ramps 60/60 DAC words equal to the ramp rules, 0 samples
+  differing, flags and first fault as the emulator, 'unsupported' clear; DAC latency with
+  ramps - without = 2. The same program on the v6 word (CHIRP = 1, RAMPS = 0): flat samples
+  60/60 and 'unsupported' set. The cases without ramps and the crossing cases unchanged (all
+  ok). (The bench had not been run since sg_b_envmem.sv was split out; its source list now
+  includes it.)
+- `firmware/qick2/sim/run_core.py configs/s3-bf1-chip-chirp.toml` (every tone ramped: the
+  drive program with a toFrameStart chirp and a falling chirp + gain ramp, the readout-like and
+  bias pulses a chirp with a rising gain ramp, saturating in the clip case): RESULT ok, DAC
+  words equal in both cases on both channels at offset 60 = description's dac_latency (58
+  without the option: same bench, RESULT ok), T_OFF consistent, 'unsupported' and the other
+  player flags clear, loop 234 G.
+- `run_core.py configs/s1-bf1ch-mtbl-chirp.toml` (ramped drive tone and a band-limited block
+  without ramps on one DAC): RESULT ok, both at offset 56 (= 54 + 2): the block's reduced lead
+  is right.
+- toFrame is not in the core bench (its frame step depends on absolute time and the bench's
+  player model runs from an offset t0); chirp_check.py covers it through the player RTL.
+
+**Not done.** No Vivado run: the timing of a full design with ramped generators is unknown.
+Out of context the ramped core had +0.090 ns at 599.04 MHz with sample resolution as well
+(+0.169 ns without either); the CHIRP = 1 player +0.053 ns with its wrapper. g1 (CHIRP = 0)
+closed at +0.020 ns at 537.6 MHz.
