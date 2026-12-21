@@ -2665,3 +2665,15 @@ rotation as one pulse, computed in fixed point by the conductor (matches the hos
 emulator). Found on the way: the conductor's product table was 8-bit while it holds 32 x index (to 736),
 so its Clifford recovery was wrong for most products; now 16-bit, and the emulator checks the conductor's
 blocks and recovery words against the host's copy.
+
+2026-12-21, board runs of the stress, RB and reset tests (g1-bfg1-chirp3, emulation off on the board). Active
+reset through the conductor works: one round brings the excited population to the readout floor for both
+preparations; more rounds do not improve it; feedback latency 198 G after the window end (emulator 170 G).
+Queue stress: repeated readouts are clean down to 422 G spacing on the board, against 358 G in the emulator.
+An intentional result-FIFO overflow leaves a sticky lost flag that clear_flags does not clear and that
+persists into later runs until the image is reloaded (to fix: a FIFO/flag reset at run start). 1025 and 1088
+windows both gave 1025 results, with full/lost not raised at 1024/1025 as the description predicts (check
+whether the PS drains during the run). The cmdq part played one pulse for 7..16 starts (test or player: open).
+RB: the player plays 2 G gates from its tables; a conductor start costs 390 ns on the board against 190 ns in
+the emulator (conductor model 2x optimistic: open), so streamed RB at full rate runs late and paced RB still
+shows late flags. This supports in-player random sequencing (lab/qick2-randseq).
