@@ -39,6 +39,7 @@ import time
 
 import numpy as np
 
+import q2_fit as F
 import q2_harness as Q
 from q2t01_tone import filt
 
@@ -98,6 +99,54 @@ def drive_envelope(args, g_per_ns):
     return env, len(env)
 
 
+def fake_qubit(board, args, g_per_ns):
+    """Dry run: the planted qubit, fixed at the first sweep of the session from the given
+    frequencies (so a calibration chain that moves them still sees the same qubit): resonator
+    0.35 MHz above --freq-r (kappa 0.6 MHz, dispersive shift 0.5 MHz), qubit 20 kHz above
+    --freq-q, pi amplitude 0.6 x the amplitude limit for the drive pulse given, T1 200 us,
+    T2* 40 us. Readout signal about 40 LSB against the fake averager's noise."""
+    fq = getattr(board, 'fake_qubit', None)
+    if fq is None:
+        env, _ = drive_envelope(args, g_per_ns)
+        area = float(np.sum(env)) / 32767 / (16 * g_per_ns)
+        fq = board.fake_qubit = dict(f_r=args.freq_r + 0.35, kappa=0.6, chi=0.5, f_q=args.freq_q + 0.02, width=1.0,
+                                     pi_area=0.6 * board.limits['max_gain'] * area, T1=200.0, T2=40.0, A=40.0,
+                                     amp_r=args.amp_r)
+    return fq
+
+
+def fake_response(board, args, kind, amp_q, env, g_per_ns):
+    """Dry run: the planted qubit's per-row readout point (complex, LSB) for this sweep."""
+    fq = fake_qubit(board, args, g_per_ns)
+    v = np.asarray(args.values, dtype=float)
+    ones = np.ones_like(v)
+    area = float(np.sum(env)) / 32767 / (16 * g_per_ns)          # drive pulse area, fraction x ns
+    dur_us = len(env) / (16 * g_per_ns) / 1000.0
+    lor = lambda d, w: 1.0 / (1.0 + (2 * d / w) ** 2)
+    w_q = max(fq['width'], 0.9 / max(dur_us, 1e-6))
+    det = args.freq_q - fq['f_q']
+    rot = lambda a, ar: np.sin(0.5 * np.pi * a * ar / fq['pi_area']) ** 2
+    f_r, amp_r, pe = args.freq_r * ones, args.amp_r * ones, 0 * ones
+    if kind == 'readout_freq':
+        f_r = v
+    elif kind == 'readout_gain':
+        amp_r = v
+    elif kind == 'drive_freq':
+        pe = rot(amp_q, area) * lor(v - fq['f_q'], w_q)
+    elif kind == 'gain':
+        pe = rot(v, area) * lor(det, w_q)
+    elif kind == 'length':
+        pe = rot(amp_q, v) * lor(det, w_q)
+    elif kind == 'delay':
+        pe = rot(amp_q, area) * lor(det, w_q) * np.exp(-v / fq['T1'])
+    elif kind == 'ramsey':
+        f_obs = abs(args.detune - det) if args.detune else abs(det)
+        pe = rot(amp_q, area) * 0.5 * (1 - np.cos(2 * np.pi * f_obs * v) * np.exp(-v / fq['T2']))
+    s = lambda f0: 1 - 0.8 * (fq['kappa'] / 2) / (fq['kappa'] / 2 + 1j * (f_r - f0))
+    z = (1 - pe) * s(fq['f_r']) + pe * s(fq['f_r'] - fq['chi'])
+    return fq['A'] * (amp_r / fq['amp_r']) * np.exp(0.7j) * z
+
+
 def pick_tones(d, drive, read):
     """(drive tone, readout tone) descriptions: by name, else channel 0's first and last tones."""
     by = dict((t['name'], t) for t in d['tones'])
@@ -113,7 +162,9 @@ def pick_tones(d, drive, read):
     return out
 
 
-def body(board, args, res):
+def run(board, args, res):
+    """One sweep (body of the script; q2t09_qubit calls it per step). Returns dict x, z (complex
+    per-row means), signal (principal axis), fit (the fit used), fits (all)."""
     from qick.qick2 import sweep as SW, top
     q2, d = board.q2, board.desc
     if d.get('conductor') is None or not d.get('averagers'):
@@ -209,6 +260,7 @@ def body(board, args, res):
         for sh in sw.plan(0):
             q2.ro_avg_window(ro['index'], sh['template'], 1000, sh['row'])
         st['mark'] = n
+        board.window.plant_rows(av['name'], fake_response(board, args, kind, amp_q, env, g))   # dry run: a planted qubit
     cnt, mean, rows = sw.read()
     ctr = q2.avg_counters(av['name'])
     ast = q2.avg_status(av['name'])
@@ -260,7 +312,41 @@ def body(board, args, res):
     print('  %s: x, I, Q, signal on the principal axis (LSB, mean over the window)' % args.exp)
     for x_, zz, s_ in zip(args.values, z, sig):
         print('    %12.5f  %9.2f %9.2f  %9.2f' % (x_, zz.real, zz.imag, s_))
-    res.plot(lambda ax: (ax.plot(args.values, sig, 'o-'), ax.set_xlabel(args.exp), ax.set_ylabel('signal (LSB)')))
+    fits = F.fit_experiment(args.exp, np.array(args.values), z, detune=args.detune, freq_q=args.freq_q, mean=mean)
+    fit = fits['main']
+    for k in ('abs', 'axis'):
+        if k in fits:
+            res.measure('fit %s' % k, F.jsonable(fits[k]))
+    res.measure('fit', F.jsonable(fit))
+    res.measure('fit summary', fit['summary'])
+    if args.exp == 'rspec':
+        for k in ('abs', 'axis'):
+            print('  ' + fits[k]['summary'])
+    print('  FIT ' + fit['summary'])
+    xs = np.array(args.values, dtype=float)
+    xd = np.linspace(xs.min(), xs.max(), 400) if len(xs) > 1 else xs
+
+    def draw(ax):
+        if args.exp == 'rspec':
+            ax.plot(xs, np.abs(z), 'o', label='|z|')
+            ax.plot(xs, sig, 's', ms=3, label='principal axis')
+            for k, st in (('abs', '-'), ('axis', '--')):
+                if fits[k].get('_model') is not None:
+                    ax.plot(xd, fits[k]['_model'](xd), st, label='fit ' + k)
+        else:
+            ax.plot(xs, sig, 'o', label='signal')
+            if fit.get('_model') is not None:
+                ax.plot(xd, fit['_model'](xd), '-', label='fit')
+        ax.set_xlabel(args.exp)
+        ax.set_ylabel('signal (LSB)')
+        ax.set_title(fit['summary'], fontsize=8)
+        ax.legend(fontsize=7)
+    res.plot(draw)
+    return dict(x=xs, z=z, signal=sig, fit=fit, fits=fits)
+
+
+def body(board, args, res):
+    run(board, args, res)
 
 
 if __name__ == '__main__':

@@ -2549,3 +2549,28 @@ alignment, template phase, conductor clock checked; table in `notes/qick2-phase.
   latency. Interim option: a same-frequency loopback reference on spare blocks of the same tiles.
 - Needs a board: q2t10 procedure in `notes/qick2-phase.md` section 7 (run 1 confirms the fix,
   run 2 the cause). The serve bundle must be rebuilt for the harness change and the new entry.
+
+## 2026-12-20: fits in q2t06 and a calibration chain (q2t09_qubit)
+
+Why: q2t06 printed per-row I, Q and the principal-axis signal with no fit. On a real qubit a Rabi pi
+amplitude read off noisy printed rows came out about 3x the fitted value, and T1/Ramsey then ran
+with a ~3 pi pulse. Reading parameters off rows by eye is now unnecessary and the chain refuses to
+go on without a significant fit.
+
+- `q2_fit.py` (numpy only, Python 3.8): variable projection (linear parameters solved exactly, a
+  grid over the nonlinear ones refined by Nelder-Mead; for a frequency the least-squares
+  periodogram, which does not lock onto a harmonic). Errors from the chi2 curvature. Significance:
+  dchi2 over a constant >= 50, sigma = max(residual scatter, adjacent-bin scatter of the averaged
+  traces), plus range checks (centre inside the rows, width resolved, pi inside the scan, T1 not
+  beyond 3x the waits). Threshold from noise-only trials: the 99.9th percentile of dchi2 was 11 to
+  46 over the models at 15 to 48 rows (few rows and residual-based sigma give the heavy tail).
+  Rabi in amplitude fixes the phase at amplitude 0; Ramsey searches only near `--detune` and gives
+  both qubit-frequency candidates.
+- q2t06: `FIT` line per run, `fit` in the result, fit curve on the plot. `run()` is the reusable body.
+- q2t09_qubit: rspec -> (qspec) -> rabi -> t1 -> ramsey in one session, each fit fed forward,
+  periods from 5 x the T1 guess, rows within the program's caps (rspec 15, others 48), drive pulse
+  within the envelope memory. Registered in make_serve_bundle for the next g1 bundle.
+- Dry run: `top_fake` averager entries were drawn once per word, so a negative sum's high and low
+  words disagreed and rows read as +-2^32 / n (the dry-run rows were garbage, not just noise). Now
+  one draw per entry, and `plant_rows` adds a planted response; q2t06's `fake_qubit` plants a
+  resonator, qubit line, Rabi, T1 and Ramsey so `q2t09 --dry-run` exercises the whole chain.

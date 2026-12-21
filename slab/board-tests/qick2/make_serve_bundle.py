@@ -20,7 +20,7 @@ import tarfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
 TESTS = ["q2t00_identify", "q2t01_tone", "q2t02_overlap", "q2t03_conductor", "q2t04_feedback",
-         "q2t05_avg", "q2t06_sweep", "q2t07_floor", "q2t08_startslip", "q2t10_phase"]
+         "q2t05_avg", "q2t06_sweep", "q2t07_floor", "q2t08_startslip", "q2t09_qubit", "q2t10_phase"]
 OUTPUTS = ["*.json", "*.npz", "*.png"]
 
 

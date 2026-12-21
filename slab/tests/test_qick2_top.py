@@ -1369,3 +1369,150 @@ def test_q2t10_phase_dry_run(tmp_path):
     r = subprocess.run(base + ["--out", str(tmp_path / "o3"), "--ref", ref], capture_output=True, text=True, env=env,
                        timeout=300)
     assert r.returncode == 0 and "same load-0 phase as the --ref run" in r.stdout, r.stdout + r.stderr
+
+
+# ---------------------------------------------------------------- fits of the swept experiments (q2_fit)
+def _q2fit():
+    sys.path.insert(0, os.path.join(REPO, "slab", "board-tests", "qick2"))
+    import q2_fit
+    return q2_fit
+
+
+def test_fits_recover_planted_values():
+    F = _q2fit()
+    rng = np.random.default_rng(7)
+    # resonator dip (rspec, 15 rows) and qubit line (qspec)
+    x = np.linspace(5795.5, 5798.5, 15)
+    y = 30 - 20 / (1 + (2 * (x - 5797.2) / 0.6) ** 2) + rng.normal(0, 0.5, len(x))
+    r = F.lorentzian(x, y, kind="rspec |z|", unit="MHz")
+    assert r["significant"] and r["shape"] == "dip", r["summary"]
+    assert abs(r["params"]["center"][0] - 5797.2) < 3 * r["params"]["center"][1] + 0.01
+    assert abs(r["params"]["fwhm"][0] - 0.6) < 0.1
+    x = np.linspace(1914, 1934, 41)
+    r = F.lorentzian(x, 5 + 8 / (1 + (2 * (x - 1925.3) / 2.0) ** 2) + rng.normal(0, 0.5, len(x)))
+    assert r["significant"] and r["shape"] == "peak" and abs(r["params"]["center"][0] - 1925.3) < 0.2
+    # the operator's case: Rabi pi at 0.194 swept to 0.8 with noisy rows; a 3 pi reading (0.63) is the trap
+    x = np.linspace(0, 0.8, 41)
+    y = 3 * np.cos(np.pi * x / 0.194) + rng.normal(0, 1.5, len(x))
+    r = F.rabi_amp(x, y)
+    pi, epi = r["params"]["pi_amplitude"]
+    assert r["significant"] and abs(pi - 0.194) < max(4 * epi, 0.004), r["summary"]
+    assert r["summary"].startswith("rabi: pi amplitude 0.19") and "significant, dchi2" in r["summary"]
+    # Rabi in length (free phase)
+    x = np.linspace(4, 400, 41)
+    r = F.rabi_len(x, 2 * np.cos(np.pi * x / 83.0 + 0.3) + rng.normal(0, 0.4, len(x)))
+    assert r["significant"] and abs(r["params"]["pi_length"][0] - 83.0) < 2
+    # T1
+    x = np.linspace(0, 1250, 31)
+    r = F.exp_decay(x, 1 + 10 * np.exp(-x / 200.0) + rng.normal(0, 0.4, len(x)))
+    T, eT = r["params"]["T"]
+    assert r["significant"] and abs(T - 200) < 4 * eT and eT < 20, r["summary"]
+    # Ramsey near the detuning; the implied qubit frequency, both signs
+    x = np.linspace(0, 120, 48)
+    y = 4 * np.exp(-x / 40.0) * np.cos(2 * np.pi * 0.0617 * x) + rng.normal(0, 0.4, len(x))
+    r = F.ramsey(x, y, detune_mhz=0.0417, freq_q_mhz=1924.0)
+    assert r["significant"] and abs(r["params"]["frequency"][0] - 0.0617) < 0.001
+    assert abs(r["params"]["T2"][0] - 40) < 10
+    c = r["qubit_freq_candidates_MHz"]
+    assert min(abs(c[0] - 1924.02), abs(c[1] - 1924.02)) < 0.002 and abs(c[0] + c[1] - 2 * 1924.0) < 1e-9
+    # the search stays near the detuning: a strong fringe far away is not taken
+    y2 = y + 6 * np.cos(2 * np.pi * 0.18 * x)
+    r2 = F.ramsey(x, y2, detune_mhz=0.0417, freq_q_mhz=1924.0)
+    assert r2["search_band"][1] < 0.1 and r2["params"]["frequency"][0] < 0.1
+    # a given per-row noise (from the traces) is used when larger than the residual scatter
+    r3 = F.exp_decay(np.linspace(0, 1250, 31), 1 + 10 * np.exp(-np.linspace(0, 1250, 31) / 200.0), sigma_row=2.0)
+    assert r3["sigma"] == 2.0 and r3["significant"]
+
+
+@pytest.mark.parametrize("n", [15, 48])
+def test_fits_noise_only_not_significant(n):
+    F = _q2fit()
+    rng = np.random.default_rng(100 + n)
+    cases = [("lor", lambda x, y: F.lorentzian(x, y), np.linspace(0, 4, n)),
+             ("rabi", lambda x, y: F.rabi_amp(x, y), np.linspace(0, 0.4, n)),
+             ("rabilen", lambda x, y: F.rabi_len(x, y), np.linspace(4, 400, n)),
+             ("t1", lambda x, y: F.exp_decay(x, y), np.linspace(0, 1250, n)),
+             ("ramsey", lambda x, y: F.ramsey(x, y, 0.0417, 1924.0), np.linspace(0, 120, n))]
+    for name, fn, x in cases:
+        hits = []
+        for _ in range(25):
+            r = fn(x, 50 + rng.normal(0, 1, len(x)))
+            assert r["ok"], (name, r)
+            if r["significant"]:
+                hits.append(r["summary"])
+            else:
+                assert "no significant fit" in r["summary"]
+        assert not hits, (name, hits)
+
+
+def test_fits_bad_data_do_not_crash():
+    F = _q2fit()
+    x = np.linspace(0, 1, 21)
+    fns = [F.lorentzian, F.rabi_amp, F.rabi_len, F.exp_decay, F.damped_cos,
+           lambda x, y: F.ramsey(x, y, 0.5, 1900.0)]
+    for fn in fns:
+        for y in (np.full(21, 3.0), np.full(21, np.nan), np.r_[np.nan, np.ones(20)], np.zeros(0), np.ones(3)):
+            r = fn(x[:len(y)] if len(y) <= 21 else x, y)
+            assert r["ok"] is False and not r["significant"] and r["summary"], (fn, y, r)
+        y = np.sin(9 * x)
+        y[[2, 5]] = np.nan                                     # NaN rows are dropped, the rest fitted
+        r = fn(x, y)
+        assert r["n"] == 19
+    # fit_experiment never raises, whatever comes in; roamp has no model
+    z = np.exp(1j * np.linspace(0, 1, 21)) * np.linspace(1, 5, 21)
+    for exp in ("rspec", "qspec", "rabi", "rabilen", "t1", "ramsey", "roamp", "other"):
+        out = F.fit_experiment(exp, x, z, detune=0.1, freq_q=1900.0)
+        assert "summary" in out["main"]
+        json.dumps(F.jsonable(out))
+    out = F.fit_experiment("rabi", x, np.full(21, np.nan + 0j))
+    assert not out["main"]["significant"]
+    assert F.trace_noise(np.ones((3, 2))) is None
+
+
+def test_qubit_chain_dry_run(tmp_path):
+    # q2t09: rspec -> rabi -> t1 -> ramsey on g1-bfg1 with the dry run's planted qubit
+    # (q2t06_sweep.fake_qubit); each fit feeds the next; a Rabi fit outside the range stops the chain
+    if not os.path.exists(GCC):
+        pytest.skip("no RISC-V GCC to build the conductor program")
+    c, _ = schema.normalize(schema.load(os.path.join(Q2, "configs", "g1-bfg1.toml")))
+    img = tmp_path / "img"
+    gen.generate(c, str(img), uid=0x12345678)
+    subprocess.run([os.path.join(Q2, "sw", "build.sh"), str(img / "s3_sweep"), os.path.join(Q2, "sw", "s3_sweep.c"),
+                    "16", f"-I{img}"], check=True)
+    env = dict(os.environ, PYTHONPATH=os.path.join(REPO, "qick_lib"))
+    base = [sys.executable, os.path.join(REPO, "slab", "board-tests", "qick2", "q2t09_qubit.py"), "--image", str(img),
+            "--dry-run", "--drive-tone", "drive", "--read-tone", "readout", "--freq-q", "1924", "--freq-r", "5797",
+            "--max-amp", "0.45", "--amp-r", "0.15", "--read-us", "5", "--reps-rspec", "100", "--reps-rabi", "200",
+            "--reps-t1", "200", "--reps-ramsey", "300"]
+    out = tmp_path / "out"
+    r = subprocess.run(base + ["--out", str(out)], capture_output=True, text=True, env=env, timeout=300)
+    assert r.returncode == 0, r.stdout + r.stderr
+    res = json.load(open(sorted(out.glob("*.json"))[-1]))
+    m = res["measured"]
+    chain = m["chain"]["value"]
+    assert [s["step"] for s in chain] == ["rspec", "rabi", "t1", "ramsey"] and all(s["significant"] for s in chain)
+    assert abs(chain[0]["fed"]["freq_r"] - 5797.35) < 0.05                    # planted: --freq-r + 0.35
+    assert chain[1]["used"]["freq_r"] == chain[0]["fed"]["freq_r"]
+    assert abs(chain[1]["fed"]["pi_amp"] - 0.27) < 0.01                       # planted: 0.6 x the limit
+    assert chain[2]["used"]["amp_q"] == chain[1]["fed"]["pi_amp"] == chain[3]["used"]["amp_q"]
+    assert chain[2]["used"]["period_us"] >= 5 * 250 + 1250
+    assert 150 < chain[2]["fed"]["T1_us"] < 260
+    assert min(abs(f - 1924.02) for f in chain[3]["fed"]["freq_q_candidates"]) < 0.005
+    assert "rabi: fit" in m and m["rabi: fit"]["value"]["significant"]
+    assert "pi amplitude" in r.stdout and "CHAIN:" in r.stdout
+    # a Rabi range that does not reach pi: the chain stops (FAIL) before t1, unless --pi-amp is given
+    r = subprocess.run(base + ["--out", str(tmp_path / "o2"), "--rabi-max", "0.1"], capture_output=True, text=True,
+                       env=env, timeout=300)
+    assert r.returncode != 0 and "STOPPED" in r.stdout and "--- t1" not in r.stdout, r.stdout + r.stderr
+    r = subprocess.run(base + ["--out", str(tmp_path / "o3"), "--rabi-max", "0.1", "--pi-amp", "0.27",
+                               "--sequence", "rabi", "t1"], capture_output=True, text=True, env=env, timeout=300)
+    assert r.returncode == 0 and "--- t1" in r.stdout, r.stdout + r.stderr
+    # a drive pulse beyond the envelope memory is refused
+    r = subprocess.run(base + ["--out", str(tmp_path / "o4"), "--len-q-ns", "2500"], capture_output=True, text=True,
+                       env=env, timeout=300)
+    assert r.returncode != 0 and "envelope memory" in r.stdout, r.stdout + r.stderr
+
+
+def test_serve_bundle_lists_q2t09():
+    src = open(os.path.join(REPO, "slab", "board-tests", "qick2", "make_serve_bundle.py")).read()
+    assert '"q2t09_qubit"' in src

@@ -36,6 +36,13 @@ class FakeWindow:
         self.page = {}            # q2_rawcap PAGE per capture
         self.avg = {}             # per averager: registers, rows' window counts
         self.dacopt = {}          # per channel: q2_dacopt registers (written values; APPLY counts)
+        self.planted = {}         # per averager: per-row mean bin value (complex), see plant_rows
+
+    def plant_rows(self, av, means):
+        """Averager av's rows will read as these per-row mean bin values (complex, in the
+        averager's units) plus noise, instead of noise only (a planted response for dry runs)."""
+        self.planted[av] = np.asarray(means, dtype=complex).ravel()
+        self.avg.setdefault(av, dict(regs={}, count={}, acc=0, row=0, raddr=0))['ent'] = {}
 
     def inject(self, tones):
         """Tones the fake captures will contain: [(f_MHz, amplitude_lsb)] with a new random phase
@@ -244,7 +251,7 @@ class FakeWindow:
         a, st = self._avg_state(r)
         A = top.AVG_REGS
         if o == A['CMD'] and value & 1:
-            st['count'], st['acc'], st['row'] = {}, 0, 0
+            st['count'], st['acc'], st['row'], st['ent'] = {}, 0, 0, {}
         elif o == A['RADDR']:
             st['raddr'] = value
         else:
@@ -273,8 +280,13 @@ class FakeWindow:
                 return ([st['acc'], 0, st['row'], 0, 0, 0] if idx == 0 else [0] * 6)[k]
             p = idx // nb if nb else 0
             n = st['count'].get(p, 0)
-            v = [int(self.rng.normal(0, 100 * max(n, 1) ** 0.5)) for _ in range(2)]
-            w = [v[0] & 0xFFFFFFFF, (v[0] >> 32) & 0xFFFFFFFF, v[1] & 0xFFFFFFFF, (v[1] >> 32) & 0xFFFFFFFF,
-                 (n * 10000) & 0xFFFFFFFF, 0]
-            return w[k]
+            ent = st.setdefault('ent', {})
+            if (idx, n) not in ent:   # one draw per entry, so its six words agree (sums can be negative)
+                pl = self.planted.get(a['name'])
+                m = pl[p] if pl is not None and p < len(pl) else 0j
+                v = [int(round(n * m.real + self.rng.normal(0, 100 * max(n, 1) ** 0.5))),
+                     int(round(n * m.imag + self.rng.normal(0, 100 * max(n, 1) ** 0.5)))]
+                ent[(idx, n)] = [v[0] & 0xFFFFFFFF, (v[0] >> 32) & 0xFFFFFFFF, v[1] & 0xFFFFFFFF,
+                                 (v[1] >> 32) & 0xFFFFFFFF, (n * 10000) & 0xFFFFFFFF, 0]
+            return ent[(idx, n)][k]
         return 0
