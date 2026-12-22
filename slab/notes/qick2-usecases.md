@@ -111,7 +111,7 @@ stated limit; N = not supported.
 | U15 | **N (built) / design** | Mixing matrix and per-DAC predistortion are in the proposal (2b), not built (G13). |
 | U16 | **L** | Rate: a pulse per 1.86 ns S. Sample-resolution start and length required (proposal 2b) but the built generator is whole-G (G5). Baseband hold: static-bias kind est only. Virtual gates G13. Charge-sensing readout = U17 with long windows: S. |
 | U17 | **L** | Multi-tone readout kinds built (6 readouts per ADC in build tests); one threshold bit per window (G9). |
-| U18 | **L** | 2 frames per tone; more sidebands need more tones (16.6k LUT each) or more frames (cheap registers, RTL parameter) (G11). |
+| U18 | **L** | 2 frames per tone; more sidebands need more tones (16.6k LUT each) or more frames (G11). Multimode Stark phases (every pulse a partial Z on every mode, under branching) need G16 (`qick2-phasetrack.md`). |
 | U19 | **S** | Chirps with phase-continuity modes built and measured on a qubit (lab notebook 12-21). |
 | U20 | **L** | Raw burst URAM 15 us per 2 URAM; DDR4 streaming designed, 10.67 GB/s peak (`qick2-avgcap.md`), not all built. |
 | U21 | **S** | Constant/flat-top modes, phase from absolute time. |
@@ -163,6 +163,7 @@ device fit. No effort estimates.
 | **G13 Mixing matrix and predistortion** | U2, U15, U16 | proposal 2b blocks (build options) | medium: DSP per sample at DAC rate; configurator chooses reach |
 | **G14 Continuous-measurement feedback** | U13 | a stream-feedback block: decimated I/Q into a slot value (gain/phase/frequency) at a fixed latency | medium; niche, needs a decision on scope |
 | **G15 Shortest branching cycle 8 G and decision lead 24 G** | U8-U11 latency, "<10 ns" | late-binding conditional entries: an entry whose pulse index or gain is chosen from a bus bit at dispatch, not at the block's end (Octet's OR-into-gate trick; RISC-Q paper's branchless conditional). Decision lead would fall to the dispatcher's pipeline instead of 24 G | high: the player's dispatcher is where x16 fails timing |
+| **G16 Deterministic Stark phases on many mode frames** (every pulse imparts a partial Z on M = 10-20 modes; must hold under branching) | U18, multimode, U9 | a phase group per set of tones: M frames, per-pulse constant + rate x duration increments, after the dispatchers (`qick2-phasetrack.md`; emulated, frames exact under feedback and repeat-until-success) | low-medium: outside the sequencer; est 0.5-2.6k LUT per group, 6-42 RAMB36, 0-60 DSP |
 
 ## 6. "Below 10 ns": what the cycle is, and what it would take
 

@@ -2663,3 +2663,12 @@ a sweep inside a 1000-gate sequence, 16 tones a pulse every cycle, random sequen
 the 4096-entry schedule). Main finding: the built images do not wire readout bits to the
 players' result bus, so feedback goes through the conductor (374-435 ns measured) instead of
 the model's ~90 ns. Gaps G1-G15 and seven decisions for the lab head listed.
+
+2026-12-21, deterministic Stark phases on many mode frames (`slab/notes/qick2-phasetrack.md`):
+recommended a phase group per build-time set of tones (M frames, every pulse adds constant +
+rate x duration increments to all of them, the block after the dispatchers so it sees started
+pulses in true order whatever the branches). Model `qick.qick2.phase_engine`; check
+`slab/sim/usecases/phasetrack.py`: M = 12 on 1 tone and on 3 tones with a conditional
+sideband, repeat until success and a swept-length sideband; the pulse list equals the replayed
+circuit and 638/638 and 678/678 frames are exact; mutants (no rate, 3-cycle lag, no "before")
+caught; compile-time tracking along the bit-0 path wrong for 587/600 reads.
