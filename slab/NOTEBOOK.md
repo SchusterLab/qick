@@ -2672,3 +2672,12 @@ pulses in true order whatever the branches). Model `qick.qick2.phase_engine`; ch
 sideband, repeat until success and a swept-length sideband; the pulse list equals the replayed
 circuit and 638/638 and 678/678 frames are exact; mutants (no rate, 3-cycle lag, no "before")
 caught; compile-time tracking along the bit-0 path wrong for 587/600 reads.
+
+2026-12-21, phase group revised to the multimode measurement code's needs
+(`slab/notes/qick2-phasetrack.md`): reference M = 8 (est 1.3k LUT, 4 RAMB36, no DSP), signed
+vectors with a diagonal, a rate per frame added every cycle (no multiplier, holds in gaps),
+per-shot preload and rates, a software offset on chosen reads, snapshot readback with an offline
+predictor (`PhaseGroup.resolve`). The rate x duration term is now a build option, off. New check
+`slab/sim/usecases/phasetrain.py`: 7 modes, 2800 pulses per shot at 55.8 ns, ordered, random order,
+and with a mid-train conditional pulse; every phase within 0.004 degree of an independent
+floating-point ledger; five wrong ledgers caught. `phasetrack.py` still passes. No RTL yet.

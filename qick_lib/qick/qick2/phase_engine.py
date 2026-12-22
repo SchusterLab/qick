@@ -1,31 +1,32 @@
-"""Reference model of a QICK II *phase group*: shared mode frames updated by every pulse.
+"""Reference model of a QICK II *phase group*: mode frames updated by every pulse and by time.
 
-A phase group is a set of tones (build parameter) that share M mode frames (M of order
-10-20). Every pulse a tone of the group starts adds a calibrated vector of M phase
-increments to all M frames (a sideband or qubit gate imparting a partial Z on every mode
-through its deterministic Stark shift); a pulse may also *read* one mode frame, which is
-added to its start phase. The block sits after the players' dispatchers, in the wave-word
-path to the generators, so it sees pulses in true start order whatever branches, loops
-and random choices produced them: it is correct under feedback by construction, and it
-is outside the players' sequencers.
+A phase group is a build-time set of tones that share M frames (reference size M = 8: seven
+modes and one qubit frame). It is a hardware version of the software ledger
+    play the pulse at phase[mode];  then phase[j] += c[j, pulse] for every j
+with, in addition, a rate per frame that runs all the time (idle phase). It sits after the
+players' dispatchers, in the wave-word path to the generators, so it sees the pulses that were
+really started, in true order, whatever branches, loops or random choices produced them.
 
-Rule (cycle model; the RTL is pipelined but equivalent, all reads and writes delayed by
-one constant latency that the tones' time offsets absorb):
+Rule, per G cycle t (the RTL is pipelined: everything is later by one constant):
 
-- ``B`` is the bank of M frames (unsigned ``width``-bit turn fractions, 2^width = 360 deg).
-- In cycle t, every tone of the group that starts a pulse e reports (pulse index p, its
-  duration d in DAC samples). Its increment vector is
-      inc_e[k] = C[tone][p][k] + R[tone][p][k] * d            (mod 2^width)
-  with C the constant table and R the optional per-sample rate table (a Stark shift that
-  lasts while the pulse plays: phase proportional to a swept length).
-- A pulse that reads mode m gets frame B_t[m] (the bank holding every increment of pulses
-  started before t), plus its own inc_e[m] if its entry says ``before``.
-  Pulses starting in the same cycle on different tones do not see each other's increments
-  (they overlap in time; the calibration states what each imparts while they overlap).
-- At the end of the cycle B_{t+1} = B_t + sum of the inc_e of the cycle.
+- An entry may ``load``: before anything else in its cycle, bank B and rates w are replaced by
+  the prepared (shadow) values. Every shot then starts from known frames; the preload and the
+  rates can differ from shot to shot.
+- A pulse that reads frame m plays with B[m], plus the software offset O[m] if its entry says
+  ``offset``. O is not part of the ledger: it is added to that read only.
+- B[k] <- B[k] + w[k] + sum over the pulses started in this cycle of C[tone][row][k].
+  C is one signed vector per pulse-table entry (per waveform), including the entry of the
+  pulsed mode itself (the diagonal, 0 unless calibrated). Pulses that start in the same cycle
+  do not see each other's increments.
 
-A pulse that started late or was cut by an overlap still adds its programmed increment;
-those cases set the player's flags.
+The rate is an addition in every cycle, not a product rate x time at the read: it holds in gaps
+and during pulses, whatever their lengths, and needs no multiplier.
+
+Build option ``R``: an increment proportional to the pulse's duration (samples). Off by default.
+``before`` (a pulse sees its own increment) is only useful with R: without it the increment is a
+constant that belongs in the pulse's phase field.
+
+Units: unsigned ``width``-bit fractions of a turn; w per G cycle.
 """
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Sequence, Tuple
@@ -33,22 +34,47 @@ from typing import Dict, List, Optional, Sequence, Tuple
 import numpy as np
 
 
+def word(deg: float, width: int = 32) -> int:
+    """Degrees (either sign) to the nearest phase word."""
+    return int(round(deg / 360.0 * (1 << width))) & ((1 << width) - 1)
+
+
+def degrees(w: int, width: int = 32) -> float:
+    """Phase word to degrees in [-180, 180)."""
+    half = 1 << (width - 1)
+    return (((int(w) + half) & ((1 << width) - 1)) - half) * 360.0 / (1 << width)
+
+
+def rate_word(hz: float, g_hz: float, width: int = 32) -> int:
+    """A frame rate in Hz to the increment per G cycle (step g_hz / 2^width)."""
+    return int(round(hz / g_hz * (1 << width))) & ((1 << width) - 1)
+
+
 @dataclass
 class Entry:
-    """What one pulse-table entry of a tone does to the group: ``row`` of the C and R
-    tables (default: the pulse index), the mode it reads (None: reads none) and whether its
-    own increment is applied before its read."""
+    """What a pulse-table entry does to the group: ``row`` of C (default: the pulse index), the
+    frame it reads (None: none), and the flags."""
     row: Optional[int] = None
     read: Optional[int] = None
     before: bool = False
+    offset: bool = False
+    load: bool = False
+
+
+@dataclass
+class Load:
+    """Prepared values taken by one load: preload, rates, and the read offsets of that shot."""
+    bank: Sequence[int]
+    rate: Sequence[int]
+    offset: Sequence[int]
 
 
 @dataclass
 class PhaseGroup:
-    M: int
+    M: int = 8
     width: int = 32
     C: Dict[str, np.ndarray] = field(default_factory=dict)        # tone -> (rows, M) int
-    R: Dict[str, np.ndarray] = field(default_factory=dict)        # tone -> (rows, M) int, optional
+    R: Dict[str, np.ndarray] = field(default_factory=dict)        # tone -> (rows, M) int, option
     entries: Dict[str, Dict[int, Entry]] = field(default_factory=dict)
 
     def tone(self, name: str, C: np.ndarray, R: Optional[np.ndarray] = None,
@@ -63,50 +89,66 @@ class PhaseGroup:
     def inc(self, tone: str, pulse: int, dur: int) -> List[int]:
         e = self.entries[tone].get(pulse, Entry())
         row = pulse if e.row is None else e.row
-        mask = (1 << self.width) - 1
-        c = self.C[tone][row]
-        r = self.R[tone][row] if self.R[tone] is not None else [0] * self.M
-        return [(int(c[k]) + int(r[k]) * int(dur)) & mask for k in range(self.M)]
+        c, r = self.C[tone][row], self.R[tone]
+        return [(int(c[k]) + (int(r[row][k]) * int(dur) if r is not None else 0)) & ((1 << self.width) - 1)
+                for k in range(self.M)]
 
-    def resolve(self, events: Sequence[Tuple[int, str, int, int]]):
-        """events: (start cycle, tone, pulse index, duration in samples), any order.
-        Returns (frames, bank trace): frames[i] = the mode frame event i reads (None if it
-        reads none), in the order of ``events``; and the final bank."""
+    def resolve(self, events: Sequence[Tuple[int, str, int, int]], loads: Sequence[Load] = (),
+                snap: Optional[int] = None):
+        """The offline predictor. events: (start cycle, tone, pulse index, duration in samples),
+        in any order; ``loads``: the prepared values, the k-th taken by the k-th load.
+        Returns (frames, bank): frames[i] = what event i adds to its phase (None: reads none);
+        bank = the frames at cycle ``snap`` (default: one cycle after the last start), which is
+        what a hardware snapshot taken there reads back."""
         mask = (1 << self.width) - 1
+        rng = range(self.M)
         order = sorted(range(len(events)), key=lambda i: (events[i][0], events[i][1]))
-        B = [0] * self.M
+        B, w, O = [0] * self.M, [0] * self.M, [0] * self.M
         out: List[Optional[int]] = [None] * len(events)
-        k = 0
-        while k < len(order):
+        now, k, nload = (events[order[0]][0] if order else 0), 0, 0
+        while k < len(order) and (snap is None or events[order[k]][0] < snap):
             t = events[order[k]][0]
+            B = [(B[m] + w[m] * (t - now)) & mask for m in rng]       # w added in every cycle
+            now = t
             same = []
             while k < len(order) and events[order[k]][0] == t:
                 same.append(order[k])
                 k += 1
+            ents = {i: self.entries[events[i][1]].get(events[i][2], Entry()) for i in same}
+            if any(e.load for e in ents.values()):
+                if nload >= len(loads):
+                    raise ValueError("load %d at cycle %d has no prepared values" % (nload, t))
+                ld = loads[nload]
+                nload += 1
+                B, w, O = [int(x) & mask for x in ld.bank], [int(x) for x in ld.rate], list(ld.offset)
             S = [0] * self.M
             for i in same:
-                _, tone, p, d = events[i]
-                inc = self.inc(tone, p, d)
-                e = self.entries[tone].get(p, Entry())
+                inc, e = self.inc(*events[i][1:]), ents[i]
                 if e.read is not None:
-                    out[i] = (B[e.read] + (inc[e.read] if e.before else 0)) & mask
-                for m in range(self.M):
-                    S[m] += inc[m]
-            B = [(B[m] + S[m]) & mask for m in range(self.M)]
-        return out, B
+                    out[i] = (B[e.read] + (inc[e.read] if e.before else 0)
+                              + (int(O[e.read]) if e.offset else 0)) & mask
+                S = [S[m] + inc[m] for m in rng]
+            B = [(B[m] + S[m]) & mask for m in rng]
+        end = now + 1 if snap is None else snap
+        return out, [(B[m] + w[m] * (end - now)) & mask for m in rng]
 
 
-def cost_estimate(M: int, tones: int, width: int = 32, rows: int = 256, rates: bool = True,
-                  rate_bits: int = 16, lat_stages: int = 2) -> dict:
-    """Resource estimate of one phase group (est, from primitive counts on UltraScale+:
-    LUT6, CARRY8, RAMB36 as 512 x 72, DSP48E2), for the design note."""
-    ram_bits_c = M * width
-    ramb_c = -(-ram_bits_c // 72) * (-(-rows // 512))          # per tone (one read port each)
-    ramb_r = (-(-(M * rate_bits) // 72) * (-(-rows // 512))) if rates else 0
-    lut_loop = M * width                                        # B += S, one LUT per bit
-    lut_tree = M * width * max(0, tones - 1)                    # S = sum of the tones' vectors
-    mux = -(-M // 4) if M > 4 else 1                            # LUT6 per bit for an M:1 mux (approx.)
-    lut_read = tones * (width * mux + 2 * width)                # read mux, own inc, add into start phase
-    ff = M * width + tones * (M * width * lat_stages + 64)
-    dsp = tones * M if rates else 0
-    return dict(LUT=lut_loop + lut_tree + lut_read, FF=ff, RAMB36=tones * (ramb_c + ramb_r), DSP=dsp)
+def cost_estimate(M: int = 8, updaters: int = 1, readers: int = 2, width: int = 32,
+                  rows: int = 256, dur_rates: bool = False) -> dict:
+    """Primitive counts for one group (an estimate, not synthesis). ``updaters``: tones whose
+    pulses add vectors; ``readers``: tones that read a frame (a tone may be both)."""
+    v = M * width
+    bram = rows > 64
+    mux = -(-M // 4)                                       # LUT6 per bit of an M:1 mux
+    lut = (v                                               # B += S'
+           + v * updaters                                  # S' = w + sum of the vectors
+           + v                                             # load mux
+           + readers * (2 * width * mux + 2 * width)       # select B and O, add both to the phase
+           + 100)                                          # registers, control
+    ram = -(-v // 72) if bram else 0
+    if not bram:
+        lut += updaters * 8 * -(-v // 7)                   # RAM64M8: 7 bits x 64 per 8 LUTs
+    ff = (6 * v                                            # B, w, shadow B and w, O, snapshot
+          + updaters * 2 * v + readers * 4 * width + 200)
+    return dict(LUT=lut, FF=ff, RAMB36=updaters * ram * (2 if dur_rates else 1),
+                DSP=updaters * M if dur_rates else 0)
