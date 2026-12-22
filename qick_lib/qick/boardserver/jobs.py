@@ -63,7 +63,7 @@ class Job:
         self.times = {'received': now, 'queued': now, 'loaded': None, 'started': None, 'finished': None,
                       'drained': None, 'sent': None}
         self.stop_event = threading.Event()
-        self.stop_reason = None         # 'cancel', 'queue_bound', 'image_load'
+        self.stop_reason = None         # 'cancel', 'queue_bound', 'image_load', 'disconnect'
         self.chunks = OrderedDict()     # seq -> Chunk (retained)
         self.next_seq = 0
         self.next_pos = 0
@@ -185,7 +185,7 @@ class JobManager:
                 self._finish(job, 'cancelled', reason)
                 was = 'queued'
             elif job.state == 'running':
-                job.stop_reason = job.stop_reason or ('image_load' if reason == 'image_load' else 'cancel')
+                job.stop_reason = job.stop_reason or (reason if reason in ('image_load', 'disconnect') else 'cancel')
                 job.stop_event.set()
                 was = 'running'
             else:
@@ -492,6 +492,8 @@ class JobManager:
             return 'cancelled', 'client'
         if job.stop_reason == 'image_load':
             return 'cancelled', 'image_load'
+        if job.stop_reason == 'disconnect':
+            return 'cancelled', 'disconnect'
         if job.timed_out:
             return 'timed_out', 'time_limit'
         if job.bound_stop is not None:

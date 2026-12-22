@@ -420,14 +420,19 @@ class BoardClient:
         return r['hash']
 
     def submit(self, prog, rounds=1, mode='acc', start_src='internal', stride=None, time_limit_s=None,
-               image=None, ref=None, limits=None, fake=None, use_cache=True, on_chunk=None, idle_after=True):
+               image=None, ref=None, limits=None, fake=None, use_cache=True, on_chunk=None, idle_after=True,
+               stop_on_disconnect=False):
         """Queue a compiled program. mode 'acc' = acquire(), 'dec' = acquire_decimated().
+        stop_on_disconnect: the server cancels the job (and makes the outputs idle) when this
+        connection is lost; by default a job outlives its client.
         Returns a Job; chunks start arriving as soon as it runs."""
         tree, arrays, h = self.pack_program(prog)
         run = {'rounds': rounds, 'mode': mode, 'start_src': start_src, 'stride': stride,
                'time_limit_s': time_limit_s, 'image': image}
         if idle_after is not True:
             run['idle_after'] = idle_after
+        if stop_on_disconnect:
+            run['stop_on_disconnect'] = True
         if fake is not None:
             run['fake'] = fake
         holder = {}

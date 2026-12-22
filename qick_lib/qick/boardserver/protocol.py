@@ -151,6 +151,19 @@ def prepare_socket(sock):
         pass
 
 
+def detect_dead_peer(sock, seconds=30):
+    """Make TCP notice within about `seconds` that the peer is gone without closing (cable, power, sleep);
+    the operating system's default is hours. Best effort: options the platform lacks are skipped."""
+    step = max(1, int(seconds) // 6)
+    for name, value in (('TCP_KEEPIDLE', 3 * step), ('TCP_KEEPINTVL', step), ('TCP_KEEPCNT', 3),
+                        ('TCP_USER_TIMEOUT', int(seconds * 1000))):
+        if hasattr(socket, name):
+            try:
+                sock.setsockopt(socket.IPPROTO_TCP, getattr(socket, name), value)
+            except OSError:
+                pass
+
+
 def _send_all(sock, buf, stall_timeout, should_stop):
     view = memoryview(buf).cast('B')
     stalled = 0.0

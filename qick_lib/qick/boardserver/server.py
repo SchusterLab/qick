@@ -468,8 +468,13 @@ class BoardServer:
             self.conns.pop(conn.id, None)
         with self.jobs.lock:
             for att in conn.attachments.values():
-                if att['owner'] and att['job'].owner_conn is conn:
-                    att['job'].owner_conn = None
+                job = att['job']
+                if att['owner'] and job.owner_conn is conn:
+                    job.owner_conn = None
+                    if job.run.get('stop_on_disconnect') and job.state in ('queued', 'running'):
+                        self.jobs.cancel(job.id, reason='disconnect')
+                        log.info('job %s cancelled: its owner %s disconnected (run.stop_on_disconnect)',
+                                 job.id, conn.label)
             conn.attachments.clear()
         dropped = self.images.abort_owner(conn.id) if self.images is not None else []
         if dropped:
@@ -606,6 +611,7 @@ class BoardServer:
                 'rf_safe_on_load': bool(self.cfg['rf_safe_on_load']),
                 'rf_limits': bool(self._rf_limits()),
                 'idle_after': True,
+                'stop_on_disconnect': True,
                 'personalities': ['qick'] + (['riscq'] if self.riscq_cfg is not None else []),
                 'image_kinds': list(IM.KINDS),
                 'image_kind': self._loaded_kind(),
@@ -724,6 +730,11 @@ class BoardServer:
         if not isinstance(ia, bool):
             raise RequestError('bad_request', 'run.idle_after must be true or false', field='run.idle_after')
         out['idle_after'] = ia
+        sd = run.get('stop_on_disconnect', False)
+        if not isinstance(sd, bool):
+            raise RequestError('bad_request', 'run.stop_on_disconnect must be true or false',
+                               field='run.stop_on_disconnect')
+        out['stop_on_disconnect'] = sd
         if 'fake' in run:
             if not getattr(self.backend, 'is_fake', False):
                 raise RequestError('bad_request', 'run.fake is only accepted by the fake backend', field='run.fake')
@@ -813,6 +824,8 @@ class BoardServer:
         with self.jobs.lock:
             cursor = {'seq': 0, 'eseq': 0, 'done_sent': False}
             job.owner_conn = conn
+            if job.run.get('stop_on_disconnect'):
+                P.detect_dead_peer(conn.sock)
             job.owner_cursor = cursor
             conn.attachments[job.id] = {'job': job, 'cursor': cursor, 'owner': True, 'newest_only': False}
         conn.wake.set()
@@ -852,6 +865,8 @@ class BoardServer:
             if old is not None and old is not conn:
                 old.attachments.pop(job.id, None)
             job.owner_conn = conn
+            if job.run.get('stop_on_disconnect'):
+                P.detect_dead_peer(conn.sock)
             conn.reply(req, 'fetching', job=job.id, state=job.state, next_seq=job.next_seq, first_retained=first,
                        events=len(job.events))
             cursor = {'seq': from_seq, 'eseq': from_event, 'done_sent': False}

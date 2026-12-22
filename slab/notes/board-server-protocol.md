@@ -242,7 +242,7 @@ Board to client:
      "prog_ref": "<hash>"  or  "prog": {...}, "arrays": [...] (+ body),
      "run": {"rounds": 1, "mode": "acc" | "dec", "start_src": "internal" | "external",
              "stride": null, "time_limit_s": null, "image": null, "reduce": null,
-             "idle_after": true},
+             "idle_after": true, "stop_on_disconnect": false},
      "limits": {"max_queue_bytes": <= server bound, "policy": "stop" | "drop_oldest",
                 "retention_s": 3600},
      "ref": "<client's own reference>"}
@@ -270,6 +270,16 @@ Board to client:
   `error (<code>)`, `cancelled (client)`, `timed_out (time_limit)`,
   `incomplete (queue_bound)`, or the `idle_after` text), and `done.idle` has
   `skipped: true` when they were left.
+- `run.stop_on_disconnect` (default false; capability `stop_on_disconnect`):
+  with true, losing the owner's connection cancels the job (outcome
+  `cancelled`, reason `disconnect`) and makes the outputs idle. A client that
+  vanishes without closing is noticed after about 30 s. By default a job
+  outlives its client, which can `fetch` it again.
+- **Playing until stopped** (a signal generator): submit a program with no
+  readouts, a large repetition count, `stop_on_disconnect` true and, as a
+  backstop, `time_limit_s`; end it with `cancel`. There is no built-in limit
+  on a job's duration. The job delivers no data. Other jobs wait in the queue
+  until it ends. `rounds` > 1 restarts the program with a gap in the output.
 - **Always send `run.image`** (name or hash of the image the program was
   built for). It is the only thing that protects a queued job from running on
   another image: programs are not rebuilt or re-checked against a new
@@ -309,7 +319,7 @@ happened relative to the chunks.
 
 `outcome`: `complete`, `incomplete`, `cancelled`, `failed`, `timed_out`.
 `reason`: for `incomplete` one of `overrun`, `dropped`, `overrun_and_dropped`,
-`queue_bound`; for `cancelled` `client`, `image_load`, `image_changed` or
+`queue_bound`; for `cancelled` `client`, `disconnect`, `image_load`, `image_changed` or
 `server_shutdown`;
 for `failed` the error code. `error` {`code`, `message`, `traceback`, ...} for
 `failed`. `totals` {`chunks`, `shots_stored`, `dropped` (seq ranges),

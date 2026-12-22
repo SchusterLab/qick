@@ -2181,3 +2181,80 @@ def test_attach_without_pynq_record(board_factory):
     b = board_factory(load=None)
     cur = b.srv.attach_at_start('fake-a')
     assert cur['pl'] == {'pl_bitfile': None, 'matches_image': None}
+
+
+# --- playing until stopped (no readouts), stop_on_disconnect --------------------
+
+class PlayProg(AveragerProgramV2):
+    def _initialize(self, cfg):
+        self.declare_gen(ch=0, nqz=1)
+        self.add_pulse(ch=0, name='p', style='const', freq=100, phase=0, gain=0.5, length=0.1)
+
+    def _body(self, cfg):
+        self.pulse(ch=0, name='p', t=0)
+
+
+def play_prog(soccfg, reps=2**23 - 1):
+    return PlayProg(soccfg, reps=reps, final_delay=1.0, cfg={})
+
+
+def running(board, job):
+    return wait_for(lambda: board.srv.jobs.get(job.id).state == 'running'
+                    and board.srv.jobs.get(job.id).times['loaded'] is not None)
+
+
+def test_play_without_readouts_until_cancelled(board):
+    c = board.client()
+    job = c.submit(play_prog(c.get_config()), fake={'shot_rate': 1000})
+    running(board, job)
+    n = len(board.backend.soc.calls)
+    assert c.cancel(job) == 'running'
+    done = job.wait(10)
+    assert (done['outcome'], done['reason']) == ('cancelled', 'client')
+    assert done['outputs_idle'] and done['idle']['tproc_stopped'] and done['idle']['gens_reset']
+    calls = board.backend.soc.calls[n:]
+    assert calls.index('stop_tproc') < calls.index('reset_gens')
+    # to its own end, and by a time limit
+    done = c.submit(play_prog(c.get_config(), reps=50), fake={'shot_rate': 1000}).wait(10)
+    assert done['outcome'] == 'complete' and done['outputs_idle']
+    done = c.submit(play_prog(c.get_config()), time_limit_s=0.2, fake={'shot_rate': 1000}).wait(10)
+    assert done['outcome'] == 'timed_out' and done['outputs_idle']
+
+
+@pytest.mark.parametrize('stop', [True, False])
+def test_stop_on_disconnect(board, stop):
+    a, b = board.client('a'), board.client('b')
+    assert b.get_state()['capabilities']['stop_on_disconnect'] is True
+    job = a.submit(play_prog(a.get_config()), fake={'shot_rate': 1000}, stop_on_disconnect=stop)
+    running(board, job)
+    a.abort()
+    j = board.srv.jobs.get(job.id)
+    if stop:
+        wait_for(lambda: j.state == 'done')
+        assert (j.outcome, j.reason) == ('cancelled', 'disconnect')
+        assert j.done_header['outputs_idle']
+    else:
+        wait_for(lambda: j.owner_conn is None)
+        time.sleep(0.3)
+        assert j.state == 'running'
+        b.cancel(job.id)
+        wait_for(lambda: j.state == 'done')
+    assert b.submit(make_prog(b.get_config())).wait(10)['outcome'] == 'complete'   # the board is free again
+
+
+def test_stop_on_disconnect_queued_and_taken_over(board):
+    a, b = board.client('a'), board.client('b')
+    board.srv.jobs.hold(True)
+    q = a.submit(play_prog(a.get_config()), stop_on_disconnect=True)
+    kept = a.submit(play_prog(a.get_config()), fake={'shot_rate': 1000}, stop_on_disconnect=True)
+    b.fetch(kept.id)                     # b owns it now: a's disconnect does not stop it
+    a.abort()
+    jq, jk = board.srv.jobs.get(q.id), board.srv.jobs.get(kept.id)
+    wait_for(lambda: jq.state == 'done')
+    assert (jq.outcome, jq.reason) == ('cancelled', 'disconnect')
+    board.srv.jobs.hold(False)
+    running(board, kept)
+    assert jk.state == 'running'
+    b.abort()
+    wait_for(lambda: jk.state == 'done')
+    assert jk.reason == 'disconnect'
