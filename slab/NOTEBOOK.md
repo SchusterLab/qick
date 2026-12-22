@@ -2681,3 +2681,13 @@ predictor (`PhaseGroup.resolve`). The rate x duration term is now a build option
 `slab/sim/usecases/phasetrain.py`: 7 modes, 2800 pulses per shot at 55.8 ns, ordered, random order,
 and with a mid-train conditional pulse; every phase within 0.004 degree of an independent
 floating-point ledger; five wrong ledgers caught. `phasetrack.py` still passes. No RTL yet.
+
+2026-12-21, one image per board (`slab/notes/qick2-one-image.md`): a fixed architecture with
+sequences streamed from board memory (1, 4 or 8 bytes per pulse), readout bits to every player, 8
+frames per tone, constant and interpolated envelopes; no phase group, random generator or hardware
+ramps. Model `qick.qick2.stream`, checks `slab/sim/usecases/streaming.py` (6/6): 1e5 random gates at
+3.7 ns on 16 channels, non-repeating trains with precomputed phases, branches with frame updates,
+arms with their own streams (5.7 us table head). 16 channels underrun above about 6.3 GB/s from the
+PL memory (modelled, not measured on a board). Use cases: 11 pass, 11 with a limit, 2 fail. Estimate
+93 % LUT with 16 channels, 73 % with 12. Dead end: a memory model that charged every refresh missed
+while idle made branches look far worse than they are; stalls now end when they would have.

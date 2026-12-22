@@ -10,6 +10,9 @@ current firmware) at the full gate rate that we are capable of. I really hope we
 systems that operate at <10ns clock cycles (spin qubits already do depending on how you
 count things)."
 
+**See also `qick2-one-image.md`**: the same use cases judged on one fixed image with streamed
+sequences. It closes G3 and G16 without the options listed here.
+
 Sources: `qick2-proposal.md`, `qick2-properties.md`, `qick2-prior-art.md`,
 `qick2-sequencer.md`, `qick2-player-model.md`, `qick2-player-rtl.md`,
 `qick2-conductor-cores.md`, `qick2-readout.md`, `qick2-avgcap.md`, `qick2-bias-realtime.md`,

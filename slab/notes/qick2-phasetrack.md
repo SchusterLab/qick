@@ -9,6 +9,10 @@ phase."
 Revised the same day to the needs of the multimode measurement code (section 6): reference size
 M = 8, a rate per frame, preload, offset and readback; the duration term is now an option.
 
+**Later the same day:** `qick2-one-image.md` recommends *not* building the phase group. Streamed
+phases plus 8 frames per tone, updated in the branch arms, give the same phases. This note stays as
+the reference for the ledger rule.
+
 Model: `qick_lib/qick/qick2/phase_engine.py`. Checks (both pass): `slab/sim/usecases/phasetrain.py`
 (realistic trains) and `phasetrack.py` (branching, back-to-back pulses, several tones). Context: `qick2-usecases.md` (use case U18, gap G16 below).
 
