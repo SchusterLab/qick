@@ -149,6 +149,10 @@ workarounds (overshoot → `MAXV_SCALE = 0.9`, the zero-gain pulse after flat-to
 reading of the coefficient file, not a measurement: check it on a board (loopback capture of an
 int4 Gaussian) before reporting it upstream.
 
+**Better weights (added 2026-12-21).** The cubic in these tables passes through raw samples. The
+same 4 taps with B-spline weights and fitted coefficients do much better; see section 9, which
+supersedes the cubic numbers and the rules of thumb here.
+
 **Cost per tone (estimates; §4.3 measured the linear ×4 LUT version at about 1.7 k LUT).**
 
 | | LUT | FF | DSP | RAMB36 |
@@ -274,23 +278,29 @@ flag, like the player's underrun).
 
 ## 7. Recommendation
 
-1. **Required, now:** Option 1 (constant segments), as stock `const` pulses already are. It frees
-   the readout memory, removes the readout-length limit and makes flat-tops cheap, with a
-   bit-exact argument already in hand. Very low risk. Also set the g1 drive to 4096 words
-   (7.6 µs, equal to the largest full-rate lab generator) at no resource cost.
-2. **Next, for the full-board build:** Option 3b (unit shapes, the main way to make most pulses)
-   on Option 2's linear interpolation in DSP slices (32 DSP per
-   tone) plus Option 3b (unit shapes, ~12 DSP and 4 RAMB36 per tone). Together about 44 DSP,
-   4 RAMB36 and ~1 k LUT per tone, 16 tones about 700 DSP (total 38 %), +6 % block RAM, +4 % LUT.
-   Cubic instead of linear (128 DSP per tone) as a per-tone build option on drive channels that play
-   σ < 10 ns pulses at R ≥ 8; cubic on all 16 tones would take the DSP total to 74 %.
-3. **Keep** gain-ramp polynomials (§11) for flux and baseband channels, not as the general
-   mechanism on x16.
-4. **Slow parametric waveforms:** in conductor software (section 5), not DDR streaming.
+Revised 2026-12-21 after the waveform compiler (section 9), which measures what each primitive
+is worth on realistic pulses.
+
+1. **Required, now:** constant segments (Option 1), and the g1 drive at 4096 words. Very low risk.
+2. **Next, the one to build for memory:** Option 2 with a **cubic B-spline** interpolator, rates
+   R = 1, 2, 4, 8, 16 per pulse, 17-bit weights and 18-bit output to the product. With constant
+   segments it gives nearly all the compression there is. The hardware is the 4-tap cubic already
+   costed in section 3 (128 DSP, ~0.8 k LUT per tone) with other weights; the library stores
+   fitted coefficients instead of samples. Linear is not enough: 2.7 times the memory.
+   On x16-ref, cubic on all 16 tones takes DSP to 69 %; cubic on drives and linear on readout
+   tones (whose pulses are mostly constant) costs less.
+3. **The compiler is the user interface.** `add_envelope` keeps taking point-by-point arrays; the
+   user sees the report, not the primitives. Needs segment chaining in the player (section 9).
+4. **Unit shapes (Option 3b): not needed for memory.** They save 1 % on the mix. What they still
+   offer is changing a pulse's width at run time without recompiling. Defer until that is wanted.
+5. **Ramps:** keep what is built (flux, baseband, sweeps, chirps by `frate`). They are not worth
+   extending for envelope memory: quadratic gain saves 3 % (11 % at 2 LSB), rounding
+   instead of flooring nothing.
+6. **Slow parametric waveforms:** in conductor software (section 5), not DDR streaming.
 
 **Pulse word and tables.** The player's pulse-table entry is 240 bits in 4 RAMB36 (288 bits
-available). Option 1 adds 2 bits (src), Option 2 2 bits (rate), Option 3b about 43 bits (shape 3,
-step 24, Q scale 16): 287 bits, still 4 RAMB36. The wave word to the generator grows by the same
+available). Option 1 adds 2 bits (src), Option 2 3 bits (rate), chaining 1 bit: 246 bits. Option 3b, if
+built, adds about 43 (shape 3, step 24, Q scale 16): 289 bits, one over, so a field must shrink. The wave word to the generator grows by the same
 fields (its 16-deep LUT-RAM FIFO: about +100 LUT). The randseq rework (random pulse selection)
 touches the schedule entry's pulse index, not these fields.
 
@@ -307,11 +317,106 @@ touches the schedule entry's pulse index, not these fields.
 
 ## 8. Decisions for the lab head
 
-1. (Settled: constant segments are required; unit shapes for most pulses; no DDR streaming.)
-2. For the full-board build: linear (32 DSP per tone) or cubic (128 DSP per tone) interpolation by
-   default, and is ≤ −60 dBc at 537.6 MHz from the carrier the right image spec for drives?
-3. Which unit shapes beyond Gaussian/DRAG and cosine/erf edges?
+1. Cubic interpolation on every tone of the full-board build (DSP 69 %), or on drives only?
+2. Is 1 LSB of 16 bits (rms error -86 dB or better) the right default? 2 LSB (-83 dB or better)
+   cuts the mix's memory by a further 43 %.
+3. Unit shapes were "probably a good idea for most things"; the compiler gets the same memory
+   saving without them. Is changing a pulse's width at run time worth building them for?
 4. Is one conductor update per channel every 6 µs (16 channels) enough for the slow parametric
    use cases, or do some need a hardware path?
-5. Does the stock int4 FIR's modelled image level (−22 to −25 dBc at multiples of 430 MHz) merit a
-   board measurement and an upstream report?
+5. Does the stock int4 FIR's modelled image level (-22 to -25 dBc at multiples of 430 MHz) merit
+   a board measurement and an upstream report?
+
+## 9. The waveform compiler: point-by-point arrays in, segments out
+
+The lab head, 2026-12-21: "That really is a small amount of memory though, many pulses actually
+take longer than that though they could probably reasonably represented by the parametric ones in
+many cases. I also think people will just be confused unless we do a very good job making it
+transparent such that if you put in a long point by point pulse it represents it in a parametric
+way".
+
+Prototype: `slab/sim/qick2_envelopes/wavecomp.py`, tests in `test_wavecomp.py`. Model only; R > 1
+and unit shapes are not built, and the player cannot yet chain segments.
+
+**Use.** `compile_envelope(idata, qdata)` takes what `add_envelope` takes (or a complex array, or
+any sample rate with `fs=`). It returns back-to-back segments, each starting on a G clock, and a
+report: segments, words, compression against storing every sample, max and rms error.
+- Primitives: constant, linear and quadratic gain ramps, frequency offset and ramp, memory at
+  FS/R, unit shapes. `allow=` restricts them and `force=` fixes one over a time range.
+- Tolerance: max |error| of the complex envelope against the user's array, default 1 LSB of 16
+  bits (1.5 for integer arrays, which are themselves up to 0.5 off per axis), and optionally rms.
+- If the memory or the pulse table is too small it tries trading one for the other, then raises
+  an error giving the words and segments needed and where they go. It never loosens the tolerance.
+- Checks: the envelope is rebuilt sample by sample with integer models; the DAC samples are
+  compared with today's stored version (at most 3 LSB apart); up to three segments of each kind
+  are run through `gen_model.py` over their first 256 samples. For R > 1 and unit shapes that last
+  check covers only the product and phase path, since `gen_model.py` has no such sources yet.
+
+**Results** (words of 16 samples; error in parentheses is rms relative to the pulse):
+
+| Pulse | Every sample | 1 LSB (default) | Compression | 4 LSB | 1 LSB, 6-tap filter |
+|---|---|---|---|---|---|
+| Readout, 20 µs flat-top, Gaussian edges σ = 10 ns | 10752 | 6 (-103 dB) | 1800 | 10 | 8 |
+| Adiabatic sweep, 10 µs, sech amplitude, ±20 MHz tanh | 5376 | 300 (-92 dB) | 18 | 218 | 300 |
+| Chirp, 5 µs, envelope only (chirp by `frate`) | 2688 | 9 (-103 dB) | 300 | 5 | 7 |
+| Chirp, 5 µs, 100 MHz span inside the array | 2688 | 12 (-101 dB) | 220 | 5 | 6 |
+| DRAG σ = 4 ns | 18 | 4 (-92 dB) | 4.5 | 4 | 3 |
+| DRAG σ = 10, 20 ns | 43, 86 | 0 (-96 dB) | no memory | 0 | 0 |
+| Optimal control 20 MHz, 10 µs | 5376 | 984 (-91 dB) | 5.5 | 402 | 787 |
+| Optimal control 50 MHz, 5 µs | 2688 | 674 (-91 dB) | 4.0 | 337 | 338 |
+| Optimal control 100 MHz, 2 µs | 1076 | 539 (-90 dB) | 2.0 | 270 | 270 |
+| Optimal control 200 MHz, 2 µs | 1076 | 1073 (-86 dB) | 1.0 | 539 | 539 |
+| White noise, 1 µs (worst case) | 538 | 538 (-93 dB) | 1.0 | 538 | 538 |
+
+The optimal-control pulses are random, with a Gaussian spectrum whose -3 dB point is the
+bandwidth given, so they have content well beyond it. All fit in 11 segments or fewer.
+
+**A typical tone's library.** Two DRAG pulses, the readout, the sweep, the chirp envelope, and
+optimal-control pulses of 50 MHz (5 µs) and 100 MHz (2 µs): 42.1 µs of waveform. The choice is
+ours, and the optimal-control pulses are most of the memory, so real libraries will differ.
+
+| Primitives available (1 LSB) | Words | Segments | Waveform per 4096-word tone |
+|---|---|---|---|
+| Stock style: constant + every sample | 9270 (does not fit) | 11 | 19 µs |
+| Built today: constant, all ramps, every sample | 3894 | 157 | 44 µs |
+| **Constant + cubic B-spline memory** | **1583** | **14** | **109 µs** |
+| Default: all of them | 1532 | 24 | 113 µs |
+| Default without unit shapes | 1547 | 23 | 112 µs |
+| Default without quadratic gain (or without any gain ramp) | 1572 | 20 | 110 µs |
+| Default without the frequency ramp | 1539 | 23 | 112 µs |
+| Default without R = 16 | 1637 | 36 | 105 µs |
+| Default without R = 2 | 2011 | 38 | 86 µs |
+| Default, linear interpolation only | 4105 | 23 | 42 µs |
+| Default, cubic through raw samples (Catmull-Rom, section 3) | 2729 | 32 | 63 µs |
+| Default + 6-tap quintic | 926 | 23 | 186 µs |
+
+At 2 LSB the default set takes 867 words (199 µs per 4096-word tone) and constant + cubic
+memory 975 (177 µs).
+
+**What matters.**
+- **Cubic interpolation, by far.** The weights matter as much as the tap count: B-spline weights
+  with fitted coefficients need 1.8 times less memory than section 3's Catmull-Rom on the same
+  multipliers. The fit also uses only samples inside the segment, so the step at a truncated
+  Gaussian's edge no longer spoils it, which was the floor of 8-10 LSB in sections 3 and 4.
+- **R = 2 matters more than R = 16** at 1 LSB (31 % more memory without it, against 7 %). At
+  2 LSB it is the reverse (0 % and 15 %). Both come from the same hardware.
+- **18-bit samples between the interpolator and the product.** Rounding to 16 bits there uses up
+  most of a 1 LSB tolerance. The 27-bit multiplier port has room.
+- **A 6-tap filter** saves another 40 % at 1 LSB and nothing at 2 LSB. It needs about 192 DSP
+  per tone (92 % of the chip for 16 tones), so only for a few tones, if at all.
+- **Unit shapes and quadratic ramps** save 1 % and 3 % (1 % and 11 % at 2 LSB). The ramps do cut memory when there is no
+  interpolator (3894 words against 9270), but take 157 pulse-table entries to do it.
+
+**What the hardware needs beyond section 3.**
+- Chaining: one start plays a list of pulse-table entries back to back (a "more" bit per entry).
+  The table has 256 entries per player.
+- No gap when consecutive segments have different sources. A segment needs its first 4
+  coefficients before its first output, so the next segment's first word must be read while the
+  current one plays, even at R = 1 when the memory is read every clock. This is the main RTL
+  risk and is not modelled.
+- An amplitude sweep must scale the gain of every segment of the pulse, and the gain rate of
+  ramps: one multiplier in the player, or the library rewrites the entries.
+
+**Limits of the prototype.** The search is greedy, so results are not minimal (the readout takes
+4 more words at 4 LSB than at 1). A Gaussian wider than ±4σ is stored rather than made from the
+unit table. Compiling takes up to about 10 s for a 20 µs pulse. A pulse's end is padded to a clock.

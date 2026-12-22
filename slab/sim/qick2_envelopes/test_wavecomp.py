@@ -129,3 +129,11 @@ def test_ramps_match_gen_model_to_the_last_sample():
     assert 2 in {s.prm["a"] for s in pol} and 2 in {s.prm["p"] for s in pol}
     for s in sorted(pol, key=lambda s: -s.n)[:3]:
         assert w.gen_model_window(s, 0x2B3C1D07, 0x12345678, 16 * 1000, nwin=s.n)
+
+
+@pytest.mark.parametrize("z", [w.flat_top(20e-6, 10e-9), w.cos_flat(5e-6, 20e-9)])
+def test_looser_tolerance_does_not_cost_memory(z):
+    """A long stored segment must not swallow the free plateau."""
+    for tol in (1, 4, 16):
+        r = w.compile_envelope(z, tol_lsb=tol, verify=False)
+        assert r.words <= 24, r.table()

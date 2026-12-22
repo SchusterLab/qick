@@ -2701,3 +2701,14 @@ QICK II tone (65536 samples, 7.6 µs) matches the largest. Constant segments are
 interpolation; DDR streaming is dropped in favour of the conductor writing gain/phase/frequency in
 software: at the board-measured 390 ns per start, one update per 0.39 µs on one channel or per
 6.2 µs on each of 16 channels, piecewise-linear between updates with RAMPS.
+
+## 2026-12-21: waveform compiler prototype for QICK II envelopes
+
+`slab/sim/qick2_envelopes/wavecomp.py` takes a point-by-point envelope and returns back-to-back
+hardware segments within 1 LSB of 16 bits, or an error with the reason (note section 9; model only,
+no RTL). A 20 µs readout takes 6 words instead of 10752, a 10 µs adiabatic sweep 300 instead of
+5376, a 5 µs, 50 MHz optimal-control pulse 674 instead of 2688; white noise does not compress. A
+42 µs example library fits in 1532 of a tone's 4096 words (9270 in the stock style). Constant
+segments plus cubic B-spline interpolation with fitted coefficients give nearly all of it (1583);
+unit shapes save 1 % and quadratic ramps 3 %, so the recommendation is now cubic interpolation
+first, unit shapes deferred. The player still needs segment chaining.

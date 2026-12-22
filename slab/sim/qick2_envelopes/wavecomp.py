@@ -333,7 +333,7 @@ class Compiler:
         self.tol_e = None if tol_rms_db is None else 10 ** (tol_rms_db / 10) * self.E_tot
         self.allow = DEFAULT if allow is None else set(allow)
         self.rnd = ramp_round
-        self.seen = {}
+        self.seen, self.par = {}, {}
 
     def ok_prim(self, name):
         return name in self.allow
@@ -699,9 +699,29 @@ class Compiler:
                     f"no primitive meets {self.tol} LSB at {p / FS * 1e9:.1f} ns "
                     f"(allowed: {sorted(self.allow)})")
             best = max(c, key=score)
+            if best.kind == "mem":
+                best = self.cut(best, lam)
             segs.append(best)
             p += best.n
         return self.merge(segs)
+
+    def cut(self, m, lam):
+        """End memory segment m where a parametric segment starts that is worth more than m:
+        a long stored segment must not swallow a plateau that costs nothing."""
+        worth = lam * m.n / (m.words + lam)          # samples a table entry must cover
+        step = max(4, m.n // L // 64) * L
+        for q in range(m.n0 + step, m.n0 + m.n, step):
+            if self.N - q < worth or not self._probe(q):
+                continue
+            if q not in self.par:
+                self.par[q] = self.best_param(q)
+            s = self.par[q]
+            if s is not None and s.n > worth:
+                p = m.prm
+                r = self.fit_mem(m.n0, q - m.n0, p["R"], p["interp"], p["p"])
+                if r is not None and r[2]:
+                    return r[0]
+        return m
 
     def _probe_mem(self, q):
         ln = min(8 * L, self.N - q)
