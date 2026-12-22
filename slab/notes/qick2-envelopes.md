@@ -9,6 +9,22 @@ the full-board target already has. Script: `slab/sim/qick2_envelopes/env_capacit
 the existing generator notes (`qick2-generator.md` §4.3 and §11); nothing here is measured on a
 board. No RTL is changed.
 
+## Answers from the lab head (2026-12-21)
+
+- "I think our normal lab build has full rate generators". So the comparison that matters per
+  DAC is the lab's full-rate `axis_signal_gen_v6` builds: 16k-64k samples at 9.58 GS/s, which is
+  1.7-6.8 µs per DAC. A 4096-word QICK II tone holds 65536 samples (7.62 µs at 8.6 GS/s), which
+  matches the largest of those. The g1 drive's 1024 words (16384 samples, 1.9 µs) matches the
+  smallest.
+- Option 1: "1. we already do this typically". Stock `const`-style pulses read no memory, so
+  QICK II must have constant segments too. **Required, not optional.**
+- Option 2: "2. could work perhaps".
+- Option 3: "3. probably a good idea for most things".
+- Option 4: "4. probably painful but I guess could be ok for slow parametric stuff, but perhaps
+  then could just be done on the risc core in software". DDR streaming is dropped; slow
+  parametric waveforms come from the conductor writing gain, phase and frequency in software
+  (section 5).
+
 ## 1. How much there is
 
 Clocks at N = 35: G = 537.6 MHz, DAC 8.6016 GS/s, 16 samples per G clock. An envelope word holds
@@ -26,7 +42,8 @@ Clocks at N = 35: G = 537.6 MHz, DAC 8.6016 GS/s, 16 samples per G clock. An env
 
 | | Envelope time |
 |---|---|
-| Stock QICK on the board today: DAC 00-03 full speed (6.8 / 1.7 / 3.4 / 1.7 µs) + ten int4 generators (19-38 µs each) | about 260 µs |
+| Lab full-rate builds (`axis_signal_gen_v6`, 16k-64k samples) | 1.7-6.8 µs per DAC |
+| Stock image on the test board: DAC 00-03 full speed (6.8 / 1.7 / 3.4 / 1.7 µs) + ten int4 generators (19-38 µs each) | about 260 µs |
 | QICK II g1 image (one drive, one readout tone) | drive 1.9 µs, readout 7.6 µs |
 | QICK II x16-ref (9 × 4096-word URAM tones + 7 × 512-word block-RAM tones), R = 1 | 75.2 µs |
 | the same memory played at R = 4 / 8 / 16 | 301 / 602 / 1204 µs |
@@ -202,7 +219,30 @@ Pulse-table fields: shape (2-3 bits), step (24 bits), Q scale (16 bits). If a pu
 comes from a slot, the step must too (the player cannot divide): a second slot, or a reciprocal
 table (deferred).
 
-## 5. Option 4: streaming from DDR
+## 5. Option 4: streaming from DDR (dropped; slow waveforms from the conductor instead)
+
+**Replacement.** The conductor (the RISC-V core) writes the gain, phase or frequency of a playing
+tone, or pushes a start with new values, while the hardware holds or ramps between writes. On the
+board a pushed start costs about 390 ns of conductor time (measured 2026-12-20; the emulator says
+190 ns). Taking that as the cost of one update:
+
+| Channels updated | Update interval per channel | Updates per second per channel |
+|---|---|---|
+| 1 | 0.39 µs | 2.6 M |
+| 4 | 1.6 µs | 640 k |
+| 16 | 6.2 µs | 160 k |
+
+If each update holds a value, a channel follows waveforms up to about half the update rate:
+1.3 MHz on one channel, 80 kHz each on 16 channels. If each update starts a linear gain ramp
+(RAMPS, already built and bit-exact), the output is piecewise-linear between updates, which is far
+smoother. For example, a 100 µs flux or amplitude ramp in 256 linear pieces needs one update every
+0.39 µs: one channel at full conductor load, or 16 channels with 16 pieces each. This covers slow
+flux ramps, adiabatic sweeps, slow chirps and feedback-driven updates with intervals in the
+microseconds. It does not cover shaped gates (tens of ns); those come from memory and unit shapes.
+The conductor is also what sequences gates, so its time spent on waveforms is taken from that.
+The cost per update is to be measured as a slot write rather than a full start; it may be lower.
+
+The original streaming analysis is kept below for reference.
 
 For long unique waveforms (optimal-control pulses, bosonic-code gates, measured predistortion
 inverses), samples come from DDR through a per-channel FIFO into the same stored-rate stream.
@@ -230,21 +270,23 @@ flag, like the player's underrun).
 | + Option 1 (constant) | 75 µs | free, any length | use memory | ≤ 7.6 µs per tone |
 | + Option 2 (per-pulse R) | 301 / 602 / 1204 µs at R = 4 / 8 / 16 | free | use memory, 4-16 × less | ≤ 30-122 µs per URAM tone |
 | + Option 3b (unit shapes) | as above, all for arbitrary shapes | free | free, any length | as above |
-| + Option 4 (DDR) | as above | free | free | unlimited on a few channels at R ≥ 8 |
+| + conductor updates (replaces Option 4) | as above | free | free | slow parametric waveforms of any length, updates every 0.4-6 µs per channel |
 
 ## 7. Recommendation
 
-1. **Now, at no resource cost:** set the g1 drive to 4096 words (7.6 µs), and build Option 1
-   (constant segments). It frees the readout memory, removes the readout-length limit and makes
-   flat-tops cheap, with a bit-exact argument already in hand. Very low risk.
-2. **Next, for the full-board build:** Option 2 with linear interpolation in DSP slices (32 DSP per
+1. **Required, now:** Option 1 (constant segments), as stock `const` pulses already are. It frees
+   the readout memory, removes the readout-length limit and makes flat-tops cheap, with a
+   bit-exact argument already in hand. Very low risk. Also set the g1 drive to 4096 words
+   (7.6 µs, equal to the largest full-rate lab generator) at no resource cost.
+2. **Next, for the full-board build:** Option 3b (unit shapes, the main way to make most pulses)
+   on Option 2's linear interpolation in DSP slices (32 DSP per
    tone) plus Option 3b (unit shapes, ~12 DSP and 4 RAMB36 per tone). Together about 44 DSP,
    4 RAMB36 and ~1 k LUT per tone, 16 tones about 700 DSP (total 38 %), +6 % block RAM, +4 % LUT.
    Cubic instead of linear (128 DSP per tone) as a per-tone build option on drive channels that play
    σ < 10 ns pulses at R ≥ 8; cubic on all 16 tones would take the DSP total to 74 %.
 3. **Keep** gain-ramp polynomials (§11) for flux and baseband channels, not as the general
    mechanism on x16.
-4. **Later, if long unique waveforms are needed:** Option 4 on a few channels at R ≥ 8.
+4. **Slow parametric waveforms:** in conductor software (section 5), not DDR streaming.
 
 **Pulse word and tables.** The player's pulse-table entry is 240 bits in 4 RAMB36 (288 bits
 available). Option 1 adds 2 bits (src), Option 2 2 bits (rate), Option 3b about 43 bits (shape 3,
@@ -265,11 +307,11 @@ touches the schedule entry's pulse index, not these fields.
 
 ## 8. Decisions for the lab head
 
-1. Build Option 1 (constant segments) and the 4096-word g1 drive now?
+1. (Settled: constant segments are required; unit shapes for most pulses; no DDR streaming.)
 2. For the full-board build: linear (32 DSP per tone) or cubic (128 DSP per tone) interpolation by
    default, and is ≤ −60 dBc at 537.6 MHz from the carrier the right image spec for drives?
-3. Option 3b (unit shapes) as the parametric mechanism on x16, with §11's gain-ramp polynomials
-   kept for flux/baseband channels?
-4. Are long unique waveforms (DDR streaming) in scope for the next build, and on how many channels?
+3. Which unit shapes beyond Gaussian/DRAG and cosine/erf edges?
+4. Is one conductor update per channel every 6 µs (16 channels) enough for the slow parametric
+   use cases, or do some need a hardware path?
 5. Does the stock int4 FIR's modelled image level (−22 to −25 dBc at multiples of 430 MHz) merit a
    board measurement and an upstream report?

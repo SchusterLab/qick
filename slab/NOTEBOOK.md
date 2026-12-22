@@ -2692,3 +2692,12 @@ no error beyond the interpolator; DDR streaming fits only a few channels at x8-x
 FIR's coefficient file models to images near −22 dBc and ±13 % per-phase gain: to check on a board.
 Recommendation: constant segments and 4096-word g1 drive now; then interpolation in DSP slices
 plus unit shapes for x16 (about 44 DSP, 4 RAMB36, 1 k LUT per tone).
+
+## 2026-12-21: envelope note updated with the lab head's answers
+
+The lab's normal builds use full-rate generators (16k-64k samples, 1.7-6.8 µs per DAC); a 4096-word
+QICK II tone (65536 samples, 7.6 µs) matches the largest. Constant segments are required (stock
+`const` pulses already use no memory); unit shapes are the main way to make most pulses, on linear
+interpolation; DDR streaming is dropped in favour of the conductor writing gain/phase/frequency in
+software: at the board-measured 390 ns per start, one update per 0.39 µs on one channel or per
+6.2 µs on each of 16 channels, piecewise-linear between updates with RAMPS.
