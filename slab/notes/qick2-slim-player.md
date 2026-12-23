@@ -14,6 +14,8 @@ image, not run on a board. Background: `qick2-one-image.md` (branch `lab/qick2-u
   with about 62k LUT to spare. Whether the full image meets timing is not known until it is built.
 - No use case in the one-image list is lost. What goes is listed below; no player command reaches it.
 - Everything is behind the parameter `SLIM`, default 0. The default build is unchanged in function.
+  Its size moves slightly at synthesis: player 9100 to 9318 LUT, generator 9294 to 9325, mostly shift
+  registers (the delay-line attributes); synthesis slack +0.198 and +0.480 ns. It was not routed again.
 
 ## Measurements
 
