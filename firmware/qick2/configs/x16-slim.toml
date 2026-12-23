@@ -1,0 +1,147 @@
+# x16-ref with [player] slim = true and nothing else changed (slab/notes/qick2-slim-player.md)
+name = "x16-slim"
+description = "reference target with slim players and generators: 16 DACs x one full-rate tone, 4 readouts, conductor"
+
+[clocks]
+N = 35
+
+[rf_board]
+present = false
+
+[[channels]]
+name = "c00"
+dac = "00"
+  [[channels.tones]]
+  name = "c00.tone"
+  envelope_words = 4096
+
+[[channels]]
+name = "c01"
+dac = "01"
+  [[channels.tones]]
+  name = "c01.tone"
+  envelope_words = 4096
+
+[[channels]]
+name = "c02"
+dac = "02"
+  [[channels.tones]]
+  name = "c02.tone"
+  envelope_words = 4096
+
+[[channels]]
+name = "c03"
+dac = "03"
+  [[channels.tones]]
+  name = "c03.tone"
+  envelope_words = 4096
+
+[[channels]]
+name = "c10"
+dac = "10"
+  [[channels.tones]]
+  name = "c10.tone"
+  envelope_words = 4096
+
+[[channels]]
+name = "c11"
+dac = "11"
+  [[channels.tones]]
+  name = "c11.tone"
+  envelope_words = 4096
+
+[[channels]]
+name = "c12"
+dac = "12"
+  [[channels.tones]]
+  name = "c12.tone"
+  envelope_words = 4096
+
+[[channels]]
+name = "c13"
+dac = "13"
+  [[channels.tones]]
+  name = "c13.tone"
+  envelope_words = 4096
+
+[[channels]]
+name = "c20"
+dac = "20"
+  [[channels.tones]]
+  name = "c20.tone"
+  envelope_words = 4096
+
+[[channels]]
+name = "c21"
+dac = "21"
+  [[channels.tones]]
+  name = "c21.tone"
+  envelope_words = 512
+
+[[channels]]
+name = "c22"
+dac = "22"
+  [[channels.tones]]
+  name = "c22.tone"
+  envelope_words = 512
+
+[[channels]]
+name = "c23"
+dac = "23"
+  [[channels.tones]]
+  name = "c23.tone"
+  envelope_words = 512
+
+[[channels]]
+name = "c30"
+dac = "30"
+  [[channels.tones]]
+  name = "c30.tone"
+  envelope_words = 512
+
+[[channels]]
+name = "c31"
+dac = "31"
+  [[channels.tones]]
+  name = "c31.tone"
+  envelope_words = 512
+
+[[channels]]
+name = "c32"
+dac = "32"
+  [[channels.tones]]
+  name = "c32.tone"
+  envelope_words = 512
+
+[[channels]]
+name = "c33"
+dac = "33"
+  [[channels.tones]]
+  name = "c33.tone"
+  envelope_words = 512
+
+[[readouts]]
+name = "ro0"
+adc = "20"
+
+[[readouts]]
+name = "ro1"
+adc = "21"
+
+[[readouts]]
+name = "ro2"
+adc = "30"
+
+[[readouts]]
+name = "ro3"
+adc = "31"
+
+[conductor]
+memory_kb = 16
+# build 12-20 failed by -0.064 ns (1079 endpoints) on the command stream after q2_cond_cdc fanning out
+# combinationally to all 20 targets (u_ccdc/seen -> u_player3/cw, 92 % route): a register slice per
+# target splits that route (commands reach players and readouts 1 G later)
+cmd_slice = true
+
+[player]
+slim = true

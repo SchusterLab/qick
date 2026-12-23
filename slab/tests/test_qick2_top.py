@@ -1267,7 +1267,7 @@ def test_cmd_slice(tmp_path):
     # x16-ref, the configuration it was made for, sets it (and no other configuration does)
     for f in sorted(os.listdir(os.path.join(Q2, "configs"))):
         cx, _ = schema.normalize(schema.load(os.path.join(Q2, "configs", f)))
-        assert bool((cx["conductor"] or {}).get("cmd_slice")) == (f == "x16-ref.toml"), f
+        assert bool((cx["conductor"] or {}).get("cmd_slice")) == (f in ("x16-ref.toml", "x16-slim.toml")), f
 
 
 def test_emulator_cmd_slice(tmp_path):
@@ -2121,3 +2121,29 @@ def test_q2t12_dry_run_on_the_chirp_image(tmp_path):
     assert res["measured"]["drive tone plays ramps (player CHIRP and generator ramps)"]["value"] is True
     names = [c["name"] for c in res["checks"]]
     assert any("toFrame shifts the fringe" in n for n in names)
+
+
+def test_player_slim(tmp_path):
+    """[player] slim: absent or false it changes nothing (hash, HDL); true, every player and single-tone
+    generator is SLIM, T_OFF, the player's time offset and the DAC latency are 9 less, and the
+    description, and the C header follow."""
+    c0, _ = schema.normalize(schema.load(os.path.join(Q2, "configs", "x16-ref.toml")))
+    cf, _ = schema.normalize(dict(copy.deepcopy(schema.load(os.path.join(Q2, "configs", "x16-ref.toml"))),
+                                  player={"slim": False}))
+    assert cf == c0 and gen.cfg_hash(cf) == gen.cfg_hash(c0)
+    assert "SLIM" not in gen.gen_core(c0, gen.plan(c0))
+    c1, _ = schema.normalize(schema.load(os.path.join(Q2, "configs", "x16-slim.toml")))
+    assert {k: v for k, v in c1.items() if k not in ("name", "description", "player")} == \
+        {k: v for k, v in c0.items() if k not in ("name", "description")}
+    core = gen.gen_core(c1, gen.plan(c1))
+    assert core.count(".SLIM(1)") == 32 and core.count(".PASS(0)") == 16 and core.count(".T_OFF(11)") == 16
+    d = gen.generate(c1, str(tmp_path / "g"), uid=1)["desc"]
+    t0 = gen.timing(c0)
+    assert (d["timing"]["player_time_offset"], d["timing"]["dac_latency"]) == (6, 45)
+    assert (t0["player_time_offset"], t0["dac_latency"]) == (15, 54)
+    hdr = open(tmp_path / "g" / "q2_build.h").read()
+    assert "#define Q2_PLAYER_OFFSET 6 " in hdr and "#define Q2_DAC_LATENCY 45 " in hdr
+    assert all(t["player"]["params"]["SLIM"] == 1 and t["player"]["params"]["T_OFF"] == 11 for t in d["tones"])
+    bad = dict(copy.deepcopy(schema.load(os.path.join(Q2, "configs", "x16-slim.toml"))), player={"slim": True, "chirp": True})
+    with pytest.raises(schema.ConfigErrors):
+        schema.normalize(bad)

@@ -70,6 +70,12 @@ def timing(c):
     cycles, within the 1 G of R-phase alignment); the room between push and start shrinks by the
     added cycles instead (42 -> 38 on G/2, 66 -> 64 on G)."""
     t = dict(TIMING, **(TIMING_COND[c["conductor"]["clock"]] if c.get("conductor") else {}))
+    if schema.player_slim(c):
+        # [player] slim: T_OFF is SLIM_CLOCKS less, so a player's time runs that much less ahead of
+        # system time, and its output for player time T comes that much sooner after T. In system
+        # time a pulse for player time T is where it was.
+        t["player_time_offset"] -= schema.SLIM_CLOCKS
+        t["dac_latency"] -= schema.SLIM_CLOCKS
     n = schema.gen_pipe_clocks(c)
     t["gen_pipe_clocks"] = n
     t["dac_latency"] += n
@@ -104,10 +110,13 @@ PLAYER = dict(CHIRP=0, KE=16, D_LEAD=24, CNOTICE=24, FIFO=32, LW=4, T_OFF=20, TI
 # configuration, player_start_queue, default 8): startAt commands a player holds before their
 # times; one more is dropped and sets cmd_lost.
 
-def player_params(t):
+def player_params(t, c):
     """qick2_player_axi parameters of plan tone t (T_OFF with its lead; CMDQ apart). A tone with
     ramps (schema.tone_ramps): CHIRP = 1 and the 240-bit wave word (RAMP_WORD = 1)."""
     prm = dict(PLAYER, T_OFF=PLAYER["T_OFF"] + t["lead"])
+    if schema.player_slim(c):
+        # PASS = 0: the slim generator does not play today's wave words
+        prm.update(SLIM=1, PASS=0, T_OFF=prm["T_OFF"] - schema.SLIM_CLOCKS)
     if t.get("ramps"):
         prm.update(CHIRP=1, RAMP_WORD=1)
     return prm
@@ -410,11 +419,11 @@ def gen_core(c, P):
         a(f"wire [{256 * nsub - 1}:0] tone{i}_tdata; wire tone{i}_tvalid;")
         a(f"wire [31:0] env{i}_tdata; wire env{i}_tvalid, env{i}_tready;")
         # a block's player leads by its block latency (schema.player_lead): T_OFF + lead
-        prm = ", ".join(f".{k}({v})" for k, v in player_params(t).items())
+        prm = ", ".join(f".{k}({v})" for k, v in player_params(t, c).items())
         if schema.player_start_queue(c) != 8:
             prm += f", .CMDQ({schema.player_start_queue(c)})"
         if t["lead"]:
-            a(f"// player {i} runs {t['lead']} G cycles ahead (T_OFF {PLAYER['T_OFF']} + {t['lead']}): its block adds "
+            a(f"// player {i} runs {t['lead']} G cycles ahead (T_OFF {player_params(t, c)['T_OFF'] - t['lead']} + {t['lead']}): its block adds "
               f"{t['lead']} clocks, so its output for player time T leaves at T + the DAC latency like every tone's")
         a(f"qick2_player_axi #({prm}) u_player{i} (")
         a(f"   .s_axi_aclk(aclk), .s_axi_aresetn(aresetn), {axi(idx['player%d' % i], aw=8, prot=True)},")
@@ -445,7 +454,8 @@ def gen_core(c, P):
                 a(f"// frequency and gain ramps ([player] chirp): 240-bit wave word, core {schema.RAMP_CLOCKS} G later")
             a(f"axis_sg_b_v1 #(.N({t['env_log2']}), .COMPAT_HALF(0), .TIME_ZERO(1), .TZ_LOAD(0), .EXTRA_LAT(0), "
               f".PIPE_IN({gpp['pipe_in']}), .PIPE_PH({gpp['pipe_ph']}), .PIPE_DSP({gpp['pipe_dsp']}), .PIPE_OUT({gpp['pipe_out']})"
-              + (", .TZ_FLAG(1)" if tzf else "") + (", .RAMPS(1)" if t["ramps"] else "") + f") u_gen{i} (")
+              + (", .TZ_FLAG(1)" if tzf else "") + (", .RAMPS(1)" if t["ramps"] else "")
+              + (", .SLIM(1)" if schema.player_slim(c) else "") + f") u_gen{i} (")
         a(f"   .s_axi_aclk(aclk), .s_axi_aresetn(aresetn), {axi(idx['gen%d' % i], aw=6, prot=True)},")
         a(f"   .s0_axis_aclk(aclk), .s0_axis_aresetn(aresetn), .s0_axis_tdata(env{i}_tdata), .s0_axis_tvalid(env{i}_tvalid), .s0_axis_tready(env{i}_tready),")
         a(f"   .aclk(gclk), .aresetn(gr_g{i}), .s1_axis_tdata(wave{i}_tdata), .s1_axis_tvalid(wave{i}_tvalid), .s1_axis_tready(wave{i}_tready),")
@@ -1217,7 +1227,7 @@ def gen_description(c, P, seg, uid):
         ch = c["channels"][t["channel"]]
         tones.append(dict(index=t["index"], name=t["name"], channel=t["channel"], dac=ch["dac"],
                           player=dict(addr=reg[f"player{t['index']}"]["addr"],
-                                      params=dict(player_params(t), CMDQ=schema.player_start_queue(c)),
+                                      params=dict(player_params(t, c), CMDQ=schema.player_start_queue(c)),
                                       # startAt commands it holds before their times (one more: cmd_lost)
                                       start_queue=schema.player_start_queue(c),
                                       # G cycles this player's time runs ahead of the others' (a block's
@@ -1331,7 +1341,7 @@ def gen_c_header(c, P):
          f"0x{cfg_hash(c):08X}). Do not edit. */",
          "#ifndef Q2_BUILD_H", "#define Q2_BUILD_H",
          f"#define Q2_CFG_HASH 0x{cfg_hash(c):08X}u",
-         f"#define Q2_PLAYER_OFFSET {TIMING['player_time_offset']}  /* player time = system time + this */",
+         f"#define Q2_PLAYER_OFFSET {timing(c)['player_time_offset']}  /* player time = system time + this */",
          f"#define Q2_DAC_LATENCY {timing(c)['dac_latency']}     /* player time T leaves q2_core at T + this */",
          f"#define Q2_RES_BITS {schema.result_bits(c)}        /* result word bits: a window's bit index is tag[log2 - 1:0]; bits 31:16 from Q2_RES_HI */",
          f"#define Q2_GEN_PIPE {timing(c)['gen_pipe_clocks']}        /* generator pipeline options: extra G cycles in Q2_DAC_LATENCY */",

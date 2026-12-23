@@ -70,7 +70,7 @@ from qick.qick2.player_emu import Player, Slot  # noqa: E402
 
 VSH = os.environ.get("VIVADO_SHELL", "/opt/xilinx/vivado-shell")
 L, NENV = 16, 9
-P_OUT = 15
+P_OUT = 15                   # the player's (qick2_player P_OUT); SLIM_CLOCKS less with [player] slim (main)
 CAP_LEN = 64
 CAP_PAGE = 4096              # q2_rawcap words per page (PAGE register)
 CAP_ODD = 20001              # the odd-START capture after the time-jump phase (system time)
@@ -199,6 +199,8 @@ def main():
     gdir = os.path.join(work, "gen")
     out = gen.generate(c, gdir, uid=UID)
     P, desc = out["plan"], out["desc"]
+    global P_OUT
+    P_OUT = 15 - (schema.SLIM_CLOCKS if schema.player_slim(c) else 0)
     DESC.clear()
     DESC.update(desc)
     global RO_QD
@@ -317,7 +319,8 @@ def main():
             load_tables("clip")
         v.g(tg)
         v.mark(f"cmds_{case}")
-        T = tg + 2500 + 20                       # player time (system time + T_OFF): well ahead
+        # player time (system time + T_OFF): well ahead, also of the last push when there are many tones
+        T = tg + 2500 + 600 * max(0, NT - 3) + 20
         starts[case] = T
         for t in tones:
             i = t["index"]
@@ -435,27 +438,29 @@ def main():
         # start command of that block in cycle w or later. The bench keeps a shadow of the block
         # table (every bt_we write), takes the entry each start should read (a write in the
         # start's own cycle included), and compares it with the word the player took (wq_r, valid
-        # with cw2_v: 3 cycles after the start at the port; a word with X bits counts as wrong).
+        # with cw2_v: 3 cycles after the start at the port, 4 with [player] slim, which reads the table
+        # from the registered command; a word with X bits counts as wrong).
         # Starts next to a write are logged
         # (tblnear, with kind same / before) to show the cases were exercised.
         ip = f"{pl}.player"
+        lag = 4 if schema.player_slim(c) else 3
         probes.append(f"initial $display(\"player {i} PIPE %0d\", {ip}.PIPE);")
         probes.append(
             f"logic [$bits({ip}.bt_data)-1:0] bsh{i} [0:(1<<$bits({ip}.bt_addr))-1]; "
-            f"logic [$bits({ip}.bt_data)-1:0] bex{i}_1, bex{i}_2, bex{i}_3; logic [2:0] bev{i} = 0; "
+            f"logic [$bits({ip}.bt_data)-1:0] bex{i}_1, bex{i}_2, bex{i}_3, bex{i}_4; logic [3:0] bev{i} = 0; "
             f"logic bw{i}_v = 0; logic [$bits({ip}.bt_addr)-1:0] bw{i}_a; "
             f"always @(posedge gclk) begin "
             f"bw{i}_v <= {ip}.bt_we; bw{i}_a <= {ip}.bt_addr; "
             f"if ({ip}.bt_we) bsh{i}[{ip}.bt_addr] <= {ip}.bt_data; "
             f"bex{i}_1 <= ({ip}.bt_we && {ip}.bt_addr == {ip}.cmd_blk) ? {ip}.bt_data : bsh{i}[{ip}.cmd_blk]; "
-            f"bex{i}_2 <= bex{i}_1; bex{i}_3 <= bex{i}_2; bev{i} <= {{bev{i}[1:0], {ip}.cmd_valid}}; "
+            f"bex{i}_2 <= bex{i}_1; bex{i}_3 <= bex{i}_2; bex{i}_4 <= bex{i}_3; bev{i} <= {{bev{i}[2:0], {ip}.cmd_valid}}; "
             f"if ({ip}.cmd_valid && {ip}.bt_we && {ip}.bt_addr == {ip}.cmd_blk) "
             f"$fdisplay(fo, \"tblnear {i} %0d %0d same\", {pl}.t_now, {ip}.cmd_blk); "
             f"if ({ip}.cmd_valid && bw{i}_v && bw{i}_a == {ip}.cmd_blk) "
             f"$fdisplay(fo, \"tblnear {i} %0d %0d before\", {pl}.t_now, {ip}.cmd_blk); "
             f"if ({ip}.cw2_v) begin "
-            f"if (!bev{i}[2]) $fdisplay(fo, \"tblalign {i} %0d\", {pl}.t_now); "
-            f"else if ({ip}.wq_r !== bex{i}_3 || ^{ip}.wq_r === 1'bx) $fdisplay(fo, \"tblrace {i} %0d %h %h\", {pl}.t_now, {ip}.wq_r, bex{i}_3); "
+            f"if (!bev{i}[{lag - 1}]) $fdisplay(fo, \"tblalign {i} %0d\", {pl}.t_now); "
+            f"else if ({ip}.wq_r !== bex{i}_{lag} || ^{ip}.wq_r === 1'bx) $fdisplay(fo, \"tblrace {i} %0d %h %h\", {pl}.t_now, {ip}.wq_r, bex{i}_{lag}); "
             f"else $fdisplay(fo, \"tblok {i}\"); end end")
         # negative and forced runs (Q2_TBLRACE_NEG, not part of the pass set): force block-table
         # writes of the started block, with a word that differs from the table's, in the cycle of
@@ -559,7 +564,7 @@ def ro_phase(c, P, v, reg, load_tables, progs, push, envs):
     v.mark("ro_cmds")
     T = RO_BASE + 2501                                  # odd: window starts at both lane halves
     push(tr, drv.cmd_slot(0, 20000))
-    push(tr, drv.cmd_start_at(progs["ro"][tr][1][1], T + gen.TIMING["player_time_offset"]))
+    push(tr, drv.cmd_start_at(progs["ro"][tr][1][1], T + DESC["timing"]["player_time_offset"]))
     wins = [(0, T + 68, 0, 0x8001), (1, T + 100, 3, 0x0002), (2, T + 161, 1, 0x0003), (2, T + 165, 0, 0x0004)]
     for tp, tw, sb, tg in wins:
         push(tgt, ro_word(tp, tw, sb, tg))
@@ -968,7 +973,7 @@ def sweep_phase(c, P, v, reg, load_tables, progs, gdir):
         v.w(cr + 0x0C, w)
         v.p(cr + 0x04, 2, 0)
     mode = progs["sweep"][0][1][1] | (progs["sweep"][1][1][1] << 8)
-    woff = 2 * ((gen.TIMING["dac_latency"] + 17) // 2)
+    woff = 2 * ((DESC["timing"]["dac_latency"] + 17) // 2)
     nt = len(tones)
     runs = []
     v.w(reg["sys"] + 0x10, 2)                           # clear the flags (the averaging case's late windows)
@@ -1024,7 +1029,7 @@ def sweep_check(c, P, g, reads, swp, envs, arr_all, pushed, fails):
     r0 = P["readouts"][0]
     k = r0["index"]
     marks = g["marks"]
-    toff = gen.TIMING["player_time_offset"]
+    toff = DESC["timing"]["player_time_offset"]
     lo_all = marks.index("sweep0_run") + 1
     hi_all = marks.index("sweep_end") + 1
     ep = g["ep_of_mark"][lo_all]
@@ -1650,8 +1655,8 @@ def loop_check(c, P, g, reads, loop, progs, envs, arr_all, pushed, fails):
         if hit:
             _, t_win, t_push, w = hit[0]
             Tp = (w >> 32) & ((1 << 48) - 1)      # player time of the drive start
-            dac_first = Tp + off - gen.TIMING["player_time_offset"]
-            row.update(push_after_bit=t_push - rbt, start_minus_push=Tp - gen.TIMING["player_time_offset"] - t_push,
+            dac_first = Tp + off - DESC["timing"]["player_time_offset"]
+            row.update(push_after_bit=t_push - rbt, start_minus_push=Tp - DESC["timing"]["player_time_offset"] - t_push,
                        dac_after_push=dac_first - t_push, total=dac_first - last_g)
         rows.append(row)
     for r in rows:
@@ -2071,7 +2076,7 @@ def check(c, P, desc, work, v, progs, pushed, envs, starts, T_CAP, cond=None, ro
         tz_check(P, g, reads, tzj, fails)
     if g["delta"]:
         print(f"player time - system time: {min(g['delta_by'].values())} G cycles (a startAt for system time t: T = t + this)")
-        want = {t["index"]: gen.TIMING["player_time_offset"] + t["lead"] for t in P["tones"]}
+        want = {t["index"]: DESC["timing"]["player_time_offset"] + t["lead"] for t in P["tones"]}
         okd = g["delta_by"] == want
         print(f"player time - system time per player {g['delta_by']} (player_time_offset + lead: {want}): "
               f"{'ok' if okd else 'FAIL'}")

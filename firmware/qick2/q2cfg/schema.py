@@ -39,6 +39,7 @@ SCHEMA = {
     "floorplan": dict(type="str", default="tone-rows", choices=("tone-rows", "none", "pairs"), doc="placement: tone-rows puts each tone's player and generator in one clock-region row by its UltraRAM (up to 5 tones); pairs gives each tone's player and generator two clock-region rows X0..X3 near its DAC tile, readouts and captures and the summing stages the columns beside the converters (up to 4 tones, 3 with UltraRAM envelopes; nothing else constrained); none leaves placement to Vivado"),
     "player.pipe": dict(type="int", default=12, doc="12 or 13: the tone player's PIPE (lab/qick2-player-build c657644e). 13 adds an emitter stage after the pulse RAM (a record emitted at t reaches the dispatcher's FIFO at t + 13): the same pulses at the same times; which programs raise late / underrun flags follows the model's Cfg.pipe, carried in the description (timing.player_pipe) for the emulator. Left out of the normalized configuration at 12"),
     "player.chirp": dict(type="bool", default=False, doc="frequency and gain ramps (chirps) on every single tone: its player built with CHIRP = 1 and a 240-bit wave word carrying frate and grate (qick2_player_axi RAMP_WORD = 1), its generator with RAMPS = 1 (axis_sg_b_v1, gain order 1). The ramped core is 2 G later (RAMP_CLOCKS): Q2_DAC_LATENCY grows by 2 for the whole image and a multi-tone block's player leads 2 G less, so every tone still meets at the DAC. Multi-tone blocks have no ramps (their players stay CHIRP = 0, which drops ramps silently). The description says per tone (player.params.CHIRP, generator.ramps). Cost per tone: see `q2.py estimate`. Left out of the normalized configuration when false, so existing configurations keep their hash"),
+    "player.slim": dict(type="bool", default=False, doc="players and single-tone generators with about half the LUTs (SLIM = 1, slab/notes/qick2-slim-player.md): same pulses and flags; old tProc wave words are dropped and set 'unsupported', the player's DATA registers read 0. The player's pipeline is 9 G shorter (SLIM_CLOCKS): T_OFF 11, Q2_PLAYER_OFFSET 6 and Q2_DAC_LATENCY 9 less. Not together with chirp or pipe = 13 (not simulated). Left out of the normalized configuration when false, so existing configurations keep their hash"),
     "player.start_queue": dict(type="int", default=8, doc="startAt commands each tone player holds before their times (8, 16, 32; power of two; 64 needs a redesign of the queue). One more is dropped and sets the player's cmd_lost flag. Each slot has its own time comparators: see the cost in slab/notes/qick2-top.md, \"Queue depths\". Left out of the normalized configuration at 8"),
     "dac_power": dict(type="str", default="VOP", doc="RF-DAC output current mode: \"20mA\" as the stock and lab tProc designs (DAC_AVTT stays 2.5 V) or \"VOP\" (variable output power; the library raises DAC_AVTT to 3.0 V on load). Left out of the normalized configuration when VOP, which every image before 12-20 used, so existing configurations keep their hash"),
     "place_directive": dict(type="str", default="EarlyBlockPlacement", doc="Vivado place_design directive of the build: " + ", ".join(PLACE_DIRECTIVES) + " (left out of the normalized configuration when it is the default, so existing configurations keep their hash)"),
@@ -180,6 +181,14 @@ def player_chirp(c):
     return bool((c.get("player") or {}).get("chirp", False))
 
 
+SLIM_CLOCKS = 9   # G cycles a CHIRP = 0 player is shorter with SLIM = 1 (P_OUT 6, not 15): qick2_player.sv
+
+
+def player_slim(c):
+    """[player] slim: players and single-tone generators with SLIM = 1."""
+    return bool((c.get("player") or {}).get("slim", False))
+
+
 def tone_ramps(tn, c):
     """Does this tone entry play ramps? Single tones with [player] chirp; never a multi-tone block."""
     return player_chirp(c) and tn.get("kind") != "multi"
@@ -255,11 +264,17 @@ def normalize(raw):
         if not isinstance(pl, dict):
             p.append("player: a table, e.g. [player] pipe = 13.")
         else:
-            _unknown(pl, {"pipe", "start_queue", "chirp"}, "player", p)
+            _unknown(pl, {"pipe", "start_queue", "chirp", "slim"}, "player", p)
             if pl.get("chirp", False) not in (True, False):
                 p.append(f"player.chirp = {pl.get('chirp')!r}: true or false.")
             elif not pl.get("chirp", False):
                 pl.pop("chirp", None)
+            if pl.get("slim", False) not in (True, False):
+                p.append(f"player.slim = {pl.get('slim')!r}: true or false.")
+            elif not pl.get("slim", False):
+                pl.pop("slim", None)
+            elif pl.get("chirp") or pl.get("pipe", 12) != 12:
+                p.append("player.slim: not together with chirp = true or pipe = 13 (never simulated); leave one out.")
             if pl.get("pipe", 12) not in (12, 13):
                 p.append(f"player.pipe = {pl.get('pipe')!r}: 12 or 13.")
             elif pl.get("pipe", 12) == 12:

@@ -27,6 +27,13 @@ BLOCKS = {
     "player": dict(res=(9444 - 994, 10859 - 1005, 12.0, 0, 21 - 18),
                    src="est: the CHIRP=1 routed run less the measured synthesis difference to CHIRP=0 "
                        "(slab/notes/qick2-player-rtl.md, seventh round)", clock="G", slack=0.053),
+    # [player] slim (SLIM = 1, CHIRP = 0)
+    "player_slim": dict(res=(4914, 10467, 11.5, 0, 0),
+                        src="measured, routed OOC at 537.6 MHz (slab/notes/qick2-slim-player.md)", clock="G", slack=0.178),
+    # the generator with SLIM = 1: the N = 12 block above with the measured N = 9 difference (-4187 LUT, -2134 FF, +16 DSP)
+    "generator_slim": dict(res=(7239 - 4187, 8399 - 2134, 10, 8, 51 + 16),
+                           src="est: the N=12 routed run less the measured N=9 difference (slab/notes/qick2-slim-player.md)",
+                           clock="G", slack=0.372),
     "player_chirp": dict(res=(9444, 10859, 12.5, 0, 21),
                          src="measured, routed OOC, CHIRP=1 (slab/notes/qick2-player-rtl.md)", clock="G", slack=0.053),
     "generator": dict(res=(7239, 8399, 10, 8, 51),
@@ -101,10 +108,11 @@ def estimate(c):
         from . import schema as _s
         nramp = sum(1 for ch in c["channels"] for tn in ch["tones"] if _s.tone_ramps(tn, c))
         if ntone - nramp:
-            rows.append(("tone player", ntone - nramp, BLOCKS["player"]["res"]))
+            rows.append(("tone player" + (" (slim)" if _s.player_slim(c) else ""), ntone - nramp,
+                         BLOCKS["player_slim" if _s.player_slim(c) else "player"]["res"]))
         if nramp:
             rows.append(("tone player with ramps (CHIRP = 1)", nramp, BLOCKS["player_chirp"]["res"]))
-        g = BLOCKS["generator"]["res"]
+        g = BLOCKS["generator_slim" if _s.player_slim(c) else "generator"]["res"]
         mf, mp = BLOCKS["multitone_fixed"]["res"], BLOCKS["multitone_per_tone"]["res"]
         for ch in c["channels"]:
             for tn in ch["tones"]:
