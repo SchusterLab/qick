@@ -229,6 +229,13 @@ LUT for player and generator) is the reference build's total less its other bloc
 4. **Envelopes at 1024 words per channel** with interpolation: enough for the optimal-control pulses?
 5. **Readout mix**: two 8-tone ADCs and two full-band ones, or another split? It is fixed in the image.
 
+**Decided 2026-12-23:** decision 2, yes, both left out for now. Decision 5, one qubit per ADC for now:
+four ADCs with one single-tone readout each, no 8-tone readouts. That removes the 8-tone line of the
+cost table (11.3k LUT, 14 RAMB36, 130 DSP), so the totals become about 382k LUT (90 %) for 16 channels
+and 301k (71 %) for 12, before slimming the player; 75 % with 16 channels then needs about 4k LUT less
+per channel. U17 (multiplexed readout) is not supported by this image, and the number of qubits read
+at once (U9) is limited to four. Decision 1: slimming has started on `lab/qick2-slim-player`.
+
 Next, before any RTL: measure sustained rate and worst stall of the PL memory on a board. Every
 bandwidth figure here scales with it.
 
