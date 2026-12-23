@@ -3,6 +3,26 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-12-23: tone player and generator with half the LUTs (`SLIM`)
+
+Branch `lab/qick2-slim-player`. Note: `slab/notes/qick2-slim-player.md`. All measured numbers are
+out of context, 1.860 ns, Vivado 2024.1.
+
+- Routed, per channel: 17,477 LUT (player 8568, generator 8909) to 9,636 (4914, 4722). WNS player
+  +0.067 to +0.178 ns, generator +0.226 to +0.372 ns. +16 DSP per channel.
+- Largest savings: 48-bit countdowns replaced by compares against registered times; the sine
+  table's correction in one DSP per lane; no wait for ramp products with CHIRP = 0 (P_OUT 15 to 6);
+  short shift registers kept as flip-flops.
+- The x16 reference's failing path (aF_r to rAhz_r): +0.108 to +0.806 ns.
+- 16 channels of the one-image plan: 382k LUT to about 257k (60 %, est). DSP becomes the fullest
+  resource, 75 % (est).
+- Faults found on the way: a start over 0.12 s late on arrival could have waited instead of starting (found while adding the
+  side-by-side bench, fixed); its first fix read the times just before time 0 as very late
+  (202 of 358 replays failed, fixed); a signed compare lost its sign through a concatenation (fixed).
+- Dead end: `gen_check.py` no longer elaborates (generator ports changed earlier); `integ_check.py`
+  used instead.
+- Not done: configurator option, full image build.
+
 ## 2026-12-20: step 4 (BF1 box) on the AWS Vivado engine; per-player bus-skew bounds
 
 Branch `lab/qick2-top`. First QICK II builds off the lab build machine, Vivado 2026.2 on the
