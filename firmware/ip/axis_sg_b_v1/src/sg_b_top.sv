@@ -40,6 +40,9 @@ module sg_b_top #(
    parameter FOLD_NEG    = 0,    // carrier fold negations precomputed (area only, same output)
    parameter TZ_FLAG     = 0,    // 1: time zero from t_time_zero_i (registered by the time source) instead of a 48-bit compare
    parameter RAMPS       = 0,    // 1: frequency and gain ramps, 240-bit wave word (above)
+   parameter SLIM        = 0,    // 1: fewer LUTs (slab/notes/qick2-slim-player.md): the carrier correction in one DSP per
+                                 // lane (same output and latency), and only the words qick2_player_axi writes: outsel
+                                 // 0 or 1, zero when idle, no periodic replay, no phase reset (those fields are ignored)
    parameter WW          = (RAMPS != 0) ? 240 : 160   // wave word width (derived; do not set)
 )(
    input  wire               aresetn,
@@ -142,9 +145,9 @@ wire [15:0] w_addr   = fifo_dout[79:64];
 wire [15:0] w_gain   = fifo_dout[111:96];
 wire [15:0] w_nsamp  = fifo_dout[143:128];
 wire [1:0]  w_outsel = fifo_dout[145:144];
-wire        w_mode   = fifo_dout[146];
-wire        w_stdy   = fifo_dout[147];
-wire        w_phrst  = fifo_dout[148];
+wire        w_mode   = (SLIM == 0) && fifo_dout[146];
+wire        w_stdy   = (SLIM != 0) || fifo_dout[147];
+wire        w_phrst  = (SLIM == 0) && fifo_dout[148];
 // ramp fields (RAMPS = 1 only; 0 otherwise, so the core's ramp inputs are constant)
 wire [31:0] w_grate;
 wire [47:0] w_frate;
@@ -255,7 +258,8 @@ wire [31:0] t_core = tze ? TZ_LOAD : tcnt;
 wire [255:0] core_dout; wire core_dvalid;
 wire [L*N-1:0] env_raddr_c;
 cand_gen_core #(.L(L), .NE(N), .ENV_LAT(ENV_LAT), .COMPAT_HALF(COMPAT_HALF), .SR(0), .RAMPS(RAMPS), .BB(0), .GORD(1),
-              .PIPE_IN(PIPE_IN), .PIPE_PH(PIPE_PH), .PIPE_DSP(PIPE_DSP), .PIPE_OUT(PIPE_OUT), .FOLD_NEG(FOLD_NEG)) core (
+              .PIPE_IN(PIPE_IN), .PIPE_PH(PIPE_PH), .PIPE_DSP(PIPE_DSP), .PIPE_OUT(PIPE_OUT), .FOLD_NEG(FOLD_NEG),
+              .TAY_DSP(SLIM != 0), .OS_ENV(SLIM == 0), .HOLD(SLIM == 0)) core (
    .clk(aclk), .t(t_core), .ev_valid(ev_v), .ev_sub(4'd0),
    .ev_dur({(nsamp0 == 16'd0), nsamp0, 4'd0}), .ev_pinc(pinc_a), .ev_phase(phase_a),
    .ev_gain(gain_a), .ev_grate(grate_a), .ev_gacc(28'd0), .mod_freq(32'd0), .mod_phase(32'd0), .mod_amp(16'd0), .ev_frate(frate_a), .ev_dc(16'd0), .ev_addr(addr0),

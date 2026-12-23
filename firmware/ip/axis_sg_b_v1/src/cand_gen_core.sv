@@ -72,6 +72,11 @@ module cand_gen_core
    parameter PIPE_DSP    = 0,
    parameter PIPE_OUT    = 0,
    parameter FOLD_NEG    = 0,    // 1: the carrier fold's negations precomputed (area only, same output)
+   parameter TAY_DSP     = 0,    // 1: the carrier table's correction (both products and their rounding) in
+                                 // one DSP per lane instead of LUTs, and the quadrant fold's negation in the
+                                 // fold's own adder, short delays in flip-flops. Same output, same latency.
+   parameter OS_ENV      = 1,    // 0: outsel 2 (envelope only) and 3 (zero) not built: they play as outsel 0
+   parameter HOLD        = 1,    // 0: no hold of the last sample (idle output is 0 whatever ev_hold; SR = BB = 0)
    parameter DURW        = 21
 )(
    input  wire               clk,
@@ -121,6 +126,7 @@ localparam OY  = XS + 4 + YD;                // lane stage of y (CA + 7 without 
 localparam GT  = G2 ? TH + 1 : TH;           // lane stage of the gain (order 2: one more add)
 localparam SC  = (SR != 0) || (BB != 0);     // hold scan at the output
 localparam RT  = (SR != 0) ? 3 : 0;          // envelope rotate and select stages
+localparam SRX = (TAY_DSP != 0) ? "no" : "yes"; // area option: short delays in flip-flops, not SRLs (a LUT per bit)
 localparam EA  = CA - 1 - ENV_LAT - RT;      // lane stage of the envelope address
 
 // ------------------------------------------------------------------ helpers
@@ -596,7 +602,8 @@ generate for (j = 0; j < L; j = j + 1) begin : G_lane
       assign d2x = d2x_s; assign osx = osx_s; assign dcx = dcx_s; assign hdx = hdx_s; assign gnx = gnx_s;
    end
    wire signed [GA-1:0] grx = $signed(grx_w);   // sign-extended (order 1)
-   reg [FW-1:0] f1, f3, ph1, f2, ph2;
+   reg [FW-1:0] f1, f3, f2;
+   (* shreg_extract = SRX *) reg [FW-1:0] ph1, ph2;
    // modulation phase of this lane, A + p + j m, ready one stage after the zm values
    // (three stages: j m in two, then the add); added where ph2 is only a register
    wire [FW-1:0] mphx;
@@ -736,36 +743,57 @@ generate for (j = 0; j < L; j = j + 1) begin : G_lane
       // dk and 3 dk, one copy for the cos-side products (cp) and one for the sin side (sp):
       // each product dk * (2-bit digit) is then a 4-way select (dk9 into eight 10 x 2
       // multiplies was a near-critical path in the full design). Same values.
-      (* keep = "true", dont_touch = "true" *) reg signed [9:0]  dk9c, dk9s;
-      (* keep = "true", dont_touch = "true" *) reg signed [11:0] dk3c, dk3s;
       always @(posedge clk) begin
          s0a <= tabl[iar];  c0a <= tabl[ibr];  s0b <= s0a;  c0b <= c0a;  s0 <= s0b;  c0 <= c0b;
          q8 <= q7b; q8b <= q8; q9 <= q8b;
          dk8 <= dkr[fd7b ^ 8'h80];  dk8b <= dk8;
-         dk9c <= dk8b;  dk9s <= dk8b;
-         dk3c <= 12'sd3 * dk8b;  dk3s <= 12'sd3 * dk8b;
       end
       // TH+6 .. TH+8: Taylor products dk * (top 8 bits of the other value)
+      reg signed [8:0] csr, ccr; (* shreg_extract = SRX *) reg [16:0] s12, c12; reg [1:0] q12;
+      (* shreg_extract = SRX *) reg [16:0] s9b, c9b, s9c, c9c, s10, c10; reg [1:0] q9b, q9c, q10;
+      if (TAY_DSP != 0) begin : G_tdsp
+         // TH+6 .. TH+8: both products share dk, so one DSP forms dk * (c + s 2^18), c and s the
+         // top 8 bits of the tables' values. The added constant holds, in each 18-bit field, the
+         // rounding half (512) and 2^17, which keeps the low field positive (|dk c| + 512 < 2^17):
+         // no borrow into the high field. Bits [17:10] of a field, the top one inverted, are the
+         // rounded correction (csr, ccr) exactly.
+         localparam signed [37:0] TPC = {2'b00, 18'd131584, 18'd131584};   // 2^17 + 512 in each field
+         reg signed [9:0] dkd, dkb;
+         (* use_dsp = "yes" *) reg signed [26:0] ta;
+         (* use_dsp = "yes" *) reg signed [36:0] tm;
+         (* use_dsp = "yes" *) reg signed [37:0] tp;
+         always @(posedge clk) begin
+            dkd <= dk8b;                                      // TH+5
+            dkb <= dkd;  ta <= {1'b0, s0[16:9], 10'd0, c0[16:9]};   // TH+6 (A, B registers)
+            tm <= ta * dkb;                                   // TH+7
+            tp <= tm + TPC;                                 // TH+8
+            csr <= $signed({~tp[17], tp[16:10]});             // TH+9
+            ccr <= $signed({~tp[35], tp[34:28]});
+         end
+      end else begin : G_tlut
+      (* keep = "true", dont_touch = "true" *) reg signed [9:0]  dk9c, dk9s;
+      (* keep = "true", dont_touch = "true" *) reg signed [11:0] dk3c, dk3s;
       (* use_dsp = "no" *) reg signed [12:0] cp0, cp1, cp2, cp3, sp0, sp1, sp2, sp3;
       (* use_dsp = "no" *) reg signed [16:0] csa, csb, cca, ccb;
       (* use_dsp = "no" *) reg signed [18:0] cs, cc;
-      reg [16:0] s9b, c9b, s9c, c9c, s10, c10; reg [1:0] q9b, q9c, q10;
       always @(posedge clk) begin
+         dk9c <= dk8b;  dk9s <= dk8b;
+         dk3c <= 12'sd3 * dk8b;  dk3s <= 12'sd3 * dk8b;
          cp0 <= dsel(dk9c, dk3c, c0[10:9]);   cp1 <= dsel(dk9c, dk3c, c0[12:11]);
          cp2 <= dsel(dk9c, dk3c, c0[14:13]);  cp3 <= dsel(dk9c, dk3c, c0[16:15]);
          sp0 <= dsel(dk9s, dk3s, s0[10:9]);   sp1 <= dsel(dk9s, dk3s, s0[12:11]);
          sp2 <= dsel(dk9s, dk3s, s0[14:13]);  sp3 <= dsel(dk9s, dk3s, s0[16:15]);
-         s9b <= s0; c9b <= c0; q9b <= q9;
          csa <= cp0 + (cp1 <<< 2);  csb <= cp2 + (cp3 <<< 2);
          cca <= sp0 + (sp1 <<< 2);  ccb <= sp2 + (sp3 <<< 2);
-         s9c <= s9b; c9c <= c9b; q9c <= q9b;
          cs <= csa + (csb <<< 4);   cc <= cca + (ccb <<< 4);
-         s10 <= s9c; c10 <= c9c; q10 <= q9c;
+         csr <= (cs + 19'sd512) >>> 10;  ccr <= (cc + 19'sd512) >>> 10;   // TH+9
+      end
       end
       // TH+9: round the correction; TH+10: apply it; TH+11: quadrant folding
-      reg signed [8:0] csr, ccr; reg [16:0] s12, c12; reg [1:0] q12;
       always @(posedge clk) begin
-         csr <= (cs + 19'sd512) >>> 10;  ccr <= (cc + 19'sd512) >>> 10;
+         s9b <= s0; c9b <= c0; q9b <= q9;
+         s9c <= s9b; c9c <= c9b; q9c <= q9b;
+         s10 <= s9c; c10 <= c9c; q10 <= q9c;
          s12 <= s10; c12 <= c10; q12 <= q10;
       end
       reg signed [17:0] s11, c11;
@@ -792,6 +820,14 @@ generate for (j = 0; j < L; j = j + 1) begin : G_lane
       // fold result kept in fabric: otherwise synthesis pulls cosv/sinv and ca/sa into the
       // DSP's A1/A2 registers and the fold's negation (3 CARRY8) feeds the DSP A port
       (* dont_touch = "true" *) reg signed [17:0] cosv, sinv;
+      if (TAY_DSP != 0) begin : G_fold1
+         // cosv = c, -s, -c, s and sinv = s, c, -s, -c for q = 0..3: select, invert and carry in
+         wire cn = q11c[1] ^ q11c[0], sn = q11s[1];
+         always @(posedge clk) begin
+            cosv <= ((q11c[0] ? s11 : c11) ^ {18{cn}}) + {17'd0, cn};
+            sinv <= ((q11s[0] ? c11 : s11) ^ {18{sn}}) + {17'd0, sn};
+         end
+      end else begin : G_fold2
       always @(posedge clk) begin
          case (q11c)
             2'd0: cosv <=  c11;
@@ -805,6 +841,7 @@ generate for (j = 0; j < L; j = j + 1) begin : G_lane
             2'd2: sinv <= ns11w;
             2'd3: sinv <= nc11w;
          endcase
+      end
       end
       // CA .. XS: x = c*I - s*Q (two DSPs, cascade), rounded (XD: a second input register)
       reg signed [17:0] ca, sa, sa2; reg signed [15:0] ia1, qa1, qa2;
@@ -829,7 +866,7 @@ generate for (j = 0; j < L; j = j + 1) begin : G_lane
          pm2 <= sa2 * qa2;
          pp2 <= pp1 - pm2;
       end
-      assign x = (osd[XS] == 2'd2) ? $signed({{2{ex[15]}}, ex}) : (osd[XS] == 2'd3) ? 18'sd0 :
+      assign x = (OS_ENV != 0 && osd[XS] == 2'd2) ? $signed({{2{ex[15]}}, ex}) : (OS_ENV != 0 && osd[XS] == 2'd3) ? 18'sd0 :
                  half19 ? (pp2 >>> 18) : (pp2 >>> 17);
    end else begin : G_bb
       assign x = (osd[XS] == 2'd1) ? 18'sd32768 : (osd[XS] == 2'd3) ? 18'sd0 : $signed({{2{ex[15]}}, ex});
@@ -864,7 +901,15 @@ generate for (j = 0; j < L; j = j + 1) begin : G_lane
 end endgenerate
 
 // ------------------------------------------------------------------ output (CA+8, or CA+11 with scan)
-generate if (!SC) begin : G_out
+generate if (!SC && HOLD == 0) begin : G_outz
+   (* keep = "true", dont_touch = "true" *) reg [L-1:0] dact_o;
+   integer jo;
+   always @(posedge clk) begin
+      dact_o <= dact[OY-1+PIPE_OUT];
+      for (jo = 0; jo < L; jo = jo + 1) dout[16*jo +: 16] <= dact_o[jo] ? ysat_all[16*jo +: 16] : 16'd0;
+      dvalid <= |dact_o;
+   end
+end else if (!SC) begin : G_out
    // One copy per lane of the held sample (last_r, last_h) and of the lane-active bit
    // (with SR = 0 all 16 bits of dact are equal and synthesis would keep one register for
    // all 256 output bits); keep and dont_touch stop synthesis and opt from merging the copies.

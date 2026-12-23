@@ -16,6 +16,7 @@ module axis_sg_b_v1 #(
    parameter FOLD_NEG    = 0,    // carrier fold negations precomputed (area only, same output)
    parameter TZ_FLAG     = 0,    // 1: time zero from t_time_zero (see sg_b_top.sv)
    parameter RAMPS       = 0,    // 1: frequency and gain ramps, 240-bit wave word (see sg_b_top.sv)
+   parameter SLIM        = 0,    // 1: fewer LUTs, player words only (see sg_b_top.sv)
    parameter WW          = (RAMPS != 0) ? 240 : 160   // wave word width (derived; do not set)
 )(
    (* X_INTERFACE_INFO = "xilinx.com:signal:clock:1.0 s_axi_aclk CLK" *)
@@ -81,7 +82,7 @@ axi_slv_sg_v6 axi_slv_i (
    .START_ADDR_REG(START_ADDR_REG), .WE_REG(WE_REG));
 
 sg_b_top #(.N(N), .COMPAT_HALF(COMPAT_HALF), .TIME_ZERO(TIME_ZERO), .TZ_LOAD(TZ_LOAD), .EXTRA_LAT(EXTRA_LAT),
-   .PIPE_IN(PIPE_IN), .PIPE_PH(PIPE_PH), .PIPE_DSP(PIPE_DSP), .PIPE_OUT(PIPE_OUT), .FOLD_NEG(FOLD_NEG), .TZ_FLAG(TZ_FLAG), .RAMPS(RAMPS)) sg_b_top_i (
+   .PIPE_IN(PIPE_IN), .PIPE_PH(PIPE_PH), .PIPE_DSP(PIPE_DSP), .PIPE_OUT(PIPE_OUT), .FOLD_NEG(FOLD_NEG), .TZ_FLAG(TZ_FLAG), .RAMPS(RAMPS), .SLIM(SLIM)) sg_b_top_i (
    .aresetn(aresetn), .aclk(aclk),
    .s0_axis_aresetn(s0_axis_aresetn), .s0_axis_aclk(s0_axis_aclk),
    .s0_axis_tdata_i(s0_axis_tdata), .s0_axis_tvalid_i(s0_axis_tvalid), .s0_axis_tready_o(s0_axis_tready),

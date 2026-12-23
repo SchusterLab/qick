@@ -44,7 +44,9 @@ names = sys.argv[2:] or list(CONFIGS)
 # the expected latencies follow them (gen_model.latency)
 PIPE = dict(kv.split("=") for kv in os.environ.get("GEN_PIPE", "").split())
 PIPE = {k: int(v) for k, v in PIPE.items()}
-assert set(PIPE) <= {"PIPE_IN", "PIPE_PH", "PIPE_DSP", "PIPE_OUT", "FOLD_NEG"}, PIPE   # FOLD_NEG: area only
+assert set(PIPE) <= {"PIPE_IN", "PIPE_PH", "PIPE_DSP", "PIPE_OUT", "FOLD_NEG", "TAY_DSP", "OS_ENV", "HOLD"}, PIPE   # last four: area only
+# OS_ENV=0 (no outsel 2, 3) and HOLD=0 (no hold of the last sample): the schedule keeps to what those builds play
+OS_ENV, HOLD = PIPE.get("OS_ENV", 1), PIPE.get("HOLD", 1)
 if PIPE: print(f"pipeline options {PIPE}: +{gm.pipe_clocks(PIPE)} clocks")
 os.makedirs(work, exist_ok=True)
 
@@ -71,6 +73,8 @@ def entry(**kw):
 
 def put(c, sub, p):
     assert c not in cmds, c
+    if not OS_ENV: p["outsel"] &= 1
+    if not HOLD: p["hold"] = 0
     cmds[c] = (sub, p)
 
 c = 4
