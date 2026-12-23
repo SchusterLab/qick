@@ -94,13 +94,38 @@ MUTANTS = [
      "if (bF) cnt_r[j] <= '0;\n      else if", "if (1'b0) cnt_r[j] <= '0;\n      else if"),
 ]
 
+# mutants of the SLIM = 1 code, caught by replay.py --lock (or by the RTL's own checks)
+SLIM_MUTANTS = [
+    ("a start very late at arrival read from the low bits of its time",
+     "cq_vl[i] <= {2{i1.xvl}};", "cq_vl[i] <= '0;"),
+    ("command block word read a cycle earlier without the bypass",
+     "bq0 <= bmemC[RDLATE ? i1.cb : cmd_blk];", "bq0 <= bmemC[cmd_blk];"),
+    ("held timed slot write applied a cycle late",
+     "th_z[i] <= th_c[i] == tk[2];", "th_z[i] <= th_c[i] == tk[1];"),
+    ("queued start due a cycle late",
+     "cq_e3[i] <= cq_T[i] == tk[4];  cq_due3[i] <= cq_due3[i] || cq_T[i] == tk[4];",
+     "cq_e3[i] <= cq_T[i] == tk[3];  cq_due3[i] <= cq_due3[i] || cq_T[i] == tk[3];"),
+    ("rA flag of the wrong candidate",
+     "rAhz_r  <= bEntA ? cz_h[2] : aSuccA ? cz_h[1] : cz_h[0];", "rAhz_r  <= bEntA ? cz_h[2] : cz_h[0];"),
+    ("accumulator not cleared at a link that resets the level",
+     "acc_r[i][j] <= ((last_r && lbs_r[j]) ? '0 : acc_r[i][j]) + step_r[i][j];",
+     "acc_r[i][j] <= acc_r[i][j] + step_r[i][j];"),
+    ("loop count compared on level 0 only",
+     "(j == 0) && ({1'b0, cnt_r[cd_r.l_lvl % NL]} + 1'b1)", "(j == 0) && ({1'b0, cnt_r[0]} + 1'b1)"),
+    ("payload of an unresolved record written",
+     "pw_we = SLIM ? ep[7+EX].v && ep[7+EX].good && !rst_i : Av;", "pw_we = SLIM ? ep[7+EX].v && !rst_i : Av;"),
+]
+
+
 def main():
     work = os.path.abspath(sys.argv[1])
     os.makedirs(work, exist_ok=True)
     src = open(SRC).read()
-    only = os.environ.get("MUTANTS")        # e.g. MUTANTS=6 to rerun one
+    slim = os.environ.get("MUTANTS") == "slim"
+    muts = SLIM_MUTANTS if slim else MUTANTS
+    only = None if slim else os.environ.get("MUTANTS")        # e.g. MUTANTS=6 to rerun one
     caught = ran = 0
-    for k, (name, old, new) in enumerate(MUTANTS):
+    for k, (name, old, new) in enumerate(muts):
         if only is not None and str(k) not in only.split(","):
             continue
         if src.count(old) != 1:
@@ -109,9 +134,9 @@ def main():
         ran += 1
         open(path, "w").write(src.replace(old, new))
         env = dict(os.environ, QICK2_PLAYER_RTL=path)
-        r = subprocess.run([sys.executable, os.path.join(HERE, "replay.py"), os.path.join(work, f"m{k}")]
+        r = subprocess.run([sys.executable, os.path.join(HERE, "replay.py")] + ["--lock"] * slim + [os.path.join(work, f"m{k}")]
                            + sys.argv[2:], env=env, capture_output=True, text=True)
-        last = [l for l in r.stdout.splitlines() if l.startswith("total")]
+        last = [l for l in r.stdout.splitlines() if l.startswith(("total", "lockstep"))]
         failed = r.returncode != 0
         caught += failed
         print(f"mutant {k} ({name}): {'caught' if failed else 'NOT CAUGHT'}; {last[-1] if last else r.stderr[-300:]}")

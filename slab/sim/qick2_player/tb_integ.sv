@@ -31,6 +31,7 @@
 module tb_integ;
 parameter int T_OFF = 0;
 parameter int CHIRP = 0;
+parameter bit SLIM = 0;            // 1: player SLIM = 1, PASS = 0 and generator SLIM = 1 (QICK2_PLAYER_SLIM in integ_check.py)
 parameter int XING = 0;
 parameter int RAMPS = 0;           // 1: the 240-bit wave word (player RAMP_WORD = 1, CHIRP = 1) into sg_b_top RAMPS = 1
 localparam int WW = RAMPS ? 240 : 160;
@@ -85,7 +86,7 @@ logic [31:0] start_addr = '0; logic we_reg = 0;
 wire [255:0] dac_tdata; wire dac_tvalid;
 
 qick2_player_axi #(.CHIRP(CHIRP), .T_OFF(T_OFF), .TIME_ZERO(1), .TP_NUM(TP_NUM), .TP_DEN(TP_DEN),
-                   .RAMP_WORD(RAMPS)) dut (
+                   .RAMP_WORD(RAMPS), .SLIM(SLIM), .PASS(!SLIM)) dut (
    .s_axi_aclk(sclk), .s_axi_aresetn(saresetn),
    .s_axi_awaddr(awaddr), .s_axi_awprot(3'd0), .s_axi_awvalid(awvalid), .s_axi_awready(awready),
    .s_axi_wdata(wdata), .s_axi_wstrb(4'hf), .s_axi_wvalid(wvalid), .s_axi_wready(wready),
@@ -97,7 +98,7 @@ qick2_player_axi #(.CHIRP(CHIRP), .T_OFF(T_OFF), .TIME_ZERO(1), .TP_NUM(TP_NUM),
    .m_wave_axis_tdata(wave_tdata), .m_wave_axis_tvalid(wave_tvalid), .m_wave_axis_tready(wave_tready),
    .t_clk(tclk), .t_time_abs(t_abs));
 
-sg_b_top #(.N(12), .COMPAT_HALF(0), .TIME_ZERO(1), .TZ_LOAD(0), .RAMPS(RAMPS)) gen (
+sg_b_top #(.N(12), .COMPAT_HALF(0), .TIME_ZERO(1), .TZ_LOAD(0), .RAMPS(RAMPS), .SLIM(SLIM)) gen (
    .aresetn(aresetn), .aclk(aclk),
    .s0_axis_aresetn(saresetn), .s0_axis_aclk(sclk),
    .s0_axis_tdata_i(s0_tdata), .s0_axis_tvalid_i(s0_tvalid), .s0_axis_tready_o(s0_tready),

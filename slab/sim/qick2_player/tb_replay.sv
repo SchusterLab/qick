@@ -11,6 +11,8 @@ parameter int SPC = 16, PW = 32, RF = 16, GW = 16, SW = 32, NF = 2, NS = 4, NL =
 parameter bit OVERLAP_OK = 1'b0;
 parameter int KE = 16, D_LEAD = 24, CNOTICE = 24, FIFO = 32;
 parameter int LW = 4;
+parameter bit SLIM = 1'b0;     // QICK2_PLAYER_SLIM in replay.py
+parameter bit CHIRP = 1'b1;    // QICK2_PLAYER_CHIRP (0: cases without ramps, noramps.py)
 parameter int CMDQ = 8;        // start-command queue (QICK2_PLAYER_CMDQ in replay.py)
 localparam int TW = 48, PAW = 8, SAW = 12, BAW = 8, TAW = 8, BIW = 4;
 localparam int SUBW = (SPC > 1) ? $clog2(SPC) : 1, NBUS = 1 << BIW;
@@ -53,7 +55,7 @@ wire [TW-1:0] tr_s_sched, tr_seq_t, tr_q_t, tr_a_sched, tr_b_sched, tr_q_sched, 
 wire [1:0] tr_am_kind, tr_c_kind; wire [QNW-1:0] tr_q_n; wire [SAW+1:0] tr_c_idx;
 
 qick2_player #(.SPC(SPC), .PW(PW), .RF(RF), .GW(GW), .SW(SW), .NF(NF), .NS(NS), .NL(NL),
-               .OVERLAP_OK(OVERLAP_OK), .LW(LW), .KE(KE), .D_LEAD(D_LEAD), .CNOTICE(CNOTICE), .FIFO(FIFO), .CMDQ(CMDQ),
+               .OVERLAP_OK(OVERLAP_OK), .LW(LW), .KE(KE), .D_LEAD(D_LEAD), .CNOTICE(CNOTICE), .FIFO(FIFO), .CMDQ(CMDQ), .SLIM(SLIM), .CHIRP(CHIRP),
                .TW(TW), .PAW(PAW), .SAW(SAW), .BAW(BAW), .TAW(TAW), .BIW(BIW)) dut (
    .clk(clk), .rst(rst), .t_now(t_now),
    .pt_we(pt_we), .pt_addr(pt_addr), .pt_data(wdata),
@@ -85,6 +87,48 @@ qick2_player #(.SPC(SPC), .PW(PW), .RF(RF), .GW(GW), .SW(SW), .NF(NF), .NS(NS), 
    .tr_c_kind(tr_c_kind), .tr_c_t(tr_c_t), .tr_c_blk(tr_c_blk), .tr_c_idx(tr_c_idx), .tr_c_S(tr_c_S),
    .tr_g_valid(tr_g_valid), .tr_g_t(tr_g_t), .tr_g_blk(tr_g_blk), .tr_g_sched(tr_g_sched));
 
+`ifdef LOCK
+// ---- replay.py --lock: a second player with SLIM = 1 on the same inputs; every output and
+// the read-back state must be equal in every cycle. The cases are disturbed (below), so their
+// records are not compared with the model. Table writes and very late starts at run time.
+int nlock = 0, nlockrec = 0, nvl = 0, nbw = 0, nmiss = 0;
+qick2_player #(.SPC(SPC), .PW(PW), .RF(RF), .GW(GW), .SW(SW), .NF(NF), .NS(NS), .NL(NL),
+               .OVERLAP_OK(OVERLAP_OK), .LW(LW), .KE(KE), .D_LEAD(D_LEAD), .CNOTICE(CNOTICE), .FIFO(FIFO), .CMDQ(CMDQ), .SLIM(1'b1), .CHIRP(CHIRP),
+               .TW(TW), .PAW(PAW), .SAW(SAW), .BAW(BAW), .TAW(TAW), .BIW(BIW)) dut2 (
+   .clk(clk), .rst(rst), .t_now(t_now),
+   .pt_we(pt_we), .pt_addr(pt_addr), .pt_data(wdata), .st_we(st_we), .st_addr(st_addr), .st_data(wdata),
+   .bt_we(bt_we), .bt_addr(bt_addr), .bt_data(wdata), .tt_we(tt_we), .tt_addr(tt_addr), .tt_data(wdata),
+   .sp_we(sp_we), .sp_slot(sp_slot), .sp_lvl(sp_lvl), .sp_data(sp_data),
+   .dp_we(dp_we), .dp_np(dp_np), .dp_ns(dp_ns), .dp_nb(dp_nb),
+   .cmd_valid(cmd_valid), .cmd_blk(cmd_blk), .cmd_time(cmd_time), .slot_we(slot_we), .slot_wdata(slot_wdata),
+   .tslot_valid(tslot_valid), .tslot_idx(tslot_idx), .tslot_data(tslot_data), .tslot_time(tslot_time),
+   .frame_we(frame_we), .frame_wdata(frame_wdata), .bus_we(bus_we), .bus_wdata(bus_wdata));
+// one line per valid group: LK(valid, fields)
+`define LK(v, f, s) if (dut.v !== dut2.v || (dut.v && {f(dut)} !== {f(dut2)})) begin nmiss++; \
+      if (nmiss < 20) $display("LOCK differs: %s at t=%0d", s, t_now); end
+`define F_PS(d) d.ps_t, d.ps_sub, d.ps_tabs, d.ps_freq, d.ps_phase, d.ps_frame, d.ps_ph0, d.ps_gain, d.ps_env, d.ps_dur, \
+      d.ps_frate, d.ps_grate, d.ps_q, d.ps_sched, d.ps_blk, d.ps_addr, d.ps_pulse, d.ps_prev_end
+`define F_FL(d) d.fl_t, d.fl_late, d.fl_overlap, d.fl_stale, d.fl_underrun, d.fl_cmd_lost, d.fl_slot_late, d.st_run, d.st_pending
+`define F_FF(d) d.ff_kind, d.ff_t, d.ff_blk, d.ff_addr_valid, d.ff_slot, d.ff_addr_valid ? d.ff_addr : '0
+`define F_L(d) d.tr_l_slot, d.tr_seq_t
+`define F_S(d) d.tr_s_blk, d.tr_s_sched, d.tr_seq_t
+`define F_A(d) d.tr_a_blk, d.tr_a_sched, d.tr_am_kind, d.tr_am_idx, d.tr_seq_t
+`define F_B(d) d.tr_b_blk, d.tr_b_sched, d.tr_bm_valid, d.tr_seq_t
+`define F_D(d) d.tr_d_t, d.tr_d_blk, d.tr_d_sched, d.tr_d_ok
+`define F_G(d) d.tr_g_t, d.tr_g_blk, d.tr_g_sched
+always @(negedge clk) if (!rst) begin
+   nlock++;  nlockrec += ps_valid;
+   `LK(ps_valid, `F_PS, "ps_valid")  `LK(fl_valid, `F_FL, "fl_valid")  `LK(ff_valid, `F_FF, "ff_valid")  `LK(tr_l_valid, `F_L, "tr_l_valid")  `LK(tr_s_valid, `F_S, "tr_s_valid")
+   `LK(tr_a_valid, `F_A, "tr_a_valid")  `LK(tr_b_valid, `F_B, "tr_b_valid")  `LK(tr_d_valid, `F_D, "tr_d_valid")  `LK(tr_g_valid, `F_G, "tr_g_valid")
+   if (dut.tr_c_kind !== dut2.tr_c_kind || dut.tr_q_n !== dut2.tr_q_n) begin nmiss++; $display("LOCK differs: tr_c/tr_q t=%0d", t_now); end
+end
+// disturbances: block words written at run time (another block's word, half of them aimed at a
+// start command's block within two cycles of it), starts very late by 2^k-ish cycles
+logic [1023:0] bshadow [1<<BAW];  int nbk = 0;  int nx_blk = -1;
+longint T0 = 0;               // the case's first cycle: 0 and 2^31 in turn (the late starts need the room)
+`else
+localparam longint T0 = 0;
+`endif
 `ifdef GEN
 // ---- step 3: the player's start records drive candidate B's datapath (cand_gen_core).
 // Whole-clock adapter: a start record becomes the generator's pulse state for
@@ -210,24 +254,46 @@ endtask
 task automatic run_case();
    int c; longint k;
    buck.delete();
-   rst = 1'b1; t_now = '0; tick(); tick();
+   rst = 1'b1; t_now = TW'(T0) - TW'(8); repeat (8) begin tick(); t_now = t_now + 1; end   // time counts through the reset (SLIM)
 `ifdef GEN_ANY
    dump = 1'b1;
 `endif
    c = 0;
    forever begin
       // inputs of model cycle c (none after the case's last cycle)
-      rst = 1'b0; t_now = c;
-      cmd_valid = (c < ncyc) ? i_cmd[c] : 1'b0;  cmd_blk = i_cb[c % MAXC];  cmd_time = i_ct[c % MAXC];
+      rst = 1'b0; t_now = TW'(T0) + c;
+      cmd_valid = (c < ncyc) ? i_cmd[c] : 1'b0;  cmd_blk = i_cb[c % MAXC];  cmd_time = i_ct[c % MAXC] + TW'(T0);
       slot_we = (c < ncyc) ? i_swe[c] : '0;
       tslot_valid = (c < ncyc) ? i_tv[c] : 1'b0;  tslot_idx = i_ti[c % MAXC];
-      tslot_data = i_td[c % MAXC];  tslot_time = i_tt[c % MAXC];
+      tslot_data = i_td[c % MAXC];  tslot_time = i_tt[c % MAXC] + TW'(T0);
       for (int i = 0; i < NS; i++) slot_wdata[i*SW +: SW] = i_swd[c % MAXC][i];
       frame_we = (c < ncyc) ? i_fwe[c] : '0;
       for (int i = 0; i < NF; i++) frame_wdata[i*PW +: PW] = i_fwd[c % MAXC][i];
       bus_we = (c < ncyc) ? i_bwe[c] : '0;  bus_wdata = i_bwd[c % MAXC];
+`ifdef LOCK
+      if (cmd_valid && $urandom_range(3) == 0) begin
+         longint d; int e;
+         e = $urandom_range(1) ? $urandom_range(30) : $urandom_range(30, 24);  d = (64'd1 << e) + $signed($urandom_range(64)) - 32;
+         if (d > 0 && d < longint'(cmd_time)) begin cmd_time = cmd_time - d;  nvl += e >= 24; end
+      end
+      bt_we = 0;
+      if (nbk > 0 && $urandom_range(7) == 0) begin
+         int a;
+         a = -1;
+         for (int k = 0; k < 3; k++) if (a < 0 && c + k < ncyc && i_cmd[c+k]) a = i_cb[c+k];   // 0..2 cycles before the start
+         if (a < 0 && c > 0 && i_cmd[c-1]) a = i_cb[c-1];                                      // or the cycle after it
+         if (a < 0 && $urandom_range(3) == 0) a = $urandom_range(nbk - 1);
+         if (a >= 0 && a < nbk) begin
+            bt_we = 1;  bt_addr = a;  wdata = bshadow[$urandom_range(nbk - 1)];  nbw++;
+         end
+      end
+`endif
       tick();
       c = c + 1;
+`ifdef LOCK
+      bt_we = 0;
+      if (fl_valid && fl_t == TW'(T0) + ncyc - 1) break;
+`endif
       collect();
       if (fl_valid && fl_t == ncyc - 1) break;
       if (c > ncyc + 200) begin $fdisplay(fo, "[\"NO_END\"]"); break; end
@@ -248,6 +314,7 @@ task automatic run_case();
    repeat (40) begin t_now = t_now + 1; tick(); end   // let the generator's pipeline drain
    dump = 1'b0;
 `endif
+   rst = 1'b1;                                         // time stands still while the next case loads
 endtask
 
 initial begin
@@ -269,12 +336,18 @@ initial begin
             i_cmd[c] = 0; i_swe[c] = '0; i_tv[c] = 0; i_fwe[c] = '0; i_bwe[c] = '0; i_bwd[c] = '0;
          end
          $fdisplay(fo, "[\"case\", \"%s\"]", name);
+`ifdef LOCK
+         nbk = 0;  T0 = (T0 == 0) ? 64'd1 << 31 : 0;
+`endif
       end else if (tok == "p") begin
          r = $fscanf(fd, "%d %h", a1, wdata); pt_addr = a1; pt_we = 1; tick(); pt_we = 0;
       end else if (tok == "s") begin
          r = $fscanf(fd, "%d %h", a1, wdata); st_addr = a1; st_we = 1; tick(); st_we = 0;
       end else if (tok == "b") begin
          r = $fscanf(fd, "%d %h", a1, wdata); bt_addr = a1; bt_we = 1; tick(); bt_we = 0;
+`ifdef LOCK
+         bshadow[a1] = wdata;  if (a1 + 1 > nbk) nbk = a1 + 1;
+`endif
       end else if (tok == "g") begin
          r = $fscanf(fd, "%d %h", a1, wdata); tt_addr = a1; tt_we = 1; tick(); tt_we = 0;
       end else if (tok == "k") begin
@@ -297,6 +370,10 @@ initial begin
          run_case();
       end else $fatal(1, "bad token %s", tok);
    end
+`ifdef LOCK
+   $display("LOCKSTEP %0d cycles, %0d pulse starts, %0d block writes at run time, %0d starts 2^24 cycles late or more: %0d differences",
+            nlock, nlockrec, nbw, nvl, nmiss);
+`endif
    $fclose(fo);
    $finish;
 end

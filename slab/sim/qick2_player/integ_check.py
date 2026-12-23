@@ -55,7 +55,17 @@ from qick.qick2.player_emu import Player, Slot  # noqa: E402
 
 VSH = os.environ.get("VIVADO_SHELL", "/opt/xilinx/vivado-shell")
 L, NENV = 16, 9
-P_OUT = 15                   # qick2_player: FSD + 1
+# QICK2_PLAYER_SLIM=1: the player and the generator built with SLIM = 1 (and PASS = 0: today's wave
+# word is dropped and sets 'unsupported')
+SLIM = int(os.environ.get("QICK2_PLAYER_SLIM", "0"))
+
+
+def p_out(chirp=0):
+    """qick2_player P_OUT: 15, or 6 with SLIM and no ramps (no wait for the ramp products)."""
+    return 6 if SLIM and not chirp else 15
+
+
+P_OUT = p_out()
 RATIO = drv.ZCU216_RATIO     # XING = 1: aclk / t_clk
 TCLK_PS, ACLK_PS = 2340, 1680
 TPHS = (0, 560, 1120)        # t_clk phase against aclk (ps)
@@ -181,7 +191,7 @@ def sim(work, gen_fw, t_off, vec, xing=0, tphs=(0,), chirp=0, ramps=0):
               f"xvlog -sv {' '.join(b(p) for p in gsv + srcs)} $XILINX_VIVADO/data/verilog/src/glbl.v > xvlog.log 2>&1 "
               "|| { grep ERROR xvlog.log; exit 1; }; "
               f"xelab -debug off tb_integ glbl -L xpm -L unisims_ver -generic_top T_OFF={t_off} "
-              f"-generic_top XING={xing} -generic_top CHIRP={chirp} -generic_top RAMPS={ramps} -s integ "
+              f"-generic_top XING={xing} -generic_top CHIRP={chirp} -generic_top RAMPS={ramps} -generic_top SLIM={SLIM} -s integ "
               "> xelab.log 2>&1 || { grep ERROR xelab.log; exit 1; }; ")
     for ph in tphs:
         script += (f"xsim integ -R -testplusarg VEC=vec.txt -testplusarg OUT=out{ph}.txt -testplusarg TPH={ph} "
@@ -242,26 +252,27 @@ def ramps_check(work, gen_fw, t_off, env, build, off0):
     """The ramped program through CHIRP = 1 / RAMPS = 1 (bit-exact, 'unsupported' clear, latency +2),
     and through CHIRP = 1 on the v6 word (flat, 'unsupported' set)."""
     fails = 0
+    t_off += p_out(1) - p_out(0)
     vec, runs = build(t_off, ramps=True)
     nr = sum(1 for e in runs["integ_seq_ramps"][1].pulses if e.frate or e.grate)
     print(f"ramps: {nr} of {len(runs['integ_seq_ramps'][1].pulses)} pulses ramped (integ_seq_ramps)")
     got = sim(os.path.join(work, "ramps"), gen_fw, t_off, vec, chirp=1, ramps=1)
     for name, (cfg, res, t0, sched) in runs.items():
-        fails += not compare(name, cfg, res, t0, sched, got[name], env, t_off)
-        d = got[name]["_off"] - off0
+        fails += not compare(name, cfg, res, t0, sched, got[name], env, t_off, chirp=1)
+        d = got[name]["_off"] - off0      # (T_OFF moves with P_OUT, so the player's own latency cancels)
         print(f"   DAC latency with ramps - without: {d} (want 2): {'ok' if d == 2 else 'FAIL'}")
         fails += d != 2
     got = sim(os.path.join(work, "ramps_v6"), gen_fw, t_off, vec, chirp=1, ramps=0)
     for name, (cfg, res, t0, sched) in runs.items():
-        fails += not compare(name + "_v6word", cfg, res, t0, sched, got[name], env, t_off, ramps=False)
+        fails += not compare(name + "_v6word", cfg, res, t0, sched, got[name], env, t_off, ramps=False, chirp=1)
     return fails
 
 
-def compare(name, cfg, res, t0, sched, g, env, t_off, quiet=False, ramps=True):
+def compare(name, cfg, res, t0, sched, g, env, t_off, quiet=False, ramps=True, chirp=0):
     """DAC words, flags, first fault and counts against the emulator; True if all agree. ramps=False:
     a ramped program on the v6 word (CHIRP = 1, RAMPS = 0): flat samples, 'unsupported' expected."""
     if True:
-        assert all(tc // L == tnow - 1 - P_OUT for (_, tnow), (_, tc) in list(zip(g["push"], g["issue"]))[:len(res.pulses)])
+        assert all(tc // L == tnow - 1 - p_out(chirp) for (_, tnow), (_, tc) in list(zip(g["push"], g["issue"]))[:len(res.pulses)])
         nclk = max(e.t + t0 for e in res.pulses) + 8
         exp = expected(cfg, res, t0, env, nclk, ramps)
         lo = min(e.t + t0 for e in res.pulses) - 2
@@ -290,9 +301,11 @@ def compare(name, cfg, res, t0, sched, g, env, t_off, quiet=False, ramps=True):
             slotw = bool(fl & (1 << 10))
             first_ok = first_ok and slotw == any(r == ("slotLate", res.first.blk, res.first.t) for r in res.log)
         npass = sum(1 for _, w in sched if not (w >> 167) & 1)
+        want_drop = bool(SLIM and npass)                # PASS = 0: today's word dropped and flagged
+        npass = 0 if SLIM else npass
         npulse_ok = (s[0x64] == len(res.pulses) + npass and s[0x68] == len(sched)
                      and len(g["issue"]) == len(res.pulses) + npass)
-        want_unsup = not ramps and any(e.frate or e.grate for e in res.pulses)
+        want_unsup = not ramps and any(e.frate or e.grate for e in res.pulses) or want_drop
         good = (bad == 0 and have == want and first_ok and npulse_ok and not extra["cmd_lost"]
                 and not extra["wave_lost"] and extra["unsupported"] == want_unsup)
         print(f"{name}: {len(res.pulses)} pulses, {active} clocks with output; DAC words equal "
@@ -369,8 +382,12 @@ def xing_check(work, gen_fw, t_off, env):
             # tProc time 120 begins at the t_clk edge where t_abs becomes 120
             lat_at.add(round((ps_dac2 - (g["zero"] + 119 * TCLK_PS)) / ACLK_PS, 2))
             # today's wave word (released at 200): its first non-zero DAC word
-            c = min(k for k, v in g["dac"].items() if g["dacps"][k] > rel[200] and any(v))
-            lat_pass.add(round((g["dacps"][c] - rel[200]) / ACLK_PS, 2))
+            late_words = [k for k, v in g["dac"].items() if g["dacps"][k] > rel[200] and any(v)]
+            if SLIM:
+                fails += bool(late_words)                 # dropped: nothing may come out
+                lat_pass.add(0)
+            else:
+                lat_pass.add(round((g["dacps"][min(late_words)] - rel[200]) / ACLK_PS, 2))
     print(f"arrival: player time at the player - T_OFF - ceil(39 T_release / 28): {sorted(lat_arr)} cycles")
     print(f"start: tProc port to the pulse's first DAC word: {sorted(lat_start)} aclk cycles "
           f"({min(lat_start) * 1.6693:.1f} - {max(lat_start) * 1.6693:.1f} ns at 599.04 MHz)")

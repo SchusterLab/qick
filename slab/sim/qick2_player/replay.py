@@ -14,10 +14,11 @@ records must not change.
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
-from collections import defaultdict
+from collections import Counter, defaultdict
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.normpath(os.path.join(HERE, "..", "..", ".."))
@@ -44,14 +45,21 @@ def generics(k):
     g = " ".join(f"-generic_top {n}={v}" for n, v in zip(names, k))
     if os.environ.get("QICK2_PLAYER_CMDQ"):             # start-command queue depth (default the RTL's 8)
         g += f" -generic_top CMDQ={int(os.environ['QICK2_PLAYER_CMDQ'])}"
+    if os.environ.get("QICK2_PLAYER_SLIM"):             # the build with fewer LUTs (default 0)
+        g += f" -generic_top SLIM={int(os.environ['QICK2_PLAYER_SLIM'])}"
+    if os.environ.get("QICK2_PLAYER_CHIRP"):            # default 1; 0: with cases from noramps.py
+        g += f" -generic_top CHIRP={int(os.environ['QICK2_PLAYER_CHIRP'])}"
     return g
 
 
-def compile_all(work, keys):
-    shutil.copy(RTL, os.path.join(work, "qick2_player.sv"))
+def compile_all(work, keys, lock=False):
+    src = open(RTL).read()
+    if lock:        # a block word rewritten just before the block is entered (undefined use) trips the
+        src = src.replace("$fatal(1, ", "$error(")      # RTL's checks in both players: report, do not stop
+    open(os.path.join(work, "qick2_player.sv"), "w").write(src)
     shutil.copy(os.path.join(HERE, "tb_replay.sv"), work)
     lines = ["set -e", f"cd {work}",
-             "xvlog -sv qick2_player.sv tb_replay.sv > xvlog.log 2>&1 || { grep -E 'ERROR|WARN' xvlog.log; exit 1; }"]
+             f"xvlog -sv {'-d LOCK' if lock else ''} qick2_player.sv tb_replay.sv > xvlog.log 2>&1 || {{ grep -E 'ERROR|WARN' xvlog.log; exit 1; }}"]
     for i, k in enumerate(keys):
         lines.append(f"xelab -debug off tb_replay {generics(k)} -s snap{i} > xelab{i}.log 2>&1 "
                      f"|| {{ grep ERROR xelab{i}.log; exit 1; }}")
@@ -110,6 +118,9 @@ def main():
     early = 0
     if args[0].startswith("--early="):
         early = int(args.pop(0).split("=")[1])
+    lock = args[0] == "--lock"      # default and SLIM players side by side, inputs disturbed (tb_replay LOCK)
+    if lock:
+        args.pop(0)
     work = os.path.abspath(args[0])
     os.makedirs(work, exist_ok=True)
     cases = []
@@ -128,7 +139,19 @@ def main():
         with open(os.path.join(work, f"vec{i}.txt"), "w") as f:
             for c in groups[k]:
                 f.write("\n".join(case_vectors(c, W, cfg["nSlots"], cfg["nLevels"], cfg["nFrames"], early)) + "\n")
-    compile_all(work, keys)
+    compile_all(work, keys, lock)
+    if lock:
+        bad = 0
+        for i, k in enumerate(keys):
+            log = open(os.path.join(work, f"xsim{i}.log")).read()
+            res = [ln for ln in log.splitlines() if ln.startswith("LOCK") or "Fatal" in ln]
+            chk = Counter(re.sub(r"\(t=.*|\d+", "", ln) for ln in log.splitlines() if ln.startswith("Error: "))
+            print(f"config {k}: {len(groups[k])} cases; " + "\n   ".join(res[-1:] + res[:5 if len(res) > 1 else 0]))
+            for m, n in chk.items():
+                print(f"   self-check, {n} times: {m}")
+            bad += not (len(res) == 1 and res[0].endswith(" 0 differences"))
+        print(f"lockstep: {len(keys)} configurations, {bad} with differences")
+        return 1 if bad else 0
     nfail = npulse = nrec = nflag = 0
     for i, k in enumerate(keys):
         got = parse_out(os.path.join(work, f"out{i}.txt"))

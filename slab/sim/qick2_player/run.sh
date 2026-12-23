@@ -36,6 +36,20 @@ if [ "${QICK2_PLAYER_CMDQ:-8}" -ge 16 ]; then
 else
   "$PY" "$HERE/replay.py" "$W/replay_deep" "$W/deep.json" && { echo "deep queue: no command lost at CMDQ 8"; exit 1; } || true
 fi
+# 3c. the build with fewer LUTs (SLIM = 1, slab/notes/qick2-slim-player.md): the same cases; the
+#     cases without ramps on SLIM = 1, CHIRP = 0; default and SLIM side by side with block words
+#     written at run time and starts up to 2^30 cycles late; then the default
+#     and the SLIM build with the whole generator (DAC words, clock crossing, ramps)
+QICK2_PLAYER_SLIM=1 "$PY" "$HERE/replay.py" "$W/slim" "$W"/r[1-4].json "$W/ex.json"
+QICK2_PLAYER_SLIM=1 "$PY" "$HERE/replay.py" --early=9 "$W/slim_early" "$W"/r[1-4].json "$W/ex.json"
+"$PY" "$HERE/noramps.py" "$W/nr.json" "$W"/r[1-4].json "$W/ex.json"
+QICK2_PLAYER_SLIM=1 QICK2_PLAYER_CHIRP=0 "$PY" "$HERE/replay.py" "$W/slim_c0" "$W/nr.json"
+QICK2_PLAYER_SLIM=1 QICK2_PLAYER_CHIRP=0 "$PY" "$HERE/replay.py" --early=9 "$W/slim_c0_early" "$W/nr.json"
+"$PY" "$HERE/replay.py" --lock "$W/lock" "$W"/r[1-4].json "$W/ex.json"
+"$PY" "$HERE/integ_check.py" "$W/integ"
+QICK2_PLAYER_SLIM=1 "$PY" "$HERE/integ_check.py" "$W/integ_slim"
 # 4. the player's records into candidate B: DAC samples against emulator + bit model
+#    (fails to elaborate since cand_gen_core took the ev_* ports; 3c's integ_check covers it)
 "$PY" "$HERE/gen_check.py" "$W/gen"
 # 5. (optional, ~80 min) mutants: python mutants.py "$W/mut" "$W"/r[1-4].json "$W/ex.json"
+#    (MUTANTS=slim: those of the SLIM build only, in lockstep with the unchanged default)

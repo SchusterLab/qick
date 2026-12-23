@@ -95,6 +95,10 @@ module qick2_player_axi #(
    parameter int TP_DEN  = 1,
    parameter int CMDQ    = 8,     // pending startAt commands (power of two, 8..128); more are dropped (cmd_lost)
    parameter int RAMP_WORD = 0,   // 1: 240-bit wave word with frate and grate (above; needs CHIRP = 1)
+   parameter bit SLIM    = 1'b0,  // 1: fewer LUTs, same behaviour (qick2_player SLIM); DATA0..7 read back as 0, and with
+                                  // CHIRP = 0 the player's P_OUT is 6: T_OFF is 9 less than with SLIM = 0
+   parameter bit PASS    = 1'b1,  // 0: today's wave words (conf[15] = 0) are not passed to the generator: they are
+                                  // dropped and set "unsupported". Needed with axis_sg_b_v1 SLIM = 1
    parameter int WW      = RAMP_WORD ? 240 : 160   // wave word width (derived; do not set)
 )(
    input  wire          s_axi_aclk,
@@ -196,7 +200,7 @@ always @(posedge s_axi_aclk) begin
             6'h06: s_axi_rdata <= {8'(CMD_LAT), 8'(KE), 8'(CNOTICE), 8'(T_OFF)};
             6'h07: s_axi_rdata <= {16'(TP_DEN), 16'(TP_NUM)};
             default:
-               if (s_axi_araddr[7:2] >= 6'h08 && s_axi_araddr[7:2] < 6'h10) s_axi_rdata <= data_r[s_axi_araddr[4:2]];
+               if (s_axi_araddr[7:2] >= 6'h08 && s_axi_araddr[7:2] < 6'h10) s_axi_rdata <= SLIM ? 32'd0 : data_r[s_axi_araddr[4:2]];
                else if (s_axi_araddr[7:2] >= 6'd16 && s_axi_araddr[7:2] <= 6'd26) s_axi_rdata <= snap_r[s_axi_araddr[7:2]];
                else s_axi_rdata <= 32'd0;
          endcase
@@ -302,7 +306,7 @@ wire [SAW+1:0] ff_addr;
 wire          st_run;  wire [BAW-1:0] st_blk;  wire [$clog2(CMDQ + 1)-1:0] st_pending;
 qick2_player #(.SPC(SPC), .PW(PW), .RF(RF), .GW(GW), .SW(SW), .NF(NF), .NS(NS), .NL(NL),
                .CHIRP(CHIRP), .LW(LW), .KE(KE), .D_LEAD(D_LEAD), .CNOTICE(CNOTICE), .FIFO(FIFO),
-               .TW(TW), .PAW(PAW), .SAW(SAW), .BAW(BAW), .TAW(TAW), .BIW(BIW), .SIW(SIW), .CMDQ(CMDQ)) player (
+               .TW(TW), .PAW(PAW), .SAW(SAW), .BAW(BAW), .TAW(TAW), .BIW(BIW), .SIW(SIW), .CMDQ(CMDQ), .SLIM(SLIM)) player (
    .clk(aclk), .rst(prst), .t_now(t_now),
    .pt_we(pt_we), .pt_addr(waP[PAW-1:0]), .pt_data(wd),
    .st_we(st_we), .st_addr(waS[SAW-1:0]), .st_data(wd),
@@ -334,11 +338,11 @@ qick2_player #(.SPC(SPC), .PW(PW), .RF(RF), .GW(GW), .SW(SW), .NF(NF), .NS(NS), 
 // ===================================================================== wave words
 reg wave_lost = 1'b0, unsup = 1'b0;
 reg [31:0] npulse = '0, ncmd = '0;
-wire pass = cv && !pc;                   // today's wave word (sg_translator's mapping)
+wire pass = PASS && cv && !pc;                   // today's wave word (sg_translator's mapping)
 always @(posedge aclk) begin : WAVE
    logic [239:0] w;                      // the 240-bit word; the low WW bits leave
    w = '0;
-   if (ps_valid) begin
+   if (ps_valid || !PASS) begin
       w[31:0]    = ps_freq;
       w[63:32]   = ps_frame + ps_ph0[PW-1:0];
       w[79:64]   = ps_env;
@@ -363,6 +367,7 @@ always @(posedge aclk) begin : WAVE
       if (m_wave_axis_tvalid && !m_wave_axis_tready) wave_lost <= 1'b1;
       if (ps_valid && pass) wave_lost <= 1'b1;        // a passed word in a pulse's cycle: dropped
       if (ps_valid && (ps_sub != 0 || (!RAMP_WORD && (ps_frate != 0 || ps_grate != 0)))) unsup <= 1'b1;
+      if (!PASS && cv && !pc) unsup <= 1'b1;
       // counts: the valid bit as the enable, not as the adder's carry-in (cv -> ncmd ran
       // through the whole carry chain)
       if (m_wave_axis_tvalid) npulse <= npulse + 1'b1;
