@@ -7,7 +7,9 @@ Suites:
   mixed    random programs: every format, mixed per segment, repeats, loops, slot-swept pulses, time
            offsets, frames and gain/phase/increment overrides, segments of 6 cycles and of no pulses
   branch   a stream, a decision, arms with their own streams behind heads of tables, long and short
-  starve   mixed programs while the memory stands still for a while: late data must be flagged
+  starve   mixed programs, and streams of 2 bytes per cycle, while the memory stands still for a while, and
+           streams opened too late: late data must be flagged, and must still come
+  reopen   streams opened again while their data is still arriving
   bad      programs with faults of their own (missing pulses, times out of order, a word that is no header)
 Every record of every player is compared with the emulator run on the cycles at which the RTL's
 headers and records became visible, and the flags and first faults with its flags. ``rb`` and long
@@ -44,6 +46,9 @@ class Chan:
     def __init__(self, tb, streams, stream, opens, inputs, clean=False):
         self.tb, self.streams, self.stream, self.opens, self.inputs, self.clean = tb, streams, set(stream), opens, inputs, clean
         self.short = False                            # must flag
+        self.wait = 8000                              # the longest the player may wait for a header or record. The
+        # model follows the arrival times of the RTL, so data that never comes looks like data that is late:
+        # only this limit tells them apart. (A word of a bad stream: no limit.)
 
 
 def grid(seq, step, nseg):
@@ -139,6 +144,9 @@ def mixed(n, rng, fast=False, bad=False):
         streams = []
         for _ in range(ns):
             segs = [rseg(rng, npul, dense) for _ in range(int(rng.integers(1, 25)))]
+            if not bad and not streams and rng.random() < 0.4:     # starts above 2^15
+                ts = np.cumsum(rng.integers(800, 1200, 38))
+                segs[0] = segment(FULL64, int(ts[-1]) + 40, [(int(rng.integers(0, npul)), int(x), 0, 1, int(rng.integers(0, 1 << 32))) for x in ts])
             if bad and rng.random() < 0.3:
                 i = int(rng.integers(0, len(segs)))
                 segs[i] = segs[i][:16] + (0x55AA << 48).to_bytes(8, "little") + segs[i][16:]
@@ -163,9 +171,94 @@ def mixed(n, rng, fast=False, bad=False):
         inp = {0: Inp([Cmd.start(0)] + [Cmd.slot(i, v) for i, v in enumerate(base)])}
         for _ in range(4):
             inp[int(rng.integers(1, T))] = Inp([Cmd.frame(int(rng.integers(0, 2)), int(rng.integers(0, 1 << 32)))])
+        if bad and rng.random() < 0.5:                # a start command must not name a stream block: reported
+            inp[60] = Inp(inp[0].cmds[:1])            # first while nothing plays, then more behind the program
+            inp[0] = Inp([Cmd.start(int(rng.choice(stream)))] + inp[0].cmds[1:])
+            for _ in range(3):
+                inp[int(rng.integers(100, min(T, 50000)))] = Inp([Cmd.start(int(rng.choice(stream)))])
         out.append(Chan(t, streams, stream, opens, inp))
+        out[-1].wait = None if bad else 300       # runs of empty slots
         ends.append(T * shots + 300)
     return out, min(max(ends), 60000)
+
+
+def dense(n, rng):
+    """Records of 4 or 8 bytes at 2 bytes per cycle, so a stall empties the ring; afterwards they catch up
+    with the clock, through every distance from late to in time."""
+    out, wait = [], 3000 + 1100 * n
+    for c in range(n):
+        t = Tables(Cfg())
+        for g in range(4):
+            t.pulse(freq=c + 1, phase=g << 30, gain=9000 + g, dur=int(rng.integers(1, 9)))
+        segs = []
+        for _ in range(4):
+            f = int(rng.choice([SHORT32, FULL64]))
+            k, sp = (3000, 2) if f == SHORT32 else (1500, 4)
+            ts = np.cumsum(rng.integers(sp, sp + 2, k))
+            pu = rng.integers(0, 4, k)
+            segs.append(segment(f, int(ts[-1]) + 8, [(int(p), int(x), 0) if f == SHORT32 else (int(p), int(x), 0, 0, 0) for p, x in zip(pu, ts)]))
+        t.block([], length=wait, next=Fixed(1))
+        t.block([], length=8, reps=len(segs), next=Fixed(2))
+        t.block([(0, 0)], length=8)
+        out.append(Chan(t, [b"".join(segs)], [1], {0: 0}, {0: Inp([Cmd.start(0)])}))
+    return out, wait + 60000, (int(rng.integers(wait, wait + 15000)), int(rng.integers(9000, 16000)))
+
+
+def sparse(n, rng):
+    """A stream opened too late, with a pulse in every third slot of 2 cycles: the unpacker gains one cycle
+    per slot, so the pulses it is waited for pass from late to in time one cycle at a time."""
+    out = []
+    for c in range(n):
+        t = Tables(Cfg())
+        for g in range(4):
+            t.pulse(freq=c + 1, phase=g << 30, gain=9000 + g, dur=8)
+        data = []
+        for _ in range(4):
+            r = rng.integers(0, 4, 2000)
+            r[rng.random(2000) < 0.67] = REST
+            data.append(grid(r, 2, 1))
+        opens, stream = {}, []
+        for i in range(12):
+            opens[len(t.blocks)] = i % 4
+            t.block([(0, 3)], length=int(rng.integers(500, 1500)), next=Fixed(len(t.blocks) + 1))
+            stream.append(len(t.blocks))
+            t.block([], length=8, reps=1, next=Fixed(len(t.blocks) + 1))
+        t.block([(1, 5)], length=30)
+        out.append(Chan(t, data, stream, opens, {0: Inp([Cmd.start(0)])}))
+    return out, 60000
+
+
+def reopen(n, rng):
+    """A stream opened again (the same or another one) while the first is still arriving: nothing of
+    the first may be played."""
+    out, trials = [], 12
+    for c in range(n):
+        t = Tables(Cfg())
+        for g in range(8):
+            t.pulse(freq=c + 1, phase=g << 29, gain=9000 + g, dur=2)
+        streams = []
+        for k in range(4):                            # a record in every 1st to 8th slot, and small segments
+            segs = []
+            for _ in range(40):
+                if rng.random() < 0.3:
+                    segs.append(rseg(rng, 8, 2))
+                    continue
+                r = rng.integers(0, 8, 160)
+                r[rng.random(160) < 1 - 1 / (1 + 7 * rng.random())] = REST
+                segs.append(segment(GRID8, 320, r, 2))
+            streams.append(b"".join(segs))
+        opens, stream = {}, []
+        for i in range(trials):
+            for ln in [int(rng.integers(500, 1700)) if rng.random() < 0.8 else int(rng.integers(24, 500))
+                       for _ in range(int(rng.integers(1, 3)))] + [3000 + 1100 * n]:
+                opens[len(t.blocks)] = int(rng.integers(0, 4))
+                t.block([(0, 3)], length=ln, next=Fixed(len(t.blocks) + 1))
+            stream.append(len(t.blocks))
+            t.block([], length=8, reps=int(rng.integers(1, 5)), next=Fixed(len(t.blocks) + 1))
+        t.block([(1, 5)], length=30)
+        out.append(Chan(t, streams, stream, opens, {0: Inp([Cmd.start(0)])}))
+        out[-1].wait = 300                            # runs of empty slots
+    return out, min(60000, trials * (5500 + 1100 * n + 1500))
 
 
 def branch(n, rng, head, gates=1500, shots=3, fmt=None, cut=False):
@@ -292,8 +385,11 @@ def model(ch, ncyc, hdr, rec):
     st = [good(s) for s in ch.streams]
     p = StreamPlayer(ch.tb, st, stream=ch.stream, opens=ch.opens)
     p.rd = TraceReader(st, hdr, rec)
+    p.longest, dry, rw = 0, 0, 0                      # cycles in a row without a header, without a record
     for t in range(ncyc):
         p.step(ch.inputs.get(t))
+        dry, rw = dry + 1 if p.dry else 0, rw + 1 if p.waited else 0
+        p.longest = max(p.longest, dry, rw)
     return p
 
 
@@ -375,6 +471,8 @@ def check(a):
         rn = U[4] - (U[4] - U[3]) % 8192
         if (U[0], U[0] and U[1], U[0] and U[2], U[0] and rn) != want:
             err = "stream fault rtl %s (record %d) model %s" % (U, rn, want)
+    if err is None and ch.wait is not None and p.longest > ch.wait:
+        err = "waits %d cycles for a header or record: lost, not late" % p.longest
     if err is None and ch.clean and any(ef[:4]):
         err = "must be clean: %s" % (ff,)
     if err is None and ch.short and not fl.underrun:
@@ -408,11 +506,19 @@ def main():
             ch, nc = mixed(n, rng, bad=suite == "bad")
             cases.append(("%s%d" % (suite, i), ch, nc, None))
         elif suite == "starve":
-            ch, nc = mixed(n, rng) if i % 3 else rb(n, 12000, rng)
+            if i % 3:
+                ch, nc = mixed(n, rng)
+                st = (int(rng.integers(2000, max(2001, nc - 4000))), int(rng.integers(8000, 50000)))
+            elif i % 2:
+                (ch, nc), st = sparse(n, rng), None
+            else:
+                ch, nc, st = dense(n, rng)
             for c in ch:
-                c.clean = False
-            at = int(rng.integers(2000, max(2001, nc - 4000)))
-            cases.append(("starve%d" % i, ch, nc, (at, int(rng.integers(8000, 50000)))))
+                c.wait = (st[1] if st else 0) + 8000
+            cases.append(("starve%d" % i, ch, nc, st))
+        elif suite == "reopen":
+            ch, nc = reopen(n, rng)
+            cases.append(("reopen%d" % i, ch, nc, None))
         elif suite == "branch":
             head = [16, 64, 512, 1024, 2048 + 320 * (n - 1), 4096 + 320 * (n - 1)][i % 6]
             ch, nc = branch(n, rng, head, cut=bool(i // 6 % 2))

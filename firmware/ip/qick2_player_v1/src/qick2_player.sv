@@ -1819,7 +1819,7 @@ generate if (STREAM) begin : G_str
       if (!su_valid && lt_v && (lt_s.fst || lt_c.fst)) begin
          su_valid <= 1'b1;  su_hdr <= lt_s.fst;  su_t <= lt_t;  su_lo <= lt_s.fst ? lt_s.fa[SAW:0] : lt_c.fa[SAW:0];
       end
-      if (rst_i) begin su_valid <= 1'b0;  dcap_r <= 1'b0;  ucap_r <= 1'b0; end
+      if (rst_i) begin su_valid <= 1'b0;  su_hdr <= 1'b0;  dcap_r <= 1'b0;  ucap_r <= 1'b0; end
    end
    assign su_rec = su_hdr ? dnr_r : uer_r;
    // pragma translate_off

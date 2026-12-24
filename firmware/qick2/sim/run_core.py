@@ -191,6 +191,7 @@ class Vec:
 
 
 def main():
+    global RO_BASE
     cfgpath, work = sys.argv[1], os.path.abspath(sys.argv[2])
     c, _ = schema.normalize(schema.load(cfgpath))
     # generator pipeline options delay the loopback by gen_pipe_clocks G (16 RO_F of phase per G):
@@ -377,6 +378,7 @@ def main():
     strm = None
     if schema.player_stream(c):
         strm = stream_phase(P, v, reg, push)
+        RO_BASE += 40000                               # the readout phase's fixed times come after it
     ro = None
     if P["readouts"]:
         ro = ro_phase(c, P, v, reg, load_tables, progs, push, envs)
@@ -544,12 +546,12 @@ def main():
 
 
 RO_QD = 4
-ST_WAIT, ST_START = 4000, 90000
+ST_WAIT, ST_START = 4000, 110000        # the loads end near 97000 in s3-bf1-chip-stream
 
 
 def stream_phase(P, v, reg, push):
     """Case "stream" ([player] stream): every tone plays its own stream from the memory behind the
-    stream port (stream_mem.sv) at once: segments of all three formats, overrides, a pulse from the tables at the
+    stream port (stream_mem.sv) at once (whole clocks only, as the generator plays them): segments of all three formats, overrides, a pulse from the tables at the
     end. The addresses go through q2_stream's registers, stream k of tone k."""
     rng = np.random.default_rng(99)
     sr = reg["stream"]
@@ -562,12 +564,12 @@ def stream_phase(P, v, reg, push):
         i = t["index"]
         tb = Tables(drv.default_cfg())
         for k in range(4):
-            tb.pulse(freq=0x0A3D70A4 + 0x01234567 * (4 * i + k), phase=k << 30, gain=5000 + 900 * k, env=k, dur=[16, 32, 32, 24][k])
+            tb.pulse(freq=0x0A3D70A4 + 0x01234567 * (4 * i + k), phase=k << 30, gain=5000 + 900 * k, env=k, dur=[16, 32, 32, 16][k])
         segs = []
         for _ in range(3):
             segs.append(sm.segment(sm.GRID8, 2 * 90, rng.choice([0, 1, 2, 3, 255], 90), 2))
             segs.append(sm.segment(sm.SHORT32, 104, [(int(rng.integers(0, 4)), 3 + 4 * j, int(rng.integers(0, 1 << 32))) for j in range(25)]))
-            segs.append(sm.segment(sm.FULL64, 80, [(int(rng.integers(0, 4)), 2 + 5 * j, int(rng.integers(0, 16)), j % 4,
+            segs.append(sm.segment(sm.FULL64, 80, [(int(rng.integers(0, 4)), 2 + 5 * j, 0, j % 4,
                                                     (int(rng.integers(2000, 9000)) << 16) | int(rng.integers(0, 1 << 16)) if j % 4 == 2
                                                     else int(rng.integers(0, 1 << 32))) for j in range(15)]))
         data = b"".join(segs)
@@ -624,6 +626,9 @@ def stream_check(c, P, g, reads, strm, envs, arr_all, pushed, fails):
         tb, data, _ = strm["cases"][i]
         n_start = [k for k, w in enumerate(pushed[i]) if w == drv.cmd_start_at(0, ST_START)][0]
         arr = arr_all[i][n_start]
+        if arr >= ST_START:
+            fails.append(f"stream case tone {i}: the start command came at {arr}, after its time {ST_START}")
+            return print(fails[-1] + ": FAIL")
         t0 = arr - 10
         p = sm.StreamPlayer(tb, [data] * (i + 1), stream=[1], opens={0: i})
         p.rd = sm.TraceReader([data] * (i + 1), Early(), Early())
@@ -649,7 +654,7 @@ def stream_check(c, P, g, reads, strm, envs, arr_all, pushed, fails):
         fails.append("stream registers")
     for t in P["tones"]:
         i = t["index"]
-        f_, n_, s_ = rr[3 + 3 * i:6 + 3 * i]
+        f_, n_, s_ = (0xFFFFFFFF if x is None else x for x in rr[3 + 3 * i:6 + 3 * i])      # None: undefined bits
         fl = ch_exp[t["channel"]][[x["index"] for x in P["tones"] if x["channel"] == t["channel"]].index(i)][1]
         want = int(fl.late) | int(fl.overlap) << 1 | int(fl.stale) << 2 | int(fl.underrun) << 3
         okp = (f_ & 0xFF) == want and not want & 0xD and n_ == npl[i] and s_ & 7 == 0

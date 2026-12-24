@@ -5,6 +5,11 @@
 Each mutant changes one thing in a copy of the sources; bench.py runs the suites named for it (one channel
 or three, all stalls as measured) until one fails. Exit status 1 if a mutant is not caught. The unchanged
 sources must pass the same suites (run first, as "none").
+
+Left out, because they change nothing: (1) the reader setting a client's visible position to the new start
+when a stream is opened: what was visible before is never beyond that start, so the unpacker sees no data
+either way; (2) the player ignoring the unpacker for two cycles after an open: the unpacker clears its outputs
+in the same cycle, so this only matters with registers between the two.
 """
 import os
 import subprocess
@@ -14,8 +19,9 @@ from multiprocessing.pool import ThreadPool
 HERE = os.path.dirname(os.path.abspath(__file__))
 FW = os.path.normpath(os.path.join(HERE, "..", "..", "..", "firmware"))
 P, C, R = ("ip/qick2_player_v1/src/qick2_player.sv", "qick2/hdl/q2_stream_ch.sv", "qick2/hdl/q2_stream_rd.sv")
-RB, MX, BR, ST, BD, M3 = (["rb", "--gates=5000"], ["mixed", "--cases=10", "--seed=5"], ["branch", "--cases=8", "--seed=5"],
-                          ["starve", "--cases=8", "--seed=5"], ["bad", "--cases=6", "--seed=5"], ["mixed", "--n=3", "--cases=3", "--seed=5"])
+RB, MX, BR, ST, BD, M3, RO = (["rb", "--gates=5000"], ["mixed", "--cases=20", "--seed=5"], ["branch", "--cases=8", "--seed=5"],
+                          ["starve", "--cases=8", "--seed=5"], ["bad", "--cases=8", "--seed=5"], ["mixed", "--n=3", "--cases=3", "--seed=5"],
+                              ["reopen", "--cases=8", "--seed=5"])
 M = [
     # the horizon compare in two halves (item: one register)
     ("hz_low", P, "(hzg_r || (hze_r && hzl_r))", "(hzg_r || hze_r)", [MX, ST]),
@@ -31,7 +37,9 @@ M = [
     ("rec_number", P, "ea   = (STREAM && hvS_r) ? er_r[SAW:0]", "ea   = (STREAM && hvS_r) ? er_r[SAW:0] + 1'b1", [MX]),
     ("open_early", P, "else if (opn_r && nsd_r == 0)", "else if (opn_r)", [BR, MX]),
     ("open_keeps", P, "if (so_valid) begin rwp <= rrE;  rc <= '0;  rec_v <= 1'b0; end", "", [BR, BD]),
-    ("open_ignore", P, "ign1 <= so_valid;  ign2 <= ign1;", "ign1 <= 1'b0;  ign2 <= 1'b0;", [BR, BD, ST]),
+    ("flush_b", C, "if (flush) begin wv <= 1'b0;  ov <= 1'b0; end", "if (grst) begin wv <= 1'b0;  ov <= 1'b0; end", [RO]),
+    ("flush_p", C, "if (flush) pv <= 1'b0;", "if (grst) pv <= 1'b0;", [RO]),
+    ("flush_q", C, "if (flush) begin v1 <= 1'b0;  v2 <= 1'b0; end", "if (grst) begin v1 <= 1'b0;  v2 <= 1'b0; end", [RO]),
     ("start_stream", P, "hmn = cq_m[chW_r] || (STREAM && wstx[chW_r].st);", "hmn = cq_m[chW_r];", [BD]),
     ("seg_n", P, "pn = (STREAM && cx_r.st) ? KW'(hn_r)", "pn = (STREAM && cx_r.st) ? KW'(hn_r[11:0])", [RB]),
     # channel
@@ -51,7 +59,6 @@ M = [
     ("next_addr", R, "pr[21:0] + 1'b1}", "pr[21:0]}", [MX, RB]),
     ("vis_before_data", R, "gdone <= fv[1] ? N'(1) << fc[1] : '0;", "gdone <= (rvalid && !v1) ? N'(1) << cur.c : '0;", [RB, MX]),
     ("wrong_client", R, "c_we <= v1 ? N'(1) << cur.c : '0;", "c_we <= v1 ? N'(1) << oin.c : '0;", [M3]),
-    ("old_vis", R, "c_vis[13*c +: 13] <= {reqb[c], 7'd0};  c_eos[c] <= 1'b0; end", "end", [BR, MX]),
     ("table_index", R, "tab[{ch, c_oidx[4*ch +: 4]}]", "tab[{ch, c_oidx[3:0]}]", [M3]),
 ]
 
@@ -80,7 +87,7 @@ def one(a):
 def main():
     work = os.path.abspath(sys.argv[1])
     sel = [m for m in M if not sys.argv[2:] or m[0] in sys.argv[2:]]
-    ref = ("none", None, None, None, [RB, MX, BR, ST, BD, M3])
+    ref = ("none", None, None, None, [RB, MX, BR, ST, BD, M3, RO])
     with ThreadPool(6) as p:
         res = p.map(one, [(work, m) for m in ([ref] if not sys.argv[2:] else []) + sel], 1)
     bad = 0

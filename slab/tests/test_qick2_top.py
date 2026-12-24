@@ -186,6 +186,16 @@ GCC = os.path.join(os.environ.get("GCC_BIN", os.path.expanduser("~/.local/opt/xp
                    "riscv-none-elf-gcc")
 
 
+def test_stream_check_segments():
+    from qick.qick2 import stream as S
+    d = S.segment(S.GRID8, 20, [1, 2, 255, 0, 1], 4) + S.segment(S.SHORT32, 50, [(1, 3, 0), (2, 9, 0), (0, 12, 5)]) \
+        + S.segment(S.FULL64, 50, [(1, 3, 0, 1, 7)]) + S.segment(S.SHORT32, 6, [])
+    assert S.check_segments(d) == 4 and S.check_segments(b"") == 0
+    for bad in (d[:-16], d[:8], b"\0" * 8 + d, d + b"\0" * 4):
+        with pytest.raises(ValueError):
+            S.check_segments(bad)
+
+
 @pytest.mark.parametrize("extra,status,what", [
     ([], 0, None), (["--dry-fault", "drop", "--parts", "play"], 1, "every pulse counted"),
     (["--dry-fault", "order", "--parts", "pattern"], 1, "pattern: "),

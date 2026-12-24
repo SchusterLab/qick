@@ -67,6 +67,22 @@ def segment(fmt: int, length: int, recs, step: int = 0) -> bytes:
     return np.array([h], dtype="<u8").tobytes() + body + bytes(-len(body) % 8)
 
 
+def check_segments(data: bytes) -> int:
+    """The number of segments; ValueError if a header is wrong or the last segment is cut off (the player
+    would wait for the missing records without a flag)."""
+    p = k = 0
+    while p < len(data):
+        h = int.from_bytes(data[p:p + 8], "little")
+        n, ln, f, st = h & 0xFFFF, h >> 16 & 0xFFFFFF, h >> 40 & 3, h >> 42 & 255
+        if len(data) - p < 8 or h >> 50 != MAGIC or f == 3 or (f == GRID8 and (not st or ln % st)):
+            raise ValueError("segment %d, byte %d: not a header" % (k, p))
+        b = ln // st if f == GRID8 else (4 if f == SHORT32 else 8) * n
+        p, k = p + 8 + b + -b % 8, k + 1
+    if p != len(data):
+        raise ValueError("segment %d is cut off" % (k - 1))
+    return k
+
+
 def decode(data: bytes) -> List[tuple]:
     """Items in stream order: (bytes needed, 'H', n, len) or (bytes needed, 'R', pulse, dt, sub,
     ovr, value) or (bytes needed, 'N') for an empty grid slot."""

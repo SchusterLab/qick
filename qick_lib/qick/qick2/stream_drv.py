@@ -12,6 +12,8 @@ import time
 
 import numpy as np
 
+from . import stream as S
+
 REGS = dict(ID=0x00, INFO=0x04, STATUS=0x08, READY=0x0C, BASE=0x10, LEN=0x14, ADDR=0x18, BURSTS=0x1C)
 ID = 0x51325354
 KB = 1024
@@ -91,7 +93,9 @@ class Streams:
                 raise RuntimeError("the stream table does not take writes (no memory clock?)")
 
     def put(self, tone, idx, data, base_kb=None, verify=True):
-        """Write a stream behind the last one (or at base_kb) and enter it. Returns its address (KB)."""
+        """Write a stream (whole segments: S.check_segments) behind the last one (or at base_kb) and enter it.
+        Returns its address (KB)."""
+        S.check_segments(data)
         if base_kb is None:
             base_kb = self.next
             self.next += -(-len(data) // KB)

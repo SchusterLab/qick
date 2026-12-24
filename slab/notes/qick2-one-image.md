@@ -1,6 +1,8 @@
 # QICK II: one image per board
 
-Status: 2026-12-21. Design and emulation; no RTL. The lab head (2026-12-21): "We shouldn't have to
+Status: 2026-12-23. The PL memory has been measured (`qick2-ddr-bench.md`) and the streaming hardware
+exists as RTL (`qick2-stream-rtl.md`); the numbers below are corrected to both. The rest is design and
+emulation. The lab head (2026-12-21): "We shouldn't have to
 change the firmware for each experiment". Rule used here: one image per board. An experiment is a
 program plus data; RISC-V programs, tables, waveforms and streams are data. A block goes in only if
 many experiments need it.
@@ -13,9 +15,9 @@ Labels: **measured**, **emulated**, **est**. G = 537.6 MHz (1.860 ns).
 - Streaming pulse records from board memory, on top of today's tables, removes the sequence-length
   limit. It replaces both the random-entry generator and the phase group.
 - 16 channels each play 1e5 random gates at one per 3.7 ns, 1 byte per gate (emulated).
-- **Bandwidth limit: about 6.3 GB/s sustained from the PL memory** in the model, for all channels
-  together. 16 channels underrun at one pulse per 1.9 ns with 1-byte records, below 11 ns with
-  4-byte records, and below 20 ns with 8-byte records.
+- **Bandwidth limit: 6.0 GB/s from the PL memory (measured, with writes going on)**, for all channels
+  together. 16 channels underrun at one pulse per 1.9 ns with 1-byte records and below 11 ns with
+  4-byte records (emulated); with 8-byte records plan on 22 ns or slower.
 - Of 24 use cases, 11 pass, 11 pass with a stated limit and 2 fail (section 4).
 - **It does not fit with 16 channels as designed.** The estimate is 93 % LUT, and the reference
   build already misses timing at 77 %. Either 12 full-rate channels (est 73 %), or the player and
@@ -75,23 +77,24 @@ conductor or the PS, so each shot can play a new sequence.
 | 20 ns | 0.05 / 0.20 / 0.40 | 0.8 / 3.2 / **6.4** |
 | 55 ns | 0.02 / 0.07 / 0.15 | 0.3 / 1.2 / 2.3 |
 
-Bold: more than the PL memory sustains in the model.
+Bold: more than the PL memory sustains.
 
 ### Bandwidth available
 
 | Memory | Peak | Sustained | Basis |
 |---|---|---|---|
-| PL DDR4, 32 bit, 2666 MT/s | 10.67 GB/s | 6.3 GB/s modelled (7.8 if the controller reaches 75 %) | width and rate read from a lab build (`qick2-avgcap.md`). A published FPGA test measured at most 12.02 GB/s at DDR4-2400 and 7.99 at DDR4-1600 [1]. Assuming a 64-bit channel, that is 62-63 % of peak; the model uses 62 % |
+| PL DDR4, 32 bit, 2666 MT/s | 10.67 GB/s | **6.0 GB/s with writes going on** | **measured** on a board (`qick2-ddr-bench.md`): 6.0 GB/s ran clean, 6.3 GB/s underran twice |
 | PS DDR4, 64 bit, 2400 MT/s | 19.2 GB/s | 12.0 GB/s modelled | width and rate from a public listing [2]. A published test on a similar board measured at most 13.7 GB/s over several fabric ports, and about 75 % of peak at best [3]. Shared with Linux |
 
-- **Neither has been measured on our board.** That is the first test to do.
+- **The PS memory has not been measured.**
+- PL memory, **measured**: 1.0 to 1.2 us latency under load, 3.1 us longest wait. The model's settings
+  now give these. Before the measurement it assumed 0.5 us latency.
 - Refresh stops the memory for 350 ns every 7.8 us (8 Gb parts) [4]; the model uses 400 ns.
-- The model also has 0.5 us average latency (PL; 2 us for PS), and another master that takes the
-  memory for 2 us about every 50 us (PL; 5 us per 100 us for PS). These are assumptions.
+- The PS figures (2 us latency, another master for 5 us per 100 us) are still assumptions.
 - **Streams go in the PL memory, captures in the PS memory.** One raw ADC capture is 4.3 GB/s;
   together with 16 channels of RB it would exceed the PL memory.
-- **Ring depth.** The worst wait is about 5 us: latency, refresh, one round of 16 bursts and the
-  other master. That is 11 KB at the highest single-channel rate, 2.15 GB/s, so 16 KB is enough.
+- **Ring depth.** The longest wait measured is 3.1 us: 6.7 KB at the highest single-channel rate,
+  2.15 GB/s. 16 KB is enough, also for the 4.5 us waits of the harder RTL simulation.
 - **Before a shot.** Filling 16 rings takes 42 us; 2 KB each, enough to start, takes about 5 us. Short
   sequences repeated faster than that belong in the tables.
 
@@ -112,11 +115,11 @@ silently. The conductor should start a shot only when every ring reports ready.
 | Repeat until success | the repeated part is a table block |
 
 **Fallback to tables, not prefetch of both arms.** Prefetching both needs a second ring per channel
-and still covers only two arms. Emulated head length that always covered the refill: **5.7 us**, on
-1 channel and on 16 branching together. It is this long because the refill can meet the other
-master's 2 us stall; on 1 channel 1024 cycles (1.9 us) was enough in 8 of 10 runs. A 5.7 us head at
-3.7 ns per pulse is 1536 of the 4096 schedule entries, so two different arms fit at full rate, and
-seven at 10 ns.
+and still covers only two arms. Emulated head length that always covered the refill, with the measured
+memory: **5.7 us (3072 cycles) on 1 channel, 7.6 us (4096 cycles) with 16 branching together** (5.7 us
+for both before the measurement). At 3.7 ns per pulse the 16-channel head is 2048 of the 4096 schedule
+entries. So two different arms fill the table at full rate, with no room for anything else; five fit
+at 10 ns. A shorter head raises the underrun flag; it never plays a wrong pulse silently.
 
 The branch decision itself is unchanged: 24 G (45 ns) before the block's end, on up to 4 bits.
 
@@ -126,27 +129,29 @@ The unchanged player model runs in lockstep with the ring, unpacker and shared m
 
 | Check | Result |
 |---|---|
-| `rb1`: 1e5 random gates at 3.7 ns, then a recovery pulse | every gate and time exact, no flag; ring never below 14.5 of 16.4 kB |
-| `rb16`: the same on 16 channels, independent sequences, 4.3 GB/s | 16/16 exact, no flag; ring never below 13.8 kB |
+| `rb1`: 1e5 random gates at 3.7 ns, then a recovery pulse | every gate and time exact, no flag; ring never below 14.2 of 16.4 kB |
+| `rb16`: the same on 16 channels, independent sequences, 4.3 GB/s | 16/16 exact, no flag; ring never below 13.5 kB |
 | `train`: 7 modes, 2800 pulses per shot at 55.8 ns, new random order every shot, phases from the software ledger | 16800 pulses exact, phase error under 1e-7 deg |
-| `branch`: stream, readout, two arms with different streams | correct with a 5.7 us head; the underrun flag fires with short heads |
+| `branch`: stream, readout, two arms with different streams | correct with a 5.7 us head (1 channel) or 7.6 us (16); the underrun flag fires with short heads |
 | `frames`: streamed train with 10 branches per shot, conditional sideband, unequal arms, idle rates; a qubit tone reads its own frame at the end | 12353 pulses, phase error under 1e-6 deg on both tones; without the frame updates 9545 are wrong |
 | `limit`: 16 channels, 9.3 ms, 3 seeds | table below |
 
 Fastest spacing that 16 channels sustain, all at once:
 
-| Format | PL memory (62 % efficient) | PL at 75 % | PS memory |
+| Format | PL memory (as measured) | PL at 75 % | PS memory |
 |---|---|---|---|
 | 1 B | 3.7 ns (fails at 1.9) | 3.7 ns | 1.9 ns |
 | 4 B | 11.2 ns (fails at 9.3) | 9.3 ns | 7.4 ns |
-| 8 B | 20.5 ns (fails at 18.6) | 16.7 ns | 13.0 ns |
+| 8 B | 20.5 ns (fails at 18.6) | 18.6 ns | 13.0 ns |
 
-- The 8-byte PL figure uses 99.5 % of what the memory delivers. Plan on 5.7 GB/s, not 6.3.
+- The 8-byte PL figure needs 6.3 GB/s, a rate at which the board underran twice. **Plan on 22.3 ns
+  (5.7 GB/s).**
 - The full player model at 1 B per 1.9 ns flags after 93 us of play; the fast model used for this
-  table says 107 us.
+  table says 114 us.
 - Fewer channels go faster in proportion: 8-byte records at 3.7 ns run on two channels.
 
-Not modelled: clock crossings, the real controller's scheduling, and RTL timing.
+Not modelled here: clock crossings and RTL timing (both in `qick2-stream-rtl.md`), and the real
+controller's scheduling.
 
 ## 4. Use cases on this one image
 
@@ -236,8 +241,9 @@ and 301k (71 %) for 12, before slimming the player; 75 % with 16 channels then n
 per channel. U17 (multiplexed readout) is not supported by this image, and the number of qubits read
 at once (U9) is limited to four. Decision 1: slimming has started on `lab/qick2-slim-player`.
 
-Next, before any RTL: measure sustained rate and worst stall of the PL memory on a board. Every
-bandwidth figure here scales with it.
+Done since: the PL memory measurement (`qick2-ddr-bench.md`), the slim player and generator
+(`qick2-slim-player.md`), and the streaming RTL (`qick2-stream-rtl.md`). Next: readout bits to every
+player, 8 frames with set, constant segments, interpolation.
 
 ## Sources
 
