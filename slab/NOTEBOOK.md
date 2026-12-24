@@ -2677,3 +2677,13 @@ whether the PS drains during the run). The cmdq part played one pulse for 7..16 
 RB: the player plays 2 G gates from its tables; a conductor start costs 390 ns on the board against 190 ns in
 the emulator (conductor model 2x optimistic: open), so streamed RB at full rate runs late and paced RB still
 shows late flags. This supports in-player random sequencing (lab/qick2-randseq).
+
+2026-12-23, PL DDR4 benchmark image (lab/qick2-ddr-bench; built and simulated, nothing on a board yet). Every
+streaming figure assumes 6.3 GB/s from the ZCU216's PL DDR4, scaled from published tests of other boards. The
+image puts 16 stream readers with modelled rings, the conductor and a writer directly on the stock memory
+controller and measures rate, latency, gaps, ring level and data errors. Simulation: 95 of 95 checks, every
+counter against a scoreboard or an injected fault. Bugs it caught on the way: ring free space computed with a
+truncated and then an unsigned term. Build: setup +0.193 ns, hold +0.010 ns, bus skew met, 5.5 % LUT. A first
+build had the controller's narrow-burst option on, unlike the stock images; rebuilt, and the packaging now
+compares the controller's settings. Next: run `q2ddr_bench` on a board, then put the measured rate and
+stalls into the streaming model. See `notes/qick2-ddr-bench.md`.

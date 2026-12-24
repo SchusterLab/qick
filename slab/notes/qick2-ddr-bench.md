@@ -53,6 +53,14 @@ The generator's bus runs on the memory's clock, so reading it without that clock
 The test first reads `ddr_status_gpio` (0x4_0038_0000), which runs on the PS clock: calibration done,
 reset released, and the memory clock's frequency. It stops there if any of them is wrong.
 
+### Build
+
+Vivado 2024.1, 24 minutes. Setup slack 0.193 ns, hold 0.010 ns, no failing endpoint, all 9 bus-skew
+bounds met (8.4 ns to spare), 23.4k LUT (5.5 %), 26.5 block RAMs. UID 0x6E0F5999. The controller's settings are
+those of a lab image that ran on the board. The first build was discarded: Vivado had switched on the
+controller's narrow-burst support, which the stock images do not have. (`shell.tcl` now sets it off;
+the three "read-only" critical warnings about the generator's port are harmless.)
+
 ## Simulation
 
 `sim/run.sh`: **95 of 95 checks pass** (xsim). The generator runs against a memory model with random
