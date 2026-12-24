@@ -2782,8 +2782,8 @@ What went wrong on the way:
 - The first "late" cases never emptied the ring: 12,000 one-byte gates fit in 16 KB.
 - The core bench first started its streams before they were loaded, then used sub-clock offsets the generator does not play.
 - The board test's first "wrong order" fault was a shift by one gate, which looks like cable delay. It now swaps gates.
-- `test_q2t10_phase_dry_run` fails now and then on a busy machine, on the base branch too (4 of 24 runs there, 8 of 24
-  here): its dry run checks start times against the real clock.
+- The dry runs of `q2t10_phase` and `q2t08_startslip` fail on a busy machine: they check start times against the real
+  clock. The base branch does it too (16 runs each: `q2t10` 16 failed there and 15 here, `q2t08` 3 and 6).
 
 The measured memory lengthens the head after a branch to 7.6 us when 16 channels branch at once. Next: run `q2t17_stream` on
 a board; let the conductor write stream addresses. See `notes/qick2-stream-rtl.md`.
