@@ -2833,3 +2833,23 @@ Image `g1-bfg1-branch` on a ZCU216, two tones.
 | q2t17 streaming | pass again on this image |
 
 With the conductor in the loop the same feedback took 374 to 435 ns.
+
+## 2026-12-24: qubit tests for streaming and direct feedback (branch `lab/qick2-qubit-tests`)
+
+Two board tests for `g1-bfg1-branch`, dry runs only. Checks: `slab/tests/test_qick2_qubit.py`.
+
+- **q2t21_rb**: randomized benchmarking with all sequences in the PL memory. The conductor only takes the next one from a
+  list, so its speed no longer limits the gate rate, which is what made q2t15 late. The memory is read back and every
+  sequence multiplied out before anything plays. Planted 1.0e-3 per gate plus T1 and T2: comes back within its error.
+- **q2t22_reset**: reset decided in the drive player on a direct bit, 1 to 4 rounds. The planted fractions come back in all 18 rows.
+- Every planted fault fails its test: swapped gates, wrong recovery, missing pulse, inverted threshold, the two ways swapped.
+- The readout's "lost" flag that `clear_flags` leaves set (seen after q2t16) has a clear bit of its own: bit 1 of the
+  readout's CTRL register. The new tests use it and stop if a flag stays set.
+- `g1-bfg1-branch` has the fix for a stream block followed by Stop (fda359483 is in its source commit). The RB blocks still end
+  with a short table block, so they would also run on the older image.
+- First faults of the tests themselves: the fit with a free end value gave a tiny error bar when the sequences were too short
+  (now "not resolved"), and the excited fraction of a row without a single e shot came out at the search limit (now 0 with
+  a one-sided error).
+- DRAG sign: the dry-run transmon of `q2_qubit.py` drives with eps a^+, but a generator that plays Re[env exp(+j theta)] drives
+  with conj(eps) a^+. The best beta of the simulation therefore has the opposite sign from a real qubit's. Found by
+  calculation, not measured; the crossing that q2t11 measures on a qubit is right either way. Not changed here.

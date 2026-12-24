@@ -1,21 +1,24 @@
 #!/usr/bin/env python3
-"""Make a qick-serve image (bit, hwh, bundle.tgz, entries.json) from a delivered QICK II build.
+"""Make a qick-serve image (bit, hwh, bundle.tgz, entries.json, manifest.json) from a delivered QICK II build.
 
     make_serve_bundle.py DELIVERY OUTDIR
 
 The bundle holds the delivery (img/), this branch's board tests (board-tests/) and its QICK library
 without the stock bitstreams (lib/qick), so the tests run on a board whatever library it has
-installed. Import on the board with:
+installed. For an image with streams from the conductor it also holds the conductor programs of sw/ next to this file,
+built for the image (board-tests/qick2/programs/<configuration hash>; needs the RISC-V GCC). Import on the board with:
 
     python3 -m qick.boardserver import-image NAME --bit OUTDIR/image.bit --hwh OUTDIR/image.hwh \
         --kind qick2 --bundle OUTDIR/bundle.tgz --entries OUTDIR/entries.json
 """
+import hashlib
 import json
 import os
 import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
@@ -23,7 +26,9 @@ TESTS = ["q2t00_identify", "q2t01_tone", "q2t02_overlap", "q2t03_conductor", "q2
          "q2t05_avg", "q2t06_sweep", "q2t07_floor", "q2t08_startslip", "q2t09_qubit", "q2t10_phase",
          "q2t11_envelopes", "q2t12_chirp", "q2t13_frames", "q2t14_reset",
          "q2t15_rb", "q2t16_stress", "q2t17_stream",
-         "q2t18_condstream", "q2t19_frames", "q2t20_bits"]
+         "q2t18_condstream", "q2t19_frames", "q2t20_bits",
+         "q2t21_rb", "q2t22_reset"]
+PROGRAMS = ["s3_rbstream", "s3_rounds"]             # sw/: of q2t21 and q2t22
 OUTPUTS = ["*.json", "*.npz", "*.png"]
 
 
@@ -44,14 +49,26 @@ def main(delivery, out):
                     p = os.path.join(root, f)
                     if not skip_lib(p) and not os.path.islink(p):
                         t.add(p, os.path.join(arc, os.path.relpath(p, d)), recursive=False)
+        desc = json.load(open(os.path.join(delivery, info["description"])))
+        if (desc.get("conductor") or {}).get("stream"):
+            with tempfile.TemporaryDirectory() as tmp:
+                for p in PROGRAMS:
+                    subprocess.run(["bash", os.path.join(REPO, "firmware", "qick2", "sw", "build.sh"), os.path.join(tmp, p),
+                                    os.path.join(HERE, "sw", p + ".c"), str(desc["conductor"]["memory_kb"]),
+                                    "-I" + os.path.abspath(delivery)], check=True, stdout=subprocess.DEVNULL)
+                    t.add(os.path.join(tmp, p + ".hex"), "board-tests/qick2/programs/%s/%s.hex" % (desc["cfg_hash"], p))
     entries = {}
     for name in TESTS:
         entries[name] = {"cmd": ["env", "PYTHONPATH={image}/lib", "BOARD=ZCU216", "{python}",
                                  "{image}/board-tests/qick2/%s.py" % name, "--image", "{image}/img", "--out", "{out}"],
                          "timeout_s": 3600, "outputs": OUTPUTS,
-                         "note": "QICK II board test %s (lab/qick2-top %s); add its arguments" % (name, commit[:9])}
+                         "note": "QICK II board test %s (source %s); add its arguments" % (name, commit[:9])}
     json.dump(entries, open(os.path.join(out, "entries.json"), "w"), indent=1)
-    print("wrote %s: image.bit, image.hwh, bundle.tgz (%d bytes), entries.json (%d entries)"
+    sha = lambda f: hashlib.sha256(open(os.path.join(out, f), "rb").read()).hexdigest()   # noqa: E731
+    json.dump(dict(name=os.path.basename(os.path.abspath(out)), kind="qick2", bit="image.bit", hwh="image.hwh", bundle="bundle.tgz", entries=entries,
+                   sha256=dict(bit=sha("image.bit"), hwh=sha("image.hwh"), bundle=sha("bundle.tgz")),
+                   note="QICK II test image %s" % info["name"]), open(os.path.join(out, "manifest.json"), "w"), indent=1)
+    print("wrote %s: image.bit, image.hwh, bundle.tgz (%d bytes), entries.json (%d entries), manifest.json"
           % (out, os.path.getsize(os.path.join(out, "bundle.tgz")), len(entries)))
 
 
