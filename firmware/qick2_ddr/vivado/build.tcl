@@ -23,6 +23,8 @@ make_wrapper -files [get_files ddrb.bd] -top -import -force
 set_property top ddrb_wrapper [get_filesets sources_1]
 update_compile_order -fileset sources_1
 stamp shell
+puts "SHELL narrow bursts: generator [get_property CONFIG.SUPPORTS_NARROW_BURST [get_bd_intf_pins ddrb_0/m_axi]], controller [get_property CONFIG.C0.DDR4_AxiNarrowBurst [get_bd_cells ddr4_0]]"
+if { [get_property CONFIG.C0.DDR4_AxiNarrowBurst [get_bd_cells ddr4_0]] ne "false" } { puts "BUILD_RESULT controller differs from the stock one"; exit 1 }
 # UID in USR_ACCESS; unused pins left floating, as the lab images leave the RF-board lines until
 # software opens their gate (the default would pull them down)
 set fp [open $here/bitopts.tcl w]

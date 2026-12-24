@@ -24,6 +24,9 @@ set_property -dict [list CONFIG.C_ALL_INPUTS {1} CONFIG.C_GPIO_WIDTH {32} CONFIG
    CONFIG.C_ALL_INPUTS_2 {1} CONFIG.C_GPIO2_WIDTH {32}] [get_bd_cells ddr_status_gpio]
 create_bd_cell -type module -reference ddrb_axi ddrb_0
 create_bd_cell -type module -reference ddrb_status ddrb_status_0
+# no narrow bursts, on both sides: the controller otherwise gets a narrow-burst path the stock images do not have
+set_property -dict [list CONFIG.SUPPORTS_NARROW_BURST {0} CONFIG.NUM_READ_OUTSTANDING {8} CONFIG.NUM_WRITE_OUTSTANDING {8}] [get_bd_intf_pins ddrb_0/m_axi]
+set_property CONFIG.C0.DDR4_AxiNarrowBurst {false} [get_bd_cells ddr4_0]
 
 proc nets {src args} { eval connect_bd_net [concat [list [get_bd_pins $src]] [lmap p $args {get_bd_pins $p}]] }
 connect_bd_intf_net [get_bd_intf_ports ddr4_sdram_c0] [get_bd_intf_pins ddr4_0/C0_DDR4]
