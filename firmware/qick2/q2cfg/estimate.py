@@ -39,7 +39,7 @@ BLOCKS = {
     # [player] frames: eight phase frames with rates, per tone; bits: once (q2_bits) and per readout
     "frames_tone": dict(res=(966, 2175, 0, 0, 0), src="measured, routed OOC at 537.6 MHz: player_slim with streaming, frames less without "
                         "(slab/notes/qick2-frames.md)", clock="G", slack=0.104),
-    "bits": dict(res=(300, 500, 0, 0, 0), src="est (q2_bits: direct and four derived bits)", clock="G", slack=None),
+    "bits": dict(res=(536, 500, 0, 0, 0), src="LUT measured, routed in g1-bfg1-branch (two players, one readout); FF est", clock="G", slack=None),
     "bits_readout": dict(res=(60, 90, 0, 0, 0), src="est (second threshold and its bit index)", clock="R", slack=None),
     # the generator with SLIM = 1: the N = 12 block above with the measured N = 9 difference (-4187 LUT, -2134 FF, +16 DSP)
     "generator_slim": dict(res=(7239 - 4187, 8399 - 2134, 10, 8, 51 + 16),

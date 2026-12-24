@@ -58,4 +58,15 @@ said 170 G. Two parts can explain that:
   levels, four kinds of decision, the decision moving in steps of 2 G from too early to late. DAC words, the time and value of
   every result bit at the players, the stale flags and the time of the first fault equal the image emulator's (`top_emu`).
   This bench corrected the emulator, which first had the bits 3 G too early.
-- Board test: `q2t20_bits` (dry run only so far).
+- Board test: `q2t20_bits` (dry run only so far, on the image below: passes).
+
+## The test image `g1-bfg1-branch`
+
+The two channels of `g1-bfg1-stream` with conductor streams, eight frames and result bits. For q2t17 to q2t20.
+
+| | |
+|---|---|
+| Setup / hold / bus skew | +0.022 ns / +0.004 ns / met, no violation (routed) |
+| Worst setup path | in player 0, a frame's sum of increment and rate |
+| Size | 60.7k LUT (14.3 %), 100 RAMB36, 48 UltraRAM, 168 DSP; `q2_bits` 536 LUT, a player with frames and streaming 6.7k |
+| Source commit | in the bundle's `build.json` |
