@@ -200,7 +200,7 @@ def branch(n, rng, head, gates=1500, shots=3, fmt=None, cut=False):
             T += wait + 2 * gates
             inp[T + win] = Inp(bus=[(0, bool(b))])
             T += win + LAT + 26 + head + 2 * gates + 60
-        ch = Chan(t, data, [1, 5, 6], {0: 0, 3: 1, 4: 2}, inp, clean=head >= 1536 + 320 * (n - 1))
+        ch = Chan(t, data, [1, 5, 6], {0: 0, 3: 1, 4: 2}, inp, clean=head >= 4096)        # longer than the longest wait of any stall setting
         ch.short = head <= 64
         out.append(ch)
     return out, T + 200

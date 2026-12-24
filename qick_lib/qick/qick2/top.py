@@ -389,7 +389,7 @@ class Qick2Core:
         emulator predicts this image's flags."""
         return drv.default_cfg(pipe=self.desc.get('timing', {}).get('player_pipe', 12))
 
-    def load_tables(self, tone, tables):
+    def load_tables(self, tone, tables, stream=(), opens=None):
         """Write a tone player's tables (player_drv.compile_pulses output) and release it.
         The player is held in reset for the whole load (Player.load): commands that reach it
         while held are dropped (not queued), and every table write is acknowledged before the
@@ -399,9 +399,13 @@ class Qick2Core:
         without the hold): in the player of images K and L (lab/qick2-player-build 75acd21b) a
         block-table write in the same clock cycle as a start command for that block is a
         block-RAM read/write collision and the start reads an undefined entry (fixed in
-        ff94b176: the written entry is seen by a command in the same cycle or later)."""
+        ff94b176: the written entry is seen by a command in the same cycle or later).
+        ``stream``, ``opens``: stream blocks and what blocks open (images with [player] stream;
+        player_drv.load_ops, stream_drv.py)."""
         p = self.player(tone)
-        p.load(tables)
+        if (stream or opens) and not self.desc.get('stream'):
+            raise RuntimeError('this image has no sequence streaming ([player] stream)')
+        p.load(tables, stream=stream, opens=opens)
         p.release()
 
     def push(self, tone, word, target=None):

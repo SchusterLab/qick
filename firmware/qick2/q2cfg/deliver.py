@@ -7,7 +7,7 @@ directory (one `generate` wrote and Vivado finished), builds the conductor progr
 the build's q2_build.h (s2_test.hex when there is a conductor, s3_reset.hex and s3_shots.hex when
 there is also a readout, s3_avg.hex, s3_sweep.hex, s3_rows.hex and s3_rbseq.hex when there is an averager), and writes build.json with the `files` and `sha256` entries that
 slab/board-tests/qick2/q2_harness.py checks before loading, plus the timing result. Refuses a
-build whose timing was not met (BUILD_TIMING ... met in build.log) unless forced; a forced
+build whose timing was not met (BUILD_TIMING ... met in build.log, no violation in bus_skew.rpt) unless forced; a forced
 delivery records it.
 
     q2.py deliver --add-programs DELIVERY OUT_DIR
@@ -27,7 +27,7 @@ import subprocess
 
 SW = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "sw")
 REPORTS = ("timing_summary.rpt", "utilization.rpt", "utilization_hier.rpt", "route_status.rpt",
-           "cdc.rpt", "clock_interaction.rpt", "worst_paths.rpt")
+           "cdc.rpt", "clock_interaction.rpt", "worst_paths.rpt", "bus_skew.rpt")
 
 
 class DeliverError(Exception):
@@ -53,6 +53,12 @@ def timing(build_dir):
         if x:
             m = x
     return (float(m.group(1)), float(m.group(2)), m.group(3) == "met") if m else None
+
+
+def bus_skew(build_dir):
+    """Constraints bus_skew.rpt lists as violated, or None without the report (older builds)."""
+    p = os.path.join(build_dir, "bus_skew.rpt")
+    return open(p, errors="replace").read().count("(VIOLATED)") if os.path.exists(p) else None
 
 
 def programs(desc, out_dir):
@@ -132,6 +138,9 @@ def deliver(build_dir, out_dir, force=False, build_programs=True):
         raise DeliverError(f"{build_dir}/build.log has no BUILD_TIMING line")
     if not t[2] and not force:
         raise DeliverError(f"timing not met (WNS {t[0]} ns, WHS {t[1]} ns): not delivered (--force to override)")
+    skew = bus_skew(build_dir)
+    if skew and not force:
+        raise DeliverError(f"bus skew not met ({skew} constraints): not delivered (--force to override)")
     os.makedirs(out_dir, exist_ok=True)
     desc_name = info["description"]
     copies = [os.path.basename(bit), os.path.basename(hwh), desc_name, "q2_build.h", "COMMIT"]
@@ -149,6 +158,7 @@ def deliver(build_dir, out_dir, force=False, build_programs=True):
     out["files"] = files
     out["sha256"] = {k: sha256(os.path.join(out_dir, v)) for k, v in files.items()}
     out["sha256"]["description"] = sha256(os.path.join(out_dir, desc_name))
-    out["timing"] = dict(wns_ns=t[0], whs_ns=t[1], met=t[2], forced=bool(force and not t[2]))
+    out["timing"] = dict(wns_ns=t[0], whs_ns=t[1], met=t[2], forced=bool(force and (skew or not t[2])),
+                         bus_skew_violations=skew)
     write_sums(out_dir, out, files, desc_name)
     return out

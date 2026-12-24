@@ -186,6 +186,26 @@ GCC = os.path.join(os.environ.get("GCC_BIN", os.path.expanduser("~/.local/opt/xp
                    "riscv-none-elf-gcc")
 
 
+@pytest.mark.parametrize("extra,status,what", [
+    ([], 0, None), (["--dry-fault", "drop", "--parts", "play"], 1, "every pulse counted"),
+    (["--dry-fault", "order", "--parts", "pattern"], 1, "pattern: "),
+    (["--dry-fault", "noflag", "--parts", "underrun"], 1, "underrun flagged")])
+def test_stream_board_test_dry_run(extra, status, what, tmp_path):
+    """q2t17 on the emulator with the tables and streams the test wrote; its checks catch a dropped
+    gate, a wrong order and a missing underrun flag."""
+    c, _ = schema.normalize(schema.load(os.path.join(Q2, "configs", "g1-bfg1-stream.toml")))
+    img = tmp_path / "img"
+    gen.generate(c, str(img), uid=0x12345678)
+    env = dict(os.environ, PYTHONPATH=os.path.join(REPO, "qick_lib"))
+    r = subprocess.run([sys.executable, os.path.join(REPO, "slab", "board-tests", "qick2", "q2t17_stream.py"),
+                        "--image", str(img), "--dry-run", "--out", str(tmp_path / "out"), "--gates", "5000"] + extra,
+                       capture_output=True, text=True, env=env, timeout=600)
+    assert r.returncode == status, r.stdout + r.stderr
+    js = json.load(open(next((tmp_path / "out").glob("q2t17*.json"))))
+    bad = [x["name"] for x in js["checks"] if not x["ok"]]
+    assert bool(bad) == bool(what) and all(what in x for x in bad), js["checks"]
+
+
 @pytest.mark.parametrize("script", ["q2t00_identify", "q2t01_tone", "q2t02_overlap", "q2t03_conductor", "q2t04_feedback",
                                     "q2t05_avg", "q2t06_sweep", "q2t07_floor", "q2t08_startslip"])
 def test_board_test_dry_runs(script, tmp_path):

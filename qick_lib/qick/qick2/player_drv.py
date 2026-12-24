@@ -31,6 +31,7 @@ CTRL, SEL, ADDR, COMMIT, SNAP, STATUS = 0x00, 0x04, 0x08, 0x0C, 0x10, 0x14
 DATA0 = 0x20
 FLAGS, FFBLK, FFADDR, FFT_LO, FFT_HI, FLT_LO, FLT_HI, TIME_LO, TIME_HI, NPULSE, NCMD = \
     0x40, 0x44, 0x48, 0x4C, 0x50, 0x54, 0x58, 0x5C, 0x60, 0x64, 0x68
+STREAM, SULO, SUREC, SUT_LO, SUT_HI = 0x6C, 0x70, 0x74, 0x78, 0x7C        # with STREAM = 1, else 0
 TBL = {"pulse": 0, "sched": 1, "block": 2, "target": 3, "step": 4, "depths": 5}
 
 # command opcodes
@@ -120,12 +121,19 @@ def compile_pulses(pulses: Sequence[dict], cfg: Optional[Cfg] = None, reps: int 
     return tb, b
 
 
-def load_ops(tb: Tables, W: Widths = WIDTHS) -> List[Tuple[str, int, int]]:
+def load_ops(tb: Tables, W: Widths = WIDTHS, stream=(), opens=None) -> List[Tuple[str, int, int]]:
     """Register operations that load the tables: ("w", offset, value) writes and
     ("wait", STATUS, 1) (wait until STATUS bit 0, commit pending, is clear). Commits are not
     gated by the hold: run them with the player held (Player.load does), or a block-table
-    commit can meet a start command of the same block (undefined entry in player 75acd21b)."""
-    img = table_images(tables_dict(tb), W)
+    commit can meet a start command of the same block (undefined entry in player 75acd21b).
+    ``stream``: indices of stream blocks, ``opens``: {block: stream it opens} (a player built with
+    STREAM = 1; stream.py)."""
+    d = tables_dict(tb)
+    for b in stream:
+        d["blocks"][b]["stream"] = True
+    for b, k in (opens or {}).items():
+        d["blocks"][b]["open"] = k
+    img = table_images(d, W)
     ops: List[Tuple[str, int, int]] = []
 
     def put(sel, addr, word):
@@ -268,10 +276,11 @@ class Player:
     def hold(self, on: bool = True):
         self.mmio.write(CTRL, 1 if on else 0)
 
-    def load(self, tb: Tables):
-        """Hold the player in reset and load the tables (it stays held: call release)."""
+    def load(self, tb: Tables, stream=(), opens=None):
+        """Hold the player in reset and load the tables (it stays held: call release).
+        ``stream``, ``opens``: as for :func:`load_ops`."""
         self.hold(True)
-        for kind, off, v in load_ops(tb):
+        for kind, off, v in load_ops(tb, stream=stream, opens=opens):
             if kind == "w":
                 self.mmio.write(off, v)
             else:
@@ -303,6 +312,12 @@ class Player:
                             "t": r(FFT_LO) | (r(FFT_HI) << 32)}
         else:
             out["first"] = None
+        st = r(STREAM)                                # 0 without STREAM = 1
+        lo, n = r(SULO), r(SUREC)
+        out["stream"] = {"late": bool(st & 1), "late_header": bool(st >> 1 & 1), "bad_header": bool(st >> 2 & 1),
+                         "ready": bool(st >> 3 & 1), "words": st >> 4 & 0x1FFF,
+                         "record": n - (n - lo) % 8192 if st & 1 else None,
+                         "t": r(SUT_LO) | (r(SUT_HI) << 32) if st & 1 else None}
         out["running"] = bool((f >> 14) & 1)
         out["block"], out["queued"] = (fb >> 8) & 0xFF, (fb >> 16) & 0xF
         out["flags_t"] = r(FLT_LO) | (r(FLT_HI) << 32)

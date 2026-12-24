@@ -1,0 +1,264 @@
+#!/usr/bin/env python3
+"""Q2T17 sequence streaming: 1e5 random gates per shot from the PL DDR4 at one gate every 2 G cycles (3.7 ns).
+
+For images with [player] stream = true (g1-bfg1-stream; slab/notes/qick2-stream-rtl.md). Parts (--parts):
+
+  play      every tone plays its own random sequence of --gates gates (GRID8, 1 byte per gate, one every
+            --step G cycles) and a recovery pulse, --shots times, all tones at once; each shot opens its
+            stream again. Pass: the player counts exactly shots x (gates + 1) pulses; no late, stale,
+            underrun or lost-command flag; no late record or header; the reader read exactly the streams'
+            bursts, without an error. (Overlap flags are expected: a pulse is longer than the spacing.)
+  pattern   the readout tone plays --pattern-gates slow gates (--pattern-step G cycles each) with random
+            phases 0/90/180/270 from memory; the raw capture takes the gates near the END of the stream.
+            Pass: the captured phases follow the sequence: the coherent sum over the gates, each turned
+            back by its programmed phase, is at least 6 times what shuffled sequences give (both at their
+            best delay). Shows that the right record plays at the right time after a long stream.
+  underrun  the play stream with a wait of only --short-wait cycles in front of it: the data cannot be
+            there. Pass: the player raises underrun, with a time and record number. (A fault here is the wanted result.)
+
+Amplitudes: play uses --play-amp (default 0.001: only counts and flags matter), pattern --amp. Limits and
+cards as q2t01. Dry run: the parts run on the emulator (qick.qick2.stream) with the tables and the streams
+read back from a stand-in memory; --dry-fault shows that the checks catch a dropped gate (drop), a wrong
+order (order: neighbouring gates swapped) and a missing underrun flag (noflag).
+"""
+import sys
+
+import numpy as np
+
+import q2_harness as Q
+import q2t01_tone as T1
+
+PARTS = ('play', 'pattern', 'underrun')
+CTL = 200                                     # shuffled sequences for the pattern's noise level
+
+
+def add_args(p):
+    p.add_argument('--parts', nargs='+', default=list(PARTS), choices=PARTS)
+    p.add_argument('--gates', type=int, default=100000)
+    p.add_argument('--step', type=int, default=2, help='play: G cycles per gate')
+    p.add_argument('--shots', type=int, default=20)
+    p.add_argument('--wait', type=int, default=8000, help='G cycles between opening a stream and playing it')
+    p.add_argument('--short-wait', type=int, default=64)
+    p.add_argument('--play-amp', type=float, default=0.001)
+    p.add_argument('--freq', type=float, default=None, help='tone frequency, MHz (required on a board)')
+    p.add_argument('--amp', type=float, default=Q.DEFAULT_AMP, help='pattern: amplitude, fraction of full scale')
+    p.add_argument('--channel', type=int, default=None, help='pattern: channel (default: the last one, the readout)')
+    p.add_argument('--capture', type=int, default=0)
+    p.add_argument('--pattern-gates', type=int, default=20000)
+    p.add_argument('--pattern-step', type=int, default=64)
+    p.add_argument('--zone', type=int, default=None, choices=[1, 2])
+    p.add_argument('--dac-att', type=float, nargs=2, default=[20.0, 20.0], metavar=('ATT1', 'ATT2'))
+    p.add_argument('--adc-att', type=float, default=20.0)
+    p.add_argument('--dac-filter', default='bypass')
+    p.add_argument('--adc-filter', default='bypass')
+    p.add_argument('--seed', type=int, default=17)
+    p.add_argument('--dry-fault', default=None, choices=['drop', 'order', 'noflag'])
+
+
+def grid_stream(seq, step):
+    """GRID8 segments (at most 65536 cycles each) of a gate sequence, and their number."""
+    from qick.qick2 import stream as S
+    n = -(-len(seq) * step // 65000)
+    return b''.join(S.segment(S.GRID8, step * len(s), s, step) for s in np.array_split(seq, n)), n
+
+
+def tables(board, freq_word, gain, dur, nseg, wait, shots, recovery=True):
+    """Block 0 opens stream 0 and waits, block 1 plays it, block 2 ends the shot. Pulses 0..3: the gate
+    at 0, 90, 180, 270 degrees."""
+    from qick.qick2.player_emu import Fixed, Loop, Tables
+    tb = Tables(board.q2.player_cfg())
+    for k in range(4):
+        tb.pulse(freq=freq_word, phase=k << 30, gain=gain, env=0, dur=dur)
+    rec = tb.pulse(freq=freq_word, phase=0x12345678, gain=gain, env=0, dur=dur)
+    tb.block([], length=wait, next=Fixed(1))
+    tb.block([], length=8, reps=nseg, next=Fixed(2))
+    tb.block([(rec, 0)] if recovery else [], length=max(8, dur // 16 + 1), next=Loop(0, shots, 0, None))
+    return tb
+
+
+def emulate(board, st, tone, tb, seconds, late=None):
+    """The tone's player on the emulator with its stream read back from the stand-in memory (its first
+    shot; memory as measured). Returns (flags, pulses, first fault)."""
+    from qick.qick2 import stream as S
+    from qick.qick2.player_emu import Cmd, Inp
+    base, n = st.table[(tone, 0)]
+    data = st.mem.read(base * 1024, n + -n % 64)[:n]
+    p = S.StreamPlayer(tb, [data], stream=[1], opens={0: 0})
+    S.lockstep([p], S.Mem(seed=3), int(seconds), inputs={0: {0: Inp([Cmd.start(0)])}})
+    return p.flags, [r[1] for r in p.log if r[0] == 'pulse'], p.first
+
+
+def setup_env(board, tone, n=1024):
+    env = np.full(n, 32767, dtype=np.int64)
+    board.q2.load_envelope(tone, env, np.zeros_like(env))
+
+
+def play(board, args, res, st, short=False):
+    q2, d = board.q2, board.desc
+    name = 'underrun' if short else 'play'
+    rng = np.random.default_rng(args.seed)
+    wait = args.short_wait if short else args.wait
+    shots = 1 if short else args.shots
+    tones = [t['index'] for t in d['tones']]
+    tbs, nb = {}, 0
+    for i in tones:
+        seq = rng.integers(0, 4, args.gates)
+        if args.dry_fault == 'drop' and board.fake and i == tones[-1]:
+            seq[args.gates // 2] = 255                # a grid slot without a gate
+        data, nseg = grid_stream(seq, args.step)
+        setup_env(board, i)
+        tbs[i] = tables(board, Q.pulse_freq_word(board, i, args.freq), board.gain_word(args.play_amp), 32, nseg, wait, shots)
+        st.put(i, 0, data)
+        nb += -(-len(data) // 1024) * shots
+        q2.load_tables(i, tbs[i], stream=[1], opens={0: 0})
+    b0 = st.status()['bursts']
+    cycles = shots * (wait + args.gates * args.step + 8)
+    t = board.ahead(12 * len(tones), '%s start' % name)
+    for i in tones:
+        q2.start_at(i, 0, t)
+    board.check_ahead(t, 'the %s start' % name)
+    if not board.fake:
+        import time
+        time.sleep(cycles / (d['clocks']['G_MHz'] * 1e6) + 0.05)
+        while q2.time() < t + cycles + 2000:
+            time.sleep(0.01)
+    s = st.status()
+    res.measure('%s: played' % name, '%d shots of %d gates, one per %.2f ns, on %d tones: %.2f ms' % (
+        shots, args.gates, args.step * 1000 / d['clocks']['G_MHz'], len(tones), cycles / d['clocks']['G_MHz'] / 1000))
+    for i in tones:
+        nm = '%s, tone %s' % (name, d['tones'][i]['name'])
+        if board.fake:
+            fl, pl, first = emulate(board, st, i, tbs[i], cycles / shots + 40 if not short else 12000)
+            snap = dict(late=fl.late, stale=fl.stale, underrun=fl.underrun, cmd_lost=False, pulses=len(pl) * shots,
+                        stream=dict(late=fl.underrun, bad_header=False, t=first.t if first else None, record=0))
+            if args.dry_fault == 'noflag' and short:
+                snap['underrun'] = snap['stream']['late'] = False
+        else:
+            snap = q2.player(i).snapshot()
+        y = snap['stream']
+        if short:
+            res.check('%s: underrun flagged when the data cannot be there' % nm, snap['underrun'] and y['late'],
+                      dict(underrun=snap['underrun'], t=y['t'], record=y['record']), 'underrun, with time and record')
+            continue
+        res.check('%s: every pulse counted' % nm, snap['pulses'] == shots * (args.gates + 1), snap['pulses'], shots * (args.gates + 1))
+        bad = [k for k in ('late', 'stale', 'underrun', 'cmd_lost') if snap[k]] + [k for k in ('late', 'bad_header') if y[k]]
+        res.check('%s: no late, stale, underrun or lost-command flag, no late record or header' % nm, not bad,
+                  dict(flags=bad, first=snap.get('first'), stream=y) if bad else 'none', 'none')
+    if short:
+        for i in tones:                               # leave no player behind that waits for data
+            q2.player(i).hold(True)
+        return
+    if not board.fake:
+        res.check('play: the reader read exactly the streams', (s['bursts'] - b0) % (1 << 32) == nb, (s['bursts'] - b0) % (1 << 32), nb)
+        res.check('play: no read error', not s['read_error'], s, 'none')
+
+
+def pattern_score(z, seq):
+    """Coherent sum of the gates' amplitudes z[delay, gate], each turned back by its programmed phase, at
+    the best delay and for the better sense of rotation (a mixer in front of the ADC can invert it); the
+    same for CTL shuffles of the sequence. Returns (score, shuffled maxima, delay index, sense)."""
+    rng = np.random.default_rng(1)
+    turn = np.exp(-0.5j * np.pi * seq)
+
+    def both(w):
+        return np.abs(np.stack([z @ w, z @ w.conj()]))
+    s = both(turn)
+    ctl = np.array([both(rng.permutation(turn)).max() for _ in range(CTL)])
+    k, i = np.unravel_index(int(s.argmax()), s.shape)
+    return float(s.max()), ctl, int(i), 1 if k == 0 else -1
+
+
+def pattern(board, args, res, st):
+    q2, d = board.q2, board.desc
+    ci = args.channel if args.channel is not None else len(d['channels']) - 1
+    tone = d['channels'][ci]['tones'][-1]
+    cap = d['captures'][args.capture]
+    fs, g = d['clocks']['adc_fs_MSps'], d['clocks']['G_MHz']
+    spg = int(round(fs / g))                          # ADC samples per G cycle
+    st_, N = args.pattern_step, args.pattern_gates
+    if st_ * 16 > 1024 * 4:
+        raise Q.Abort('--pattern-step: at most 256')
+    board.set_dac_card(ci, args.dac_att[0], args.dac_att[1], T1.filt(args.dac_filter))
+    board.set_adc_card(args.capture, args.adc_att, T1.filt(args.adc_filter))
+    board.dac_zone(ci, [args.freq], args.zone)
+    seq = np.random.default_rng(args.seed + 1).integers(0, 4, N)
+    data, nseg = grid_stream(seq, st_)
+    if args.dry_fault == 'order' and board.fake:
+        data, _ = grid_stream(seq.reshape(-1, 2)[:, ::-1].ravel(), st_)
+    nenv = min(d['tones'][tone]['generator']['env_words'], st_)
+    setup_env(board, tone, 16 * nenv)
+    tb = tables(board, Q.pulse_freq_word(board, tone, args.freq), board.gain_word(args.amp), 16 * nenv, nseg, args.wait, 1, recovery=False)
+    st.put(tone, 1, data)
+    q2.load_tables(tone, tb, stream=[1], opens={0: 1})
+    nw = min(cap['words'], Q.SAFE['max_cap_words'])
+    span = nw * cap['samples_per_word'] // spg        # G cycles captured
+    dly = int(round(2.0 * g))                         # delays searched: 0 .. 2 us
+    ng = (span - dly) // st_ - 1                      # gates analysed
+    k0 = N - ng - 2                                   # the first of them: near the end of the stream
+    if k0 < 0 or ng < 16:
+        raise Q.Abort('the capture holds %d gates of %d G; use more --pattern-gates or a shorter --pattern-step' % (ng, st_))
+    t = board.ahead(24, 'pattern start')
+    t0_gate = t + args.wait + k0 * st_
+    q2.start_at(tone, 0, t)
+    q2.capture_arm(cap['index'], t0_gate, nw)
+    board.check_ahead(t, 'the pattern start')
+    f_seen = Q.alias_mhz(args.freq, fs)
+    mirrored = int(args.freq // (fs / 2)) % 2 == 1    # an odd ADC zone turns the phases round
+    if board.fake:
+        from qick.qick2 import stream as S
+        base, n = st.table[(tone, 1)]
+        pl = [x[2] for x in S.decode(st.mem.read(base * 1024, n + -n % 64)[:n]) if x[1] == 'R']
+        x = np.random.default_rng(5).normal(0, 4.0, nw * cap['samples_per_word'])
+        m = np.arange(len(x))
+        gk = np.minimum(k0 + np.maximum(m - 700 * spg // 2, 0) // (st_ * spg), N - 1)
+        x += 3.0 * np.cos(2 * np.pi * f_seen / fs * m + 0.3 + (-1 if mirrored else 1) * np.pi / 2 * np.asarray(pl)[gk])
+        board.window.mem[('cap', cap['index'])] = np.round(x).astype(np.int16)
+    x, tc = q2.capture_read(cap['index'], nw)
+    res.store('pattern', x)
+    x = np.asarray(x, float)
+    y = np.concatenate([[0], np.cumsum((x - x.mean()) * np.exp(-2j * np.pi * f_seen / fs * np.arange(len(x))))])
+    if mirrored:
+        y = y.conj()
+    off = np.arange(0, dly * spg, 4 * spg) + int(t0_gate - tc) * spg
+    off = off[off >= 0]
+    e = off[:, None] + np.arange(ng) * st_ * spg
+    z = y[e + st_ * spg] - y[e]
+    score, ctl, i, sense = pattern_score(z, seq[k0:k0 + ng])
+    lim = float(ctl.mean() + Q.DETECT_SIGMA * ctl.std())
+    res.measure('pattern: gates %d .. %d of %d, %.1f ns each' % (k0, k0 + ng - 1, N, st_ * 1000 / g), ng)
+    res.measure('pattern: coherent sum / best of shuffled sequences', round(score / float(ctl.max()), 2))
+    res.measure('pattern: sense of rotation (-1: a mixer inverts the spectrum)', sense)
+    res.measure('pattern: delay from the gate time to the capture', round(off[i] / fs * 1000, 1), 'ns')
+    ph = np.angle(z[i] * np.exp(-0.5j * sense * np.pi * seq[k0:k0 + ng]))
+    ph = np.angle(np.exp(1j * (ph - np.angle(np.exp(1j * ph).mean()))))
+    res.measure('pattern: phase scatter per gate', round(float(np.degrees(ph.std())), 1), 'deg')
+    res.check('pattern: the captured phases follow the streamed sequence near its end', score >= lim, round(score, 1),
+              '>= %.1f (shuffled %.1f + %g x %.1f)' % (lim, ctl.mean(), Q.DETECT_SIGMA, ctl.std()))
+    wrong = int((np.abs(ph) > np.pi / 4).sum())
+    res.check('pattern: gates in the wrong quadrant (a shift of the whole sequence reads as delay)', wrong <= 0.05 * ng, wrong,
+              '<= %d of %d' % (0.05 * ng, ng))
+    if not board.fake:
+        s = q2.player(tone).snapshot()
+        res.check('pattern: no late, stale or underrun flag', not (s['late'] or s['stale'] or s['underrun']), s['first'], 'none')
+
+
+def body(board, args, res):
+    from qick.qick2 import stream_drv
+    if not board.desc.get('stream'):
+        raise Q.Skip('this image has no sequence streaming ([player] stream)')
+    if args.freq is None:
+        if not board.fake:
+            raise Q.Abort('--freq is required on a board (the tone frequency in MHz)')
+        args.freq = 1000.0
+    st = stream_drv.Streams(board.q2, mem=stream_drv.FakeMem() if board.fake else None)
+    st.wait_memory()
+    for part in args.parts:
+        st.next = 0
+        if part == 'pattern':
+            pattern(board, args, res, st)
+        else:
+            play(board, args, res, st, short=part == 'underrun')
+
+
+if __name__ == '__main__':
+    sys.exit(Q.main('q2t17_stream', __doc__, add_args, body))

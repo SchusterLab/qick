@@ -31,6 +31,7 @@ class FakeWindow:
         self.cap_req = {}         # START written per capture (lo, hi)
         self.cond = dict(run=0, done=0, nmark=0, mark=0, mode=0, laddr=0, ram={})
         self.writes = []
+        self.str_reg, self.str_tab, self.str_bursts = {}, {}, 0      # q2_stream: BASE and LEN, the table, BURSTS
         self.ro = {}              # per readout: queued fake results (seven words each)
         self.ro_bits = None       # fake bits for windows, cycled (see push_window)
         self.ro_model = None      # or a callable (readout, tag) -> (I, Q, bit): a planted single-shot response
@@ -111,6 +112,9 @@ class FakeWindow:
             if top.RO_REGS['RES0'] <= o < top.RO_REGS['RES0'] + 28 and q['res']:
                 return q['res'][0][(o - top.RO_REGS['RES0']) // 4]
             return 0
+        if t == 'q2_stream':                  # stream_drv.REGS; READY: every tone (no player runs here)
+            return {0x00: 0x51325354, 0x04: 0x01101000 | len(self.desc['tones']), 0x08: 1,
+                    0x0C: (1 << len(self.desc['tones'])) - 1, 0x1C: self.str_bursts}.get(o, 0)
         if t == 'q2_cond':
             c, R = self.cond, top.COND_REGS
             if o == R['STATUS']:
@@ -147,6 +151,10 @@ class FakeWindow:
             return
         if r['type'] == 'q2_rawcap' and o == top.CAP_REGS['PAGE']:
             self.page[r['capture']] = value
+        if r['type'] == 'q2_stream':
+            self.str_reg[o] = value
+            if o == 0x18:
+                self.str_tab[(value >> 4 & 0xFF, value & 15)] = (self.str_reg.get(0x10, 0), self.str_reg.get(0x14, 0))
         if r['type'] == 'q2_avg':
             self._avg_write(r, o, value)
         if r['type'] == 'q2_dacopt':

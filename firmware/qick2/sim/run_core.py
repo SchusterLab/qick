@@ -66,7 +66,8 @@ sys.path.insert(0, os.path.join(REPO, "slab", "sim", "qick2_mtbl"))
 import mtbl_model as mbl  # noqa: E402
 from q2cfg import schema, gen  # noqa: E402
 from qick.qick2 import player_drv as drv  # noqa: E402
-from qick.qick2.player_emu import Player, Slot  # noqa: E402
+from qick.qick2.player_emu import Fixed, Player, Slot, Tables  # noqa: E402
+from qick.qick2 import stream as sm  # noqa: E402
 
 VSH = os.environ.get("VIVADO_SHELL", "/opt/xilinx/vivado-shell")
 L, NENV = 16, 9
@@ -373,6 +374,9 @@ def main():
         v.w(reg[f"cap{k}"] + 0x00, 1)
         v.p(reg[f"cap{k}"] + 0x10, 2, 1)
         v.r(reg[f"cap{k}"] + 0x10)
+    strm = None
+    if schema.player_stream(c):
+        strm = stream_phase(P, v, reg, push)
     ro = None
     if P["readouts"]:
         ro = ro_phase(c, P, v, reg, load_tables, progs, push, envs)
@@ -416,6 +420,10 @@ def main():
     conv = "".join(f", .dac{d}_tdata(dac[{k}])" for k, d in enumerate(P["dac_blocks"]))
     conv += "".join(f", .adc{a}_tdata(adc[{k}])" for k, a in enumerate(P["adc_blocks"]))
     probes = []
+    if strm is not None:
+        conv += (", .mclk(mclk), .mresetn(mresetn), .mcalib(mcalib), .str_araddr(str_araddr), .str_arvalid(str_arvalid), "
+                 ".str_arready(str_arready), .str_rdata(str_rdata), .str_rresp(str_rresp), .str_rlast(str_rlast), .str_rvalid(str_rvalid)")
+        shutil.copy(os.path.join(HERE, "stream_mem.sv"), work)
     for t in tones:
         i = t["index"]
         pl, gg = f"u_core.u_player{i}", f"u_core.u_gen{i}.sg_b_top_i"
@@ -508,12 +516,14 @@ def main():
                       f"$fdisplay(fo, \"delta %0d {t['index']}\", u_core.u_player{t['index']}.t_now - u_core.u_sys.t_now);")
     t_ref = next(t["index"] for t in tones if not t["lead"])   # the bench's player time: a player without lead
     with open(os.path.join(work, "tb_cfg.svh"), "w") as f:
-        f.write(f"`define Q2_CORE q2_core_{n}\n`define ND {max(1, nd)}\n`define NA {max(1, na)}\n"
+        f.write(("`define STREAM_MEM\n" if strm is not None else "") + f"`define Q2_CORE q2_core_{n}\n`define ND {max(1, nd)}\n`define NA {max(1, na)}\n"
                 f"`define CONV_PORTS {conv}\n`define T_PLAYER u_core.u_player{t_ref}.t_now\n"
                 f"`define PROBES {' '.join(probes)}\n")
     srcs = [os.path.join(gdir, s) for s in open(os.path.join(gdir, f"sources_{n}.f")).read().split()
             if not s.endswith(f"q2_top_{n}.sv") and not s.endswith("rfb_gate.v")]
     shutil.copy(os.path.join(HERE, "tb_q2core.sv"), work)
+    if strm is not None:
+        srcs.append("stream_mem.sv")
     vhd = [s for s in srcs if s.endswith(".vhd")]
     sv = [s for s in srcs if not s.endswith((".vhd", ".svh"))]   # headers: found through -i
     adclo, adchi = (T_CAP - 100, T_CAP + 2 * CAP_LEN + 100) if not P["readouts"] else (0, 1 << 40)
@@ -530,10 +540,122 @@ def main():
         f.write(script + "\n")
     if "--nosim" not in sys.argv:
         subprocess.run(["nice", "-n", "15", VSH, "bash", os.path.join(work, "sim.sh")], check=True)
-    return check(c, P, desc, work, v, progs, pushed, envs, starts, T_CAP, cond, ro, loop, tzj, avg, swp)
+    return check(c, P, desc, work, v, progs, pushed, envs, starts, T_CAP, cond, ro, loop, tzj, avg, swp, strm)
 
 
 RO_QD = 4
+ST_WAIT, ST_START = 4000, 90000
+
+
+def stream_phase(P, v, reg, push):
+    """Case "stream" ([player] stream): every tone plays its own stream from the memory behind the
+    stream port (stream_mem.sv) at once: segments of all three formats, overrides, a pulse from the tables at the
+    end. The addresses go through q2_stream's registers, stream k of tone k."""
+    rng = np.random.default_rng(99)
+    sr = reg["stream"]
+    v.mark("stream_load")
+    v.p(sr + 0x08, 0, 1)
+    v.r(sr + 0x00)
+    v.r(sr + 0x04)
+    img, cases = {}, []
+    for t in P["tones"]:
+        i = t["index"]
+        tb = Tables(drv.default_cfg())
+        for k in range(4):
+            tb.pulse(freq=0x0A3D70A4 + 0x01234567 * (4 * i + k), phase=k << 30, gain=5000 + 900 * k, env=k, dur=[16, 32, 32, 24][k])
+        segs = []
+        for _ in range(3):
+            segs.append(sm.segment(sm.GRID8, 2 * 90, rng.choice([0, 1, 2, 3, 255], 90), 2))
+            segs.append(sm.segment(sm.SHORT32, 104, [(int(rng.integers(0, 4)), 3 + 4 * j, int(rng.integers(0, 1 << 32))) for j in range(25)]))
+            segs.append(sm.segment(sm.FULL64, 80, [(int(rng.integers(0, 4)), 2 + 5 * j, int(rng.integers(0, 16)), j % 4,
+                                                    (int(rng.integers(2000, 9000)) << 16) | int(rng.integers(0, 1 << 16)) if j % 4 == 2
+                                                    else int(rng.integers(0, 1 << 32))) for j in range(15)]))
+        data = b"".join(segs)
+        tb.block([], length=ST_WAIT, next=Fixed(1))
+        tb.block([], length=8, reps=len(segs), next=Fixed(2))
+        tb.block([(3, 2)], length=12)
+        base = 5 + 16 * i
+        img[base] = data
+        v.w(sr + 0x10, base)
+        v.w(sr + 0x14, len(data) // 8)
+        v.w(sr + 0x18, i << 4 | i)
+        v.p(sr + 0x08, 1, 0)
+        v.w(reg[f"player{i}"] + drv.CTRL, 1)
+        for kind, off, val in drv.load_ops(tb, stream=[1], opens={0: i}):
+            if kind == "w":
+                v.w(reg[f"player{i}"] + off, val)
+            else:
+                v.p(reg[f"player{i}"] + drv.STATUS, 0, 0)
+        v.w(reg[f"player{i}"] + drv.CTRL, 0)
+        cases.append((tb, data, sum(len(sm.decode(x)) for x in segs)))
+    with open(os.path.join(v.work, "smem.hex"), "w") as f:
+        for b, d in img.items():
+            d += bytes(-len(d) % 32)
+            f.write("@%x\n" % (b * 32) + "\n".join(d[j:j + 32][::-1].hex() for j in range(0, len(d), 32)) + "\n")
+    v.g(ST_START - 3000)
+    v.mark("stream_start")
+    for t in P["tones"]:
+        push(t["index"], drv.cmd_start_at(0, ST_START))
+    for t in P["tones"]:
+        v.p(sr + 0x0C, t["index"], 1)                # ready: enough is in the ring
+    v.g(ST_START + ST_WAIT + 1400)
+    v.mark("stream_done")
+    for off in (0x08, 0x0C, 0x1C):
+        v.r(sr + off)
+    for t in P["tones"]:
+        i = t["index"]
+        v.w(reg[f"player{i}"] + drv.SNAP, 1)
+        v.p(reg[f"player{i}"] + drv.STATUS, 1, 0)
+        for off in (drv.FLAGS, drv.NPULSE, drv.STREAM):
+            v.r(reg[f"player{i}"] + off)
+    return dict(cases=cases, bursts=sum(-(-len(d) // 1024) for d in img.values()))
+
+
+def stream_check(c, P, g, reads, strm, envs, arr_all, pushed, fails):
+    class Early(dict):
+        def get(self, k, d=None):
+            return -1                                 # everything is there in time
+    ld = [val for _, val in reads("stream_load") if val is not None]
+    rr = [val for _, val in reads("stream_done")]
+    npl = {}
+    ch_exp = {}
+    for t in P["tones"]:
+        i = t["index"]
+        tb, data, _ = strm["cases"][i]
+        n_start = [k for k, w in enumerate(pushed[i]) if w == drv.cmd_start_at(0, ST_START)][0]
+        arr = arr_all[i][n_start]
+        t0 = arr - 10
+        p = sm.StreamPlayer(tb, [data] * (i + 1), stream=[1], opens={0: i})
+        p.rd = sm.TraceReader([data] * (i + 1), Early(), Early())
+        inp = drv.cmd_inputs([(arr, pushed[i][n_start])], drv.default_cfg(), t0)
+        for k in range(ST_START - t0 + ST_WAIT + 1400):
+            p.step(inp.get(k) if isinstance(inp, dict) else inp[k] if k < len(inp) else None)
+        res = types.SimpleNamespace(pulses=[r[1] for r in p.log if r[0] == "pulse"])
+        npl[i] = len(res.pulses)
+        fl = p.flags
+        if fl.late or fl.underrun or fl.overlap or fl.stale:
+            print(f"case stream, tone {i}: the model has flags {fl}")
+        ch_exp.setdefault(t["channel"], []).append((expected_tone(res, t0, envs[i], ST_START + ST_WAIT + 1700), fl))
+    for ci, ex in ch_exp.items():
+        s = np.clip(np.sum([e for e, _ in ex], axis=0), -32768, 32767)
+        dk = P["dac_blocks"].index(c["channels"][ci]["dac"])
+        dac_compare(f"case stream, channel {c['channels'][ci]['name']} ({sum(npl[t['index']] for t in P['tones'] if t['channel'] == ci)} pulses)",
+                    s, g["dac"].get(dk, {}), fails)
+    nt = len(P["tones"])
+    ok = ld[-2:] == [0x51325354, 0x01101000 | nt] and rr[0] == 1 and rr[1] == (1 << nt) - 1 and rr[2] == strm["bursts"]
+    print(f"stream registers: ID, INFO {[hex(x) for x in ld[-2:]]}, STATUS 0x{rr[0]:X}, READY 0x{rr[1]:X}, BURSTS {rr[2]} "
+          f"(want {strm['bursts']}): {'ok' if ok else 'FAIL'}")
+    if not ok:
+        fails.append("stream registers")
+    for t in P["tones"]:
+        i = t["index"]
+        f_, n_, s_ = rr[3 + 3 * i:6 + 3 * i]
+        fl = ch_exp[t["channel"]][[x["index"] for x in P["tones"] if x["channel"] == t["channel"]].index(i)][1]
+        want = int(fl.late) | int(fl.overlap) << 1 | int(fl.stale) << 2 | int(fl.underrun) << 3
+        okp = (f_ & 0xFF) == want and not want & 0xD and n_ == npl[i] and s_ & 7 == 0
+        print(f"   tone {i}: flags 0x{f_ & 0xFF:X} (model 0x{want:X}), pulses {n_} (model {npl[i]}), STREAM 0x{s_:X}: {'ok' if okp else 'FAIL'}")
+        if not okp:
+            fails.append(f"stream case tone {i}")
 
 
 def ro_phase(c, P, v, reg, load_tables, progs, push, envs):
@@ -1879,7 +2001,7 @@ def tone_exps(res, t0, env, nclk, i):
 
 
 def check(c, P, desc, work, v, progs, pushed, envs, starts, T_CAP, cond=None, ro=None, loop=None, tzj=None, avg=None,
-          swp=None):
+          swp=None, strm=None):
     g = parse(os.path.join(work, "out.txt"))
     g["gdir"] = os.path.join(work, "gen")
     fails = []
@@ -2062,6 +2184,8 @@ def check(c, P, desc, work, v, progs, pushed, envs, starts, T_CAP, cond=None, ro
             fails.append(f"capture {k}")
         if not okl:
             fails.append(f"capture {k} late")
+    if strm is not None:
+        stream_check(c, P, g, reads, strm, envs, arr_all, pushed, fails)
     if ro is not None:
         ro_check(c, P, g, reads, ro, fails)
     if cond is not None:

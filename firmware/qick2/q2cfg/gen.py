@@ -119,6 +119,8 @@ def player_params(t, c):
         prm.update(SLIM=1, PASS=0, T_OFF=prm["T_OFF"] - schema.SLIM_CLOCKS)
     if t.get("ramps"):
         prm.update(CHIRP=1, RAMP_WORD=1)
+    if schema.player_stream(c):
+        prm.update(STREAM=1)
     return prm
 
 
@@ -141,6 +143,7 @@ SOURCES_TOP = ["projects/slab_tprocv2_216/hdl/rfb_gate.v"]
 SHELL_IP = ["qick_vec2bit"]          # QICK IP cells in the shell (rfb_control)
 SOURCES_RO = ["ip/qick2_readout_v1/src/qick2_ro_pkg.sv", "ip/qick2_readout_v1/src/qick2_ro_tone.sv",
               "ip/qick2_readout_v1/src/qick2_readout.sv", "qick2/hdl/q2_ro.sv"]
+SOURCES_STREAM = ["qick2/hdl/q2_stream_ch.sv", "qick2/hdl/q2_stream_rd.sv", "qick2/hdl/q2_stream.sv"]
 SOURCES_COND = ["qick2/hdl/q2_helper.sv", "qick2/hdl/riscq/rq_np_zicond_mulreg.v", "qick2/hdl/q2_cond.sv",
                 "qick2/hdl/q2_cond_cdc.sv"]
 
@@ -204,6 +207,8 @@ def plan(c):
     regions = [dict(region=0, name="sys", type="q2_sys"), dict(region=1, name="cmd", type="q2_cmd_sw")]
     if c.get("conductor"):
         regions.append(dict(region=2, name="cond", type="q2_cond"))
+    if schema.player_stream(c):
+        regions.append(dict(region=3, name="stream", type="q2_stream"))
     for t in tones:
         b = 16 + 3 * t["index"]
         regions += [dict(region=b, name=f"player{t['index']}", type="qick2_player_axi", tone=t["index"]),
@@ -272,6 +277,11 @@ def gen_core(c, P):
         ports.append(f"output wire [255:0] dac{d}_tdata")
     for ad in P["adc_blocks"]:
         ports.append(f"input  wire [127:0] adc{ad}_tdata")
+    STR = schema.player_stream(c)
+    if STR:
+        ports += ["input  wire mclk", "input  wire mresetn", "input  wire mcalib", "output wire [31:0] str_araddr",
+                  "output wire str_arvalid", "input  wire str_arready", "input  wire [255:0] str_rdata",
+                  "input  wire [1:0] str_rresp", "input  wire str_rlast", "input  wire str_rvalid"]
     a("   " + ",\n   ".join(ports))
     a(");")
     a("")
@@ -409,6 +419,16 @@ def gen_core(c, P):
         else:
             a("assign pc_tdata = cmd_tdata; assign pc_tvalid = cmd_tvalid; assign cmd_tready = pc_tready;")
         a("")
+    if STR:
+        a("// ---------------------------------------------------------------- pulse records from the PL memory")
+        a(f"wire [{NT}-1:0] st_rst, so_valid, sh_we, sh_room, sr_we, sr_room, st_rdy, st_ferr;")
+        a(f"wire [{NT}*4-1:0] so_idx; wire [{NT}*40-1:0] sh_dat; wire [{NT}*62-1:0] sr_dat; wire [{NT}*13-1:0] st_lvl;")
+        a(f"q2_stream #(.NT({NT})) u_stream (.aclk(aclk), .aresetn(aresetn), {axi(idx['stream'], prefix='s_')},")
+        a("   .gclk(gclk), .st_rst(st_rst), .so_valid(so_valid), .so_idx(so_idx), .sh_we(sh_we), .sh_dat(sh_dat), .sh_room(sh_room),")
+        a("   .sr_we(sr_we), .sr_dat(sr_dat), .sr_room(sr_room), .st_rdy(st_rdy), .st_ferr(st_ferr), .st_lvl(st_lvl),")
+        a("   .mclk(mclk), .mresetn(mresetn), .mcalib(mcalib), .m_araddr(str_araddr), .m_arvalid(str_arvalid), .m_arready(str_arready),")
+        a("   .m_rdata(str_rdata), .m_rresp(str_rresp), .m_rlast(str_rlast), .m_rvalid(str_rvalid));")
+        a("")
     gpp = c.get("generator") or {k: 0 for k in schema.GEN_PIPE}
     for t in tones:
         i = t["index"]
@@ -430,6 +450,10 @@ def gen_core(c, P):
         a(f"   .aclk(gclk), .aresetn(gr_p{i}),")
         a(f"   .s_cmd_axis_tdata(pc_tdata[168*{i} +: 168]), .s_cmd_axis_tvalid(pc_tvalid[{i}]), .s_cmd_axis_tready(pc_tready[{i}]),")
         a(f"   .m_wave_axis_tdata(wave{i}_tdata), .m_wave_axis_tvalid(wave{i}_tvalid), .m_wave_axis_tready(wave{i}_tready),")
+        if STR:
+            a(f"   .st_rst(st_rst[{i}]), .so_valid(so_valid[{i}]), .so_idx(so_idx[4*{i} +: 4]), .sh_we(sh_we[{i}]), .sh_dat(sh_dat[40*{i} +: 40]), "
+              f".sh_room(sh_room[{i}]), .sr_we(sr_we[{i}]), .sr_dat(sr_dat[62*{i} +: 62]), .sr_room(sr_room[{i}]),")
+            a(f"   .st_rdy(st_rdy[{i}]), .st_ferr(st_ferr[{i}]), .st_lvl(st_lvl[13*{i} +: 13]),")
         a(f"   .t_clk(gclk), .t_time_abs(t_now));")
         if schema.player_pipe(c) != 12:
             # qick2_player_axi does not pass PIPE on: set it on the player inside (one more emitter stage)
@@ -561,6 +585,15 @@ def gen_core(c, P):
 # ------------------------------------------------------------------------------------------------
 # q2_top
 # ------------------------------------------------------------------------------------------------
+# the DDR4 pins of the shell with [player] stream (placed by the controller from the board files)
+DDR4_PINS = [("act_n", "output", ""), ("adr", "output", "[16:0] "), ("ba", "output", "[1:0] "), ("bg", "output", "[1:0] "),
+             ("ck_c", "output", ""), ("ck_t", "output", ""), ("cke", "output", ""), ("cs_n", "output", "[1:0] "),
+             ("dm_n", "inout ", "[3:0] "), ("dq", "inout ", "[31:0] "), ("dqs_c", "inout ", "[3:0] "),
+             ("dqs_t", "inout ", "[3:0] "), ("odt", "output", ""), ("reset_n", "output", "")]
+STOCK_DDR4 = os.path.join(FW, "projects", "qick_tprocv2_216_standard", "bd_2023-1.tcl")   # the controller's settings
+STREAM_MEM = 0x5_0000_0000       # PS address of the PL DDR4 (4 GB, second PS master port)
+
+
 def gen_top(c, P):
     n = c["name"].replace("-", "_")
     rfb = c["rf_board"]["present"]
@@ -582,6 +615,10 @@ def gen_top(c, P):
               "output wire [1:0] CLK104_CLK_SPI_MUX_SEL_LS"]
     if rfb:
         ports += [f"output wire {p}" for p in RFB_OUT] + [f"input  wire {p}" for p in RFB_IN]
+    STR = schema.player_stream(c)
+    if STR:
+        ports += [f"{d} wire {w}ddr4_sdram_c0_{p}" for p, d, w in DDR4_PINS]
+        ports += ["input  wire default_sysclk_c0_300mhz_clk_p", "input  wire default_sysclk_c0_300mhz_clk_n"]
     a("   " + ",\n   ".join(ports))
     a(");")
     a("")
@@ -643,6 +680,19 @@ def gen_top(c, P):
           "   .CLK104_CLK_SPI_MUX_SEL_LS(CLK104_CLK_SPI_MUX_SEL_LS)",
           "   .fw_uid_in(uid)", "   .fw_uid_valid_in(uid_valid)",
           "   .gate_ctrl(gate_ctrl)", "   .gate_status(gate_status)"]
+    if STR:
+        a("wire mclk, mresetn, mcalib, str_arvalid, str_arready, str_rlast, str_rvalid;")
+        a("wire [31:0] str_araddr; wire [255:0] str_rdata; wire [1:0] str_rresp;")
+        s += [f"   .ddr4_sdram_c0_{p}(ddr4_sdram_c0_{p})" for p, _, _ in DDR4_PINS]
+        s += ["   .default_sysclk_c0_300mhz_clk_p(default_sysclk_c0_300mhz_clk_p)",
+              "   .default_sysclk_c0_300mhz_clk_n(default_sysclk_c0_300mhz_clk_n)",
+              "   .ddr_ui_clk(mclk)", "   .ddr_aresetn(mresetn)", "   .ddr_calib(mcalib)",
+              "   .S_AXI_STR_araddr(str_araddr)", "   .S_AXI_STR_arlen(8'd31)", "   .S_AXI_STR_arsize(3'd5)",
+              "   .S_AXI_STR_arburst(2'b01)", "   .S_AXI_STR_arcache(4'b0011)", "   .S_AXI_STR_arprot(3'b000)",
+              "   .S_AXI_STR_arlock(1'b0)", "   .S_AXI_STR_arqos(4'd0)",
+              "   .S_AXI_STR_arvalid(str_arvalid)", "   .S_AXI_STR_arready(str_arready)", "   .S_AXI_STR_rdata(str_rdata)",
+              "   .S_AXI_STR_rresp(str_rresp)", "   .S_AXI_STR_rlast(str_rlast)", "   .S_AXI_STR_rvalid(str_rvalid)",
+              "   .S_AXI_STR_rready(1'b1)"]
     if rfb:
         for p in RFB_OUT:
             if p != "TWOMHZ_1V8_PWR_SYNC" and not p.startswith("SPARE"):
@@ -684,7 +734,10 @@ def gen_top(c, P):
         core.append(f"   .s_axi_{sig}(q2_{sig}),")
     core.append("   .uid(uid), .uid_valid(uid_valid), .gclk(gclk), .rclk(rclk)" +
                 "".join(f",\n   .dac{d}_tdata(dac{d}_tdata)" for d in P["dac_blocks"]) +
-                "".join(f",\n   .adc{ad}_tdata(adc{ad}_tdata)" for ad in P["adc_blocks"]) + ");")
+                "".join(f",\n   .adc{ad}_tdata(adc{ad}_tdata)" for ad in P["adc_blocks"]) +
+                (",\n   .mclk(mclk), .mresetn(mresetn), .mcalib(mcalib), .str_araddr(str_araddr), .str_arvalid(str_arvalid), "
+                 ".str_arready(str_arready),\n   .str_rdata(str_rdata), .str_rresp(str_rresp), .str_rlast(str_rlast), "
+                 ".str_rvalid(str_rvalid)" if STR else "") + ");")
     a("\n".join(core))
     a("endmodule")
     return "\n".join(L) + "\n"
@@ -769,8 +822,13 @@ def gen_shell(c, P):
     a("  set parentObj [get_bd_cells /]")
     a("  current_bd_instance $parentObj")
     a(ps)
+    STR = schema.player_stream(c)
     a("  # QICK II: one master port (HPM0 FPD, 32 bits), no PS slave ports, no interrupts")
-    a("  set_property -dict [list CONFIG.PSU__USE__M_AXI_GP1 {0} CONFIG.PSU__USE__S_AXI_GP0 {0} \\")
+    if STR:
+        a("  # ([player] stream: and HPM1 FPD, 128 bits, to the PL DDR4)")
+        a("  set_property -dict [list CONFIG.PSU__USE__M_AXI_GP1 {1} CONFIG.PSU__MAXIGP1__DATA_WIDTH {128} CONFIG.PSU__USE__S_AXI_GP0 {0} \\")
+    else:
+        a("  set_property -dict [list CONFIG.PSU__USE__M_AXI_GP1 {0} CONFIG.PSU__USE__S_AXI_GP0 {0} \\")
     a("    CONFIG.PSU__USE__IRQ0 {0} CONFIG.PSU__MAXIGP0__DATA_WIDTH {32}] $zynq_ultra_ps_e_0")
     a("")
     nmi = 1 + (5 if rfb else 0) + 3 + 1
@@ -847,6 +905,40 @@ def gen_shell(c, P):
         a("  create_bd_port -dir I rfb_DB_1V8_SDO")
         a("  create_bd_port -dir I rfb_DAC_1V8_BIAS_SDO")
     a("")
+    if STR:
+        m = re.search(r"(  set ddr4_0 \[ create_bd_cell .*?\] \$ddr4_0\n)", open(STOCK_DDR4).read(), re.S)
+        a("  # PL DDR4: the stock design's controller; the PS (HPM1) and the fabric's stream reader share its port")
+        a(m.group(1))
+        a("""  set_property CONFIG.C0.DDR4_AxiNarrowBurst {false} [get_bd_cells ddr4_0]
+  create_bd_intf_port -mode Master -vlnv xilinx.com:interface:ddr4_rtl:1.0 ddr4_sdram_c0
+  set ck300 [create_bd_intf_port -mode Slave -vlnv xilinx.com:interface:diff_clock_rtl:1.0 default_sysclk_c0_300mhz]
+  set_property CONFIG.FREQ_HZ {300000000} $ck300
+  create_bd_cell -type ip -vlnv xilinx.com:ip:proc_sys_reset:5.0 rst_ddr4
+  create_bd_cell -type ip -vlnv xilinx.com:ip:smartconnect:1.0 ddr_sc
+  set_property -dict [list CONFIG.NUM_SI {2} CONFIG.NUM_MI {1} CONFIG.NUM_CLKS {2}] [get_bd_cells ddr_sc]
+  create_bd_port -dir O -type clk ddr_ui_clk
+  create_bd_port -dir O -type rst ddr_aresetn
+  create_bd_port -dir O ddr_calib
+  set S_AXI_STR [create_bd_intf_port -mode Slave -vlnv xilinx.com:interface:aximm_rtl:1.0 S_AXI_STR]
+  connect_bd_net [get_bd_pins ddr4_0/c0_ddr4_ui_clk] [get_bd_ports ddr_ui_clk] [get_bd_pins rst_ddr4/slowest_sync_clk] [get_bd_pins ddr_sc/aclk1]
+  set uif [get_property CONFIG.FREQ_HZ [get_bd_pins ddr4_0/c0_ddr4_ui_clk]]
+  puts "SHELL ddr4 user clock $uif Hz"
+  set_property -dict [list CONFIG.ADDR_WIDTH {32} CONFIG.DATA_WIDTH {256} CONFIG.PROTOCOL {AXI4} CONFIG.READ_WRITE_MODE {READ_ONLY} \\
+    CONFIG.ID_WIDTH {0} CONFIG.HAS_BURST {1} CONFIG.HAS_CACHE {1} CONFIG.HAS_LOCK {0} CONFIG.HAS_QOS {0} CONFIG.HAS_REGION {0} CONFIG.HAS_PROT {1} \\
+    CONFIG.MAX_BURST_LENGTH {32} CONFIG.NUM_READ_OUTSTANDING {32} CONFIG.SUPPORTS_NARROW_BURST {0} CONFIG.FREQ_HZ $uif] $S_AXI_STR
+  set_property CONFIG.ASSOCIATED_BUSIF {S_AXI_STR} [get_bd_ports ddr_ui_clk]
+  connect_bd_intf_net [get_bd_intf_ports ddr4_sdram_c0] [get_bd_intf_pins ddr4_0/C0_DDR4]
+  connect_bd_intf_net [get_bd_intf_ports default_sysclk_c0_300mhz] [get_bd_intf_pins ddr4_0/C0_SYS_CLK]
+  connect_bd_intf_net [get_bd_intf_pins zynq_ultra_ps_e_0/M_AXI_HPM1_FPD] [get_bd_intf_pins ddr_sc/S00_AXI]
+  connect_bd_intf_net [get_bd_intf_ports S_AXI_STR] [get_bd_intf_pins ddr_sc/S01_AXI]
+  connect_bd_intf_net [get_bd_intf_pins ddr_sc/M00_AXI] [get_bd_intf_pins ddr4_0/C0_DDR4_S_AXI]
+  connect_bd_net [get_bd_pins zynq_ultra_ps_e_0/pl_clk0] [get_bd_pins ddr_sc/aclk] [get_bd_pins zynq_ultra_ps_e_0/maxihpm1_fpd_aclk]
+  connect_bd_net [get_bd_pins rst_ps8_0_99M/interconnect_aresetn] [get_bd_pins ddr_sc/aresetn]
+  connect_bd_net [get_bd_pins rst_ps8_0_99M/bus_struct_reset] [get_bd_pins ddr4_0/sys_rst]
+  connect_bd_net [get_bd_pins ddr4_0/c0_ddr4_ui_clk_sync_rst] [get_bd_pins rst_ddr4/ext_reset_in]
+  connect_bd_net [get_bd_pins rst_ddr4/peripheral_aresetn] [get_bd_pins ddr4_0/c0_ddr4_aresetn] [get_bd_ports ddr_aresetn]
+  connect_bd_net [get_bd_pins ddr4_0/c0_init_calib_complete] [get_bd_ports ddr_calib]""")
+        a("")
     a("  # connections")
     ps_ = "zynq_ultra_ps_e_0"
     ic = "ps8_0_axi_periph"
@@ -917,6 +1009,12 @@ def gen_shell(c, P):
     for sname, off, rng in seg:
         a(f"  assign_bd_address -offset 0x{off:012X} -range 0x{rng:08X} -target_address_space "
           f"[get_bd_addr_spaces {ps_}/Data] [get_bd_addr_segs {sname}] -force")
+    if STR:
+        ms = "ddr4_0/C0_DDR4_MEMORY_MAP/C0_DDR4_ADDRESS_BLOCK"
+        a(f"  assign_bd_address -offset 0x{STREAM_MEM:012X} -range 0x000100000000 -target_address_space "
+          f"[get_bd_addr_spaces {ps_}/Data] [get_bd_addr_segs {ms}] -force")
+        a(f"  assign_bd_address -offset 0x00000000 -range 0x000100000000 -target_address_space [get_bd_addr_spaces S_AXI_STR] "
+          f"[get_bd_addr_segs {ms}] -force")
     a("  validate_bd_design")
     a("  save_bd_design")
     a("}")
@@ -996,7 +1094,16 @@ def gen_xdc(c, P):
             "# (the bench asserts it: q2_ro.sv). The template table is written and read in R: no exception.",
             "set_multicycle_path 2 -setup -start -from [get_cells -hier -filter {NAME =~ *u_ro*/g_w_reg* && IS_SEQUENTIAL}] -to $clk_r",
             "set_multicycle_path 1 -hold -start -from [get_cells -hier -filter {NAME =~ *u_ro*/g_w_reg* && IS_SEQUENTIAL}] -to $clk_r",
-            ] if P["readouts"] else []) + floorplan(c, P) + [
+            ] if P["readouts"] else []) + ([
+            "# streaming: the DDR4 controller's user clock against G and AXI. q2_pp (rings) and q2_stream (table) hold a",
+            "# word while its toggle passes two flip-flops: 3.0 ns is under two G periods, the shortest wait. No bus",
+            "# skew bound is needed: each bit is bounded absolutely.",
+            "set clk_m [get_clocks -of_objects [get_pins -hier -filter {NAME =~ *ddr4_0/c0_ddr4_ui_clk}]]",
+            "set_max_delay -datapath_only -from $clk_m -to $clk_g 3.0",
+            "set_max_delay -datapath_only -from $clk_g -to $clk_m 3.0",
+            "set_max_delay -datapath_only -from $clk_axi -to [get_cells -hier -filter {(NAME =~ u_core/u_stream/mt_s_reg* || NAME =~ u_core/u_stream/mt_base_reg* || NAME =~ u_core/u_stream/mt_len_reg* || NAME =~ u_core/u_stream/mt_addr_reg*) && IS_SEQUENTIAL}] 5.0",
+            "set_max_delay -datapath_only -from $clk_m -to [get_cells -hier -filter {(NAME =~ u_core/u_stream/at_s_reg* || NAME =~ u_core/u_stream/nb_a0_reg* || NAME =~ u_core/u_stream/ok_a0_reg* || NAME =~ u_core/u_stream/er_a0_reg*) && IS_SEQUENTIAL}] 3.0",
+            ] if schema.player_stream(c) else []) + floorplan(c, P) + [
             "# asynchronous resets into the clock domains (synchronised in the design)",
             "set_false_path -to [get_pins -hier -filter {NAME =~ */g_rs_reg*/CLR || NAME =~ */r_rs_reg*/CLR || NAME =~ *ag_s_reg*/CLR || NAME =~ *ar_s_reg*/CLR}]",
             ]
@@ -1205,6 +1312,7 @@ report_timing_summary -max_paths 20 -report_unconstrained -file $here/timing_sum
 report_clock_interaction -file $here/clock_interaction.rpt
 report_utilization -file $here/utilization.rpt
 report_utilization -hierarchical -hierarchical_depth 3 -file $here/utilization_hier.rpt
+report_bus_skew -file $here/bus_skew.rpt
 report_route_status -file $here/route_status.rpt
 report_cdc -details -file $here/cdc.rpt
 report_timing -max_paths 100 -nworst 1 -unique_pins -file $here/worst_paths.rpt
@@ -1329,6 +1437,8 @@ def gen_description(c, P, seg, uid):
         flags=flags,
         timing=timing(c), result_bits=schema.result_bits(c),
         rf_board=c["rf_board"],
+        **({"stream": dict(regs=reg["stream"]["addr"], mem=STREAM_MEM, mem_bytes=1 << 32, ring_bytes=16384, entries=16,
+                           version=1)} if schema.player_stream(c) else {}),
         conductor=dict(c["conductor"], regs=reg["cond"]["addr"]) if c.get("conductor") else None,
         config=c)
 
@@ -1444,7 +1554,8 @@ def generate(c, outdir, uid=None, src_at=None):
              if schema.has_multi(c, "limited") else []) + \
             (["qick2/hdl/q2_avg.sv"] if any(ro.get("averager") for ro in c.get("readouts", [])) else []) + \
             (["qick2/hdl/q2_rawcap.sv"] if any(cp.get("type") == "q2_rawcap" for cp in c["captures"]) else []) + \
-            (["qick2/hdl/q2_axis_skid.sv"] if schema.cmd_slice_clocks(c) else [])
+            (["qick2/hdl/q2_axis_skid.sv"] if schema.cmd_slice_clocks(c) else []) + \
+            (SOURCES_STREAM if schema.player_stream(c) else [])
     pending = dict(src_at or {})
     for s in SOURCES_CORE + extra + (SOURCES_RO if c.get("readouts") else []) + (SOURCES_COND if c.get("conductor") else []) + (SOURCES_TOP if c["rf_board"]["present"] else []):
         dst = os.path.join(outdir, "src", os.path.basename(s))

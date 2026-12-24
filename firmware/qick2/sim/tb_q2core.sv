@@ -42,6 +42,12 @@ wire [255:0] dac [`ND];
 logic [127:0] adc [`NA];
 longint unsigned rcnt = 0;
 
+`ifdef STREAM_MEM
+wire mclk, mresetn, mcalib, str_arvalid, str_arready, str_rlast, str_rvalid;
+wire [31:0] str_araddr; wire [255:0] str_rdata; wire [1:0] str_rresp;
+stream_mem u_smem (.araddr(str_araddr), .arvalid(str_arvalid), .arready(str_arready), .rdata(str_rdata), .rresp(str_rresp),
+   .rlast(str_rlast), .rvalid(str_rvalid), .mclk(mclk), .mresetn(mresetn), .calib(mcalib));
+`endif
 `Q2_CORE u_core (
    .aclk(aclk), .aresetn(aresetn),
    .s_axi_awaddr(awaddr), .s_axi_awvalid(awvalid), .s_axi_awready(awready),

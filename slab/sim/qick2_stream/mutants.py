@@ -1,0 +1,98 @@
+"""Mutants of the streaming hardware that the benches must catch.
+
+    python mutants.py WORKDIR [NAME ...]
+
+Each mutant changes one thing in a copy of the sources; bench.py runs the suites named for it (one channel
+or three, all stalls as measured) until one fails. Exit status 1 if a mutant is not caught. The unchanged
+sources must pass the same suites (run first, as "none").
+"""
+import os
+import subprocess
+import sys
+from multiprocessing.pool import ThreadPool
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+FW = os.path.normpath(os.path.join(HERE, "..", "..", "..", "firmware"))
+P, C, R = ("ip/qick2_player_v1/src/qick2_player.sv", "qick2/hdl/q2_stream_ch.sv", "qick2/hdl/q2_stream_rd.sv")
+RB, MX, BR, ST, BD, M3 = (["rb", "--gates=5000"], ["mixed", "--cases=10", "--seed=5"], ["branch", "--cases=8", "--seed=5"],
+                          ["starve", "--cases=8", "--seed=5"], ["bad", "--cases=6", "--seed=5"], ["mixed", "--n=3", "--cases=3", "--seed=5"])
+M = [
+    # the horizon compare in two halves (item: one register)
+    ("hz_low", P, "(hzg_r || (hze_r && hzl_r))", "(hzg_r || hze_r)", [MX, ST]),
+    ("hz_strict", P, "hzl_r <= hz[0].H[HZL-1:0] <= tHz_r[HZL-1:0];", "hzl_r <= hz[0].H[HZL-1:0] < tHz_r[HZL-1:0];", [MX, ST]),
+    # player: overrides, counts, faults
+    ("ovr_phase", P, "(vq[1:0] == 2'd1) ? vq[33:2]", "(vq[1:0] == 2'd1) ? {vq[33:18], 16'd0}", [MX]),
+    ("ovr_gain", P, "ov_g <= e5.st && vq[1:0] == 2'd2", "ov_g <= 1'b0", [MX]),
+    ("ovr_inc", P, "ov_i <= e5.st && vq[1:0] == 2'd3", "ov_i <= vq[1:0] == 2'd3", [MX]),
+    ("no_toff", P, "assign rqx = {rq_r[7:0], pto[rq_r[7:0]]}", "assign rqx = {rq_r[7:0], 4'd0}", [MX]),
+    ("no_wait_flag", P, "wait_r <= !popR_s && (wait_r || (i1.v && cred_r && hvS_r));", "wait_r <= 1'b0;", [ST]),
+    ("late_edge", P, "ep[7+EX].r.S <= tA0_r && !rst_i;", "ep[7+EX].r.S < tA0_r && !rst_i;", [ST]),
+    ("no_dry_flag", P, "fr_dr <= STREAM && dry_r && !dryD_r && i1.v;", "fr_dr <= 1'b0;", [ST, BR]),
+    ("rec_number", P, "ea   = (STREAM && hvS_r) ? er_r[SAW:0]", "ea   = (STREAM && hvS_r) ? er_r[SAW:0] + 1'b1", [MX]),
+    ("open_early", P, "else if (opn_r && nsd_r == 0)", "else if (opn_r)", [BR, MX]),
+    ("open_keeps", P, "if (so_valid) begin rwp <= rrE;  rc <= '0;  rec_v <= 1'b0; end", "", [BR, BD]),
+    ("open_ignore", P, "ign1 <= so_valid;  ign2 <= ign1;", "ign1 <= 1'b0;  ign2 <= 1'b0;", [BR, BD, ST]),
+    ("start_stream", P, "hmn = cq_m[chW_r] || (STREAM && wstx[chW_r].st);", "hmn = cq_m[chW_r];", [BD]),
+    ("seg_n", P, "pn = (STREAM && cx_r.st) ? KW'(hn_r)", "pn = (STREAM && cx_r.st) ? KW'(hn_r[11:0])", [RB]),
+    # channel
+    ("rest_played", C, "assign sr_we = ov && !(og && &od[7:0]);", "assign sr_we = ov;", [MX]),
+    ("short_first", C, "if (bo.first) tt <= '0;", "", [MX]),
+    ("pad_grid", C, "|| (lastw && 12'(rem) <= {3'd0, wd, 1'b0})", "", [MX]),
+    ("empty_seg", C, "exph <= p_zero;", "exph <= 1'b0;", [MX]),
+    ("magic", C, "q[63:50] == MAGIC && ", "", [BD]),
+    ("vis_early", C, "return !d[PT-1];", "return 1'b1;", [RB, MX]),
+    ("rdb_ahead", C, "a_in({gseq, oidx, rp[PT-1:7]})", "a_in({gseq, oidx, 6'(rp[PT-1:7] + 6'd3)})", [RB]),
+    ("stall_late", C, "stall <= bn >= 6'd26 || !sh_room;", "stall <= bn >= 6'd32 || !sh_room;", [MX, RB]),
+    ("start_zero", C, "rp <= {g_start, 7'd0};  rp1 <= {g_start, 7'd1};", "rp <= {g_start[5:4], 11'd0};  rp1 <= {g_start[5:4], 11'd1};", [MX, BR]),
+    ("full_time", C, "(wf == 2'd2) ? w[23:8]", "(wf == 2'd2) ? {1'b0, w[22:8]}", [MX]),
+    # reader
+    ("ring_over", R, "6'(reqb[c] - c_rdb[6*c +: 6]) < 6'(1 << RBW)", "6'(reqb[c] - c_rdb[6*c +: 6]) < 6'((1 << RBW) + 2)", [RB, BR]),
+    ("tail", R, "{reqb[ch], pr[28:22]}}", "{reqb[ch] + 6'd1, 7'd0}}", [BD, MX, BR]),
+    ("next_addr", R, "pr[21:0] + 1'b1}", "pr[21:0]}", [MX, RB]),
+    ("vis_before_data", R, "gdone <= fv[1] ? N'(1) << fc[1] : '0;", "gdone <= (rvalid && !v1) ? N'(1) << cur.c : '0;", [RB, MX]),
+    ("wrong_client", R, "c_we <= v1 ? N'(1) << cur.c : '0;", "c_we <= v1 ? N'(1) << oin.c : '0;", [M3]),
+    ("old_vis", R, "c_vis[13*c +: 13] <= {reqb[c], 7'd0};  c_eos[c] <= 1'b0; end", "end", [BR, MX]),
+    ("table_index", R, "tab[{ch, c_oidx[4*ch +: 4]}]", "tab[{ch, c_oidx[3:0]}]", [M3]),
+]
+
+
+def one(a):
+    work, (name, f, old, new, suites) = a
+    d = os.path.join(work, name)
+    os.makedirs(d, exist_ok=True)
+    for x in (P, C, R):
+        s = open(os.path.join(FW, x)).read()
+        if x == f:
+            if s.count(old) != 1:
+                return name, None, "%d places match" % s.count(old)
+            s = s.replace(old, new)
+        with open(os.path.join(d, os.path.basename(x)), "w") as g:
+            g.write(s)
+    for s in suites:
+        r = subprocess.run([sys.executable, os.path.join(HERE, "bench.py"), os.path.join(d, s[0])] + s, capture_output=True,
+                           text=True, env=dict(os.environ, QICK2_STREAM_RTL=d))
+        out = (r.stdout + r.stderr[-300:]).strip()
+        if r.returncode:
+            return name, "syntax" not in out and "ERROR" not in out, s[0] + ": " + out.splitlines()[0][:200]
+    return name, False, "not caught by " + ", ".join(s[0] for s in suites)
+
+
+def main():
+    work = os.path.abspath(sys.argv[1])
+    sel = [m for m in M if not sys.argv[2:] or m[0] in sys.argv[2:]]
+    ref = ("none", None, None, None, [RB, MX, BR, ST, BD, M3])
+    with ThreadPool(6) as p:
+        res = p.map(one, [(work, m) for m in ([ref] if not sys.argv[2:] else []) + sel], 1)
+    bad = 0
+    for name, ok, why in res:
+        if name == "none":
+            ok = why.startswith("not caught")
+            why = "unchanged sources pass" if ok else why
+        bad += not ok
+        print("%-16s %s  %s" % (name, "ok " if ok else "BAD", why))
+    print("SUMMARY: %d mutants, %d problems" % (len(sel), bad))
+    return bool(bad)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
