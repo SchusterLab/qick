@@ -2820,3 +2820,16 @@ q2t18, q2t19, q2t20: dry run only.
   instruction are a rough model: a taken branch costs 6 clocks, not 3, a multiply 4, not 2). This may be most of the
   198 against 170 G seen on the board. `slab/sim/qick2_conductor/model/rq_timing.py` has the exact costs. Not changed here;
   the new board tests leave room for it.
+
+## 2026-12-24: conductor streams, frames and direct feedback on a board (branch `lab/qick2-stream`)
+
+Image `g1-bfg1-branch` on a ZCU216, two tones.
+
+| Test | Result |
+|---|---|
+| q2t20 feedback without the conductor | from the end of the last window to the conditional pulse: **54 G (100 ns)** on a result bit, one or two thresholds; **60 G (112 ns)** on parity, majority, any or all of three windows. As the emulator. Every branch went the way the measured I values ask for. Converters and cable not included. The run is marked failed for a wrong expectation in the test: six different outcomes occurred where it wanted exactly five; all six are possible with noise. Corrected |
+| q2t18 streams chosen by the conductor | pass: 3 x 20000 shots, a new random sequence per shot and tone, 82 million gates per tone at 3.7 ns, counts exact, no flag |
+| q2t19 eight frames | pass: frames read back bit for bit after 20000 shots with new values every shot (three seeds); captured pulses in all frames have the predicted phases, none more than 45 deg off |
+| q2t17 streaming | pass again on this image |
+
+With the conductor in the loop the same feedback took 374 to 435 ns.

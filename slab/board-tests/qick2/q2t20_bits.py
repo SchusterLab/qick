@@ -199,7 +199,7 @@ def body(board, args, res):
         if first is not None:
             res.measure('%s: feedback latency, last window end to conditional pulse' % what, '%d G = %.0f ns (emulator %s G)' % (first, first / g, lim))
             res.check('%s: latency as the emulator' % what, lim is not None and abs(first - lim) <= args.latency_tol, first, '%s +- %d' % (lim, args.latency_tol))
-            res.check('%s: every way was taken' % what, rows[-1][4] == (2, 3, 2, 5)[kind] or rounds < 50 and rows[-1][4] > 1, rows[-1][4], (2, 3, 2, 5)[kind])
+            res.check('%s: every way was taken' % what, rows[-1][4] >= (2, 3, 2, 5)[kind] or rounds < 50 and rows[-1][4] > 1, rows[-1][4], '>= %d' % (2, 3, 2, 5)[kind])   # noise near a threshold can add a sixth
     res.check('no derived bit repeated before it was complete', not q2.bits_repeated(), q2.bits_repeated(), 'none')
     q2.bits_config()
 
