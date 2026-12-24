@@ -214,6 +214,7 @@ New items found on the way:
 | B43 | **`axis_sg_mux8_v1` / `axis_sg_mixmux8_v1` pulses last nsamp + 2 fabric clocks.** The library passes the requested length unchanged, so these pulses run two clocks long and back-to-back pulses drift by two clocks each, unless this is intended. | simulation of upstream RTL | none yet; question for the maintainers |
 | B44 | **Weighted-buffer matched filter: when input and weight are both -32768 in both halves, the default output wraps to -32768 instead of +32767.** | simulation | both B31 options saturate; default left bit-identical |
 | B45 | **`axis_readout_v2` / `axis_readout_v3` carry the same stale length compare as B24.** | read from source only | none yet |
+| B46 | **The tProc v2 shot counter can read too high.** `qick_processor.sv` copies `core0_w_dt` (core clock) into the AXI-readable register on `ps_clk` with no synchronization, so a read while the counter steps can mix old and new bits (99 to 100 read as 102 or 103). `finish_round` then fails with a shape mismatch ("got too much data"), or the streamer copies entries not written yet. | seen by a lab user about once in 1e5 round ends; clock crossing confirmed in the RTL source, not simulated | library: smaller of two reads (`feat/lib-counter-torn-read`); the RTL still needs a synchronized copy |
 
 **12-09, third round of generator and readout fixes.**
 
