@@ -531,7 +531,8 @@ def body(board, args, res):
         q = plan.shot_seq[idx]
         start = np.concatenate([[0], np.cumsum(D[q][:-1] + relax)]) + D[q]           # readout starts
         rp = dict(tag=[0x8000 | i for i in range(len(idx))], t=start - start[0], seconds=float(start[-1] + relax) / (st.g * 1e9),
-                  drive=lambda rr, q=q: int(ngate[q].sum()), read=len(idx))
+                  drive=lambda rr, q=q: int(ngate[q].sum()), read=len(idx),
+                  tail=float(D[q[-1]] + lead) / (st.g * 1e9))
         p = [len(idx), relax, lead, plan.lists[k]] + par[4:]
         name = 'run %d of %d' % (k + 1, len(plan.runs))
         if board.fake:

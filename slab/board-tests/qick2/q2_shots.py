@@ -99,8 +99,8 @@ class Runner:
         return time.time() - self.t0 > 60 * self.args.max_min
 
     def play(self, params, plan, name):
-        """One run on the board. plan: dict(tag, t: window starts after the first one's (G), seconds, drive: function(results) ->
-        pulses the drive tone must have played, read: the readout tone's). Results, or None after a fault."""
+        """One run on the board. plan: dict(tag, t: window starts after the first one's (G), seconds, tail: seconds the last
+        shot takes, drive: function(results) -> pulses the drive tone must have played, read: the readout tone's). Results, or None after a fault."""
         q2 = self.q2
         clear_all(q2, self.ro)
         for tone, tb, stream, opens in self.tables:
@@ -120,7 +120,7 @@ class Runner:
                 q2.cond_stop()
                 raise Q.Abort('%s: the conductor program did not end in %.0f s' % (name, 2 * plan['seconds'] + 5))
             time.sleep(0.002)
-        time.sleep(0.002)
+        time.sleep(0.002 + plan.get('tail', 0))       # the program ends when the last shot has been sent, not played
         rr += q2.ro_results(self.ro)
         snaps = {tone: q2.player(tone).snapshot() for tone, _, _, _ in self.tables}
         faults = ro_faults(q2, self.ro) + [k for k, v in q2.flags().items() if v]

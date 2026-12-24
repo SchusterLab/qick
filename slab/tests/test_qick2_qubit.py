@@ -236,3 +236,25 @@ def test_excited_weight():
     w, d = RS.excited_weight(rng.normal(size=100) * 0.5, (0, 8), (1, 1))        # nothing there: 0, and up to about 0.5 / n
     assert w == 0 and 0.003 < d < 0.008
     assert abs(np.mean(z)) < 0.4 and 0.7 < np.std(z) < 1.3
+
+
+def test_play_on_the_simulated_registers(image):
+    """Runner.play, which the dry runs do not use, through every register access of a run. The simulated conductor starts
+    nothing, so the run must be refused for its missing results; windows put into the FIFO beforehand must be gone."""
+    from qick.qick2 import top, top_fake
+    from qick.qick2.player_emu import Tables
+    desc = top.load_description(os.path.join(image, "g1-bfg1-branch.q2.json"))
+    q2 = top.Qick2Core(top_fake.FakeWindow(desc), desc)
+    seen = []
+    res = SimpleNamespace(check=lambda n, ok, *a, **k: seen.append((ok, str(a))) or ok, measure=lambda *a: None)
+    st = SimpleNamespace(ro=desc["readouts"][0], t_drv=desc["tones"][0], t_read=desc["tones"][1])
+    tb = Tables(q2.player_cfg())
+    tb.pulse(gain=1, dur=16)
+    tb.block([(0, 0)], length=8)
+    board = SimpleNamespace(q2=q2, desc=desc)
+    q2.ro_template(0, 0, 1000, 0, 128)
+    q2.ro_window(0, 0, 100000)
+    S1.clean_start(board, res, 0)
+    r = S1.Runner(board, SimpleNamespace(max_min=1), res, st, [0x13] * 8, [(0, tb, (), None), (1, tb, (), None)])
+    plan = dict(tag=[1], t=[0], seconds=0.01, drive=lambda rr: 1, read=1)
+    assert r.play([1, 1000], plan, "run") is None and "0 results, 1 planned" in seen[-1][1]
