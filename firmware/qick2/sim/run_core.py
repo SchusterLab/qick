@@ -39,6 +39,7 @@ are summed and saturated to 16 bits (q2_sum). The DAC words must equal them samp
 sample at one constant offset (the pipeline latency, reported). The player's flags and
 counts are read back and compared with the emulator's.
 """
+import copy
 import dataclasses
 import json
 import os
@@ -394,6 +395,14 @@ def main():
     swp = None
     if avg is not None:
         swp = sweep_phase(c, P, v, reg, load_tables, progs, gdir)
+    cst = None
+    if schema.cond_stream(c):
+        cst = cstream_phase(c, P, v, reg, gdir, strm)
+    if strm is not None:
+        with open(os.path.join(v.work, "smem.hex"), "w") as f:
+            for b, d in strm["img"].items():
+                d += bytes(-len(d) % 32)
+                f.write("@%x\n" % (b * 32) + "\n".join(d[j:j + 32][::-1].hex() for j in range(0, len(d), 32)) + "\n")
     tzj = None
     if P["readouts"]:
         tzj = tz_phase(P, v, reg, push)
@@ -544,7 +553,7 @@ def main():
         f.write(script + "\n")
     if "--nosim" not in sys.argv:
         subprocess.run(["nice", "-n", "15", VSH, "bash", os.path.join(work, "sim.sh")], check=True)
-    return check(c, P, desc, work, v, progs, pushed, envs, starts, T_CAP, cond, ro, loop, tzj, avg, swp, strm)
+    return check(c, P, desc, work, v, progs, pushed, envs, starts, T_CAP, cond, ro, loop, tzj, avg, swp, strm, cst)
 
 
 RO_QD = 4
@@ -592,10 +601,6 @@ def stream_phase(P, v, reg, push):
                 v.p(reg[f"player{i}"] + drv.STATUS, 0, 0)
         v.w(reg[f"player{i}"] + drv.CTRL, 0)
         cases.append((tb, data, sum(len(sm.decode(x)) for x in segs)))
-    with open(os.path.join(v.work, "smem.hex"), "w") as f:
-        for b, d in img.items():
-            d += bytes(-len(d) % 32)
-            f.write("@%x\n" % (b * 32) + "\n".join(d[j:j + 32][::-1].hex() for j in range(0, len(d), 32)) + "\n")
     v.g(ST_START - 3000)
     v.mark("stream_start")
     for t in P["tones"]:
@@ -612,7 +617,147 @@ def stream_phase(P, v, reg, push):
         v.p(reg[f"player{i}"] + drv.STATUS, 1, 0)
         for off in (drv.FLAGS, drv.NPULSE, drv.STREAM):
             v.r(reg[f"player{i}"] + off)
-    return dict(cases=cases, bursts=sum(-(-len(d) // 1024) for d in img.values()))
+    return dict(cases=cases, bursts=sum(-(-len(d) // 1024) for d in img.values()), img=img)
+
+
+CST = dict(shots=9, period=5200, lead=2500, dir_kb=100, lg=3, seed=0x1234567, head=3000, idx=5)
+
+
+def seq_image(rng, m, nseg=3, npulse=4):
+    """m sequences of different lengths and formats (whole clocks), nseg segments each."""
+    out = []
+    for _ in range(m):
+        segs = []
+        for _ in range(nseg):
+            n = int(rng.integers(20, 90))
+            f = int(rng.integers(0, 3))
+            if f == 0:
+                segs.append(sm.segment(sm.GRID8, 2 * n, rng.choice([0, 1, 2, 3, 255], n), 2))
+            elif f == 1:
+                segs.append(sm.segment(sm.SHORT32, 4 * n + 4, [(int(rng.integers(0, npulse)), 3 + 4 * j, int(rng.integers(0, 1 << 32))) for j in range(n)]))
+            else:
+                segs.append(sm.segment(sm.FULL64, 4 * n + 4, [(int(rng.integers(0, npulse)), 2 + 4 * j, 0, 1, int(rng.integers(0, 1 << 32))) for j in range(n)]))
+        out.append(b"".join(segs))
+    return out
+
+
+def load_program(v, cr, words, params=(), ram_bytes=0):
+    v.w(cr + 0x00, 0)
+    for a, ws in ((0, words), (ram_bytes - 2048, params)):
+        if len(ws):
+            v.w(cr + 0x08, a)
+        for w in ws:
+            v.w(cr + 0x0C, w & 0xFFFFFFFF)
+            v.p(cr + 0x04, 2, 0)
+
+
+def cstream_phase(c, P, v, reg, gdir, strm):
+    """[conductor] stream: sw/s3_stream.c reads a directory of sequences through the conductor's own
+    stream and gives every tone another sequence for every shot, while the PS writes table entries too."""
+    kb = c["conductor"]["memory_kb"]
+    prefix = os.path.join(v.work, "s3_stream")
+    subprocess.run([os.path.join(Q2, "sw", "build.sh"), prefix, os.path.join(Q2, "sw", "s3_stream.c"), str(kb), f"-I{gdir}"], check=True)
+    words = [int(x, 16) for x in open(prefix + ".hex").read().split()]
+    cr, sr, K = reg["cond"], reg["stream"], CST
+    seqs = seq_image(np.random.default_rng(5), 1 << K["lg"])
+    at, dr = K["dir_kb"] + 1, b""
+    for s in seqs:
+        strm["img"][at] = s
+        dr += int(at | (len(s) // 8) << 32).to_bytes(8, "little")
+        at += -(-len(s) // 1024)
+    strm["img"][K["dir_kb"]] = dr
+    tbs = []
+    v.mark("cstream_load")
+    for t in P["tones"]:
+        tb = copy.deepcopy(strm["cases"][t["index"]][0])    # the pulses of the stream case, other blocks
+        tb.blocks.clear()
+        for s in (0, 1):
+            tb.block([], length=K["head"], next=Fixed(2 * s + 1))
+            tb.block([], length=8, reps=3)
+        tbs.append(tb)
+        r = reg[f"player{t['index']}"]
+        v.w(r + drv.CTRL, 1)
+        for kind, off, val in drv.load_ops(tb, stream=[1, 3], opens={0: 0, 2: 1}):
+            if kind == "w":
+                v.w(r + off, val)
+            else:
+                v.p(r + drv.STATUS, 0, 0)
+        v.w(r + drv.CTRL, 0)
+    load_program(v, cr, words, [K["shots"], K["period"], K["lead"], K["dir_kb"], K["lg"], K["seed"], len(P["tones"]), K["idx"]], kb * 1024)
+    v.mark("cstream_run")
+    v.w(cr + 0x00, 1)
+    for j in range(400):                                 # entries no block opens
+        v.w(sr + 0x10, j)
+        v.w(sr + 0x14, 8)
+        v.w(sr + 0x18, 9)
+        v.p(sr + 0x08, 1, 0)
+    v.p(cr + 0x04, 1, 1)
+    v.n(1200)
+    v.mark("cstream_done")
+    v.r(sr + 0x08)
+    for t in P["tones"]:
+        r = reg[f"player{t['index']}"]
+        v.w(r + drv.SNAP, 1)
+        v.p(r + drv.STATUS, 1, 0)
+        for off in (drv.FLAGS, drv.NPULSE):
+            v.r(r + off)
+    return dict(seqs=seqs, tbs=tbs, words=words)
+
+
+def cstream_check(c, P, g, reads, cst, envs, arr_all, pushed, fails):
+    K, NT = CST, len(P["tones"])
+    lo, hi = g["marks"].index("cstream_run") + 1, g["marks"].index("cstream_done") + 1
+    x, want = K["seed"], []
+    for _ in range(K["shots"] * NT):
+        x = (x ^ x << 13) & 0xFFFFFFFF
+        x ^= x >> 17
+        x = (x ^ x << 5) & 0xFFFFFFFF
+        want.append(x & ((1 << K["lg"]) - 1))
+    # (the marks of this phase: the last ones before the next phase's)
+    mk = [m for m, k in zip(g["cmark"], g["cmark_m"]) if lo <= k < hi]
+    ok = mk == want + [0x80000000 | K["shots"]]
+    print(f"cstream: the conductor's draws {mk[:-1]}: {'as the host repeats them' if ok else 'WRONG'}")
+    if not ok:
+        return fails.append("cstream draws")
+    ch, npl = {}, []
+    for t in P["tones"]:
+        i = t["index"]
+        n0 = len(pushed[i]) + sum(1 for (tg, _), (_, m) in zip(g["cpush"], g["cpush_t"]) if tg == i and m < lo)
+        cw = [w for (tg, w), (_, m) in zip(g["cpush"], g["cpush_t"]) if tg == i and lo <= m < hi]
+        sched = list(zip(arr_all[i][n0:], cw))
+        t0 = sched[0][0] - 10
+        data = [cst["seqs"][want[s * NT + i]] for s in range(K["shots"])]
+        p = sm.StreamPlayer(cst["tbs"][i], data, stream=[1, 3])
+        p.opens = sm.OpenOrder((0, 2))
+
+        class Early(dict):
+            def get(self, k, d=None):
+                return -1
+        p.rd = sm.TraceReader(data, Early(), Early())
+        inp = drv.cmd_inputs(sched, drv.default_cfg(), t0)
+        end = (sched[-1][1] >> 32 & (1 << 48) - 1) + K["period"]
+        for k in range(end - t0):
+            p.step(inp.get(k) if isinstance(inp, dict) else inp[k] if k < len(inp) else None)
+        res = types.SimpleNamespace(pulses=[r[1] for r in p.log if r[0] == "pulse"])
+        fl = p.flags
+        npl.append(len(res.pulses))
+        if len(cw) != K["shots"] or fl.late or fl.underrun or fl.stale or fl.overlap:
+            fails.append(f"cstream: {len(cw)} starts, model flags {fl}")
+        ch.setdefault(t["channel"], []).append((t0, expected_tone(res, t0, envs[i], end + 200)))
+    for ci, ex in ch.items():
+        n = max(len(e) for _, e in ex)
+        s = np.zeros((n, L), dtype=np.int64)
+        for _, e in ex:
+            s[:len(e)] += e
+        dk = P["dac_blocks"].index(c["channels"][ci]["dac"])
+        tm = min(a for a, _ in ex)
+        dac_compare(f"cstream, channel {c['channels'][ci]['name']}: {K['shots']} shots, a sequence per tone and shot",
+                    np.clip(s, -32768, 32767), {t: w for t, w in g["dac_ep"][g["ep_of_mark"][lo]].get(dk, {}).items() if t >= tm}, fails)
+    rr = [val for _, val in reads("cstream_done")]
+    ok = rr[0] == 1 and all(rr[1 + 2 * i] is not None and rr[1 + 2 * i] & 0xFF == 0 and rr[2 + 2 * i] == npl[i] for i in range(NT))
+    print(f"cstream: STATUS 0x{rr[0]:X}, flags and pulses {rr[1:]} (model {npl}): {'ok' if ok else 'FAIL'}")
+    if not ok:
+        fails.append("cstream registers")
 
 
 def stream_check(c, P, g, reads, strm, envs, arr_all, pushed, fails):
@@ -2008,7 +2153,7 @@ def tone_exps(res, t0, env, nclk, i):
 
 
 def check(c, P, desc, work, v, progs, pushed, envs, starts, T_CAP, cond=None, ro=None, loop=None, tzj=None, avg=None,
-          swp=None, strm=None):
+          swp=None, strm=None, cst=None):
     g = parse(os.path.join(work, "out.txt"))
     g["gdir"] = os.path.join(work, "gen")
     fails = []
@@ -2203,6 +2348,8 @@ def check(c, P, desc, work, v, progs, pushed, envs, starts, T_CAP, cond=None, ro
         avg_check(c, P, g, reads, avg, fails)
     if swp is not None:
         sweep_check(c, P, g, reads, swp, envs, arr_all, pushed, fails)
+    if cst is not None:
+        cstream_check(c, P, g, reads, cst, envs, arr_all, pushed, fails)
     if tzj is not None:
         tz_check(P, g, reads, tzj, fails)
     if g["delta"]:

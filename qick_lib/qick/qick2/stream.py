@@ -248,20 +248,35 @@ class TraceReader(Reader):
                 self.shown[i] = True
 
 
+class MemReader(Reader):
+    """A reader that looks its stream up when it opens it: ``entry(k)`` -> the stream's bytes at that moment
+    (the table may change during a run). Its data are there at once: no underrun from a slow memory."""
+
+    def __init__(self, entry):
+        super().__init__([])
+        self.entry = entry
+
+    def open(self, k):
+        data = self.entry(k)
+        self.items, self.size = {k: decode(data)}, {k: len(data)}
+        super().open(k)
+        self.req = self.got = len(data)
+
+
 class StreamPlayer(Player):
     """``player_emu.Player`` with stream blocks. ``stream``: indices of the stream blocks (their
-    table length is ignored, reps = number of segments); ``opens``: block -> descriptor. A pulse
-    with ``when = 'set'`` loads its frame with its increment (no pulse sees it as its own)."""
+    table length is ignored, reps = number of segments); ``opens``: block -> descriptor."""
 
     def __init__(self, tables: Tables, streams: Sequence[bytes], stream=(), opens: Dict[int, int] = None,
-                 ring: int = 16384):
+                 ring: int = 16384, reader=None):
+        self.reader = reader                                      # () -> Reader; default: one over ``streams``
         self.stream, self.opens = set(stream), dict(opens or {})
         self.streams, self.ringsize = streams, ring
         super().__init__(tables)
 
     def reset(self):
         super().reset()
-        self.rd = Reader(self.streams, self.ringsize)
+        self.rd = self.reader() if self.reader else Reader(self.streams, self.ringsize)
         self.to_open, self.dry, self.nread, self.waited, self.by_cmd = None, False, 0, False, False
         self.dries: List[tuple] = []
 
@@ -351,21 +366,27 @@ class StreamPlayer(Player):
         self.lastS = S
         return out
 
-    def _start(self, tk):
-        e, p = tk.ep
-        if p.when != "set":
-            return super()._start(tk)
-        tk.ep = (e, replace(p, when="none"))
-        r = super()._start(tk)
-        self.frames[p.frame % self.cfg.nFrames] = (tk.snap[p.inc.i] if hasattr(p.inc, "i") else p.inc) % self.cfg.mask
-        return r
-
     def step(self, inp=None):
         if self.to_open is not None and not any(d.b in self.stream for d in self.desc):
             self.rd.open(self.to_open)
             self.to_open = None
         self.rd.step(self.t)
         return super().step(inp)
+
+
+class OpenOrder:
+    """``StreamPlayer.opens`` when the stream table changes during the run: the k-th open, by any of ``blocks``,
+    takes entry k of the player's stream list."""
+
+    def __init__(self, blocks):
+        self.blocks, self.n = set(blocks), 0
+
+    def __contains__(self, b):
+        return b in self.blocks
+
+    def __getitem__(self, b):
+        self.n += 1
+        return self.n - 1
 
 
 def lockstep(players: List[StreamPlayer], mem: Mem, until: int, inputs=None, hook=None):

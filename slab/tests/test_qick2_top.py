@@ -216,6 +216,67 @@ def test_stream_board_test_dry_run(extra, status, what, tmp_path):
     assert bool(bad) == bool(what) and all(what in x for x in bad), js["checks"]
 
 
+def test_conductor_stream(tmp_path):
+    """[conductor] stream: absent or false it changes nothing; true needs [player] stream; the program that
+    gives every shot a sequence of the conductor's choice plays, on the emulator, exactly those sequences."""
+    f = os.path.join(Q2, "configs", "s3-bf1-chip-stream2.toml")
+    c, _ = schema.normalize(schema.load(f))
+    raw = schema.load(f)
+    raw["conductor"]["stream"] = False
+    c0, _ = schema.normalize(raw)
+    del raw["conductor"]["stream"]
+    c1, _ = schema.normalize(raw)
+    assert c0 == c1 and gen.cfg_hash(c0) == gen.cfg_hash(c1) != gen.cfg_hash(c)
+    t0 = gen.gen_core(c0, gen.plan(c0))
+    assert ".COND(1)" not in t0 and "cs_req" not in t0 and ".COND(1)" in gen.gen_core(c, gen.plan(c))
+    raw["conductor"]["stream"], raw["player"]["stream"] = True, False
+    with pytest.raises(schema.ConfigErrors, match="conductor.stream = true needs"):
+        schema.normalize(raw)
+    if not os.path.exists(GCC):
+        pytest.skip("no RISC-V GCC")
+    sys.path.insert(0, os.path.join(REPO, "qick_lib"))
+    from qick.qick2 import stream as S, stream_drv, top_emu, player_drv as drv
+    from qick.qick2.player_emu import Fixed, Tables
+    img = tmp_path / "img"
+    desc = gen.generate(c, str(img), uid=1)["desc"]
+    subprocess.run([os.path.join(Q2, "sw", "build.sh"), str(img / "s"), os.path.join(Q2, "sw", "s3_stream.c"),
+                    str(c["conductor"]["memory_kb"]), f"-I{img}"], check=True)
+    words = [int(x, 16) for x in open(img / "s.hex").read().split()]
+    rng, mem, seqs, dr = np.random.default_rng(2), stream_drv.FakeMem(), [], b""
+    for k in range(8):
+        seqs.append(rng.integers(0, 4, 50 + 10 * k))
+        b = S.segment(S.GRID8, 4 * len(seqs[-1]), seqs[-1], 4)
+        mem.write(1024 * (8 + k), b)
+        dr += int(8 + k | len(b) // 8 << 32).to_bytes(8, "little")
+    mem.write(1024 * 4, dr)
+    em, nt, shots, seed = top_emu.Q2Emu(desc), len(desc["tones"]), 7, 99
+    em.stream_memory(mem.read)
+    for i in range(nt):
+        tb = Tables(drv.default_cfg())
+        for p in range(4):
+            tb.pulse(freq=1000 * (p + 1), phase=0, gain=100 + p, env=0, dur=32)
+        for s in (0, 1):
+            tb.block([], length=3000, next=Fixed(2 * s + 1))
+            tb.block([], length=8, reps=1)
+        em.tables(i, (tb.cfg, tb), stream=[1, 3], opens={0: 0, 2: 1})
+    r = em.run_conductor(words, params=[shots, 6000, 2500, 4, 3, seed, nt, 5], until=60000)
+    x, draws = seed, []
+    for _ in range(shots * nt):
+        x = (x ^ x << 13) & 0xFFFFFFFF
+        x ^= x >> 17
+        x = (x ^ x << 5) & 0xFFFFFFFF
+        draws.append(x & 7)
+    assert r.marks == draws + [0x80000000 | shots] and len(set(draws)) > 3
+    for i, n in enumerate(desc["tones"]):
+        res = r.tones[n["name"]]
+        assert [e.gain - 100 for e in res.pulses] == [g for s in range(shots) for g in seqs[draws[s * nt + i]]]
+        assert not any(r.flags[n["name"]].values())
+    em.stream_memory(mem.read)
+    with pytest.raises(ValueError, match="never written"):
+        em.ps_push(10, 0, drv.cmd_start_at(0, 3000))
+        em.run_conductor(words, params=[0, 6000, 2500, 4, 3, seed, nt, 5], until=9000)
+
+
 @pytest.mark.parametrize("script", ["q2t00_identify", "q2t01_tone", "q2t02_overlap", "q2t03_conductor", "q2t04_feedback",
                                     "q2t05_avg", "q2t06_sweep", "q2t07_floor", "q2t08_startslip"])
 def test_board_test_dry_runs(script, tmp_path):

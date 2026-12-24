@@ -92,6 +92,7 @@ SCHEMA = {
     "generator.pipe_dsp": dict(type="int", default=0, doc="0..3. bit 0: second input register of the y multiply, bit 1: of the carrier x envelope multiply (+1 G per bit)"),
     "generator.pipe_out": dict(type="int", default=0, doc="0 or 1. 1: register the saturated sample before the output mux (+1 G; F's y -> dout paths)"),
     "conductor.cmd_slice": dict(type="bool", default=False, doc="a register slice (q2_axis_skid: two-entry skid buffer, every output a register, full throughput) per command target between the command merge (conductor and PS) and the player or readout, so the conductor's commands no longer cross the device combinationally to every target (x16-ref, 12-20: -0.064 ns on u_ccdc -> player cw). Commands then reach players and readouts 1 G later (the emulator and the description's timing follow). Left out of the normalized configuration when false, so existing configurations keep their hash"),
+    "conductor.stream": dict(type="bool", default=False, doc="with [player] stream: the conductor writes stream addresses and reads a stream of its own (registers 0x1000_0200, sw/qick2.h q2_stream_*)"),
     "conductor.clock": dict(type="str", default="G/2", choices=("G", "G/2"), doc="the conductor's clock: G/2 (the R clock, 299.52 MHz at N = 39; registered crossings to the players and from the readouts) or G (599.04 MHz: the RISC-Q core met it alone by 12 ps and fails inside the core in a full design)"),
 }
 
@@ -193,6 +194,11 @@ def player_slim(c):
 def player_stream(c):
     """[player] stream: stream blocks from the PL DDR4 memory (q2_stream)."""
     return bool((c.get("player") or {}).get("stream", False))
+
+
+def cond_stream(c):
+    """[conductor] stream: the conductor writes stream addresses and reads a stream of its own."""
+    return bool((c.get("conductor") or {}).get("stream", False))
 
 
 def tone_ramps(tn, c):
@@ -586,7 +592,7 @@ def normalize(raw):
             p.append("conductor: a table, e.g. [conductor] with core = \"riscq\".")
             cd = None
         else:
-            _unknown(cd, {"core", "memory_kb", "helper", "clock", "cmd_slice"}, "conductor", p)
+            _unknown(cd, {"core", "memory_kb", "helper", "clock", "cmd_slice", "stream"}, "conductor", p)
             cd.setdefault("core", "riscq")
             cd.setdefault("memory_kb", 16)
             cd.setdefault("helper", True)
@@ -599,6 +605,12 @@ def normalize(raw):
                 del cd["cmd_slice"]                  # the default stays out of the hash
             elif "cmd_slice" in cd and cd["cmd_slice"] is not True:
                 p.append(f"conductor.cmd_slice = {cd['cmd_slice']!r}: true or false.")
+            if cd.get("stream") is False:
+                del cd["stream"]
+            elif "stream" in cd and cd["stream"] is not True:
+                p.append(f"conductor.stream = {cd['stream']!r}: true or false.")
+            elif "stream" in cd and not player_stream(c):
+                p.append("conductor.stream = true needs [player] stream = true (the memory and its reader).")
             if cd["memory_kb"] not in (4, 8, 16, 32, 64):
                 p.append(f"conductor.memory_kb = {cd['memory_kb']!r}: 4, 8, 16, 32 or 64.")
             if ntone == 0:

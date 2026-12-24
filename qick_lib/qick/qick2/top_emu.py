@@ -35,6 +35,7 @@ import numpy as np
 
 from . import player_drv as drv
 from .player_emu import Player
+from .stream import MemReader, StreamPlayer
 
 # measured in the RTL simulation of the generated core (firmware/qick2/sim/run_core.py)
 CMD_DELAY = 6          # conductor push (G cycle of the accepted word) to the player's arrival, G cycles
@@ -235,6 +236,8 @@ class Q2Emu:
         self.model = None
         self.ps_cmds = []          # (system time, target, word)
         self._avg = {}             # readout name -> averager configuration (see averager())
+        self._streams = {}         # tone index -> (stream blocks, opens) (see tables())
+        self._smem, self._stab = None, {}      # stream_memory()
 
     def _with_pipe(self, tb):
         """The tables with the model's pipe set to the image's (description timing.player_pipe:
@@ -266,8 +269,19 @@ class Q2Emu:
     def _tone(self, t):
         return t if isinstance(t, int) else self.tone_names.index(t)
 
-    def tables(self, tone, tables_and_cfg):
-        """tables_and_cfg: (cfg, (Tables, ...)) as returned by player_drv.compile_pulses, or (cfg, Tables)."""
+    def stream_memory(self, read, table=None):
+        """Sequence streaming: read(byte offset, n) -> bytes of the PL memory (stream_drv.FakeMem.read), and
+        the stream table the PS has written ({(tone index, stream): (base KB, bytes)}: Streams.table). The
+        conductor's own writes ([conductor] stream) are added during the run. The memory answers in time here:
+        what a slow memory does is stream.lockstep's subject."""
+        self._smem, self._stab = read, dict(table or {})
+
+    def tables(self, tone, tables_and_cfg, stream=(), opens=None):
+        """tables_and_cfg: (cfg, (Tables, ...)) as returned by player_drv.compile_pulses, or (cfg, Tables).
+        stream, opens: as Qick2Core.load_tables (with stream_memory())."""
+        self._streams.pop(self._tone(tone), None)
+        if stream or opens:
+            self._streams[self._tone(tone)] = (list(stream), dict(opens or {}))
         cfg, tb = tables_and_cfg
         if isinstance(tb, tuple):
             tb = tb[0]
@@ -356,6 +370,39 @@ class Q2Emu:
                 tb, word = pending.pop(0)
                 st["res_v"], st["res_b"] = True, word
 
+        # [conductor] stream: the table's history (system time, client, stream, KB, bytes), the own stream's words
+        cst = dict(reg={}, hist=[(-1, k, i, kb, n) for (k, i), (kb, n) in self._stab.items()], words=[], hi=0)
+
+        def entry(client, idx, t):
+            e = [h for h in cst["hist"] if h[1:3] == (client, idx) and h[0] <= t]
+            if not e or self._smem is None:
+                raise ValueError(f"stream {idx} of client {client} was opened but never written")
+            kb, n = e[-1][3:]
+            return self._smem(kb * 1024, n + -n % 64)[:n]
+
+        def stream_io(o, value):
+            if value is None:
+                if o == 0x10:                    # DATA: the next word (its upper half is then in DATA_HI)
+                    if not cst["words"]:
+                        raise Halt("read past the conductor's own stream: the program would wait forever")
+                    w = cst["words"].pop(0)
+                    cst["hi"] = w >> 32
+                    return w & 0xFFFFFFFF
+                if o == 0x14:
+                    return cst["hi"]
+                if o == 0x18:
+                    return int(bool(cst["words"])) << 31 | 1 << 30 | min(len(cst["words"]), 2048)
+                if o == 0x1C:
+                    return (1 << nt) - 1
+            elif o == 0x08:
+                if value >> 4 <= nt:             # the answer comes when the entry is in the table
+                    cst["hist"].append((now(), value >> 4, value & 15, cst["reg"][0], 8 * cst["reg"][4]))
+            elif o == 0x0C:
+                cst["words"] = [int(x) for x in np.frombuffer(entry(nt, value & 15, now()), dtype="<u8")]
+            else:
+                cst["reg"][o] = value
+            return 0
+
         acc = [0]
         rw = self.desc.get("result_bits", 16)     # q2_cond RW: 16, or 32 with more than 16 readouts
 
@@ -409,6 +456,8 @@ class Q2Emu:
             o = addr - IO_BASE
             t = now()
             deliver(t)
+            if 0x200 <= o < 0x220 and cd.get("stream"):
+                return stream_io(o - 0x200, value)
             if value is None:
                 if o == 0x00:
                     return (int(st["res_v"]) << 31) | (st["res_b"] & 0xFFFF)
@@ -480,7 +529,13 @@ class Q2Emu:
             t0 = sched[0][0] - 10
             chirp, gramps = self.tone_ramps(i)
             tbr = self._with_pipe(tb) if chirp else self._no_ramps(self._with_pipe(tb))
-            res = Player(tbr).run(until + self.toff + lead - t0, drv.cmd_inputs(sched, cfg, t0))
+            if i in self._streams:
+                sb, op = self._streams[i]
+                pl = StreamPlayer(tbr, [], stream=sb, opens=op)
+                pl.reader = lambda i=i, pl=pl, t0=t0 - self.toff - lead: MemReader(lambda k: entry(i, k, t0 + pl.t))
+            else:
+                pl = Player(tbr)
+            res = pl.run(until + self.toff + lead - t0, drv.cmd_inputs(sched, cfg, t0))
             # 'unsupported': a sub-clock start (the generators play whole clocks), or a ramp the
             # generator cannot play (then the records it plays are flat)
             unsup = any(e.sub for e in res.pulses)

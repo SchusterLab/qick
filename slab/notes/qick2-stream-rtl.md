@@ -1,7 +1,7 @@
 # QICK II streaming hardware: pulse records from the PL DDR4 into every tone player
 
-Status: 2026-12-23. RTL, simulation, routed out-of-context (OOC) timing and a two-channel test image.
-The image has run on a board (below). Design and limits: `qick2-one-image.md`, section 2. Off by default
+Status: 2026-12-24. RTL, simulation, routed out-of-context (OOC) timing and a two-channel test image.
+The first image has run on a board (below); the conductor's streams (section 5) have not. Design and limits: `qick2-one-image.md`, section 2. Off by default
 (`STREAM = 0`, no `[player] stream`): the default player passes its old benches unchanged.
 Labels: **measured** (board), **simulated**, **routed** or **synthesis** (tool results), **est**.
 
@@ -17,7 +17,7 @@ Labels: **measured** (board), **simulated**, **routed** or **synthesis** (tool r
   reader: 13.3k LUT for 16 channels, against 14.4k estimated.
 - Timing, routed OOC: player with streaming +0.118 ns at 537.6 MHz; reader +0.835 ns at 333 MHz.
 - The two-channel image `g1-bfg1-stream` is built and meets setup (+0.076 ns), hold (+0.010 ns) and all bus skew
-  limits. It is ready for a board test; none has been run.
+  limits. It passed q2t17 on a board.
 
 ## 1. How it works
 
@@ -120,7 +120,7 @@ The blocks of `g1-bfg1` (drive on DAC 12, readout tone on DAC 00, ADC 20) with s
 Program addresses: the PS sees the PL memory at 0x5_0000_0000 (4 GB). Software: `stream_drv.Streams` writes streams
 and their addresses, `Qick2Core.load_tables(stream=, opens=)` loads the tables.
 
-**Board test** `slab/board-tests/qick2/q2t17_stream.py` (dry run only so far, on the delivered image: passes):
+**Board test** `slab/board-tests/qick2/q2t17_stream.py` (passed on a board 2026-12-24):
 
 | Part | What it shows |
 |---|---|
@@ -131,13 +131,37 @@ and their addresses, `Qick2Core.load_tables(stream=, opens=)` loads the tables.
 Injected faults (a dropped gate, swapped gates, a missing flag) each fail the dry run. `pattern` cannot see a shift of the
 whole sequence by a whole number of gates, because that looks like cable delay; `play` counts the pulses.
 
-## 5. Not done
+## 5. Streams from the conductor (`[conductor] stream = true`)
 
-- **The conductor cannot write stream addresses**, and it has no stream of its own. The reader has a client for it
-  (plain words, no unpacker), checked in the bench, but `q2_cond` does not use it. Only the PS sets addresses
-  in this image. A new sequence for each shot therefore needs addresses set beforehand: 16 per tone.
-- Readout bits to every player, 8 frames with set, and interpolation are separate items. The record formats
-  need none of them. Free codes: format 3, and pulse `when` in the emulator already has "set".
+Off by default; needs `[player] stream`. The conductor gets the stream registers at 0x1000_0200 (`sw/qick2.h`):
+
+| Call | What it does |
+|---|---|
+| `q2_stream_set(client, idx, base_kb, words)` | writes one of the client's 16 stream addresses. Returns when the entry is in the table: a block started afterwards opens the new stream |
+| `q2_stream_open(idx)`, `q2_stream_word()`, `q2_stream_ready()` | the conductor's own stream (client `Q2_STREAM`): 64-bit words in order, without the unpacker |
+
+So each shot can play a sequence the conductor picks, from as many as the 4 GB hold. Do not change an entry while a block that
+opens it is starting. The PS can still write the table; the two do not check each other.
+
+`sw/s3_stream.c` is the example and the test: for every shot and tone it draws a sequence at random, takes its address from a
+directory it reads through its own stream, and starts it while the shot before still plays. Checks (simulated):
+
+| Check | Result |
+|---|---|
+| `cond_bench.py`: `q2_cond` with the reader and a memory with stalls, random table writes, opens and reads | equal to the model; 9 of 9 mutants caught |
+| `run_core.py`, case `cstream`: the whole core with two tones | every DAC word equals the emulator's |
+| Board test `q2t18_condstream` | dry run only so far |
+
+## 6. A fault found after the first image
+
+**A stream block whose next block is Stop** left the player waiting for a stream header. The tone played everything right,
+but raised the underrun flag at the next command. Found by the core bench (the commands of the case above); fixed in
+`qick2_player.sv`, with a new suite `stop` in `bench.py` and a mutant. The image `g1-bfg1-stream` that ran on the board has
+the fault. There, end a streamed sequence with a short block from the tables, as q2t17 does.
+
+## 7. Not done
+
+- Interpolation is a separate item. Eight frames: `qick2-frames.md`. Readout bits to the players: `qick2-bits.md`.
 - 16 channels with streaming have not been built as an image.
 - The memory benchmark measured a reader wired straight to the controller. The image has a SmartConnect in
   between, shared with the PS. It adds latency that has not been measured.

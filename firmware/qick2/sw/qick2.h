@@ -16,6 +16,15 @@
 #define Q2_CMD0     0x20 /* .. 0x34: the staged command word, least significant first */
 #define Q2_PUSH     0x38 /* push the staged word to a target: tone player, or readout (q2_build.h) */
 #define Q2_PUSHED   0x3C
+/* streams (images with [conductor] stream = true, Q2_STREAM in q2_build.h; hdl/q2_stream.sv) */
+#define Q2_STR_BASE    0x200
+#define Q2_STR_LEN     0x204
+#define Q2_STR_ADDR    0x208
+#define Q2_STR_OPEN    0x20C
+#define Q2_STR_DATA    0x210
+#define Q2_STR_DATA_HI 0x214
+#define Q2_STR_STAT    0x218
+#define Q2_STR_READY   0x21C
 
 /* player command operations (player_drv.OP_*) */
 #define Q2_OP_START    1
@@ -79,4 +88,22 @@ static inline void q2_start_at(uint32_t tone, uint32_t block, uint64_t T) {
 static inline void q2_slot(uint32_t tone, uint32_t slot, int32_t v) {
   q2_push(tone, Q2_OP_SLOT, slot, (uint32_t)v, 0);
 }
+/* Sequence streaming from the conductor. q2_stream_set: stream idx (0..15) of a client (a tone, or
+   Q2_STREAM for the conductor's own streams) is words 8-byte words at base_kb KB of the PL memory. It
+   returns when the entry is in the table: a block started afterwards opens the new stream. Do not
+   change an entry while a block that opens it is starting. */
+static inline void q2_stream_set(uint32_t client, uint32_t idx, uint32_t base_kb, uint32_t words) {
+  Q2_REG(Q2_STR_BASE) = base_kb;
+  Q2_REG(Q2_STR_LEN) = words;
+  Q2_REG(Q2_STR_ADDR) = client << 4 | idx;
+}
+/* the conductor's own stream: open it at its first word, then read word after word (the first comes
+   after about 1 us; a read past the end waits for ever: count) */
+static inline void q2_stream_open(uint32_t idx) { Q2_REG(Q2_STR_OPEN) = idx; }
+static inline uint64_t q2_stream_word(void) {
+  uint32_t lo = Q2_REG(Q2_STR_DATA);
+  return (uint64_t)Q2_REG(Q2_STR_DATA_HI) << 32 | lo;
+}
+/* bit k: tone k's open stream can be started without an underrun */
+static inline uint32_t q2_stream_ready(void) { return Q2_REG(Q2_STR_READY); }
 #endif

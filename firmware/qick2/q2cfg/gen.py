@@ -369,6 +369,11 @@ def gen_core(c, P):
         a(f"wire [{NTT}*168-1:0] pc_tdata;")
         a(f"wire [{NTT}-1:0] pc_tvalid, pc_tready;")
         cd = c.get("conductor")
+        CST = schema.cond_stream(c)
+        cs1 = ", .STREAM(1)" if CST else ""
+        cs2 = ",\n   .cs_rst(cs_rst), .cs_req(cs_req), .cs_we(cs_we), .cs_addr(cs_addr), .cs_wdata(cs_wdata), .cs_rv(cs_rv), .cs_rdata(cs_rdata)" if CST else ""
+        if CST:
+            a("wire cs_rst, cs_req, cs_we, cs_rv; wire [2:0] cs_addr; wire [31:0] cs_wdata, cs_rdata;   // conductor.stream")
         if cd:
             aw = (cd["memory_kb"] * 1024).bit_length() - 1
             a("// ---------------------------------------------------------------- conductor")
@@ -380,20 +385,20 @@ def gen_core(c, P):
                 a("// on the R clock (conductor.clock = \"G/2\"): time, results and commands cross in q2_cond_cdc")
                 a(f"wire [47:0] t_c; wire res_set_c; wire [{RW - 1}:0] res_bits_c;")
                 a(f"wire [167:0] cc_tdata; wire [7:0] cc_target; wire [{NTT}-1:0] cc_onehot; wire cc_bad, cc_tvalid, cc_tready;")
-                a(f"q2_cond #(.AW({aw}), .NT({NTT}), .HELPER({int(bool(cd['helper']))})" + (f", .RW({RW})" if RW != 16 else "") + ") u_cond (.aclk(aclk), .aresetn(aresetn),")
+                a(f"q2_cond #(.AW({aw}), .NT({NTT}), .HELPER({int(bool(cd['helper']))})" + (f", .RW({RW})" if RW != 16 else "") + cs1 + ") u_cond (.aclk(aclk), .aresetn(aresetn),")
                 a(f"   {axi(idx['cond'], prefix='s_')},")
                 a("   .gclk(rclk), .gresetn(rresetn), .t_now(t_c), .res_set_g(res_set_c), .res_bits_g(res_bits_c),")
-                a("   .m_tdata(cc_tdata), .m_target(cc_target), .m_sel(cc_onehot), .m_bad(cc_bad), .m_tvalid(cc_tvalid), .m_tready(cc_tready));")
+                a("   .m_tdata(cc_tdata), .m_target(cc_target), .m_sel(cc_onehot), .m_bad(cc_bad), .m_tvalid(cc_tvalid), .m_tready(cc_tready)" + cs2 + ");")
                 a(f"q2_cond_cdc #(.NT({NTT})" + (f", .RW({RW})" if RW != 16 else "") + ") u_ccdc (.gclk(gclk), .g_redge(g_redge), .rclk(rclk), .t_now(t_now), .t_c(t_c),")
                 a("   .res_set_g(res_set_g), .res_bits_g(res_bits_g), .res_set_c(res_set_c), .res_bits_c(res_bits_c),")
                 a("   .s_tdata(cc_tdata), .s_sel(cc_onehot), .s_bad(cc_bad), .s_tvalid(cc_tvalid), .s_tready(cc_tready),")
                 a("   .m_tdata(c_tdata), .m_sel(c_onehot), .m_bad(c_bad), .m_tvalid(c_tvalid), .m_tready(c_tready));")
                 a("assign c_target = cc_target;   // (for the bench; the merge uses the one-hot select)")
             else:
-                a(f"q2_cond #(.AW({aw}), .NT({NTT}), .HELPER({int(bool(cd['helper']))})" + (f", .RW({RW})" if RW != 16 else "") + ") u_cond (.aclk(aclk), .aresetn(aresetn),")
+                a(f"q2_cond #(.AW({aw}), .NT({NTT}), .HELPER({int(bool(cd['helper']))})" + (f", .RW({RW})" if RW != 16 else "") + cs1 + ") u_cond (.aclk(aclk), .aresetn(aresetn),")
                 a(f"   {axi(idx['cond'], prefix='s_')},")
                 a("   .gclk(gclk), .gresetn(gr_cond), .t_now(t_now), .res_set_g(res_set_g), .res_bits_g(res_bits_g),")
-                a("   .m_tdata(c_tdata), .m_target(c_target), .m_sel(c_onehot), .m_bad(c_bad), .m_tvalid(c_tvalid), .m_tready(c_tready));")
+                a("   .m_tdata(c_tdata), .m_target(c_target), .m_sel(c_onehot), .m_bad(c_bad), .m_tvalid(c_tvalid), .m_tready(c_tready)" + cs2 + ");")
             a(f"wire [{NTT}-1:0] c_sel;")
             mg = "mg" if SL else "pc"
             if SL:
@@ -423,9 +428,11 @@ def gen_core(c, P):
         a("// ---------------------------------------------------------------- pulse records from the PL memory")
         a(f"wire [{NT}-1:0] st_rst, so_valid, sh_we, sh_room, sr_we, sr_room, st_rdy, st_ferr;")
         a(f"wire [{NT}*4-1:0] so_idx; wire [{NT}*40-1:0] sh_dat; wire [{NT}*62-1:0] sr_dat; wire [{NT}*13-1:0] st_lvl;")
-        a(f"q2_stream #(.NT({NT})) u_stream (.aclk(aclk), .aresetn(aresetn), {axi(idx['stream'], prefix='s_')},")
+        a(f"q2_stream #(.NT({NT}){', .COND(1)' if schema.cond_stream(c) else ''}) u_stream (.aclk(aclk), .aresetn(aresetn), {axi(idx['stream'], prefix='s_')},")
         a("   .gclk(gclk), .st_rst(st_rst), .so_valid(so_valid), .so_idx(so_idx), .sh_we(sh_we), .sh_dat(sh_dat), .sh_room(sh_room),")
         a("   .sr_we(sr_we), .sr_dat(sr_dat), .sr_room(sr_room), .st_rdy(st_rdy), .st_ferr(st_ferr), .st_lvl(st_lvl),")
+        if schema.cond_stream(c):
+            a(f"   .cclk({'rclk' if c['conductor']['clock'] == 'G/2' else 'gclk'}), .cs_rst(cs_rst), .cs_req(cs_req), .cs_we(cs_we), .cs_addr(cs_addr), .cs_wdata(cs_wdata), .cs_rv(cs_rv), .cs_rdata(cs_rdata),")
         a("   .mclk(mclk), .mresetn(mresetn), .mcalib(mcalib), .m_araddr(str_araddr), .m_arvalid(str_arvalid), .m_arready(str_arready),")
         a("   .m_rdata(str_rdata), .m_rresp(str_rresp), .m_rlast(str_rlast), .m_rvalid(str_rvalid));")
         a("")
@@ -1103,7 +1110,11 @@ def gen_xdc(c, P):
             "set_max_delay -datapath_only -from $clk_g -to $clk_m 3.0",
             "set_max_delay -datapath_only -from $clk_axi -to [get_cells -hier -filter {(NAME =~ u_core/u_stream/mt_s_reg* || NAME =~ u_core/u_stream/mt_base_reg* || NAME =~ u_core/u_stream/mt_len_reg* || NAME =~ u_core/u_stream/mt_addr_reg*) && IS_SEQUENTIAL}] 5.0",
             "set_max_delay -datapath_only -from $clk_m -to [get_cells -hier -filter {(NAME =~ u_core/u_stream/at_s_reg* || NAME =~ u_core/u_stream/nb_a0_reg* || NAME =~ u_core/u_stream/ok_a0_reg* || NAME =~ u_core/u_stream/er_a0_reg*) && IS_SEQUENTIAL}] 3.0",
-            ] if schema.player_stream(c) else []) + floorplan(c, P) + [
+            ] if schema.player_stream(c) else []) + ([
+            "# conductor.stream: the conductor's clock is R; the same rules (its ring and table words are held likewise)",
+            "set_max_delay -datapath_only -from $clk_m -to $clk_r 3.0",
+            "set_max_delay -datapath_only -from $clk_r -to $clk_m 3.0",
+            ] if schema.cond_stream(c) and c["conductor"]["clock"] == "G/2" else []) + floorplan(c, P) + [
             "# asynchronous resets into the clock domains (synchronised in the design)",
             "set_false_path -to [get_pins -hier -filter {NAME =~ */g_rs_reg*/CLR || NAME =~ */r_rs_reg*/CLR || NAME =~ *ag_s_reg*/CLR || NAME =~ *ar_s_reg*/CLR}]",
             ]
@@ -1460,6 +1471,8 @@ def gen_c_header(c, P):
          f"#define Q2_RO_LEAD_G {2 * TIMING['readout_lead_r']}       /* a window must reach its readout this many G cycles ahead */",
          f"#define Q2_NTONE {len(P['tones'])}", f"#define Q2_NREADOUT {len(P['readouts'])}"]
     if c.get("conductor"):
+        if schema.cond_stream(c):
+            L.append(f"#define Q2_STREAM {len(P['tones'])}   /* stream client of the conductor itself (q2_stream_set) */")
         L.append(f"#define Q2_RAM_BYTES {c['conductor']['memory_kb'] * 1024}u")
         L.append(f"#define Q2_COND_CLK_DIV {2 if c['conductor']['clock'] == 'G/2' else 1}      /* conductor clock = G / this; its TIME reads stay in G cycles */")
         # the window follows the DAC latency (WOFF = Q2_DAC_LATENCY + 16); a multi-tone block's

@@ -69,6 +69,8 @@ def programs(desc, out_dir):
     if desc.get("readouts"):
         progs.append(("s3_reset", [f"-I{out_dir}"]))
         progs.append(("s3_shots", [f"-I{out_dir}"]))
+    if desc["conductor"].get("stream"):
+        progs.append(("s3_stream", [f"-I{out_dir}"]))
     if desc.get("averagers"):
         progs.append(("s3_avg", [f"-I{out_dir}"]))
         progs.append(("s3_sweep", [f"-I{out_dir}"]))

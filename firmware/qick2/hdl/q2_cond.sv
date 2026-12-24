@@ -26,6 +26,7 @@
 //                       while the previous push has not left the push register
 //     0x3C PUSHED    R  pushes so far
 //   0x1000_0100  q2_helper (decoders, LUT, stalling waits; WAIT_UNTIL compares with TIME)
+//   0x1000_0200  streams (STREAM = 1: q2_stream.sv lists them; the accesses leave through cs_*)
 //
 // PS registers (AXI clock)
 //   0x00 CTRL    rw [0] run (0: the core is held in reset; the loader works only then)
@@ -47,7 +48,8 @@ module q2_cond #(
    parameter int AW = 14,          // RAM bytes = 2**AW
    parameter int NT = 1,           // tone players
    parameter bit HELPER = 1'b1,
-   parameter int RW = 16           // result word bits: 16, or 32 for more than 16 readouts (RES_HI)
+   parameter int RW = 16,          // result word bits: 16, or 32 for more than 16 readouts (RES_HI)
+   parameter bit STREAM = 1'b0     // 1: stream registers (q2_stream, COND = 1)
 )(
    input  wire            aclk,
    input  wire            aresetn,
@@ -81,7 +83,15 @@ module q2_cond #(
    output reg  [NT-1:0]   m_sel,
    output reg             m_bad,
    output reg             m_tvalid = 1'b0,
-   input  wire            m_tready      // the target's port took it
+   input  wire            m_tready,     // the target's port took it
+   // stream registers (STREAM = 1)
+   output wire            cs_rst,
+   output wire            cs_req,
+   output wire            cs_we,
+   output wire [2:0]      cs_addr,
+   output wire [31:0]     cs_wdata,
+   input  wire            cs_rv,
+   input  wire [31:0]     cs_rdata
 );
 assign s_bresp = 2'b00; assign s_rresp = 2'b00;
 
@@ -194,10 +204,11 @@ always_ff @(posedge gclk) begin
 end
 assign d_gnt = ~busy | d_rvalid;
 
-logic is_ram, is_io, is_hlp;
+logic is_ram, is_io, is_hlp, is_st;
 assign is_ram = r_addr[31:28] == 4'h8;
 assign is_io  = r_addr[31:28] == 4'h1;
 assign is_hlp = is_io & r_addr[8];
+assign is_st  = STREAM & is_io & r_addr[9] & ~r_addr[8];
 
 logic        res_v, wait_pend, push_pend, io_rv, ram_rv;
 logic [RW-1:0] res_b;
@@ -211,7 +222,7 @@ wire  [RW-1:0] res_bits = res_set_g ? res_bits_g : RW'(res_q);     // res_q: qua
 logic h_gnt, h_rvalid, h_pend;
 logic [31:0] h_rdata;
 logic ack_w;
-assign ack_w = r_req & r_gnt & is_io & ~r_addr[8] & r_we & (r_addr[5:2] == 4'd5);
+assign ack_w = r_req & r_gnt & is_io & ~r_addr[8] & ~is_st & r_we & (r_addr[5:2] == 4'd5);
 generate if (HELPER) begin : g_hlp
    q2_helper hlp (.clk(gclk), .rst(rst), .req(r_req & is_hlp), .we(r_we),
       .addr(r_addr[5:0]), .wdata(r_wdata), .gnt(h_gnt), .rvalid(h_rvalid), .rdata(h_rdata),
@@ -235,7 +246,9 @@ always @(posedge gclk)
       $error("q2_cond: a request while a response is pending at %0t", $time);
 `endif
 logic acc;
-assign acc = r_req & r_gnt & ~is_hlp;
+assign acc = r_req & r_gnt & ~is_hlp & ~is_st;
+assign cs_rst = rst;  assign cs_req = r_req & is_st;  assign cs_we = r_we;  assign cs_addr = r_addr[4:2];  assign cs_wdata = r_wdata;
+wire st_rv = STREAM & cs_rv;
 
 // port B: the core's data access, or the loader while held
 logic [AW-3:0] b_idx;
@@ -325,8 +338,8 @@ end
 // response, registered (RSP_REG)
 logic        m_rvalid;
 logic [31:0] m_rdata;
-assign m_rvalid = ram_rv | io_rv | h_rvalid;
-assign m_rdata  = ram_rv ? ram_rd : h_rvalid ? h_rdata : io_rd;
+assign m_rvalid = ram_rv | io_rv | h_rvalid | st_rv;
+assign m_rdata  = ram_rv ? ram_rd : h_rvalid ? h_rdata : st_rv ? cs_rdata : io_rd;
 always_ff @(posedge gclk) begin
    d_rvalid <= rst ? 1'b0 : m_rvalid;
    d_rdata  <= m_rdata;

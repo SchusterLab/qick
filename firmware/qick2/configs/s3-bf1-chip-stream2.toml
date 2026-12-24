@@ -1,0 +1,49 @@
+# Core bench configuration for streaming, second stage (firmware/qick2/sim/run_core.py): the blocks of
+# g1-bfg1-stream with both tones on one DAC, as the bench's readout cases need. Not built.
+name = "s3-bf1-chip-stream2"
+description = "core bench of streaming from the conductor: s3-bf1-chip-stream with conductor.stream"
+
+[player]
+slim = true
+stream = true
+
+[generator]
+pipe_in = 1
+pipe_ph = 1
+pipe_out = 1
+pipe_dsp = 2
+
+[clocks]
+N = 35
+
+[rf_board]
+present = false
+
+[[channels]]
+name = "q"
+dac = "12"
+  [[channels.tones]]
+  name = "drive"
+  envelope_words = 1024
+
+  [[channels.tones]]
+  name = "readout"
+  envelope_words = 4096
+
+[[readouts]]
+name = "ro0"
+adc = "20"
+  [readouts.averager]
+  aw = 15
+  rb = 12
+  mem = "ultra"
+
+[[captures]]
+name = "cap0"
+adc = "20"
+type = "q2_rawcap"
+words = 32768
+
+[conductor]
+memory_kb = 16
+stream = true
