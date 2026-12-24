@@ -216,7 +216,7 @@ def pattern(board, args, res, st):
         t = board.ahead(24, 'pattern start')
         t0_gate = t + args.wait + k0 * st_
         q2.start_at(tone, 0, t)
-        q2.capture_arm(cap['index'], t0_gate, nw)
+        q2.capture_arm(cap['index'], t0_gate - 8, nw)   # it may begin a cycle late
         board.check_ahead(t, 'the pattern start')
         if board.fake:
             from qick.qick2 import stream as S
@@ -224,8 +224,8 @@ def pattern(board, args, res, st):
             pl = [x[2] for x in S.decode(st.mem.read(base * 1024, n + -n % 64)[:n]) if x[1] == 'R']
             x = np.random.default_rng(5 + rep).normal(0, 40.0, nw * cap['samples_per_word'])
             m = np.arange(len(x))
-            gk = np.minimum(k0 + np.maximum(m - 700 * spg // 2, 0) // (st_ * spg), N - 1)
-            x += 6.0 * np.cos(2 * np.pi * tone_cycles(word, t0_gate * spg + m, spg) + 0.3 + np.pi / 2 * np.asarray(pl)[gk])
+            gk = np.minimum(k0 + np.maximum(m - 8 * spg - 700 * spg // 2, 0) // (st_ * spg), N - 1)
+            x += 6.0 * np.cos(2 * np.pi * tone_cycles(word, (t0_gate - 8) * spg + m, spg) + 0.3 + np.pi / 2 * np.asarray(pl)[gk])
             board.window.mem[('cap', cap['index'])] = np.round(x).astype(np.int16)
         x, tc = q2.capture_read(cap['index'], nw)
         if rep == 0:
