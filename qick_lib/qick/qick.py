@@ -2012,7 +2012,11 @@ class QickSoc(Overlay, QickConfig):
         elif self.TPROC_VERSION == 2:
             self.tproc.read_sel=1
             reg = {1:'axi_r_dt1', 2:'axi_r_dt2'}[addr]
-            return getattr(self.tproc, reg)
+            # The register is copied from the tProc clock to the AXI clock without synchronization, so a read
+            # at the moment the counter steps can mix old and new bits (99 -> 100 can read as 103).
+            # The counter only goes up, so the smaller of two reads is never more than the true count
+            # unless both are torn; reading low is harmless, the callers poll again.
+            return min(getattr(self.tproc, reg), getattr(self.tproc, reg))
 
     def reset_gens(self):
         """
