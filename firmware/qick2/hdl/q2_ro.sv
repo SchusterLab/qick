@@ -51,6 +51,11 @@
 //                    bit the result collector ignores) are not written to the FIFO (nor
 //                    counted in NRES, nor LOST): an averaging run does not fill it. Default 0.
 //                    Change it while no window is being issued (quasi-static into R).
+//   0x60 THR2_LO  rw (BITS = 1) second threshold of this readout, bits 31:0; one for all templates
+//   0x64 THR2_HI  rw bits 47:32. Change it while no window is being played
+//
+// BITS = 1 ([player] bits; q2_bits.sv): with the result bus, rb_fb_g (this window has tag[15] or tag[14]:
+// feedback), rb_sb_g (feedback and tag[13]: its second bit counts) and rb_bit2_g (I >= THR2).
 //
 // Trace (R clock, for an averager, q2_avg): the readout's trace of windows whose template has
 // trace = 1 (tr_*), and its decision event ev_dec, straight from qick2_readout: ev_dec leaves
@@ -61,7 +66,8 @@ module q2_ro #(
    parameter int NW = 10,          // weight memory: 2^NW R clocks
    parameter int TL = 4,           // templates: 2^TL
    parameter int FD = 10,          // result FIFO depth log2
-   parameter int QD = 4            // pending windows (record queue: 2..16, 32, 64, 128); more are dropped
+   parameter int QD = 4,           // pending windows (record queue: 2..16, 32, 64, 128); more are dropped
+   parameter bit BITS = 1'b0       // 1: second threshold and the outputs for q2_bits
 )(
    input  wire            aclk,
    input  wire            aresetn,
@@ -94,6 +100,9 @@ module q2_ro #(
    output reg             rb_valid_g,
    output reg             rb_bit_g,
    output reg  [15:0]     rb_tag_g,
+   output wire            rb_fb_g,
+   output wire            rb_sb_g,
+   output wire            rb_bit2_g,
    output reg             fault_g,       // one pulse when a readout fault flag first sets
    // R: the ADC
    input  wire            rclk,
@@ -120,6 +129,7 @@ reg [31:0] w_data_q = 0;
 reg [TL-1:0] t_addr_q = '0;
 reg [TW-1:0] t_data_q = '0;
 reg t_tog = 1'b0, w_tog = 1'b0, pop = 1'b0, clr_a_tog = 1'b0;
+reg [31:0] thr2_lo = 0; reg [15:0] thr2_hi = 0;
 reg rmode_q = 1'b0;            // RMODE[0]: averaged windows' results skip the FIFO
 wire busy_a;
 wire        f_empty, f_full;
@@ -161,6 +171,8 @@ always_ff @(posedge aclk) begin
             8'h30: waddr <= s_wdata[NW-1:0];
             8'h34: if (!busy_a) begin w_addr_q <= waddr; w_data_q <= s_wdata; waddr <= waddr + 1'b1; w_tog <= ~w_tog; end
             8'h5C: rmode_q <= s_wdata[0];
+            8'h60: if (BITS) thr2_lo <= s_wdata;
+            8'h64: if (BITS) thr2_hi <= s_wdata[15:0];
             default: ;
          endcase
       end
@@ -190,6 +202,8 @@ always_ff @(posedge aclk) begin
             8'h54: s_rdata <= f_empty ? 32'd0 : f_dout[191:160];
             8'h58: s_rdata <= f_empty ? 32'd0 : f_dout[223:192];
             8'h5C: s_rdata <= {31'd0, rmode_q};
+            8'h60: s_rdata <= BITS ? thr2_lo : 32'hDEADBEEF;
+            8'h64: s_rdata <= BITS ? {16'd0, thr2_hi} : 32'hDEADBEEF;
             default: s_rdata <= 32'hDEADBEEF;
          endcase
       end
@@ -409,4 +423,21 @@ always_ff @(posedge gclk) begin
    if (rb_seen != rb_tog_r2g) begin rb_seen <= rb_tog_r2g; rb_valid_g <= 1'b1; rb_bit_g <= rb_b_r2g; rb_tag_g <= rb_t_r2g; end
    if (f_seen != f_tog_r2g) begin f_seen <= f_tog_r2g; fault_g <= 1'b1; end
 end
+// BITS: the second bit travels beside the first; the tag's kind is decoded where the word arrives
+generate if (BITS) begin : G_bits
+   reg b2 = 1'b0, b2_r2g = 1'b0, b2_g = 1'b0, fb_g = 1'b0, sb_g = 1'b0;
+   always_ff @(posedge rclk) if (rb_valid) b2 <= $signed(res_i) >= $signed({thr2_hi, thr2_lo});
+   always_ff @(posedge gclk) begin
+      if (g_redge) b2_r2g <= b2;
+      fb_g <= 1'b0;  sb_g <= 1'b0;
+      if (rb_seen != rb_tog_r2g) begin
+         b2_g <= b2_r2g;
+         fb_g <= rb_t_r2g[15] || rb_t_r2g[14];
+         sb_g <= (rb_t_r2g[15] || rb_t_r2g[14]) && rb_t_r2g[13];
+      end
+   end
+   assign rb_fb_g = fb_g;  assign rb_sb_g = sb_g;  assign rb_bit2_g = b2_g;
+end else begin : G_nobits
+   assign rb_fb_g = 1'b0;  assign rb_sb_g = 1'b0;  assign rb_bit2_g = 1'b0;
+end endgenerate
 endmodule

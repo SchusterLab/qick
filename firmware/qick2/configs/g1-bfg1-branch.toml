@@ -1,0 +1,62 @@
+# BFG1 (ZCU216 without an RF board; external amplifiers, mixers and filters). Wiring from the
+# measurement side (2026-12-20): readout tone on DAC 00 (zone 2, IF about 5.8 GHz, up-mixed to K
+# band), qubit drive on DAC 12 (through a 6 GHz low-pass and a diplexer into the same line),
+# readout on ADC 20 after the down-mixer. Every other DAC is uncabled or unknown: not in the image.
+# Single-qubit experiments with s3_sweep (q2t06): the averager on ro0, the raw burst for traces.
+# g1-bfg1-branch: g1-bfg1-stream with branches that need no conductor and streams the conductor chooses
+# (slab/notes/qick2-bits.md, qick2-frames.md, qick2-stream-rtl.md; board tests q2t18, q2t19, q2t20).
+name = "g1-bfg1-branch"
+description = "BFG1 with streaming (also from the conductor), eight phase frames per tone and readout bits to the players"
+floorplan = "pairs"
+place_directive = "ExtraTimingOpt"
+dac_power = "20mA"   # as the stock image on BFG1: DAC_AVTT stays 2.5 V, output levels match its calibration
+
+[player]
+slim = true
+stream = true
+frames = true
+bits = true
+
+[generator]
+pipe_in = 1
+pipe_ph = 1
+pipe_out = 1
+pipe_dsp = 2
+
+[clocks]
+N = 35
+
+[rf_board]
+present = false
+
+[[channels]]
+name = "q"
+dac = "12"
+  [[channels.tones]]
+  name = "drive"
+  envelope_words = 1024
+
+[[channels]]
+name = "r"
+dac = "00"
+  [[channels.tones]]
+  name = "readout"
+  envelope_words = 4096
+
+[[readouts]]
+name = "ro0"
+adc = "20"
+  [readouts.averager]
+  aw = 15
+  rb = 12
+  mem = "ultra"
+
+[[captures]]
+name = "cap0"
+adc = "20"
+type = "q2_rawcap"
+words = 32768
+
+[conductor]
+memory_kb = 16
+stream = true

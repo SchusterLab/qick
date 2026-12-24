@@ -1,11 +1,13 @@
 # Core bench configuration for streaming, second stage (firmware/qick2/sim/run_core.py): the blocks of
 # g1-bfg1-stream with both tones on one DAC, as the bench's readout cases need. Not built.
 name = "s3-bf1-chip-stream2"
-description = "core bench of streaming from the conductor: s3-bf1-chip-stream with conductor.stream"
+description = "core bench of streaming from the conductor: s3-bf1-chip-stream with conductor.stream player.frames and player.bits"
 
 [player]
 slim = true
 stream = true
+frames = true
+bits = true
 
 [generator]
 pipe_in = 1

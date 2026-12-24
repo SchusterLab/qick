@@ -2796,3 +2796,27 @@ with its time when the data could not be there. **Pattern** (20000 gates of 119 
 because the tone is far below the receiver noise in one capture): 110 of 110 gates in the right quadrant, 4.2 deg scatter,
 so the right records play at the right times at the end of a long stream. The first run of the pattern part failed for lack
 of averaging, not for a fault. At 3.7 ns itself the order is checked in simulation; on the board only counts and flags.
+
+## 2026-12-24: conductor streams, eight frames, result bits (branch `lab/qick2-stream`)
+
+Three options for the one-image design, each off by default and simulated against the emulator on the whole core:
+`[conductor] stream` (the conductor writes stream addresses and reads a stream itself), `[player] frames` (eight phase frames
+with rates, set, prepared values, updates without a pulse, readback) and `[player] bits` (readout bits, a second threshold and
+parity or at-least-n of them to every player). Notes: `qick2-stream-rtl.md` 5, `qick2-frames.md`, `qick2-bits.md`. Board tests
+q2t18, q2t19, q2t20: dry run only.
+
+- **Fault in the first streaming image** (the one that ran on a board): after a stream block whose next is Stop, the player
+  still waited for a stream header, so the next command raised a false underrun flag. The stage-1 benches always followed
+  such a block with another one. Fixed, with a bench suite and a mutant. On the old image, end a stream with a table block.
+- The frames cost 966 LUT per tone, not the 150 estimated: rates and prepared values are most of it.
+- The first dry-run fault of q2t19 for a wrong frame passed: with the frames in cyclic order, a shift by one looks like delay.
+  The order is random now.
+- A core-bench case ran with too little lead for the conductor (34 commands per shot); its late flags looked like a
+  frame fault at first.
+- The emulator had the readout bits at the players 3 G too early, seen only where the decision came at the very limit (4 of
+  64 rounds). The time of every bit is compared now. Simulated latency from window end to conditional pulse: 56 G for a
+  direct bit, 60 G for a derived one, against 198 G measured through the conductor.
+- **The emulator's conductor is too fast**: a slot write in a loop takes 130 G in the RTL, 98 G in the emulator (its cycles per
+  instruction are a rough model: a taken branch costs 6 clocks, not 3, a multiply 4, not 2). This may be most of the
+  198 against 170 G seen on the board. `slab/sim/qick2_conductor/model/rq_timing.py` has the exact costs. Not changed here;
+  the new board tests leave room for it.

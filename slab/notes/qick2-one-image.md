@@ -210,7 +210,8 @@ Numbers as in `qick2-usecases.md`. No build options. Channel count is 12 or 16 (
 | **Total, 12 channels** | **312k (73 %)** | 527 (49 %) | 28 (35 %) | 2368 (55 %) |
 
 Measured since (`qick2-stream-rtl.md`): streaming +13.3k LUT and 65 RAMB36 instead of the UltraRAM; controller and
-distribution +16.0k LUT, 25.5 RAMB36.
+distribution +16.0k LUT, 25.5 RAMB36. Eight frames with rates and prepared values: +966 LUT per tone, 15.5k for 16
+(`qick2-frames.md`), not the 2.4k of the table, which had no rates and no prepared values.
 
 The other increments are code-level estimates, uncertain by perhaps 30 %, not synthesis. The channel cost (18.5k
 LUT for player and generator) is the reference build's total less its other blocks.
@@ -245,8 +246,9 @@ per channel. U17 (multiplexed readout) is not supported by this image, and the n
 at once (U9) is limited to four. Decision 1: slimming has started on `lab/qick2-slim-player`.
 
 Done since: the PL memory measurement (`qick2-ddr-bench.md`), the slim player and generator
-(`qick2-slim-player.md`), and the streaming RTL (`qick2-stream-rtl.md`). Next: readout bits to every
-player, 8 frames with set, constant segments, interpolation.
+(`qick2-slim-player.md`), the streaming RTL (`qick2-stream-rtl.md`, ran on a board), stream addresses from the
+conductor (same note), 8 frames with set, rates and prepared values (`qick2-frames.md`), readout bits to every
+player with the result logic (`qick2-bits.md`). Next: constant segments, interpolation.
 
 ## Sources
 

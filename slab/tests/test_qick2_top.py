@@ -1355,10 +1355,10 @@ def test_cmd_slice(tmp_path):
     names = [r[0] for r in e1["rows"]]
     assert "command slices to players (conductor.cmd_slice)" in names
     assert e1["total"][1] - e0["total"][1] == len(P1["tones"]) * 170 + len(P1["readouts"]) * 339
-    # x16-ref, the configuration it was made for, sets it (and no other configuration does)
+    # x16-ref, the configuration it was made for, and its successors set it (and no other configuration does)
     for f in sorted(os.listdir(os.path.join(Q2, "configs"))):
         cx, _ = schema.normalize(schema.load(os.path.join(Q2, "configs", f)))
-        assert bool((cx["conductor"] or {}).get("cmd_slice")) == (f in ("x16-ref.toml", "x16-slim.toml")), f
+        assert bool((cx["conductor"] or {}).get("cmd_slice")) == (f in ("x16-ref.toml", "x16-slim.toml", "x16-stream.toml")), f
 
 
 def test_emulator_cmd_slice(tmp_path):
@@ -2238,3 +2238,39 @@ def test_player_slim(tmp_path):
     bad = dict(copy.deepcopy(schema.load(os.path.join(Q2, "configs", "x16-slim.toml"))), player={"slim": True, "chirp": True})
     with pytest.raises(schema.ConfigErrors):
         schema.normalize(bad)
+
+
+@pytest.mark.parametrize("opt", ["frames", "bits"])
+def test_player_options_off(opt):
+    """[player] frames and bits: absent or false they change neither the hash nor the HDL."""
+    f = os.path.join(Q2, "configs", "s3-bf1-chip-stream2.toml")
+    raw = schema.load(f)
+    c, _ = schema.normalize(raw)
+    raw = schema.load(f)
+    raw["player"][opt] = False
+    c0, _ = schema.normalize(raw)
+    del raw["player"][opt]
+    c1, _ = schema.normalize(raw)
+    assert c0 == c1 and gen.cfg_hash(c0) == gen.cfg_hash(c1) != gen.cfg_hash(c)
+    word = {"frames": ".FRAMES(1)", "bits": "q2_bits"}[opt]
+    assert word not in gen.gen_core(c0, gen.plan(c0)) and word in gen.gen_core(c, gen.plan(c))
+
+
+@pytest.mark.skipif(not os.path.exists(GCC), reason="no RISC-V GCC")
+@pytest.mark.parametrize("script,faults", [("q2t18_condstream", ["stuck", "drop"]), ("q2t19_frames", ["rate", "set", "frame"]),
+                                          ("q2t20_bits", ["off", "second", "slow"])])
+def test_branch_image_board_tests(script, faults, tmp_path):
+    """q2t18, q2t19 and q2t20 on the emulator of g1-bfg1-branch: they pass, and fail with every planted fault."""
+    from q2cfg import deliver
+    c, _ = schema.normalize(schema.load(os.path.join(Q2, "configs", "g1-bfg1-branch.toml")))
+    img = tmp_path / "img"
+    desc = gen.generate(c, str(img), uid=1)["desc"]
+    for p, extra in deliver.programs(desc, str(img)):
+        if p in ("s3_stream", "s3_frames", "s3_bits"):
+            deliver.build_program(desc, str(img), p, extra)
+    env = dict(os.environ, PYTHONPATH=os.path.join(REPO, "qick_lib"))
+    for fault in [None] + faults:
+        r = subprocess.run([sys.executable, os.path.join(REPO, "slab", "board-tests", "qick2", script + ".py"), "--image", str(img),
+                            "--dry-run", "--out", str(tmp_path / "out")] + (["--dry-fault", fault] if fault else []),
+                           capture_output=True, text=True, env=env, timeout=600)
+        assert r.returncode == (1 if fault else 0), (fault, r.stdout[-3000:] + r.stderr[-2000:])
