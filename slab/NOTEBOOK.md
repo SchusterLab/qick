@@ -2787,3 +2787,12 @@ What went wrong on the way:
 
 The measured memory lengthens the head after a branch to 7.6 us when 16 channels branch at once. Next: run `q2t17_stream` on
 a board; let the conductor write stream addresses. See `notes/qick2-stream-rtl.md`.
+
+## 2026-12-24: streaming on a board (branch `lab/qick2-stream`)
+
+Image `g1-bfg1-stream`, test q2t17, on a ZCU216. **Play**: 20 shots of 1e5 random gates at 3.7 ns on both tones at once;
+the players counted all 4,000,040 pulses, no late, stale, underrun or lost-command flag, no read error. **Underrun**: flagged
+with its time when the data could not be there. **Pattern** (20000 gates of 119 ns, the last 110 captured, 3000 plays averaged
+because the tone is far below the receiver noise in one capture): 110 of 110 gates in the right quadrant, 4.2 deg scatter,
+so the right records play at the right times at the end of a long stream. The first run of the pattern part failed for lack
+of averaging, not for a fault. At 3.7 ns itself the order is checked in simulation; on the board only counts and flags.

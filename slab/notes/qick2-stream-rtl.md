@@ -5,6 +5,8 @@ Nothing has run on a board. Design and limits: `qick2-one-image.md`, section 2. 
 (`STREAM = 0`, no `[player] stream`): the default player passes its old benches unchanged.
 Labels: **measured** (board), **simulated**, **routed** or **synthesis** (tool results), **est**.
 
+**Run on a board 2026-12-24** (q2t17, all parts pass; see `slab/NOTEBOOK.md`).
+
 ## Short answer
 
 - 16 channels each play 1e5 random gates at one per 3.7 ns, bit-exact against the emulator, no flag
