@@ -22,6 +22,7 @@ from qick.qick2 import top_emu                                                  
 SRC = os.path.join(REPO, "firmware", "qick2", "hdl", "q2_bits.sv")
 VSH = os.environ.get("VIVADO_SHELL", "/opt/xilinx/vivado-shell")
 NR, KD, NT = 4, 4, 3
+BUS = top_emu.RO_BITS_G - 3      # the emulator counts from the result bus; here the bits enter 3 G before they leave
 M = [
     ("direct_mask", "(we2 & cg[15:0]) | dwe", "we2 | dwe"),
     ("second_off", "sb_v & {NR{cg[31]}}", "sb_v"),
@@ -104,7 +105,7 @@ def compare(path, segs):
             for b in range(16):
                 if int(e, 16) >> b & 1:
                     have[int(p)][(int(t) - t0, b)] = int(v, 16) >> b & 1
-        wins = [types.SimpleNamespace(tag=0x8000 | a[0] | (0x2000 | b[0] << 9 if b else 0), bit=a[1], bit2=b[1] if b else 0, bit_at_g=t)
+        wins = [types.SimpleNamespace(tag=0x8000 | a[0] | (0x2000 | b[0] << 9 if b else 0), bit=a[1], bit2=b[1] if b else 0, bit_at_g=t - BUS)
                 for t, c in enumerate(cyc) for a, b in c.values()]
         want = {(t, b): v for t, b, v in top_emu.Q2Emu._player_bits(types.SimpleNamespace(_bits=dict(ctrl=ctrl, der=der)), wins)}
         for p in range(NT):
