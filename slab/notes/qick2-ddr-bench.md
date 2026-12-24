@@ -9,7 +9,7 @@ pattern. **Built and simulated; not run on a board yet.**
 |---|---|
 | Traffic generator | `firmware/qick2_ddr/hdl/ddrb_gen.sv` |
 | Its bench | `firmware/qick2_ddr/sim/` (`run.sh WORKDIR`, about a minute) |
-| Block design, build, packaging | `firmware/qick2_ddr/build/` (`build.sh DIR`, then `deliver.py DIR OUT`) |
+| Block design, build, packaging | `firmware/qick2_ddr/vivado/` (`build.sh DIR`, then `deliver.py DIR OUT`) |
 | Board test | `slab/board-tests/qick2/q2ddr_bench.py` |
 | Script test without a board | `slab/tests/test_qick2_ddr.py` |
 
