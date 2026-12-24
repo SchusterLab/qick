@@ -55,7 +55,22 @@ reset released, and the memory clock's frequency. It stops there if any of them 
 
 ## Simulation
 
-SIMULATION_RESULT
+`sim/run.sh`: **95 of 95 checks pass** (xsim). The generator runs against a memory model with random
+handshakes, random gaps between bursts and refresh stalls. An independent scoreboard watches only the
+bus and recomputes bytes, latency, gaps, ring levels and underruns. The faults put in, and what
+reports each:
+
+| Fault | Reported by |
+|---|---|
+| one flipped bit | one wrong beat, one wrong lane, the right bit |
+| data from a wrong address | one wrong beat |
+| a lost write burst | wrong beats when the writes are read back |
+| read and write error responses | one count each |
+| a beat nobody asked for; last-beat flag in the wrong place | protocol errors. Either one derails the matching until a reset, so load the image again |
+| memory stopped for 9000 cycles | longest gap 9000, longest latency, the last histogram bins, level drop as in the scoreboard; no underrun with 16 KB, underruns with 4 KB |
+| more asked than the memory gives | every ring underruns; writes counted as dropped |
+
+This is a model of a memory, not of the vendor's controller: that part is first exercised on the board.
 
 ## Clocks, rails and board state
 
@@ -97,7 +112,8 @@ Exit code 1 means wrong data; slow memory is a result, not a failure.
 | Filling 16 rings takes 42 us | `prefill_us` in the JSON (14 KB per ring) |
 
 If the measured rate or stall differs from the model, change `PL` in `qick_lib/qick/qick2/stream.py`
-(`row`, `trfc`, `lat`, `hog`) and rerun `slab/sim/usecases/streaming.py limit`.
+(`row`, `trfc`, `lat`, `hog`) and rerun `slab/sim/usecases/streaming.py limit` (both on the use-case
+branch with `qick2-one-image.md`).
 
 Not covered: PS traffic to this memory, the memory's behaviour over temperature, the latency of an
 interconnect, and more than one AXI ID.

@@ -25,7 +25,8 @@ N = "q2_ddr_bench"
 DDR = {"C0.DDR4_TimePeriod": "750", "C0.DDR4_DataWidth": "32", "C0.DDR4_MemoryPart": "MT40A1G8WE-075E",
        "C0.DDR4_CasLatency": "18", "C0.DDR4_CasWriteLatency": "14", "C0.DDR4_Clamshell": "true",
        "C0.DDR4_AxiDataWidth": "256", "C0.DDR4_AxiAddressWidth": "32", "C0.DDR4_AxiArbitrationScheme": "RD_PRI_REG",
-       "C0.DDR4_Mem_Add_Map": "ROW_COLUMN_BANK", "C0.DDR4_Ordering": "Normal", "C0.DDR4_AutoPrecharge": "false"}
+       "C0.DDR4_Mem_Add_Map": "ROW_COLUMN_BANK", "C0.DDR4_Ordering": "Normal", "C0.DDR4_AutoPrecharge": "false",
+       "C0.DDR4_AxiNarrowBurst": "false"}
 
 
 def checks(b):
@@ -34,7 +35,8 @@ def checks(b):
     m = re.search(r"WNS\(ns\).*?\n[ -]+\n\s*(.+)", t)
     f = m.group(1).split()                  # WNS TNS fails total WHS THS fails total WPWS TPWS fails total
     out = dict(wns_ns=float(f[0]), whs_ns=float(f[4]), wpws_ns=float(f[8]), failing=int(f[2]) + int(f[6]) + int(f[10]))
-    sk = [float(x) for x in re.findall(r"^\s*\d+\s+.*?\s(-?\d+\.\d+)\s*$", rpt("bus_skew.rpt").split("Bus Skew Report Per")[0], re.M)]
+    sk = [float(x) for x in re.findall(r"^.*\b(?:Slow|Fast)\s+-?[\d.]+\s+-?[\d.]+\s+(-?[\d.]+)\s*$",
+                                       rpt("bus_skew.rpt").split("\n2. Bus Skew Report Per Constraint\n-")[0], re.M)]
     out["bus_skew_slack_ns"], out["bus_skew_bounds"] = (min(sk) if sk else None), len(sk)
     route = rpt("route_status.rpt")
     err = re.search(r"# of nets with routing errors\.*\s*:\s*(\d+)", route)

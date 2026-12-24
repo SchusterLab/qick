@@ -27,6 +27,10 @@ module ddrb_axi (
    output wire [1:0]    s_axi_rresp,
    output wire          s_axi_rvalid,
    input  wire          s_axi_rready,
+   // no narrow bursts: else the controller is generated with an extra narrow-burst path the stock
+   // images do not have (deliver.py compares)
+   (* X_INTERFACE_INFO = "xilinx.com:interface:aximm:1.0 m_axi AWID" *)
+   (* X_INTERFACE_PARAMETER = "XIL_INTERFACENAME m_axi, SUPPORTS_NARROW_BURST 0, NUM_READ_OUTSTANDING 8, NUM_WRITE_OUTSTANDING 8" *)
    output wire [0:0]    m_axi_awid,
    output wire [31:0]   m_axi_awaddr,
    output wire [7:0]    m_axi_awlen,
