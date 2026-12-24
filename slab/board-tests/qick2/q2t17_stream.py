@@ -10,6 +10,8 @@ For images with [player] stream = true (g1-bfg1-stream; slab/notes/qick2-stream-
             bursts, without an error. (Overlap flags are expected: a pulse is longer than the spacing.)
   pattern   the readout tone plays --pattern-gates slow gates (--pattern-step G cycles each) with random
             phases 0/90/180/270 from memory; the raw capture takes the gates near the END of the stream.
+            --pattern-reps plays are averaged coherently: each capture is turned by the tone's exact phase at
+            its absolute time, so a tone far below the receiver's noise in one capture still shows.
             Pass: the captured phases follow the sequence: the coherent sum over the gates, each turned
             back by its programmed phase, is at least 6 times what shuffled sequences give (both at their
             best delay). Shows that the right record plays at the right time after a long stream.
@@ -46,6 +48,7 @@ def add_args(p):
     p.add_argument('--capture', type=int, default=0)
     p.add_argument('--pattern-gates', type=int, default=20000)
     p.add_argument('--pattern-step', type=int, default=64)
+    p.add_argument('--pattern-reps', type=int, default=200, help='pattern: captures averaged (0.1 s of play per 40)')
     p.add_argument('--zone', type=int, default=None, choices=[1, 2])
     p.add_argument('--dac-att', type=float, nargs=2, default=[20.0, 20.0], metavar=('ATT1', 'ATT2'))
     p.add_argument('--adc-att', type=float, default=20.0)
@@ -168,6 +171,14 @@ def pattern_score(z, seq):
     return float(s.max()), ctl, int(i), 1 if k == 0 else -1
 
 
+def tone_cycles(word, n, spg):
+    """Phase (in turns, 0..1) of a tone with this 32-bit frequency word at absolute ADC samples n, spg to the
+    G cycle. Exact integers: the word advances by word * 16 / spg per ADC sample, and an image in another DAC
+    or ADC zone differs by whole turns or by its sign, which pattern_score() tries."""
+    step = np.uint64(word * 16 // spg % 2**32)
+    return ((np.asarray(n, np.uint64) * step) & np.uint64(0xFFFFFFFF)).astype(float) / 2.0**32
+
+
 def pattern(board, args, res, st):
     q2, d = board.q2, board.desc
     ci = args.channel if args.channel is not None else len(d['channels']) - 1
@@ -197,32 +208,39 @@ def pattern(board, args, res, st):
     k0 = N - ng - 2                                   # the first of them: near the end of the stream
     if k0 < 0 or ng < 16:
         raise Q.Abort('the capture holds %d gates of %d G; use more --pattern-gates or a shorter --pattern-step' % (ng, st_))
-    t = board.ahead(24, 'pattern start')
-    t0_gate = t + args.wait + k0 * st_
-    q2.start_at(tone, 0, t)
-    q2.capture_arm(cap['index'], t0_gate, nw)
-    board.check_ahead(t, 'the pattern start')
-    f_seen = Q.alias_mhz(args.freq, fs)
-    mirrored = int(args.freq // (fs / 2)) % 2 == 1    # an odd ADC zone turns the phases round
-    if board.fake:
-        from qick.qick2 import stream as S
-        base, n = st.table[(tone, 1)]
-        pl = [x[2] for x in S.decode(st.mem.read(base * 1024, n + -n % 64)[:n]) if x[1] == 'R']
-        x = np.random.default_rng(5).normal(0, 4.0, nw * cap['samples_per_word'])
-        m = np.arange(len(x))
-        gk = np.minimum(k0 + np.maximum(m - 700 * spg // 2, 0) // (st_ * spg), N - 1)
-        x += 3.0 * np.cos(2 * np.pi * f_seen / fs * m + 0.3 + (-1 if mirrored else 1) * np.pi / 2 * np.asarray(pl)[gk])
-        board.window.mem[('cap', cap['index'])] = np.round(x).astype(np.int16)
-    x, tc = q2.capture_read(cap['index'], nw)
-    res.store('pattern', x)
-    x = np.asarray(x, float)
-    y = np.concatenate([[0], np.cumsum((x - x.mean()) * np.exp(-2j * np.pi * f_seen / fs * np.arange(len(x))))])
-    if mirrored:
-        y = y.conj()
-    off = np.arange(0, dly * spg, 4 * spg) + int(t0_gate - tc) * spg
-    off = off[off >= 0]
+    word = int(Q.pulse_freq_word(board, tone, args.freq))
+    off = np.arange(0, dly * spg, 4 * spg)
     e = off[:, None] + np.arange(ng) * st_ * spg
-    z = y[e + st_ * spg] - y[e]
+    z, reps = 0, max(1, args.pattern_reps)
+    for rep in range(reps):
+        t = board.ahead(24, 'pattern start')
+        t0_gate = t + args.wait + k0 * st_
+        q2.start_at(tone, 0, t)
+        q2.capture_arm(cap['index'], t0_gate, nw)
+        board.check_ahead(t, 'the pattern start')
+        if board.fake:
+            from qick.qick2 import stream as S
+            base, n = st.table[(tone, 1)]
+            pl = [x[2] for x in S.decode(st.mem.read(base * 1024, n + -n % 64)[:n]) if x[1] == 'R']
+            x = np.random.default_rng(5 + rep).normal(0, 40.0, nw * cap['samples_per_word'])
+            m = np.arange(len(x))
+            gk = np.minimum(k0 + np.maximum(m - 700 * spg // 2, 0) // (st_ * spg), N - 1)
+            x += 6.0 * np.cos(2 * np.pi * tone_cycles(word, t0_gate * spg + m, spg) + 0.3 + np.pi / 2 * np.asarray(pl)[gk])
+            board.window.mem[('cap', cap['index'])] = np.round(x).astype(np.int16)
+        x, tc = q2.capture_read(cap['index'], nw)
+        if rep == 0:
+            res.store('pattern', x)
+        if int(t0_gate) < int(tc):
+            raise Q.Abort('the capture began after the first gate')
+        x = np.asarray(x, float)
+        first = int(t0_gate - tc) * spg               # sample of the first gate at zero delay
+        n = int(tc) * spg + np.arange(len(x))         # absolute sample numbers
+        y = np.concatenate([[0], np.cumsum((x - x.mean()) * np.exp(-2j * np.pi * tone_cycles(word, n, spg)))])
+        if first + e.max() + st_ * spg > len(x):
+            raise Q.Abort('the capture is too short for the gates analysed')
+        z = z + (y[first + e + st_ * spg] - y[first + e]) / reps
+    res.store('pattern_mean', z)
+    res.measure('pattern: captures averaged', reps)
     score, ctl, i, sense = pattern_score(z, seq[k0:k0 + ng])
     lim = float(ctl.mean() + Q.DETECT_SIGMA * ctl.std())
     res.measure('pattern: gates %d .. %d of %d, %.1f ns each' % (k0, k0 + ng - 1, N, st_ * 1000 / g), ng)
