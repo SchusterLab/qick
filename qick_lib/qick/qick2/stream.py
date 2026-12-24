@@ -97,17 +97,19 @@ def decode(data: bytes) -> List[tuple]:
 
 @dataclass(frozen=True)
 class MemCfg:
-    """One shared memory. Times in ns. ``row`` is the loss per burst that sets the efficiency."""
+    """One shared memory. Times in ns. ``row`` is the loss per burst that sets the efficiency.
+    PL: set to what was measured on a ZCU216 (slab/notes/qick2-ddr-bench.md): 6.9 GB/s of 1 KB reads
+    without writes, 6.55 GB/s with 2 us of writes every 50 us, 1.0-1.2 us latency under load."""
     name: str = "PL"
-    peak: float = 10.67e9            # bytes per second
+    peak: float = 10.66e9            # bytes per second
     burst: int = 1024
-    row: float = 50.0
+    row: float = 43.5
     trefi: float = 7800.0
     trfc: float = 400.0              # 350 ns plus closing the rows
-    lat: float = 400.0               # request to data, unloaded (est)
-    jitter: float = 100.0            # mean of an exponential added to it
+    lat: float = 1000.0              # request to data under load (70-100 ns without load)
+    jitter: float = 200.0            # mean of an exponential added to it
     hog_every: float = 50000.0       # another master takes the memory: mean interval,
-    hog: float = 2000.0              # and for how long
+    hog: float = 2400.0              # and for how long (20 KB of writes cost this much read time)
     outstanding: int = 4             # bursts requested and not delivered, per channel
 
 
@@ -201,6 +203,35 @@ class Reader:
 
 # ---------------------------------------------------------------------------------- the player
 
+class TraceReader(Reader):
+    """A reader whose headers and records become visible at given cycles (taken from an RTL run), to
+    compare the RTL with the model cycle for cycle when data is late. ``hdr``, ``rec``: {(opens so far,
+    headers or records consumed so far): cycle}; what was never seen has no entry."""
+
+    def __init__(self, streams, hdr, rec):
+        super().__init__(streams)
+        self.t = (hdr, rec)
+        self.used, self.shown, self.nopen, self.left = [0, 0], [False, False], 0, [[], []]
+
+    def open(self, k):
+        self.k, self.nopen = k, self.nopen + 1
+        for i, q in enumerate((self.hdrs, self.recs)):    # taken in the cycle before
+            self.used[i] += self.shown[i] and not q
+        self.shown = [False, False]
+        self.recs.clear()
+        self.hdrs.clear()
+        self.left = [[x[2:] for x in reversed(self.items[k]) if x[1] == w] for w in "HR"]
+
+    def step(self, t):
+        for i, q in enumerate((self.hdrs, self.recs)):    # only the next one matters: shown from its cycle on
+            if self.shown[i] and not q:
+                self.used[i] += 1
+                self.shown[i] = False
+            if not q and self.left[i] and self.t[i].get((self.nopen, self.used[i]), 1 << 60) <= t:
+                q.append(self.left[i].pop())
+                self.shown[i] = True
+
+
 class StreamPlayer(Player):
     """``player_emu.Player`` with stream blocks. ``stream``: indices of the stream blocks (their
     table length is ignored, reps = number of segments); ``opens``: block -> descriptor. A pulse
@@ -215,7 +246,8 @@ class StreamPlayer(Player):
     def reset(self):
         super().reset()
         self.rd = Reader(self.streams, self.ringsize)
-        self.to_open, self.dry, self.nread, self.waited = None, False, 0, False
+        self.to_open, self.dry, self.nread, self.waited, self.by_cmd = None, False, 0, False, False
+        self.dries: List[tuple] = []
 
     # headers replace the length and count of a stream block, one per iteration
     def _hand_over(self, b, blk, base):
@@ -227,6 +259,19 @@ class StreamPlayer(Player):
             self.nread += n
             self.mode.blk = blk
         super()._hand_over(b, blk, base)
+
+    def _phase_b(self):
+        # a start command must name a table block: a stream block is reported as missing
+        self.by_cmd = True
+        rs = super()._phase_b()
+        self.by_cmd = False
+        return rs
+
+    def _enter(self, b, base):
+        if self.by_cmd and b in self.stream:
+            self.mode = None
+            return [("miss", "block", b, self.t, b)]
+        return super()._enter(b, base)
 
     def _peek(self, r):
         if r.it + 1 < r.blk.reps:
@@ -247,7 +292,8 @@ class StreamPlayer(Player):
             if self.dry:
                 return []
             self.dry = True
-            return [("miss", "entry", self.nread, self.t, self._peek(r))]
+            self.dries.append(("miss", "entry", self.nread, self.t, self._peek(r)))      # a header, not a record
+            return [self.dries[-1]]
         self.dry = False
         return super()._phase_a()
 
@@ -262,6 +308,7 @@ class StreamPlayer(Player):
             self.waited = True
             return []
         p, dt, sub, ovr, val = self.rd.recs.popleft()
+        waited, self.waited = self.waited, False
         a = d.start + d.k
         d.k += 1
         if d.k >= d.n:
@@ -281,9 +328,8 @@ class StreamPlayer(Player):
         S = d.base + dt + (0 if pu.toff is None else d.snap[pu.toff % c.nSlots])
         tk.S, tk.ep = S, (Entry(p, dt, sub), pu)
         out = []
-        if self.waited and S < self.t + c.pipe:                   # it had to wait and is now late
+        if waited and S < self.t + c.pipe:                        # it had to wait and is now late
             out.append(("miss", "entry", a, self.t, d.b))
-        self.waited = False
         if (self.lastS is not None and S <= self.lastS) or d.dend <= S:
             out.append(("order", d.b, a, S, self.t))
         self.lastS = S

@@ -71,6 +71,13 @@
 //   0x64 NPULSE  r   wave words sent since reset
 //   0x68 NCMD    r   command words received since reset
 //
+//   With STREAM = 1 (0 otherwise), also of the snapshot:
+//   0x6C STREAM  r   [0] a header or record came too late (sticky) [1] it was a header [2] a word that should be
+//                    a header is not [3] ready to start [16:4] words in the ring [31:17] unused
+//   0x70 SULO    r   which record (or, for a header, the first record of its segment), low 13 bits;
+//   0x74 SUREC   r   the record is the largest number up to this whose low 13 bits are SULO (counted from the reset)
+//   0x78/0x7C    r   its cycle, low / high
+//
 //   0x18 INFO    r   [7:0] T_OFF [15:8] CNOTICE [23:16] KE [31:24] CMD_LAT
 //   0x1C TPRATIO r   [15:0] TP_NUM [31:16] TP_DEN (player cycles per tProc cycles)
 //
@@ -99,6 +106,7 @@ module qick2_player_axi #(
                                   // CHIRP = 0 the player's P_OUT is 6: T_OFF is 9 less than with SLIM = 0
    parameter bit PASS    = 1'b1,  // 0: today's wave words (conf[15] = 0) are not passed to the generator: they are
                                   // dropped and set "unsupported". Needed with axis_sg_b_v1 SLIM = 1
+   parameter bit STREAM  = 1'b0,  // 1: stream blocks (qick2_player STREAM; needs SLIM): block words of 151 bits, ports s?_*
    parameter int WW      = RAMP_WORD ? 240 : 160   // wave word width (derived; do not set)
 )(
    input  wire          s_axi_aclk,
@@ -133,7 +141,21 @@ module qick2_player_axi #(
    input  wire          m_wave_axis_tready,
 
    input  wire          t_clk,
-   input  wire [47:0]   t_time_abs
+   input  wire [47:0]   t_time_abs,
+
+   // streaming (STREAM = 1; to q2_stream_ch, aclk)
+   output wire          st_rst,            // the player is in reset: close the stream
+   output wire          so_valid,
+   output wire [3:0]    so_idx,
+   input  wire          sh_we,
+   input  wire [39:0]   sh_dat,
+   output wire          sh_room,
+   input  wire          sr_we,
+   input  wire [61:0]   sr_dat,
+   output wire          sr_room,
+   input  wire          st_rdy,
+   input  wire          st_ferr,
+   input  wire [12:0]   st_lvl
 );
 localparam int SPC = 16, PW = 32, RF = 16, GW = 16, SW = 32, NF = 2, NS = 4, NL = 3;
 localparam int TW = 48, PAW = 8, SAW = 12, BAW = 8, TAW = 8, BIW = 4, SIW = 3;
@@ -161,7 +183,7 @@ reg  [31:0] data_r [8];
 reg         c_req = 1'b0, s_req = 1'b0;
 (* ASYNC_REG = "TRUE" *) reg c_ack1 = 1'b0, c_ack2 = 1'b0;
 (* ASYNC_REG = "TRUE" *) reg s_ack1 = 1'b0, s_ack2 = 1'b0;
-reg  [31:0] snap_r [16:26];             // 0x40 .. 0x68, written in aclk
+reg  [31:0] snap_r [16:31];             // 0x40 .. 0x68 (STREAM: .. 0x7C), written in aclk
 reg         c_ack_t = 1'b0, s_ack_t = 1'b0;   // aclk side
 assign s_axi_bresp = 2'b00;
 assign s_axi_rresp = 2'b00;
@@ -201,7 +223,7 @@ always @(posedge s_axi_aclk) begin
             6'h07: s_axi_rdata <= {16'(TP_DEN), 16'(TP_NUM)};
             default:
                if (s_axi_araddr[7:2] >= 6'h08 && s_axi_araddr[7:2] < 6'h10) s_axi_rdata <= SLIM ? 32'd0 : data_r[s_axi_araddr[4:2]];
-               else if (s_axi_araddr[7:2] >= 6'd16 && s_axi_araddr[7:2] <= 6'd26) s_axi_rdata <= snap_r[s_axi_araddr[7:2]];
+               else if (s_axi_araddr[7:2] >= 6'd16 && s_axi_araddr[7:2] <= (STREAM ? 6'd31 : 6'd26)) s_axi_rdata <= snap_r[s_axi_araddr[7:2]];
                else s_axi_rdata <= 32'd0;
          endcase
       end
@@ -303,10 +325,16 @@ wire          fl_valid, fl_late, fl_overlap, fl_stale, fl_underrun, fl_cmd_lost,
 wire [TW-1:0] fl_t, ff_t;
 wire          ff_valid, ff_addr_valid, ff_slot;  wire [1:0] ff_kind;  wire [BAW-1:0] ff_blk;
 wire [SAW+1:0] ff_addr;
+wire          su_valid, su_hdr;  wire [TW-1:0] su_t;  wire [SAW:0] su_lo;  wire [31:0] su_rec;
+assign st_rst = prst;
 wire          st_run;  wire [BAW-1:0] st_blk;  wire [$clog2(CMDQ + 1)-1:0] st_pending;
 qick2_player #(.SPC(SPC), .PW(PW), .RF(RF), .GW(GW), .SW(SW), .NF(NF), .NS(NS), .NL(NL),
                .CHIRP(CHIRP), .LW(LW), .KE(KE), .D_LEAD(D_LEAD), .CNOTICE(CNOTICE), .FIFO(FIFO),
-               .TW(TW), .PAW(PAW), .SAW(SAW), .BAW(BAW), .TAW(TAW), .BIW(BIW), .SIW(SIW), .CMDQ(CMDQ), .SLIM(SLIM)) player (
+               .TW(TW), .PAW(PAW), .SAW(SAW), .BAW(BAW), .TAW(TAW), .BIW(BIW), .SIW(SIW), .CMDQ(CMDQ), .SLIM(SLIM), .STREAM(STREAM)) player (
+   .so_valid(so_valid), .so_idx(so_idx), .sh_we(sh_we), .sh_dat(sh_dat), .sh_room(sh_room),
+   .sr_we(sr_we), .sr_dat(sr_dat), .sr_room(sr_room),
+   .su_valid(su_valid), .su_hdr(su_hdr), .su_t(su_t), .su_lo(su_lo), .su_rec(su_rec),
+   .tr_y_valid(), .tr_y_blk(), .tr_u_valid(), .tr_u_t(), .tr_u_blk(), .tr_u_a(),
    .clk(aclk), .rst(prst), .t_now(t_now),
    .pt_we(pt_we), .pt_addr(waP[PAW-1:0]), .pt_data(wd),
    .st_we(st_we), .st_addr(waS[SAW-1:0]), .st_data(wd),
@@ -386,6 +414,11 @@ always @(posedge aclk) begin
       snap_r[21] <= fl_t[31:0];   snap_r[22] <= 32'(fl_t[TW-1:32]);
       snap_r[23] <= t_now[31:0];  snap_r[24] <= 32'(t_now[TW-1:32]);
       snap_r[25] <= npulse;       snap_r[26] <= ncmd;
+      if (STREAM) begin
+         snap_r[27] <= {15'd0, st_lvl, st_rdy, st_ferr, su_hdr, su_valid};
+         snap_r[28] <= 32'(su_lo);   snap_r[29] <= su_rec;
+         snap_r[30] <= su_t[31:0];   snap_r[31] <= 32'(su_t[TW-1:32]);
+      end
       s_ack_t <= ~s_ack_t;
    end
 end

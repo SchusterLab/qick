@@ -127,6 +127,9 @@ def block_word(b, tbase, W):
          (kind, 2), (fixed, W.BAW),
          (loop[0], W.LIW), (loop[1], W.CNTW), (loop[2], W.BAW), (loop[3], 1), (loop[4], W.BAW),
          (look[0], W.NBW), (look[1], W.LWX * W.BIW), (look[2], W.TAWX), (look[3], W.LW + 1)]
+    if b.get("stream") or b.get("open") is not None:        # player with STREAM = 1 (six bits on top)
+        op = b.get("open")
+        f += [(1 if b.get("stream") else 0, 1), (0 if op is None else 1, 1), (op or 0, 4)]
     return pack(f)[0]
 
 
