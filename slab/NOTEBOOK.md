@@ -2751,3 +2751,19 @@ arms with their own streams (5.7 us table head). 16 channels underrun above abou
 PL memory (modelled, not measured on a board). Use cases: 11 pass, 11 with a limit, 2 fail. Estimate
 93 % LUT with 16 channels, 73 % with 12. Dead end: a memory model that charged every refresh missed
 while idle made branches look far worse than they are; stalls now end when they would have.
+
+2026-12-23, PL DDR4 benchmark image (lab/qick2-ddr-bench; built and simulated, nothing on a board yet). Every
+streaming figure assumes 6.3 GB/s from the ZCU216's PL DDR4, scaled from published tests of other boards. The
+image puts 16 stream readers with modelled rings, the conductor and a writer directly on the stock memory
+controller and measures rate, latency, gaps, ring level and data errors. Simulation: 95 of 95 checks, every
+counter against a scoreboard or an injected fault. Bugs it caught on the way: ring free space computed with a
+truncated and then an unsigned term. Build: setup +0.193 ns, hold +0.010 ns, bus skew met, 5.5 % LUT. A first
+build had the controller's narrow-burst option on, unlike the stock images; rebuilt, and the packaging now
+compares the controller's settings. Next: run `q2ddr_bench` on a board, then put the measured rate and
+stalls into the streaming model. See `notes/qick2-ddr-bench.md`.
+
+## 2026-12-23: PL DDR4 measured on a board (branch `lab/qick2-ddr-bench`)
+
+The benchmark image ran on a ZCU216 in 72 s with no wrong data. 6.9 GB/s sustained, 6.0 GB/s usable by 16 paced
+streams with writes going on, longest wait 3.1 us. The streaming design assumed 6.3 (planning on 5.7) and about 5 us.
+Latency under load is 1.0-1.2 us, twice the assumed 0.5. Table in `slab/notes/qick2-ddr-bench.md`.
