@@ -781,7 +781,7 @@ always_comb begin
    // command (hdV_r) the arrival does not go to the head slot.
    hdH = hdV_r && cq_dr[chB_r];
    // a stream block is entered only with its header (hrdy_r)
-   hblk = STREAM && !hrdy_r && (last_r ? Sstr_r : cx_r.st);
+   hblk = STREAM && !hrdy_r && (last_r ? Sstr_r && cd_r.next != NX_STOP : cx_r.st);
    aFn  = !aF_r && !bF_r && run_r && rAle1_r && roomn && gAn && !hblk;
    dryn = STREAM && !aF_r && !bF_r && run_r && rAle1_r && roomn && gAn && hblk;
    bFn = !aF_r && !bF_r && roomn && hdH && (!run_r || (rAle1_r && last_r && gAn && lk_n != LK_ENTER));
