@@ -1,7 +1,7 @@
 # QICK II: a player and generator with half the LUTs
 
-Status: 2026-12-23. RTL, simulation and out-of-context (OOC) place-and-route. Not built in a full
-image, not run on a board. Background: `qick2-one-image.md` (branch `lab/qick2-usecases`),
+Status: 2026-12-23. RTL, simulation, out-of-context (OOC) place-and-route, and one full 16-channel
+image that meets timing. Not run on a board. Background: `qick2-one-image.md` (branch `lab/qick2-usecases`),
 `qick2-player-rtl.md`.
 
 ## Short answer
@@ -10,8 +10,11 @@ image, not run on a board. Background: `qick2-one-image.md` (branch `lab/qick2-u
   The one-image plan needed about 4k less.
 - Slack improves: player +0.067 to **+0.178 ns**, generator +0.226 to **+0.372 ns** (routed OOC at
   1.860 ns, 537.6 MHz, same tool settings).
-- **16 channels: about 257k LUT, 60 % (est)**, against 382k (90 %) before. The 75-80 % target is met
-  with about 62k LUT to spare. Whether the full image meets timing is not known until it is built.
+- **The full 16-channel image (`x16-slim`) meets timing: setup +0.000 ns, hold +0.010 ns, bus skew
+  met.** It uses 190k LUT (44.7 %); the reference had 328k (77.0 %) and missed by 0.167 ns.
+- **There is no setup margin.** The router ended at -0.013 ns and the last optimisation step closed it.
+  Another build of the same design could miss by a little.
+- The one-image plan with 16 channels: about 245k LUT, 58 % (est), against 382k (90 %) before.
 - No use case in the one-image list is lost. What goes is listed below; no player command reaches it.
 - Everything is behind the parameter `SLIM`, default 0. The default build is unchanged in function.
   Its size moves slightly at synthesis: player 9100 to 9318 LUT, generator 9294 to 9325, mostly shift
@@ -98,20 +101,67 @@ can take one more register if needed. The reference had 4444 failing endpoints, 
 other players, two generators and the converter crossing; those come from a crowded device, and only
 a full build shows how many go away.
 
-## 16 channels
+## Full image: x16-slim against x16-ref
+
+Same configuration, build script and constraints; only the player and generator sources and their
+parameters differ. **The tool versions differ too:** the reference was built with Vivado 2026.2, this
+one with 2024.1, so part of the timing change could be the tool. The areas are far enough apart that
+this does not matter there.
+
+| | x16-ref | x16-slim |
+|---|---|---|
+| Setup WNS | -0.167 ns, 3884 failing endpoints | **+0.000 ns, none failing** |
+| Hold WHS | +0.010 ns | +0.010 ns |
+| Bus skew, worst of 74 bounds in x16-slim | +0.557 ns | +0.797 ns |
+| LUT | 327,605 (77.0 %) | **190,188 (44.7 %)** |
+| FF | 467,294 (54.9 %) | 410,103 (48.2 %) |
+| RAMB36 | 414.5 (38.4 %) | 414.5 (38.4 %) |
+| URAM | 72 (90 %) | 72 (90 %) |
+| DSP | 912 (21.3 %) | 1,168 (27.3 %) |
+| Player 0 / generator 0, LUT | 9,233 / 8,901 | 5,126 / 4,448 |
+
+Worst setup paths, all on the 537.6 MHz clock:
+
+| Slack | Path | Levels | Wiring |
+|---|---|---|---|
+| +0.000 ns | player 5, horizon compare (`hz[0].H` to `hz[9].le`) | 4 | 77 % |
+| +0.007 ns | generator 8, output register (`y` to `dout`) | 3 | 82 % |
+| +0.009 ns | player 1, block table to next block's length | 0 | 46 % |
+| +0.011 ns | player 8, start time compare (`tk` to `cq_due3`) | 3 | 75 % |
+
+- The reference's failing path is not among the 100 worst.
+- Most of these delays are wiring. To gain margin, give the horizon compare one more register, or
+  loosen the placement regions, which are still sized for the larger channel. Neither was tried.
+- Every net is routed. Synthesis warns that the conductor's register file has no initial contents;
+  the earlier image g1 gives the same warning from the same source.
+
+The option is `[player] slim = true` (`q2cfg`). It sets `SLIM`, `PASS = 0` and `T_OFF` 11, and moves
+the constants that programs and the emulator read: player time is system time + 6 (was 15), and the
+DAC word for player time T leaves at T + 45 (was 54). It cannot be combined with ramps or `pipe = 13`.
+
+Bench of the whole core before the build (`run_core.py`, DAC words against the emulator):
+
+| Configuration | Result |
+|---|---|
+| x16-slim without readouts and conductor, 16 tones | ok, all 32 comparisons equal, latency 45 |
+| Two channels, readout, averager, conductor with command slices, slim | ok |
+| Two channels with a multi-tone block, six readouts, conductor, slim | ok |
+| Two channels, not slim, with and without averager | ok |
+
+The bench cannot run x16 with its readouts: it expects a second tone on one DAC. The full x16
+combination of readouts and conductor was therefore not simulated.
+
+## 16 channels in the one-image plan
 
 | | LUT | DSP |
 |---|---|---|
 | One-image plan with four single-tone readouts, not slimmed (est) | 382k (90 %) | 2966 (69 %) |
-| Slimming, 16 x measured difference | -125k | +256 |
-| **One-image plan, slimmed (est)** | **257k (60 %)** | **3222 (75 %)** |
-| With the plan's additions 30 % larger or smaller (est) | 240k-273k (56-64 %) | |
-| 16-channel reference as built, slimmed (est) | 202k (47 %) | 1170 (27 %) |
+| Slimming, measured in the full image | -137k | +256 |
+| **One-image plan, slimmed (est)** | **245k (58 %)** | **3222 (75 %)** |
+| With the plan's additions 30 % larger or smaller (est) | 228k-261k (54-61 %) | |
 
-- The saving per channel is measured OOC; the total is an estimate. The plan's additions (streaming,
-  memory controller, interpolation, about 55k LUT) are code-level estimates.
-- The saving was measured with 512-word envelopes. Nine channels of the reference use 4096 words in
-  UltraRAM; the logic changed here is the same, but that build was not run.
+- The plan's additions (streaming, memory controller, interpolation, about 55k LUT) are code-level
+  estimates. The plan's image has not been built.
 - **DSP is now the fullest resource**, because of cubic interpolation (2048 est).
 
 ## Checks
@@ -136,6 +186,6 @@ this work. `integ_check.py` covers the same ground and now runs in `run.sh`.
 
 ## Not done
 
-- The image generator (`q2cfg`) has no option for this yet. It needs `SLIM`, `PASS = 0` and `T_OFF`
-  11 on players and `SLIM` on generators, and the core co-simulation has P_OUT = 15 written in.
-- No full image build. The next step is the 16-channel reference with `SLIM` on.
+- x16-slim has not been on a board, and must not be put on one yet.
+- No second build, so the spread of the setup slack from build to build is unknown.
+- `slim` with ramps or `pipe = 13` was never simulated; the configurator refuses it.

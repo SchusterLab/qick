@@ -3,6 +3,21 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2026-12-23 (evening): full 16-channel image with the slim channel meets timing
+
+Branch `lab/qick2-slim-player`, `firmware/qick2/configs/x16-slim.toml`, UID 0x7CCFACAA, source
+6b178e776. Local Vivado 2024.1, 8 threads, 3 h 50 min. Note: `slab/notes/qick2-slim-player.md`.
+
+- WNS +0.000, WHS +0.010 ns, bus skew +0.797 ns worst; LUT 190,188 (44.7 %), FF 410,103, RAMB36
+  414.5, URAM 72, DSP 1,168. x16-ref: -0.167 ns, 77.0 % LUT (built with 2026.2).
+- No setup margin: -0.013 ns after routing, closed by the post-route optimisation. Worst path:
+  player 5, horizon compare.
+- `[player] slim` added to the configurator: player offset 6 (was 15), DAC latency 45 (was 54).
+- `run_core.py` read three numbers from the default timing table instead of the build's: fixed. Its
+  start time is now later with many tones (16 tones did not finish loading in time), and its
+  block-table check allows for the slim player's later read.
+- Not on a board.
+
 ## 2026-12-23: tone player and generator with half the LUTs (`SLIM`)
 
 Branch `lab/qick2-slim-player`. Note: `slab/notes/qick2-slim-player.md`. All measured numbers are
@@ -21,7 +36,7 @@ out of context, 1.860 ns, Vivado 2024.1.
   (202 of 358 replays failed, fixed); a signed compare lost its sign through a concatenation (fixed).
 - Dead end: `gen_check.py` no longer elaborates (generator ports changed earlier); `integ_check.py`
   used instead.
-- Not done: configurator option, full image build.
+- Configurator option and full image: see the entry above.
 
 ## 2026-12-20: step 4 (BF1 box) on the AWS Vivado engine; per-player bus-skew bounds
 
