@@ -3,7 +3,22 @@
 The streaming design (`qick2-one-image.md`, section 2) assumes that the ZCU216's PL DDR4 sustains
 6.3 GB/s, a figure scaled from published tests of other boards. This image measures it on our board:
 sustained read rate, worst stall, and the ring depth each channel needs, with the design's access
-pattern. **Built and simulated; not run on a board yet.**
+pattern.
+
+**Measured on a ZCU216, 2026-12-23** (one board, one 72 s run, no wrong data in 361 GB checked):
+
+| Quantity | Assumed | Measured |
+|---|---|---|
+| Sustained reads, 16 readers, 1 KB bursts | 6.3 GB/s | 6.9 GB/s, the same for sequential, jumping and random layouts |
+| Highest rate without an underrun, 16 KB rings | plan on 5.7 GB/s | 6.4 GB/s without writes, 6.0 GB/s with 0.41 GB/s of writes |
+| Average latency under load | 0.5 us | 1.0 us at 4.3 GB/s, 1.2 us at 5.7 GB/s (70-100 ns without load) |
+| Longest wait | about 5 us | 3.1 us with writes, 2.3 us without |
+| Ring per channel | 16 KB | 2 KB is enough at 4.3 GB/s, 4 KB at 5.7 GB/s; 16 KB when one channel alone takes 2.15 GB/s |
+| 16 channels at 4.3 GB/s for 20 s (1-byte record per 3.7 ns) | works | no underrun, lowest ring level 14.4 of 16 KB |
+
+So the streaming figures in `qick2-one-image.md` stand, with 16 KB rings to spare. The 4-byte and
+8-byte record spacings use 5.7 GB/s and stay slightly pessimistic. The latency in `stream.py` should
+rise to about 1.2 us, which lengthens the shortest head of a stream after a branch.
 
 | Part | Where |
 |---|---|
@@ -99,7 +114,7 @@ This is a model of a memory, not of the vendor's controller: that part is first 
     python3 -m qick.boardserver import-image qick2-ddr-bench --bit image.bit --hwh image.hwh \
         --kind other --bundle bundle.tgz --entries entries.json
 
-Load `qick2-ddr-bench`, then run its entry `q2ddr_bench` (no arguments). It should take about 2 minutes
+Load `qick2-ddr-bench`, then run its entry `q2ddr_bench` (no arguments). It took 72 s
 (estimate; the limit is 10). `--soak-s 60` lengthens the two long runs, `--only paced rings` selects parts.
 It prints tables and saves one JSON file with every counter and histogram of every run.
 Exit code 1 means wrong data; slow memory is a result, not a failure.

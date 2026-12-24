@@ -2687,3 +2687,9 @@ truncated and then an unsigned term. Build: setup +0.193 ns, hold +0.010 ns, bus
 build had the controller's narrow-burst option on, unlike the stock images; rebuilt, and the packaging now
 compares the controller's settings. Next: run `q2ddr_bench` on a board, then put the measured rate and
 stalls into the streaming model. See `notes/qick2-ddr-bench.md`.
+
+## 2026-12-23: PL DDR4 measured on a board (branch `lab/qick2-ddr-bench`)
+
+The benchmark image ran on a ZCU216 in 72 s with no wrong data. 6.9 GB/s sustained, 6.0 GB/s usable by 16 paced
+streams with writes going on, longest wait 3.1 us. The streaming design assumed 6.3 (planning on 5.7) and about 5 us.
+Latency under load is 1.0-1.2 us, twice the assumed 0.5. Table in `slab/notes/qick2-ddr-bench.md`.
