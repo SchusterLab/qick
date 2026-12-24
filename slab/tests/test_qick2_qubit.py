@@ -1,0 +1,238 @@
+"""Board tests q2t21_rb (streamed randomized benchmarking) and q2t22_reset (reset decided in the drive player), without a
+board: the planted error rate and excited fractions come back, and every planted fault fails the test."""
+import json
+import os
+import subprocess
+import sys
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+REPO = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+Q2, BT = os.path.join(REPO, "firmware", "qick2"), os.path.join(REPO, "slab", "board-tests", "qick2")
+sys.path[:0] = [Q2, BT, os.path.join(REPO, "qick_lib")]
+import q2_shots as S1  # noqa: E402
+import q2t21_rb as RB  # noqa: E402
+import q2t22_reset as RS  # noqa: E402
+from q2_qubit import GCC_BIN  # noqa: E402
+
+needs_gcc = pytest.mark.skipif(not os.path.exists(os.path.join(GCC_BIN, "riscv-none-elf-gcc")), reason="no RISC-V GCC")
+COMMON = ["--max-amp", "0.8", "--pi-amp", "0.3"]
+
+
+@pytest.fixture(scope="module")
+def image(tmp_path_factory):
+    from q2cfg import gen, schema
+    d = tmp_path_factory.mktemp("q") / "img"
+    c, _ = schema.normalize(schema.load(os.path.join(Q2, "configs", "g1-bfg1-branch.toml")))
+    gen.generate(c, str(d), uid=1)
+    return str(d)
+
+
+def dry(image, tmp_path, script, *args):
+    """(exit code, {check: ok}, {measured: value}, output)"""
+    r = subprocess.run([sys.executable, os.path.join(BT, script + ".py"), "--image", image, "--dry-run", "--out", str(tmp_path / "o")]
+                       + COMMON + list(args), capture_output=True, text=True, timeout=900,
+                       env=dict(os.environ, PYTHONPATH=os.path.join(REPO, "qick_lib")))
+    js = sorted((tmp_path / "o").glob(script + "*.json"))
+    assert js, r.stdout[-3000:] + r.stderr[-3000:]
+    j = json.load(open(js[-1]))
+    return r.returncode, {c["name"]: c["ok"] for c in j["checks"]}, {k: v["value"] for k, v in j["measured"].items()}, r.stdout
+
+
+# ------------------------------------------------------------------------------------------------ RB
+def test_cliffords_exact():
+    """24 different rotations, 1.83 gates each; the recovery undoes every sequence exactly (independent product)."""
+    words, MUL, INV, gate = g = RB.cliffords()
+    nat = RB.native()
+    mats = []
+    for w in words:
+        m = np.eye(3, dtype=int)
+        for x in w[w != RB.NONE]:
+            m = nat[x] @ m
+        mats.append(m)
+    assert len({m.tobytes() for m in mats}) == 24 and (words != RB.NONE).sum() == 44
+    assert all((mats[MUL[a, b]] == mats[b] @ mats[a]).all() for a in range(24) for b in range(24))
+    assert (nat[2] @ [0, 0, 1]).tolist() == [0, -1, 0] and (nat[3] @ [0, 0, 1]).tolist() == [1, 0, 0]       # X90: -y, Y90: +x
+    for m in (1, 2, 7, 40):
+        for s in RB.sequences(np.random.default_rng(m), m, 20, g):
+            p = np.eye(3, dtype=int)
+            for x in s:
+                p = nat[x] @ p
+            assert (p == np.eye(3)).all()
+
+
+@pytest.mark.parametrize("slot,nseg,n", [(43, 1, 30), (43, 3, 4000), (300, 2, 350), (511, 1, 0)])
+def test_sequence_encoding(slot, nseg, n):
+    """The bytes hold every gate at its time, as the reference decoder of the streams reads them."""
+    from qick.qick2 import stream as S
+    step, per = RB.grid(slot)
+    assert step < 256 and slot <= step * per < slot + per
+    gates = np.random.default_rng(1).integers(0, 6, n)
+    data, places = RB.encode(gates, step, per, nseg)
+    assert S.check_segments(data) == nseg
+    got, t0, length = [], 0, None
+    for x in S.decode(data):
+        if x[1] == "H":
+            t0, length = t0 + (length or 0), x[3]
+        elif x[1] == "R":
+            got.append((t0 + x[3], x[2]))
+    assert got == [(k * step * per, int(v)) for k, v in enumerate(gates)] and t0 + length == places * step
+
+
+def test_fit_and_limit():
+    """The fit's errors are honest, and the coherence limit is the average error of a decaying qubit."""
+    g, rng, m = RB.cliffords(), np.random.default_rng(1), np.array([1, 10, 30, 60, 100, 200, 350, 600, 1000, 1600, 2500])
+    for r in (4e-4, 3e-3):
+        z = []
+        for _ in range(60):
+            f = RB.fit_decay(m, 0.5 + 0.48 * (1 - 2 * r) ** m + rng.normal(0, 0.014, len(m)), np.full(len(m), 0.014))
+            z.append((f["r"] - r) / f["dr"])
+        assert abs(np.mean(z)) < 0.4 and 0.7 < np.std(z) < 1.3
+    assert RB.gate_error(RB.clifford_p(1.2e-3, g), g) == pytest.approx(1.2e-3, rel=1e-6)
+    t, t1, t2 = 100.0, 50.0, 30.0                        # average over the six poles of the Bloch sphere
+    d1, d2 = np.exp(-t / t1 / 1e3), np.exp(-t / t2 / 1e3)
+    assert RB.gate_error_time(t, t1, t2) == pytest.approx(1 - np.mean([(1 + d2) / 2] * 4 + [1, d1]), rel=1e-9)
+
+
+@needs_gcc
+def test_rb_dry_run(image, tmp_path):
+    rc, ok, meas, out = dry(image, tmp_path, "q2t21_rb", "--idle-ns", "80", "--fake-gate-error", "0.0015")
+    assert rc == 0, out[-3000:]
+    assert sum("the planted error per gate comes back" in k for k in ok) == 2 and "coherence limit" in out
+    assert any("emulator: one shot of each of 24 rows" in k for k in ok)
+    c, e = meas["idle sets: error per gate at zero time, and per us of time"][0]
+    assert abs(c - 0.0015) < 3 * e
+
+
+@needs_gcc
+@pytest.mark.parametrize("fault,what", [("swap", ("survival at length 0", "is resolved")), ("recovery", ("survival at length 0",)),
+                                        ("missing", ("every pulse counted",))])
+def test_rb_faults(image, tmp_path, fault, what):
+    """Caught in the memory before anything plays, and again from what the qubit or the pulse counter shows."""
+    rc, ok, _, out = dry(image, tmp_path, "q2t21_rb", "--seqs", "100", "--shots", "400", "--dry-fault", fault)
+    assert rc == 1 and not ok["every sequence in the memory multiplies out to the identity"], out[-3000:]
+    assert any(w in k and not v for k, v in ok.items() for w in what), out[-3000:]
+
+
+@needs_gcc
+def test_rb_own_gates(image, tmp_path):
+    """A qubit whose Y drive is 10 % weak: bad with equal amplitudes, right with Y's own ones. Also gates further apart
+    than one grid step, and an amplitude above the readout's limit is refused."""
+    a = ["--seqs", "100", "--shots", "500", "--fake-y-gain", "0.9"]
+    assert dry(image, tmp_path, "q2t21_rb", *a)[0] == 1
+    rc, _, _, out = dry(image, tmp_path, "q2t21_rb", *a, "--spacing-ns", "450", "--gate", "y180", "0.33333", "90", "0",
+                        "--gate", "y90", "0.166667", "90", "0.5", "--lengths", "1", "5", "10", "20", "40", "80", "160", "320", "600")
+    assert rc == 0, out[-3000:]
+    rc, _, _, out = dry(image, tmp_path, "q2t21_rb", "--amp-r", "0.3")
+    assert rc not in (0, 1) and "readout limit" in out
+
+
+# ------------------------------------------------------------------------------------------------ the flags of a run
+def runner():
+    seen = []
+    res = SimpleNamespace(check=lambda name, ok, *a, **k: seen.append((bool(ok), str(a))) or bool(ok))
+    board = SimpleNamespace(q2=None, desc=dict(clocks=dict(G_MHz=500.0), tones=[dict(name="drive"), dict(name="readout")]))
+    st = SimpleNamespace(ro=dict(index=0), t_drv=dict(index=0), t_read=dict(index=1))
+    return S1.Runner(board, None, res, st, [], []), seen
+
+
+@pytest.mark.parametrize("change,word", [
+    (None, None), (("snap", "late"), "late"), (("snap", "stale"), "stale"), (("snap", "underrun"), "underrun"), (("snap", "cmd_lost"), "cmd_lost"),
+    (("snap", "overlap"), "overlap"), (("faults", "readout lost"), "readout lost"), (("time", 1), "planned time"), (("pulses", -1), "pulses"),
+    (("mark", 0), "end mark"), (("drop", 0), "results")])
+def test_any_flag_fails_the_run(change, word):
+    r, seen = runner()
+    rr = [dict(tag=k, A=100 * k, late=0, overlap=0) for k in range(3)]
+    snaps = {0: dict(pulses=7), 1: dict(pulses=3)}
+    plan, mark, faults = dict(tag=[0, 1, 2], t=[0, 200, 400], drive=lambda rr: 7, read=3), S1.END | 3, []
+    kind = change and change[0]
+    if kind == "snap":
+        snaps[0][change[1]] = True
+    elif kind == "faults":
+        faults = [change[1]]
+    elif kind == "time":
+        rr[1]["A"] += 1
+    elif kind == "pulses":
+        snaps[0]["pulses"] -= 1
+    elif kind == "mark":
+        mark = S1.END | 2
+    elif kind == "drop":
+        rr = rr[:2]
+    got = r.judge([3], plan, "run", mark, rr, snaps, faults)
+    r.finish()
+    if change is None:
+        assert got is rr and all(s[0] for s in seen)
+    else:
+        assert got is None and not seen[0][0] and word in seen[0][1] and not seen[-1][0]
+
+
+def test_clean_start_clears_the_lost_flag():
+    """The readout's lost flag has its own clear bit: clean_start uses it, and stops when a flag stays."""
+    import q2_harness as Q
+    from qick.qick2 import top
+
+    class Core:
+        def __init__(self, stuck=False):
+            self.lost, self.stuck = True, stuck
+            self._ro = lambda ro: SimpleNamespace(write=self.write)
+
+        def write(self, reg, v):
+            if reg == top.RO_REGS["CTRL"] and v & 2 and not self.stuck:
+                self.lost = False
+
+        def ro_results(self, ro):
+            return []
+
+        def ro_status(self, ro):
+            return dict(late=False, overlap=False, dropped=False, lost=self.lost, badcmd=False, template_race=False)
+
+        def flags(self):
+            return dict(ro0=self.lost)
+
+        def clear_flags(self):
+            pass
+    res = SimpleNamespace(measure=lambda *a: None, check=lambda *a: True)
+    S1.clean_start(SimpleNamespace(q2=Core()), res, 0)
+    with pytest.raises(Q.Abort, match="do not clear"):
+        S1.clean_start(SimpleNamespace(q2=Core(stuck=True)), res, 0)
+
+
+# ------------------------------------------------------------------------------------------------ reset
+@needs_gcc
+def test_reset_dry_run(image, tmp_path):
+    rc, ok, meas, out = dry(image, tmp_path, "q2t22_reset", "--read-us", "5", "--window-ns", "4000")
+    assert rc == 0, out[-3000:]
+    assert ok["the planted excited fractions come back in every row (4 errors, or 0.02 for decays inside the window)"]
+    assert ok["emulator: one shot of each of 18 rows plays the pulses that the bits ask for, at their times"]
+    assert 50 <= meas["emulator: shortest window end to conditional pulse"][0] <= 58          # 54 G on a board
+    # the shortest latency: the pulse right after the decision
+    rc, _, meas, out = dry(image, tmp_path, "q2t22_reset", "--ringdown-ns", "0", "--read-us", "2", "--window-ns", "1350", "--shots", "200", "--rounds", "2")
+    assert rc == 0 and meas["window end to conditional pulse, used"][0] in (60, 61), out[-3000:]
+
+
+@needs_gcc
+@pytest.mark.parametrize("fault,what", [("inverted", "from g, 1 rounds"), ("missing", "every pulse counted"), ("ways", "every pulse counted")])
+def test_reset_faults(image, tmp_path, fault, what):
+    rc, ok, _, out = dry(image, tmp_path, "q2t22_reset", "--shots", "200", "--dry-fault", fault)
+    assert rc == 1 and any(what in k and not v for k, v in ok.items()), out[-3000:]
+
+
+@needs_gcc
+def test_reset_decision_too_early(image, tmp_path):
+    """A pulse sooner than the image can decide: the player's stale flag, seen in the emulator."""
+    rc, ok, _, out = dry(image, tmp_path, "q2t22_reset", "--ringdown-ns", "0", "--read-us", "2", "--window-ns", "1350", "--shots", "100",
+                         "--latency-g", "44")
+    assert rc == 1 and not ok["the latency used is one the image can make"] and not ok["emulator: no late, stale, underrun or overlap flag"], out[-3000:]
+
+
+def test_excited_weight():
+    rng, z = np.random.default_rng(3), []
+    for _ in range(100):
+        x = np.where(rng.random(1000) < 0.03, 4, 0) + rng.normal(size=1000)
+        w, d = RS.excited_weight(x, (0, 4), (1, 1))
+        z.append((w - 0.03) / d)
+    w, d = RS.excited_weight(rng.normal(size=100) * 0.5, (0, 8), (1, 1))        # nothing there: 0, and up to about 0.5 / n
+    assert w == 0 and 0.003 < d < 0.008
+    assert abs(np.mean(z)) < 0.4 and 0.7 < np.std(z) < 1.3
