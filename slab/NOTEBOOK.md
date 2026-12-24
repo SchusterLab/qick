@@ -2712,3 +2712,42 @@ whether the PS drains during the run). The cmdq part played one pulse for 7..16 
 RB: the player plays 2 G gates from its tables; a conductor start costs 390 ns on the board against 190 ns in
 the emulator (conductor model 2x optimistic: open), so streamed RB at full rate runs late and paced RB still
 shows late flags. This supports in-player random sequencing (lab/qick2-randseq).
+
+2026-12-21, use cases against the QICK II architecture (`slab/notes/qick2-usecases.md`, branch
+lab/qick2-usecases): 24 use-case families with requirements on rate, granularity, length,
+channels, decision latency, per-gate data, waveform memory, result bandwidth, coordination and
+sync; verdicts against the player/conductor architecture; seven emulator checks
+(`slab/sim/usecases/usecases.py`, all pass: QEC-like cycle with conditional reset on 4 ancillas,
+cross-channel feed-forward from 47 G, 16 independent Ramsey sweeps, 10^4-pulse XY-4 at 2 G,
+a sweep inside a 1000-gate sequence, 16 tones a pulse every cycle, random sequence limited by
+the 4096-entry schedule). Main finding: the built images do not wire readout bits to the
+players' result bus, so feedback goes through the conductor (374-435 ns measured) instead of
+the model's ~90 ns. Gaps G1-G15 and seven decisions for the lab head listed.
+
+2026-12-21, deterministic Stark phases on many mode frames (`slab/notes/qick2-phasetrack.md`):
+recommended a phase group per build-time set of tones (M frames, every pulse adds constant +
+rate x duration increments to all of them, the block after the dispatchers so it sees started
+pulses in true order whatever the branches). Model `qick.qick2.phase_engine`; check
+`slab/sim/usecases/phasetrack.py`: M = 12 on 1 tone and on 3 tones with a conditional
+sideband, repeat until success and a swept-length sideband; the pulse list equals the replayed
+circuit and 638/638 and 678/678 frames are exact; mutants (no rate, 3-cycle lag, no "before")
+caught; compile-time tracking along the bit-0 path wrong for 587/600 reads.
+
+2026-12-21, phase group revised to the multimode measurement code's needs
+(`slab/notes/qick2-phasetrack.md`): reference M = 8 (est 1.3k LUT, 4 RAMB36, no DSP), signed
+vectors with a diagonal, a rate per frame added every cycle (no multiplier, holds in gaps),
+per-shot preload and rates, a software offset on chosen reads, snapshot readback with an offline
+predictor (`PhaseGroup.resolve`). The rate x duration term is now a build option, off. New check
+`slab/sim/usecases/phasetrain.py`: 7 modes, 2800 pulses per shot at 55.8 ns, ordered, random order,
+and with a mid-train conditional pulse; every phase within 0.004 degree of an independent
+floating-point ledger; five wrong ledgers caught. `phasetrack.py` still passes. No RTL yet.
+
+2026-12-21, one image per board (`slab/notes/qick2-one-image.md`): a fixed architecture with
+sequences streamed from board memory (1, 4 or 8 bytes per pulse), readout bits to every player, 8
+frames per tone, constant and interpolated envelopes; no phase group, random generator or hardware
+ramps. Model `qick.qick2.stream`, checks `slab/sim/usecases/streaming.py` (6/6): 1e5 random gates at
+3.7 ns on 16 channels, non-repeating trains with precomputed phases, branches with frame updates,
+arms with their own streams (5.7 us table head). 16 channels underrun above about 6.3 GB/s from the
+PL memory (modelled, not measured on a board). Use cases: 11 pass, 11 with a limit, 2 fail. Estimate
+93 % LUT with 16 channels, 73 % with 12. Dead end: a memory model that charged every refresh missed
+while idle made branches look far worse than they are; stalls now end when they would have.
