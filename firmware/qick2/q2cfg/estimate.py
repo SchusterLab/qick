@@ -30,6 +30,10 @@ BLOCKS = {
     # [player] slim (SLIM = 1, CHIRP = 0)
     "player_slim": dict(res=(4914, 10467, 11.5, 0, 0),
                         src="measured, routed OOC at 537.6 MHz (slab/notes/qick2-slim-player.md)", clock="G", slack=0.178),
+    # [player] stream: per tone on top of player_slim (ring, unpacker, queues), and once
+    "stream_tone": dict(res=(786, 1474, 4, 0, 0), src="measured, routed OOC at 537.6 MHz: player_slim with streaming less without "
+                        "(slab/notes/qick2-stream-rtl.md)", clock="G", slack=0.118),
+    "stream_reader": dict(res=(749, 1331, 1, 0, 0), src="measured, routed OOC at 333 MHz, 17 clients", clock="mem", slack=0.835),
     # the generator with SLIM = 1: the N = 12 block above with the measured N = 9 difference (-4187 LUT, -2134 FF, +16 DSP)
     "generator_slim": dict(res=(7239 - 4187, 8399 - 2134, 10, 8, 51 + 16),
                            src="est: the N=12 routed run less the measured N=9 difference (slab/notes/qick2-slim-player.md)",
@@ -112,6 +116,9 @@ def estimate(c):
                          BLOCKS["player_slim" if _s.player_slim(c) else "player"]["res"]))
         if nramp:
             rows.append(("tone player with ramps (CHIRP = 1)", nramp, BLOCKS["player_chirp"]["res"]))
+        if _s.player_stream(c):
+            rows.append(("streaming, per tone (ring, unpacker, queues)", ntone, BLOCKS["stream_tone"]["res"]))
+            rows.append(("streaming, shared burst reader", 1, BLOCKS["stream_reader"]["res"]))
         g = BLOCKS["generator_slim" if _s.player_slim(c) else "generator"]["res"]
         mf, mp = BLOCKS["multitone_fixed"]["res"], BLOCKS["multitone_per_tone"]["res"]
         for ch in c["channels"]:

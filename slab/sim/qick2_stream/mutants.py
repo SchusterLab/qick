@@ -20,7 +20,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 FW = os.path.normpath(os.path.join(HERE, "..", "..", "..", "firmware"))
 P, C, R = ("ip/qick2_player_v1/src/qick2_player.sv", "qick2/hdl/q2_stream_ch.sv", "qick2/hdl/q2_stream_rd.sv")
 RB, MX, BR, ST, BD, M3, RO = (["rb", "--gates=5000"], ["mixed", "--cases=20", "--seed=5"], ["branch", "--cases=8", "--seed=5"],
-                          ["starve", "--cases=8", "--seed=5"], ["bad", "--cases=8", "--seed=5"], ["mixed", "--n=3", "--cases=3", "--seed=5"],
+                          ["starve", "--cases=8", "--seed=5"], ["bad", "--cases=20", "--seed=5"], ["mixed", "--n=3", "--cases=3", "--seed=5"],
                               ["reopen", "--cases=8", "--seed=5"])
 M = [
     # the horizon compare in two halves (item: one register)

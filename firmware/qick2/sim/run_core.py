@@ -454,6 +454,8 @@ def main():
         # (tblnear, with kind same / before) to show the cases were exercised.
         ip = f"{pl}.player"
         lag = 4 if schema.player_slim(c) else 3
+        # the entry as the start queue has it; the stream fields (STREAM = 1) are beside the word
+        ent = f"{{{ip}.wstx[{ip}.cw2_slot], {ip}.wq_r}}" if schema.player_stream(c) else f"{ip}.wq_r"
         probes.append(f"initial $display(\"player {i} PIPE %0d\", {ip}.PIPE);")
         probes.append(
             f"logic [$bits({ip}.bt_data)-1:0] bsh{i} [0:(1<<$bits({ip}.bt_addr))-1]; "
@@ -470,7 +472,7 @@ def main():
             f"$fdisplay(fo, \"tblnear {i} %0d %0d before\", {pl}.t_now, {ip}.cmd_blk); "
             f"if ({ip}.cw2_v) begin "
             f"if (!bev{i}[{lag - 1}]) $fdisplay(fo, \"tblalign {i} %0d\", {pl}.t_now); "
-            f"else if ({ip}.wq_r !== bex{i}_{lag} || ^{ip}.wq_r === 1'bx) $fdisplay(fo, \"tblrace {i} %0d %h %h\", {pl}.t_now, {ip}.wq_r, bex{i}_{lag}); "
+            f"else if ({ent} !== bex{i}_{lag} || ^{ent} === 1'bx) $fdisplay(fo, \"tblrace {i} %0d %h %h\", {pl}.t_now, {ent}, bex{i}_{lag}); "
             f"else $fdisplay(fo, \"tblok {i}\"); end end")
         # negative and forced runs (Q2_TBLRACE_NEG, not part of the pass set): force block-table
         # writes of the started block, with a word that differs from the table's, in the cycle of

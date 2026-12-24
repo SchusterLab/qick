@@ -150,6 +150,8 @@ def mixed(n, rng, fast=False, bad=False):
             if bad and rng.random() < 0.3:
                 i = int(rng.integers(0, len(segs)))
                 segs[i] = segs[i][:16] + (0x55AA << 48).to_bytes(8, "little") + segs[i][16:]
+            if bad and not streams and rng.random() < 0.4:     # only one bit of the mark is wrong, early
+                segs[1:1] = [(int.from_bytes(segs[0][:8], "little") ^ 1 << int(rng.integers(50, 64))).to_bytes(8, "little") + segs[0][8:]]
             streams.append(b"".join(segs))
         shots = int(rng.integers(1, 4))
         opens, stream, T = {}, [], 0
