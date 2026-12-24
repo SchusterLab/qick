@@ -209,7 +209,10 @@ Numbers as in `qick2-usecases.md`. No build options. Channel count is 12 or 16 (
 | **Total, 16 channels** | **393k (93 %)** | 679 (63 %) | 32 (40 %) | 3096 (72 %) |
 | **Total, 12 channels** | **312k (73 %)** | 527 (49 %) | 28 (35 %) | 2368 (55 %) |
 
-Increments are code-level estimates, uncertain by perhaps 30 %, not synthesis. The channel cost (18.5k
+Measured since (`qick2-stream-rtl.md`): streaming +13.3k LUT and 65 RAMB36 instead of the UltraRAM; controller and
+distribution +16.0k LUT, 25.5 RAMB36.
+
+The other increments are code-level estimates, uncertain by perhaps 30 %, not synthesis. The channel cost (18.5k
 LUT for player and generator) is the reference build's total less its other blocks.
 
 **What has to give:**

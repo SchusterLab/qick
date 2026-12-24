@@ -34,6 +34,8 @@ BLOCKS = {
     "stream_tone": dict(res=(786, 1474, 4, 0, 0), src="measured, routed OOC at 537.6 MHz: player_slim with streaming less without "
                         "(slab/notes/qick2-stream-rtl.md)", clock="G", slack=0.118),
     "stream_reader": dict(res=(749, 1331, 1, 0, 0), src="measured, routed OOC at 333 MHz, 17 clients", clock="mem", slack=0.835),
+    "stream_memory": dict(res=(16018, 21757, 25.5, 0, 3), src="measured, routed in g1-bfg1-stream: DDR4 controller 10355, SmartConnect 5649 LUT",
+                          clock="mem", slack=None),
     # the generator with SLIM = 1: the N = 12 block above with the measured N = 9 difference (-4187 LUT, -2134 FF, +16 DSP)
     "generator_slim": dict(res=(7239 - 4187, 8399 - 2134, 10, 8, 51 + 16),
                            src="est: the N=12 routed run less the measured N=9 difference (slab/notes/qick2-slim-player.md)",
@@ -119,6 +121,7 @@ def estimate(c):
         if _s.player_stream(c):
             rows.append(("streaming, per tone (ring, unpacker, queues)", ntone, BLOCKS["stream_tone"]["res"]))
             rows.append(("streaming, shared burst reader", 1, BLOCKS["stream_reader"]["res"]))
+            rows.append(("PL DDR4 controller and SmartConnect", 1, BLOCKS["stream_memory"]["res"]))
         g = BLOCKS["generator_slim" if _s.player_slim(c) else "generator"]["res"]
         mf, mp = BLOCKS["multitone_fixed"]["res"], BLOCKS["multitone_per_tone"]["res"]
         for ch in c["channels"]:

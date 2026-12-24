@@ -1,0 +1,142 @@
+# QICK II streaming hardware: pulse records from the PL DDR4 into every tone player
+
+Status: 2026-12-23. RTL, simulation, routed out-of-context (OOC) timing and a two-channel test image.
+Nothing has run on a board. Design and limits: `qick2-one-image.md`, section 2. Off by default
+(`STREAM = 0`, no `[player] stream`): the default player passes its old benches unchanged.
+Labels: **measured** (board), **simulated**, **routed** or **synthesis** (tool results), **est**.
+
+## Short answer
+
+- 16 channels each play 1e5 random gates at one per 3.7 ns, bit-exact against the emulator, no flag
+  (simulated, with memory stalls at least as bad as measured).
+- All record formats, mixed segments, loops, branches, reopened streams and late data match the emulator
+  cycle for cycle. Data that is late always flags.
+- Streaming adds **786 LUT per channel** (routed: 5700 with, 4914 without) and 749 LUT once for the
+  reader: 13.3k LUT for 16 channels, against 14.4k estimated.
+- Timing, routed OOC: player with streaming +0.118 ns at 537.6 MHz; reader +0.835 ns at 333 MHz.
+- The two-channel image `g1-bfg1-stream` is built and meets setup (+0.076 ns), hold (+0.010 ns) and all bus skew
+  limits. It is ready for a board test; none has been run.
+
+## 1. How it works
+
+| Part | File | Job |
+|---|---|---|
+| Reader | `firmware/qick2/hdl/q2_stream_rd.sv` | serves the channels in turn, 1 KB per burst, up to 4 bursts on their way per channel; holds the table of stream addresses (16 per channel) |
+| Channel | `firmware/qick2/hdl/q2_stream_ch.sv` | 16 KB ring between the memory clock and the player clock; unpacker: one record per clock, every format |
+| Player, `STREAM = 1` | `firmware/ip/qick2_player_v1/src/qick2_player.sv` | stream blocks, header and record queues, overrides, underrun report |
+| Core block | `firmware/qick2/hdl/q2_stream.sv` | the parts above plus the PS registers |
+
+- **Blocks.** A block entry has six more bits: "is a stream block", "opens a stream", and which one. Each
+  iteration of a stream block plays one segment. Its header gives the length and the pulse count.
+- **Opening** drops everything read so far and starts the new stream behind the bursts still on their
+  way. Neither clock domain is reset, so nothing can be lost between them.
+- **Overrides** per record: phase added; gain set and phase added; or the frame increment replaced.
+- **Late data.** A header or record that comes too late sets the sticky underrun flag. Player registers
+  0x6C to 0x7C hold which record, and when. The pulse still plays, late, and the late flag says so.
+- **Ready.** A channel is ready with 2 KB in its ring, or the whole stream if that is shorter.
+- **Horizon register** (task from the slim note): the player's horizon compare has one more register, in
+  every build. Its results are the same cycle for cycle (section 2).
+
+Rules for programs:
+- A start command must name a table block. A stream block is reported as missing.
+- One block cannot both open a stream and be a stream block.
+- A stream starts on a 1 KB boundary. Its length is a whole number of 8-byte words.
+- A stream entry must not be rewritten while it is being opened.
+- A word that should be a header and is not stops that channel until its next open, with a flag.
+- A stream cut off in the middle of its last segment leaves the player waiting for those records. Nothing
+  flags that until the next header is due. The driver writes only whole segments.
+
+**Different from the design note:** the rings use block RAM (4 per channel), not UltraRAM, because
+UltraRAM has one clock. That is +64 block RAMs for 16 channels and no UltraRAM.
+
+## 2. Simulation
+
+`slab/sim/qick2_stream/run.sh WORKDIR full`. The RTL of player, channel and reader runs against a memory model
+with random latency and stalls. Every pulse, boundary and flag is compared with the emulator. Stalls "1" are
+at least as bad as measured (waits up to 4.0 us on one channel; 3.1 us measured). Stalls "2" are worse, up to 6.8 us.
+
+| Suite | Length run | Result |
+|---|---|---|
+| 1e5 gates at 3.7 ns, 1 channel | 0.38 ms, all 1e5; stalls 1 and 2 | exact, no flag |
+| 1e5 gates at 3.7 ns, 16 channels | 0.41 ms, all 1.6e6 | exact, no flag; longest wait 4.7 us |
+| Random programs: every format, mixed per segment, loops, repeats, overrides, empty segments; 1, 3 and 16 channels | 120 cases, 10.6 ms, 107k pulses | exact, never waits for data |
+| Branches into arms with their own streams, heads of 16 to 4096 cycles and more; 1 and 2 channels | 48 cases, 3.2 ms, 616k pulses | exact; short heads flag, long heads clean |
+| The same with 16 channels branching at once | 6 cases, 1.1 ms, 954k pulses | exact; clean with heads of 4096 cycles and more |
+| Memory stands still for up to 78 us, or streams opened too late; 1 and 3 channels | 33 cases, 3.3 ms | 96 late headers and 2643 late records, all flagged; then goes on correctly |
+| Stream opened again while its data still arrives; 1 and 3 channels | 32 cases, 3.6 ms, 39k pulses | exact, no flag, nothing of the old stream played |
+| Faulty programs: missing pulses, wrong order, a word that is no header, a start command on a stream block | 36 cases, 3.7 ms | reported as in the emulator |
+
+**Heads after a branch** (simulated, model with the measured memory): 5.7 us always sufficed on one channel,
+7.6 us with 16 branching at once. The RTL ran clean with heads of 4096 cycles (7.6 us) or more. Heads of
+16 and 64 cycles always flagged.
+
+**A hole in the bench, found with a mutant.** The emulator takes the arrival times of headers and records from
+the RTL. A header that the RTL lost therefore looked like one that was late, and passed. The bench now limits
+how long the player may wait. The suites were run again after that change; the 1e5-gate runs also count
+their pulses, so they did not depend on it.
+
+**Mutants** (`mutants.py`): 33 of 33 caught. In the first run 6 of 32 were not: three showed cases the suites did not reach, one
+showed the hole above, and two change nothing (dropped; the file says why).
+
+**Horizon register.** The old player benches pass in the default, slim and slim without chirps builds (358 of
+358 each). In lockstep, the player before and after shows no difference in five configurations.
+
+**Core bench** (`firmware/qick2/sim/run_core.py`, configuration `s3-bf1-chip-stream`): passes. Two tones play all three
+formats from the memory at once through the whole core: 682 pulses, all 1102 DAC words equal.
+The generator plays whole clocks only, so a FULL64 record with a sub-clock offset sets the "unsupported" flag,
+as it does for table pulses.
+
+## 3. Size and timing (routed OOC, xczu49dr, 1.860 ns player clock, 3.000 ns memory clock)
+
+| Block | LUT | FF | RAMB36 | Setup | Hold |
+|---|---|---|---|---|---|
+| Player, slim, no streaming (`qick2-slim-player.md`) | 4914 | 10467 | 11.5 | +0.178 ns | met |
+| Player, slim, with streaming and its channel | 5700 | 11941 | 15.5 | +0.118 ns | +0.007 ns |
+| Difference per channel | **+786** | +1474 | +4 | | |
+| Reader, 17 clients | 749 | 1331 | 1 | +0.835 ns | +0.036 ns |
+
+| | Estimate (`qick2-one-image.md`) | Now |
+|---|---|---|
+| Streaming, 16 channels | +14.4k LUT, 16 UltraRAM | **+13.3k LUT**, 65 RAMB36 (16 x routed channel + reader) |
+| Controller and distribution | +16.5k LUT, 26 RAMB36 | **+16.0k LUT**, 25.5 RAMB36 (routed, in the two-channel image: controller 10.4k, SmartConnect 5.6k) |
+
+The controller and SmartConnect do not grow with the number of channels: the reader has one port to them.
+
+## 4. The test image `g1-bfg1-stream`
+
+The blocks of `g1-bfg1` (drive on DAC 12, readout tone on DAC 00, ADC 20) with slim players and streaming.
+
+| | |
+|---|---|
+| Setup / hold / bus skew | +0.076 ns / +0.010 ns / met, no violation (routed) |
+| Worst setup path | the "clear flags" pulse from the system registers to the readout: not in streaming |
+| Size | 57.8k LUT (13.6 %), 96 RAMB36, 48 UltraRAM, 168 DSP |
+| Clock crossings of streaming | all constrained; at least 1.4 ns of slack between memory and player clock |
+| Memory controller | same pins and same settings as the benchmark image that ran on a board |
+| Source commit | in the bundle's `build.json`; the simulations above ran on the same RTL |
+
+Program addresses: the PS sees the PL memory at 0x5_0000_0000 (4 GB). Software: `stream_drv.Streams` writes streams
+and their addresses, `Qick2Core.load_tables(stream=, opens=)` loads the tables.
+
+**Board test** `slab/board-tests/qick2/q2t17_stream.py` (dry run only so far, on the delivered image: passes):
+
+| Part | What it shows |
+|---|---|
+| `play` | both tones play 1e5 random gates per shot at 3.7 ns, 20 shots: every pulse counted, no flag, no read error |
+| `pattern` | the captured phases near the end of a 20,000-gate stream follow the sequence |
+| `underrun` | a stream started before its data can be there sets the flag |
+
+Injected faults (a dropped gate, swapped gates, a missing flag) each fail the dry run. `pattern` cannot see a shift of the
+whole sequence by a whole number of gates, because that looks like cable delay; `play` counts the pulses.
+
+## 5. Not done
+
+- **The conductor cannot write stream addresses**, and it has no stream of its own. The reader has a client for it
+  (plain words, no unpacker), checked in the bench, but `q2_cond` does not use it. Only the PS sets addresses
+  in this image. A new sequence for each shot therefore needs addresses set beforehand: 16 per tone.
+- Readout bits to every player, 8 frames with set, and interpolation are separate items. The record formats
+  need none of them. Free codes: format 3, and pulse `when` in the emulator already has "set".
+- 16 channels with streaming have not been built as an image.
+- The memory benchmark measured a reader wired straight to the controller. The image has a SmartConnect in
+  between, shared with the PS. It adds latency that has not been measured.
+- The PS memory has not been measured.

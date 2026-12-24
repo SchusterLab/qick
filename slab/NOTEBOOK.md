@@ -2767,3 +2767,23 @@ stalls into the streaming model. See `notes/qick2-ddr-bench.md`.
 The benchmark image ran on a ZCU216 in 72 s with no wrong data. 6.9 GB/s sustained, 6.0 GB/s usable by 16 paced
 streams with writes going on, longest wait 3.1 us. The streaming design assumed 6.3 (planning on 5.7) and about 5 us.
 Latency under load is 1.0-1.2 us, twice the assumed 0.5. Table in `slab/notes/qick2-ddr-bench.md`.
+
+## 2026-12-23: streaming hardware (branch `lab/qick2-stream`)
+
+RTL that plays pulse records from the PL DDR4 into every tone player: shared burst reader, 16 KB ring and unpacker per
+channel, stream blocks in the player (`STREAM`, off by default). Simulated bit-exact against the emulator: 1e5 random
+gates at 3.7 ns on 1 and on 16 channels, all formats, branches, reopened streams, late data. 786 LUT per channel and 749
+for the reader, routed out of context; 13.3k for 16 channels against 14.4k estimated. Two-channel image
+`g1-bfg1-stream`: setup +0.076 ns, hold +0.010 ns, bus skew met. Nothing has run on a board.
+
+What went wrong on the way:
+- A mutant that lost a header passed. The bench takes arrival times from the RTL, so lost data looked like late data. It
+  now limits how long the player may wait.
+- The first "late" cases never emptied the ring: 12,000 one-byte gates fit in 16 KB.
+- The core bench first started its streams before they were loaded, then used sub-clock offsets the generator does not play.
+- The board test's first "wrong order" fault was a shift by one gate, which looks like cable delay. It now swaps gates.
+- `test_q2t10_phase_dry_run` fails now and then on a busy machine, on the base branch too (4 of 24 runs there, 8 of 24
+  here): its dry run checks start times against the real clock.
+
+The measured memory lengthens the head after a branch to 7.6 us when 16 channels branch at once. Next: run `q2t17_stream` on
+a board; let the conductor write stream addresses. See `notes/qick2-stream-rtl.md`.
