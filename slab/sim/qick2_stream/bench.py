@@ -1,6 +1,6 @@
 """Streaming hardware against the emulator (tb_stream.sv; slab/notes/qick2-stream-rtl.md).
 
-    python bench.py WORKDIR SUITE [--n=CHANNELS] [--stall=0|1|2] [--seed=S] [--cases=K] [--gates=G] [--keep] [--again]
+    python bench.py WORKDIR SUITE [--n=CHANNELS] [--stall=0|1|2] [--seed=S] [--cases=K] [--gates=G] [--keep] [--again] [--frames]
 
 Suites:
   rb       G random gates (GRID8) at one per 2 G on every channel, then a recovery pulse; must be clean
@@ -10,6 +10,7 @@ Suites:
   starve   mixed programs, and streams of 2 bytes per cycle, while the memory stands still for a while, and
            streams opened too late: late data must be flagged, and must still come
   reopen   streams opened again while their data is still arriving
+  stop     streams whose last segment stops the tone, started again by commands: as by the conductor
   bad      programs with faults of their own (missing pulses, times out of order, a word that is no header)
 Every record of every player is compared with the emulator run on the cycles at which the RTL's
 headers and records became visible, and the flags and first faults with its flags. ``rb`` and long
@@ -31,13 +32,18 @@ sys.path.insert(0, os.path.join(HERE, "..", "qick2_player"))
 from layout import Widths, case_vectors                                              # noqa: E402
 from qick.qick2.player_emu import Cfg, Cmd, Fixed, Inp, Lookup, Loop, Slot, Stop, Tables    # noqa: E402
 from qick.qick2.player_layout import tables_dict                                     # noqa: E402
-from qick.qick2.stream import (FULL64, GRID8, MAGIC, REST, SHORT32, StreamPlayer, TraceReader, segment)   # noqa: E402
+from qick.qick2.stream import (FULL64, GRID8, MAGIC, REST, SHORT32, StreamPlayer, TraceReader, decode, segment)   # noqa: E402
 
 VSH = os.environ.get("VIVADO_SHELL", "/opt/xilinx/vivado-shell")
 RTL = [os.path.join(REPO, "firmware", d) for d in ("ip/qick2_player_v1/src/qick2_player.sv",
                                                    "qick2/hdl/q2_stream_ch.sv", "qick2/hdl/q2_stream_rd.sv")]
 SRC = os.environ.get("QICK2_STREAM_RTL")             # a directory with other copies (mutants.py)
+FRM = "--frames" in sys.argv                            # players with the frame ledger (FRM = 1)
 KIND = ("late", "overlap", "stale", "underrun")
+
+
+def cfg():
+    return Cfg(nFrames=8, ledger=True) if FRM else Cfg()
 
 
 class Chan:
@@ -60,7 +66,7 @@ def rb(n, gates, rng, step=2):
     wait = 2500 + 1100 * n
     out = []
     for c in range(n):
-        t = Tables(Cfg())
+        t = Tables(cfg())
         for g in range(4):
             t.pulse(freq=0x1000_0000 + c, phase=g << 30, gain=12000 + 7 * g + c, dur=16 * step)
         rec = t.pulse(freq=0x1000_0000 + c, phase=123456789, gain=9999, dur=16 * step)
@@ -78,6 +84,14 @@ def pulses(t, rng, k=12):
         t.pulse(freq=s(0, 1 << 32), phase=s(0, 1 << 32), gain=s(0, 1 << 15), env=int(rng.integers(0, 512)), dur=int(rng.integers(1, 40)),
                 frame=int(rng.integers(0, 2)), inc=s(0, 1 << 32), when=str(rng.choice(["none", "before", "after"])),
                 toff=None)
+    if FRM:                                           # all of the ledger: eight frames, set, load, updates without a pulse
+        for p in t.pulses:
+            p.frame, p.load = int(rng.integers(0, 8)), bool(rng.random() < 0.05)
+            if rng.random() < 0.3:
+                p.when = "set"
+            if rng.random() < 0.25:
+                p.dur = 0
+        t.frame_load([int(x) for x in rng.integers(0, 1 << 32, 8)], [int(x) for x in rng.integers(0, 1 << 32, 8)])
     return k
 
 
@@ -128,7 +142,7 @@ def total(data):
 def mixed(n, rng, fast=False, bad=False):
     out, ends = [], []
     for c in range(n):
-        t = Tables(Cfg())
+        t = Tables(cfg())
         k = pulses(t, rng)
         if rng.random() < 0.7:                        # time offsets by slot, small
             for p in t.pulses[::3]:
@@ -173,6 +187,8 @@ def mixed(n, rng, fast=False, bad=False):
         inp = {0: Inp([Cmd.start(0)] + [Cmd.slot(i, v) for i, v in enumerate(base)])}
         for _ in range(4):
             inp[int(rng.integers(1, T))] = Inp([Cmd.frame(int(rng.integers(0, 2)), int(rng.integers(0, 1 << 32)))])
+        for _ in range(60 if FRM else 0):
+            inp.setdefault(int(rng.integers(1, T)), Inp([(Cmd.prepare if rng.random() < 0.7 else Cmd.frame)(int(rng.integers(0, 8)), int(rng.integers(0, 1 << 32)))]))
         if bad and rng.random() < 0.5:                # a start command must not name a stream block: reported
             inp[60] = Inp(inp[0].cmds[:1])            # first while nothing plays, then more behind the program
             inp[0] = Inp([Cmd.start(int(rng.choice(stream)))] + inp[0].cmds[1:])
@@ -189,7 +205,7 @@ def dense(n, rng):
     with the clock, through every distance from late to in time."""
     out, wait = [], 3000 + 1100 * n
     for c in range(n):
-        t = Tables(Cfg())
+        t = Tables(cfg())
         for g in range(4):
             t.pulse(freq=c + 1, phase=g << 30, gain=9000 + g, dur=int(rng.integers(1, 9)))
         segs = []
@@ -211,7 +227,7 @@ def sparse(n, rng):
     per slot, so the pulses it is waited for pass from late to in time one cycle at a time."""
     out = []
     for c in range(n):
-        t = Tables(Cfg())
+        t = Tables(cfg())
         for g in range(4):
             t.pulse(freq=c + 1, phase=g << 30, gain=9000 + g, dur=8)
         data = []
@@ -230,12 +246,35 @@ def sparse(n, rng):
     return out, 60000
 
 
+def stops(n, rng):
+    """Each command starts a head that opens a stream; the stream block ends in a stop (or a loop that ends so)."""
+    out, nc = [], 0
+    for c in range(n):
+        t = Tables(cfg())
+        for g in range(4):
+            t.pulse(freq=c + 1, phase=g << 30, gain=9000 + g, dur=16)
+        data, opens, stream, cmds, T = [], {}, [], {}, 300
+        for k in range(4):
+            segs = [rseg(rng, 4, 16) for _ in range(int(rng.integers(1, 5)))]
+            data.append(b"".join(segs))
+            opens[len(t.blocks)] = k
+            t.block([(0, 3)] if k & 1 else [], length=3000, next=Fixed(len(t.blocks) + 1))
+            stream.append(len(t.blocks))
+            t.block([], length=8, reps=len(segs), next=Stop() if k < 3 else Loop(0, 1, 6, None))
+        for k in rng.permutation(8) % 4:
+            cmds[T - 200] = Inp([Cmd.start_at(2 * int(k), T)])
+            T += 3000 + sum(x[3] for x in decode(data[k]) if x[1] == "H") + int(rng.integers(20, 400))
+        nc = max(nc, T + 500)
+        out.append(Chan(t, data, stream, opens, cmds, clean=True))
+    return out, nc
+
+
 def reopen(n, rng):
     """A stream opened again (the same or another one) while the first is still arriving: nothing of
     the first may be played."""
     out, trials = [], 12
     for c in range(n):
-        t = Tables(Cfg())
+        t = Tables(cfg())
         for g in range(8):
             t.pulse(freq=c + 1, phase=g << 29, gain=9000 + g, dur=2)
         streams = []
@@ -271,7 +310,7 @@ def branch(n, rng, head, gates=1500, shots=3, fmt=None, cut=False):
     bits = [int(rng.random() < 0.5) for _ in range(shots)]
     bits[:2] = [0, 1]
     for c in range(n):
-        t = Tables(Cfg())
+        t = Tables(cfg())
         for g in range(4):
             t.pulse(freq=c + 1, phase=g << 30, gain=9000 + g, dur=32)
         meas = t.pulse(gain=0, dur=16)
@@ -308,6 +347,8 @@ def case_dict(ch, name, ncyc):
         d["blocks"][b]["stream"] = True
     for b, k in ch.opens.items():
         d["blocks"][b]["open"] = k
+    if FRM:
+        d["prepared"] = ch.tb.fpre + ch.tb.frate
     d["name"], d["ncycles"], d["cfg"] = name, ncyc, {"cnotice": 24}
     d["inputs"] = [(t, [(c.kind, c.a, c.b, c.c)[:2 + (c.kind != "start") + (c.kind == "slotAt")] for c in i.cmds], i.bus)
                    for t, i in sorted(ch.inputs.items())]
@@ -316,7 +357,7 @@ def case_dict(ch, name, ncyc):
 
 def write(work, cases, n):
     """cases: [(name, channels, cycles, (stop at, for) or None)]"""
-    W = Widths(spc=16, pw=32, rf=16, gw=16, sw=32)
+    W = Widths(spc=16, pw=32, rf=16, gw=16, sw=32, FIW=4 if FRM else 2)
     f = open(os.path.join(work, "vec.txt"), "w")
     for i, (name, chans, ncyc, stop) in enumerate(cases):
         kb, img = 0, []
@@ -343,9 +384,9 @@ def write(work, cases, n):
             f.write("T %d %d %d %d\n" % x)
         for c, ch in enumerate(chans):
             f.write("ch %d\n" % c)
-            ln = case_vectors(case_dict(ch, name, ncyc), W, 4, 3, 2)[1:-1]
-            tabs = [x for x in ln if x[0] in "psbgkd"]
-            ev = sorted((x for x in ln if x[0] not in "psbgkd"), key=lambda x: int(x.split()[1]))
+            ln = case_vectors(case_dict(ch, name, ncyc), W, 4, 3, 8 if FRM else 2)[1:-1]
+            tabs = [x for x in ln if x[0] in "psbgkdP"]
+            ev = sorted((x for x in ln if x[0] not in "psbgkdP"), key=lambda x: int(x.split()[1]))
             f.write("\n".join(tabs + ev) + "\n")
         f.write("raw %d\nrun\nrawend\n" % (i % 16))
     f.close()
@@ -360,8 +401,8 @@ def simulate(work, n, stall, seed, outst=4):
     with open(os.path.join(work, "sim.sh"), "w") as f:
         f.write("set -e\ncd %s\nxvlog -sv %s tb_stream.sv > xvlog.log 2>&1 || { grep -E 'ERROR' xvlog.log; exit 1; }\n"
                 "xvlog $XILINX_VIVADO/data/verilog/src/glbl.v > /dev/null\n"
-                "xelab -debug off -L xpm tb_stream glbl -generic_top N=%d -generic_top OUTST=%d -s snap > xelab.log 2>&1 || { grep ERROR xelab.log; exit 1; }\n"
-                "%s || { tail -5 xsim.log; exit 1; }\n" % (work, " ".join(os.path.basename(p) for p in RTL), n, outst, run))
+                "xelab -debug off -L xpm tb_stream glbl -generic_top N=%d -generic_top OUTST=%d %s -s snap > xelab.log 2>&1 || { grep ERROR xelab.log; exit 1; }\n"
+                "%s || { tail -5 xsim.log; exit 1; }\n" % (work, " ".join(os.path.basename(p) for p in RTL), n, outst, "-generic_top FRM=1" if FRM else "", run))
     r = subprocess.run(["nice", "-n", "15", VSH, "bash", os.path.join(work, "sim.sh")], capture_output=True, text=True)
     log = open(os.path.join(work, "xsim.log")).read() if os.path.exists(os.path.join(work, "xsim.log")) else ""
     bad = [x for x in log.splitlines() if "Fatal" in x or "Error" in x]
@@ -521,6 +562,9 @@ def main():
         elif suite == "reopen":
             ch, nc = reopen(n, rng)
             cases.append(("reopen%d" % i, ch, nc, None))
+        elif suite == "stop":
+            ch, nc = stops(n, rng)
+            cases.append(("stop%d" % i, ch, nc, None))
         elif suite == "branch":
             head = [16, 64, 512, 1024, 2048 + 320 * (n - 1), 4096 + 320 * (n - 1)][i % 6]
             ch, nc = branch(n, rng, head, cut=bool(i // 6 % 2))

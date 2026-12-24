@@ -21,6 +21,7 @@ command places it at the tProc time T rounded up to the generator clock. A tProc
 command needs about ``min_lead_tproc()`` tProc cycles of notice (it must reach the player
 ``cnotice`` cycles before its time, and the player's time runs ``T_OFF`` ahead).
 """
+from dataclasses import replace
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 from .player_emu import Cfg, Tables, Inp, Cmd, Bounds, static_check
@@ -32,10 +33,12 @@ DATA0 = 0x20
 FLAGS, FFBLK, FFADDR, FFT_LO, FFT_HI, FLT_LO, FLT_HI, TIME_LO, TIME_HI, NPULSE, NCMD = \
     0x40, 0x44, 0x48, 0x4C, 0x50, 0x54, 0x58, 0x5C, 0x60, 0x64, 0x68
 STREAM, SULO, SUREC, SUT_LO, SUT_HI = 0x6C, 0x70, 0x74, 0x78, 0x7C        # with STREAM = 1, else 0
-TBL = {"pulse": 0, "sched": 1, "block": 2, "target": 3, "step": 4, "depths": 5}
+FRAMES, FRAMES_LAG = 0x80, 5             # with FRM = 1: eight words, the frames FRAMES_LAG cycles before TIME
+TBL = {"pulse": 0, "sched": 1, "block": 2, "target": 3, "step": 4, "depths": 5, "frames": 6}
 
 # command opcodes
 OP_START, OP_START_AT, OP_SLOT, OP_SLOT_AT, OP_FRAME, OP_BITS = 1, 2, 3, 4, 5, 6
+OP_PREPARE = 7                # with [player] frames
 TPROC_FLAG = 1 << 11          # idx bit 11 of startAt / slotAt: T is tProc time
 INFO, TPRATIO = 0x18, 0x1C
 # ZCU216 standard clocks: generator 599.04 MHz, tProc time clock 430.08 MHz
@@ -46,10 +49,11 @@ SPC = 16
 WIDTHS = Widths(spc=16, pw=32, rf=16, gw=16, sw=32)
 
 
-def default_cfg(pipe: int = 12) -> Cfg:
+def default_cfg(pipe: int = 12, ledger: bool = False) -> Cfg:
     """The emulator configuration of qick2_player_axi's player (``pipe``: the image's
-    timing.player_pipe, 12 unless the configuration sets player.pipe)."""
-    return Cfg(spc=16, pw=32, nFrames=2, nSlots=4, rf=16, gw=16, sw=32, nLevels=3, pipe=pipe)
+    timing.player_pipe, 12 unless the configuration sets player.pipe; ``ledger``: an image with
+    [player] frames = true, eight frames with rates)."""
+    return Cfg(spc=16, pw=32, nFrames=8 if ledger else 2, ledger=ledger, nSlots=4, rf=16, gw=16, sw=32, nLevels=3, pipe=pipe)
 
 
 # ----------------------------------------------------------------------------- tables
@@ -121,13 +125,20 @@ def compile_pulses(pulses: Sequence[dict], cfg: Optional[Cfg] = None, reps: int 
     return tb, b
 
 
-def load_ops(tb: Tables, W: Widths = WIDTHS, stream=(), opens=None) -> List[Tuple[str, int, int]]:
+def load_ops(tb: Tables, W: Widths = WIDTHS, stream=(), opens=None, ledger=None) -> List[Tuple[str, int, int]]:
     """Register operations that load the tables: ("w", offset, value) writes and
     ("wait", STATUS, 1) (wait until STATUS bit 0, commit pending, is clear). Commits are not
     gated by the hold: run them with the player held (Player.load does), or a block-table
     commit can meet a start command of the same block (undefined entry in player 75acd21b).
     ``stream``: indices of stream blocks, ``opens``: {block: stream it opens} (a player built with
-    STREAM = 1; stream.py)."""
+    STREAM = 1; stream.py). ``ledger``: the player has the frame ledger (default: as the tables' Cfg);
+    its pulse words are wider, and the prepared frames and rates are loaded too."""
+    if ledger is None:
+        ledger = tb.cfg.ledger
+    if tb.cfg.ledger and not ledger:
+        raise ValueError("these tables need eight frames with rates ([player] frames = true); this image has none")
+    if ledger:
+        W = replace(W, FIW=4)
     d = tables_dict(tb)
     for b in stream:
         d["blocks"][b]["stream"] = True
@@ -149,6 +160,9 @@ def load_ops(tb: Tables, W: Widths = WIDTHS, stream=(), opens=None) -> List[Tupl
             put(TBL[name], a, w)
     for i, j, v in img["steps"]:
         put(TBL["step"], i * 4 + j, v)
+    if ledger:
+        for k, v in enumerate([*tb.fpre, *tb.frate] if tb.cfg.ledger else [0] * 16):
+            put(TBL["frames"], k, v)
     nP, nS, nB = img["depths"]
     put(TBL["depths"], 0, nP | (nS << 32) | (nB << 64))
     return ops
@@ -203,6 +217,11 @@ def cmd_frame(frame: int, value: int) -> int:
     return _word(OP_FRAME, frame, value)
 
 
+def cmd_prepare(k: int, value: int) -> int:
+    """(image with [player] frames) The value the next load gives frame k (0..7), or the rate of frame k - 8."""
+    return _word(OP_PREPARE, k, value)
+
+
 def cmd_bits(mask: int, values: int) -> int:
     """Write result bits (bit i of ``mask``: write bit i of ``values``)."""
     return _word(OP_BITS, 0, (mask & 0xFFFF) | ((values & 0xFFFF) << 16))
@@ -237,6 +256,8 @@ def decode(word: int, cfg: Cfg, ratio: Tuple[int, int] = (1, 1)) -> Tuple[List[C
         return [Cmd.slot_at(idx, data, T)], []
     if op == OP_FRAME:
         return [Cmd.frame(idx, data)], []
+    if op == OP_PREPARE and cfg.ledger:
+        return [Cmd.prepare(idx % 16, data)], []
     if op == OP_BITS:
         return [], [(b, bool((data >> (16 + b)) & 1)) for b in range(16) if (data >> b) & 1]
     return [], []
@@ -264,8 +285,8 @@ class Player:
     """Register access through ``mmio`` (an object with ``read(offset)`` and
     ``write(offset, value)``, e.g. pynq.MMIO over the player's address range)."""
 
-    def __init__(self, mmio):
-        self.mmio = mmio
+    def __init__(self, mmio, ledger: bool = False):
+        self.mmio, self.ledger = mmio, ledger
 
     def _wait(self, bit: int, tries: int = 100000):
         for _ in range(tries):
@@ -280,7 +301,7 @@ class Player:
         """Hold the player in reset and load the tables (it stays held: call release).
         ``stream``, ``opens``: as for :func:`load_ops`."""
         self.hold(True)
-        for kind, off, v in load_ops(tb, stream=stream, opens=opens):
+        for kind, off, v in load_ops(tb, stream=stream, opens=opens, ledger=self.ledger):
             if kind == "w":
                 self.mmio.write(off, v)
             else:
@@ -322,5 +343,8 @@ class Player:
         out["block"], out["queued"] = (fb >> 8) & 0xFF, (fb >> 16) & 0xF
         out["flags_t"] = r(FLT_LO) | (r(FLT_HI) << 32)
         out["time"] = r(TIME_LO) | (r(TIME_HI) << 32)
+        if self.ledger:
+            # the eight frames as they were at player time ``frames_t``
+            out["frames"], out["frames_t"] = [r(FRAMES + 4 * k) for k in range(8)], out["time"] - FRAMES_LAG
         out["pulses"], out["cmds"] = r(NPULSE), r(NCMD)
         return out

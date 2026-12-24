@@ -29,7 +29,7 @@ class Widths:
     DIMW: int = 16
     EW: int = 16
     SIW: int = 3
-    FIW: int = 2
+    FIW: int = 2         # 4 with FRM = 1: frame index, and the load flag on top
     LIW: int = 2
     LW: int = 4          # lookup width (0, 2 or 4 result bits)
 
@@ -69,7 +69,7 @@ def _src(d, n, W):
     return [(d["imm"], n), (0, 1)]
 
 
-WHEN = {"none": 0, "before": 1, "after": 2}
+WHEN = {"none": 0, "before": 1, "after": 2, "set": 3}
 
 
 def pulse_word(p, W):
@@ -79,7 +79,9 @@ def pulse_word(p, W):
     f += _src(p["gain"], W.GIMW, W)
     f += [(p["env"], W.EW)]
     f += _src(p["dur"], W.DIMW, W)
-    f += [(p["frame"], W.FIW)]
+    if (p.get("load") or p["when"] == "set") and W.FIW < 4:
+        raise ValueError("this image has no frame ledger (player.frames): no 'set', no load")
+    f += [(p["frame"] | (8 if p.get("load") else 0), W.FIW)]
     f += _src(p["inc"], W.pw, W)
     f += [(WHEN[p["when"]], 2)]
     f += [(0 if p["toff"] is None else p["toff"], W.SIW), (0 if p["toff"] is None else 1, 1)]
@@ -160,7 +162,7 @@ def tables_dict(tb):
         "pulses": [{"freq": _jsrc(p.freq), "phase": _jsrc(p.phase), "gain": _jsrc(p.gain), "env": p.env,
                     "dur": _jsrc(p.dur), "frame": p.frame, "inc": _jsrc(p.inc), "when": p.when,
                     "toff": p.toff, "frate": _jsrc(p.frate), "grate": _jsrc(p.grate),
-                    "rampEnd": p.rampEnd} for p in tb.pulses],
+                    "rampEnd": p.rampEnd, **({"load": True} if p.load else {})} for p in tb.pulses],
         "sched": [{"pulse": e.pulse, "dt": e.dt, "sub": e.sub} for e in tb.sched],
         "blocks": [{"start": b.start, "n": b.n, "len": b.len, "reps": b.reps, "lvl": b.lvl,
                     "next": _jnext(b.next)} for b in tb.blocks],

@@ -121,6 +121,10 @@ def player_params(t, c):
         prm.update(CHIRP=1, RAMP_WORD=1)
     if schema.player_stream(c):
         prm.update(STREAM=1)
+    if schema.player_frames(c):
+        prm.update(FRAMES=1)
+    if schema.player_bits(c):
+        prm.update(BITS=1)
     return prm
 
 
@@ -144,6 +148,7 @@ SHELL_IP = ["qick_vec2bit"]          # QICK IP cells in the shell (rfb_control)
 SOURCES_RO = ["ip/qick2_readout_v1/src/qick2_ro_pkg.sv", "ip/qick2_readout_v1/src/qick2_ro_tone.sv",
               "ip/qick2_readout_v1/src/qick2_readout.sv", "qick2/hdl/q2_ro.sv"]
 SOURCES_STREAM = ["qick2/hdl/q2_stream_ch.sv", "qick2/hdl/q2_stream_rd.sv", "qick2/hdl/q2_stream.sv"]
+SOURCES_BITS = ["qick2/hdl/q2_bits.sv"]
 SOURCES_COND = ["qick2/hdl/q2_helper.sv", "qick2/hdl/riscq/rq_np_zicond_mulreg.v", "qick2/hdl/q2_cond.sv",
                 "qick2/hdl/q2_cond_cdc.sv"]
 
@@ -209,6 +214,8 @@ def plan(c):
         regions.append(dict(region=2, name="cond", type="q2_cond"))
     if schema.player_stream(c):
         regions.append(dict(region=3, name="stream", type="q2_stream"))
+    if schema.player_bits(c):
+        regions.append(dict(region=4, name="bits", type="q2_bits"))
     for t in tones:
         b = 16 + 3 * t["index"]
         regions += [dict(region=b, name=f"player{t['index']}", type="qick2_player_axi", tone=t["index"]),
@@ -350,6 +357,9 @@ def gen_core(c, P):
     tzf = generator_tz_flag_option()
     a(f"wire [{nz}-1:0] t_zero;   // t_now == 0, one registered copy per generator (q2_sys)")
     a("wire clr_g;")
+    BITS = schema.player_bits(c)
+    if BITS:
+        a(f"wire [16*{NT}-1:0] pb_we, pb_wd; wire two_on;   // readout results to the players (q2_bits)")
     a(f"wire [{NF}-1:0] flag_g;")
     ghz_khz = int(round(P["clocks"]["G_MHz"] * 1000))
     a(f"q2_sys #(.CFG_HASH(32'h{cfg_hash(c):08X}), .VERSION(32'h{REGMAP_VERSION:04X}{DESC_VERSION:04X}), "
@@ -461,7 +471,7 @@ def gen_core(c, P):
             a(f"   .st_rst(st_rst[{i}]), .so_valid(so_valid[{i}]), .so_idx(so_idx[4*{i} +: 4]), .sh_we(sh_we[{i}]), .sh_dat(sh_dat[40*{i} +: 40]), "
               f".sh_room(sh_room[{i}]), .sr_we(sr_we[{i}]), .sr_dat(sr_dat[62*{i} +: 62]), .sr_room(sr_room[{i}]),")
             a(f"   .st_rdy(st_rdy[{i}]), .st_ferr(st_ferr[{i}]), .st_lvl(st_lvl[13*{i} +: 13]),")
-        a(f"   .t_clk(gclk), .t_time_abs(t_now));")
+        a(f"   .t_clk(gclk), .t_time_abs(t_now)" + (f", .ro_we(pb_we[16*{i} +: 16]), .ro_wd(pb_wd[16*{i} +: 16])" if BITS else "") + ");")
         if schema.player_pipe(c) != 12:
             # qick2_player_axi does not pass PIPE on: set it on the player inside (one more emitter stage)
             a(f"defparam u_player{i}.player.PIPE = {schema.player_pipe(c)};")
@@ -515,6 +525,8 @@ def gen_core(c, P):
     for r in ROs:
         flags.append(f"ro{r['index']}_fault")
         a(f"wire ro{r['index']}_rbv, ro{r['index']}_bit, ro{r['index']}_fault; wire [15:0] ro{r['index']}_tag;")
+        if BITS:
+            a(f"wire ro{r['index']}_fb, ro{r['index']}_sb, ro{r['index']}_bit2;")
         if r.get("avg"):
             k = r["index"]
             a(f"wire ro{k}_trv, ro{k}_trf, ro{k}_trl; wire [15:0] ro{k}_trt; wire [26:0] ro{k}_tri, ro{k}_trq; wire [1:0] ro{k}_evd;")
@@ -537,11 +549,13 @@ def gen_core(c, P):
         k = r["index"]
         a(f"// ---------------------------------------------------------------- readout {k}: {r['name']}, ADC {r['adc']} (command target {r['target']})")
         qd = f", .QD({r['qd']})" if r["qd"] != 4 else ""
+        qd += ", .BITS(1)" if BITS else ""
         a(f"q2_ro #(.NW({r['nw']}), .TL({r['tl']}), .FD({r['fd']}){qd}) u_ro{k} (.aclk(aclk), .aresetn(aresetn),")
         a(f"   {axi(idx['ro%d' % k], prefix='s_')},")
         a(f"   .gclk(gclk), .g_redge(g_redge), .gresetn(gr_ro{k}), .t_now(t_now), .clr_g(clr_g),")
         a(f"   .s_tdata(pc_tdata[168*{r['target']} +: 168]), .s_tvalid(pc_tvalid[{r['target']}]), .s_tready(pc_tready[{r['target']}]),")
-        a(f"   .rb_valid_g(ro{k}_rbv), .rb_bit_g(ro{k}_bit), .rb_tag_g(ro{k}_tag), .fault_g(ro{k}_fault),")
+        a(f"   .rb_valid_g(ro{k}_rbv), .rb_bit_g(ro{k}_bit), .rb_tag_g(ro{k}_tag), .fault_g(ro{k}_fault),"
+          + (f" .rb_fb_g(ro{k}_fb), .rb_sb_g(ro{k}_sb), .rb_bit2_g(ro{k}_bit2)," if BITS else ""))
         av = r.get("avg")
         if not av:
             a(f"   .rclk(rclk), .rresetn(rresetn), .x(adc{r['adc']}_tdata));")
@@ -564,6 +578,13 @@ def gen_core(c, P):
         a(f"   .rclk(rclk), .rresetn(rresetn), .tr_valid({q}[0]), .tr_first({q}[1]), .tr_last({q}[2]), "
           f".tr_tag({q}[18:3]), .tr_i({q}[45:19]), .tr_q({q}[72:46]), .ev_dec({q}[74:73]));")
         a("")
+    if BITS:
+        cat = lambda x: "{" + ", ".join(x.replace("#", str(r["index"])) for r in reversed(ROs)) + "}"      # noqa: E731
+        a("// ---------------------------------------------------------------- results to the players")
+        a(f"q2_bits #(.NT({NT}), .NR({NR}), .KD({schema.BITS_DERIVED})) u_bits (.aclk(aclk), .aresetn(aresetn), {axi(idx['bits'], prefix='s_')},")
+        a(f"   .gclk(gclk), .gresetn(gr_core), .fb_v({cat('ro#_fb')}), .fb_b({cat('ro#_bit')}), .sb_v({cat('ro#_sb')}), .sb_b({cat('ro#_bit2')}),")
+        a(f"   .fb_i({cat('ro#_tag[3:0]')}), .sb_i({cat('ro#_tag[12:9]')}), .two(two_on), .pb_we(pb_we), .pb_wd(pb_wd));")
+        a("")
     if NR and c.get("conductor"):
         a("// ---------------------------------------------------------------- results to the conductor")
         a(f"// A window's bit goes to bit tag[{IW - 1}:0] of the result word ({RW} bits) when tag[15] or tag[14] is set; a window")
@@ -576,6 +597,8 @@ def gen_core(c, P):
         a("   acc = res_acc; fire = 1'b0;")
         for r in ROs:
             k = r["index"]
+            if BITS:
+                a(f"   if (ro{k}_sb && two_on) acc[ro{k}_tag[12:9]] = ro{k}_bit2;     // [player] bits: the second threshold's bit")
             a(f"   if (ro{k}_rbv && (ro{k}_tag[15] || ro{k}_tag[14])) begin acc[ro{k}_tag[{IW - 1}:0]] = ro{k}_bit; fire = fire | ro{k}_tag[15]; end")
         a("   res_fire <= gr_core & fire; res_word <= acc;")
         a("   res_acc <= (!gr_core || fire) ? '0 : acc;")
@@ -1450,6 +1473,8 @@ def gen_description(c, P, seg, uid):
         rf_board=c["rf_board"],
         **({"stream": dict(regs=reg["stream"]["addr"], mem=STREAM_MEM, mem_bytes=1 << 32, ring_bytes=16384, entries=16,
                            version=1)} if schema.player_stream(c) else {}),
+        **({"bits": dict(regs=reg["bits"]["addr"], derived=schema.BITS_DERIVED, direct_clocks=4, derived_clocks=9,
+                         version=1)} if schema.player_bits(c) else {}),
         conductor=dict(c["conductor"], regs=reg["cond"]["addr"]) if c.get("conductor") else None,
         config=c)
 
@@ -1568,7 +1593,7 @@ def generate(c, outdir, uid=None, src_at=None):
             (["qick2/hdl/q2_avg.sv"] if any(ro.get("averager") for ro in c.get("readouts", [])) else []) + \
             (["qick2/hdl/q2_rawcap.sv"] if any(cp.get("type") == "q2_rawcap" for cp in c["captures"]) else []) + \
             (["qick2/hdl/q2_axis_skid.sv"] if schema.cmd_slice_clocks(c) else []) + \
-            (SOURCES_STREAM if schema.player_stream(c) else [])
+            (SOURCES_STREAM if schema.player_stream(c) else []) + (SOURCES_BITS if schema.player_bits(c) else [])
     pending = dict(src_at or {})
     for s in SOURCES_CORE + extra + (SOURCES_RO if c.get("readouts") else []) + (SOURCES_COND if c.get("conductor") else []) + (SOURCES_TOP if c["rf_board"]["present"] else []):
         dst = os.path.join(outdir, "src", os.path.basename(s))

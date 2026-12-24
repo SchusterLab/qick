@@ -19,6 +19,8 @@ def case_vectors(case, W, nslots, nlevels, nframes, early=0):
     out = [f"case {case['name']} {case['ncycles']}"]
     for i, p in enumerate(case["pulses"]):
         out.append(f"p {i} {pulse_word(p, W):x}")
+    for i, v in enumerate(case.get("prepared", [])):
+        out.append(f"P {i} {v}")
     for i, e in enumerate(case["sched"]):
         out.append(f"s {i} {entry_word(e, W, case['pulses']):x}")
     tg, tbase = [], []
@@ -64,6 +66,8 @@ def case_vectors(case, W, nslots, nlevels, nframes, early=0):
                 if tw is not None:
                     raise ValueError("more than one timed slot write in a cycle")
                 tw = (c[1] % nslots, c[2] & sw_mask, c[3])
+            elif c[0] == "prepare":
+                out.append(f"q {t} {c[1]} {c[2] & pw_mask}")
             elif c[0] == "frame":
                 fr[c[1] % nframes] = c[2] & pw_mask
         for b, v in bus:

@@ -13,6 +13,7 @@ parameter int KE = 16, D_LEAD = 24, CNOTICE = 24, FIFO = 32;
 parameter int LW = 4;
 parameter bit SLIM = 1'b0;     // QICK2_PLAYER_SLIM in replay.py
 parameter bit CHIRP = 1'b1;    // QICK2_PLAYER_CHIRP (0: cases without ramps, noramps.py)
+parameter bit FRM = 1'b0;      // the frame ledger (cases with cfg.ledger: frames_cases.py)
 parameter int CMDQ = 8;        // start-command queue (QICK2_PLAYER_CMDQ in replay.py)
 localparam int TW = 48, PAW = 8, SAW = 12, BAW = 8, TAW = 8, BIW = 4;
 localparam int SUBW = (SPC > 1) ? $clog2(SPC) : 1, NBUS = 1 << BIW;
@@ -38,6 +39,7 @@ logic tslot_valid = 0; logic [2:0] tslot_idx; logic [SW-1:0] tslot_data; logic [
 wire tr_l_valid; wire [2:0] tr_l_slot;
 logic [NF-1:0] frame_we = '0; logic [NF*PW-1:0] frame_wdata;
 logic [NBUS-1:0] bus_we = '0, bus_wdata;
+logic fp_we = 0;  logic [3:0] fp_idx;  logic [PW-1:0] fp_data;  wire [NF*PW-1:0] frm_q;
 
 wire ps_valid; wire [TW-1:0] ps_t, ps_sched; wire [SUBW-1:0] ps_sub;
 wire [XW-1:0] ps_tabs; wire [PHVW-1:0] ps_ph0; wire [GVW-1:0] ps_gain; wire [DVW-1:0] ps_dur;
@@ -56,7 +58,8 @@ wire [1:0] tr_am_kind, tr_c_kind; wire [QNW-1:0] tr_q_n; wire [SAW+1:0] tr_c_idx
 
 qick2_player #(.SPC(SPC), .PW(PW), .RF(RF), .GW(GW), .SW(SW), .NF(NF), .NS(NS), .NL(NL),
                .OVERLAP_OK(OVERLAP_OK), .LW(LW), .KE(KE), .D_LEAD(D_LEAD), .CNOTICE(CNOTICE), .FIFO(FIFO), .CMDQ(CMDQ), .SLIM(SLIM), .CHIRP(CHIRP),
-               .TW(TW), .PAW(PAW), .SAW(SAW), .BAW(BAW), .TAW(TAW), .BIW(BIW)) dut (
+               .FRM(FRM), .FIW(FRM ? 4 : 2), .TW(TW), .PAW(PAW), .SAW(SAW), .BAW(BAW), .TAW(TAW), .BIW(BIW)) dut (
+   .fp_we(fp_we), .fp_idx(fp_idx), .fp_data(fp_data), .frm_q(frm_q),
    .clk(clk), .rst(rst), .t_now(t_now),
    .pt_we(pt_we), .pt_addr(pt_addr), .pt_data(wdata),
    .st_we(st_we), .st_addr(st_addr), .st_data(wdata),
@@ -211,6 +214,7 @@ logic [NS-1:0] i_swe [MAXC];  logic [SW-1:0]  i_swd [MAXC][NS];
 logic          i_tv [MAXC];   logic [2:0] i_ti [MAXC];  logic [SW-1:0] i_td [MAXC];  logic [TW-1:0] i_tt [MAXC];
 logic [NF-1:0] i_fwe [MAXC];  logic [PW-1:0]  i_fwd [MAXC][NF];
 logic [NBUS-1:0] i_bwe [MAXC], i_bwd [MAXC];
+logic          i_pwe [MAXC];  logic [3:0] i_pi [MAXC];  logic [PW-1:0] i_pd [MAXC];
 
 int fd, fo, r, ncyc, a1, a2, a3, maxlate;
 string tok, name, vec, out;
@@ -270,6 +274,7 @@ task automatic run_case();
       frame_we = (c < ncyc) ? i_fwe[c] : '0;
       for (int i = 0; i < NF; i++) frame_wdata[i*PW +: PW] = i_fwd[c % MAXC][i];
       bus_we = (c < ncyc) ? i_bwe[c] : '0;  bus_wdata = i_bwd[c % MAXC];
+      fp_we = (c < ncyc) ? i_pwe[c] : 1'b0;  fp_idx = i_pi[c % MAXC];  fp_data = i_pd[c % MAXC];
 `ifdef LOCK
       if (cmd_valid && $urandom_range(3) == 0) begin
          longint d; int e;
@@ -295,6 +300,11 @@ task automatic run_case();
       if (fl_valid && fl_t == TW'(T0) + ncyc - 1) break;
 `endif
       collect();
+      if (FRM && c >= 5 && c - 5 < ncyc && c % 3 == 0) begin        // the frames of cycle c - 5
+         $fwrite(fo, "[\"frm\", %0d", c - 5);
+         for (int i = 0; i < NF; i++) $fwrite(fo, ", %0d", frm_q[i*PW +: PW]);
+         $fdisplay(fo, "]");
+      end
       if (fl_valid && fl_t == ncyc - 1) break;
       if (c > ncyc + 200) begin $fdisplay(fo, "[\"NO_END\"]"); break; end
    end
@@ -333,7 +343,7 @@ initial begin
          r = $fscanf(fd, "%s %d", name, ncyc);
          if (ncyc > MAXC) $fatal(1, "case too long");
          for (int c = 0; c < ncyc; c++) begin
-            i_cmd[c] = 0; i_swe[c] = '0; i_tv[c] = 0; i_fwe[c] = '0; i_bwe[c] = '0; i_bwd[c] = '0;
+            i_cmd[c] = 0; i_swe[c] = '0; i_tv[c] = 0; i_fwe[c] = '0; i_bwe[c] = '0; i_bwd[c] = '0; i_pwe[c] = 0;
          end
          $fdisplay(fo, "[\"case\", \"%s\"]", name);
 `ifdef LOCK
@@ -341,6 +351,10 @@ initial begin
 `endif
       end else if (tok == "p") begin
          r = $fscanf(fd, "%d %h", a1, wdata); pt_addr = a1; pt_we = 1; tick(); pt_we = 0;
+      end else if (tok == "P") begin
+         r = $fscanf(fd, "%d %d", a1, v64); fp_idx = a1; fp_data = v64; fp_we = 1; tick(); fp_we = 0;
+      end else if (tok == "q") begin
+         r = $fscanf(fd, "%d %d %d", a1, a2, v64); i_pwe[a1] = 1; i_pi[a1] = a2; i_pd[a1] = v64;
       end else if (tok == "s") begin
          r = $fscanf(fd, "%d %h", a1, wdata); st_addr = a1; st_we = 1; tick(); st_we = 0;
       end else if (tok == "b") begin

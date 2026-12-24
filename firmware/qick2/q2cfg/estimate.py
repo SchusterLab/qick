@@ -36,6 +36,11 @@ BLOCKS = {
     "stream_reader": dict(res=(749, 1331, 1, 0, 0), src="measured, routed OOC at 333 MHz, 17 clients", clock="mem", slack=0.835),
     "stream_memory": dict(res=(16018, 21757, 25.5, 0, 3), src="measured, routed in g1-bfg1-stream: DDR4 controller 10355, SmartConnect 5649 LUT",
                           clock="mem", slack=None),
+    # [player] frames: eight phase frames with rates, per tone; bits: once (q2_bits) and per readout
+    "frames_tone": dict(res=(966, 2175, 0, 0, 0), src="measured, routed OOC at 537.6 MHz: player_slim with streaming, frames less without "
+                        "(slab/notes/qick2-frames.md)", clock="G", slack=0.104),
+    "bits": dict(res=(300, 500, 0, 0, 0), src="est (q2_bits: direct and four derived bits)", clock="G", slack=None),
+    "bits_readout": dict(res=(60, 90, 0, 0, 0), src="est (second threshold and its bit index)", clock="R", slack=None),
     # the generator with SLIM = 1: the N = 12 block above with the measured N = 9 difference (-4187 LUT, -2134 FF, +16 DSP)
     "generator_slim": dict(res=(7239 - 4187, 8399 - 2134, 10, 8, 51 + 16),
                            src="est: the N=12 routed run less the measured N=9 difference (slab/notes/qick2-slim-player.md)",
@@ -122,6 +127,11 @@ def estimate(c):
             rows.append(("streaming, per tone (ring, unpacker, queues)", ntone, BLOCKS["stream_tone"]["res"]))
             rows.append(("streaming, shared burst reader", 1, BLOCKS["stream_reader"]["res"]))
             rows.append(("PL DDR4 controller and SmartConnect", 1, BLOCKS["stream_memory"]["res"]))
+        if _s.player_frames(c):
+            rows.append(("phase frames, per tone", ntone, BLOCKS["frames_tone"]["res"]))
+        if _s.player_bits(c):
+            rows.append(("result bits to the players", 1, BLOCKS["bits"]["res"]))
+            rows.append(("second threshold, per readout", len(c["readouts"]), BLOCKS["bits_readout"]["res"]))
         g = BLOCKS["generator_slim" if _s.player_slim(c) else "generator"]["res"]
         mf, mp = BLOCKS["multitone_fixed"]["res"], BLOCKS["multitone_per_tone"]["res"]
         for ch in c["channels"]:

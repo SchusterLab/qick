@@ -38,6 +38,7 @@ class FakeWindow:
         self.page = {}            # q2_rawcap PAGE per capture
         self.avg = {}             # per averager: registers, rows' window counts
         self.dacopt = {}          # per channel: q2_dacopt registers (written values; APPLY counts)
+        self.bits = {}            # q2_bits registers
         self.planted = {}         # per averager: per-row mean bin value (complex), see plant_rows
 
     def plant_rows(self, av, means):
@@ -112,6 +113,8 @@ class FakeWindow:
             if top.RO_REGS['RES0'] <= o < top.RO_REGS['RES0'] + 28 and q['res']:
                 return q['res'][0][(o - top.RO_REGS['RES0']) // 4]
             return 0
+        if t == 'q2_bits':
+            return {top.BITS_REGS['ID']: top.BITS_ID, top.BITS_REGS['STATUS']: 0}.get(o, self.bits.get(o, 0))
         if t == 'q2_stream':                  # stream_drv.REGS; READY: every tone (no player runs here)
             return {0x00: 0x51325354, 0x04: 0x01101000 | len(self.desc['tones']), 0x08: 1,
                     0x0C: (1 << len(self.desc['tones'])) - 1, 0x1C: self.str_bursts}.get(o, 0)
@@ -151,6 +154,8 @@ class FakeWindow:
             return
         if r['type'] == 'q2_rawcap' and o == top.CAP_REGS['PAGE']:
             self.page[r['capture']] = value
+        if r['type'] == 'q2_bits':
+            self.bits[o] = value
         if r['type'] == 'q2_stream':
             self.str_reg[o] = value
             if o == 0x18:

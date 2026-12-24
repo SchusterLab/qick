@@ -2,6 +2,8 @@
 on the given cases; every mutant must fail some case.
 
     python mutants.py WORKDIR CASES.json [CASES.json ...]
+
+MUTANTS=slim or MUTANTS=frames in the environment: the other two lists.
 """
 import os
 import subprocess
@@ -116,14 +118,32 @@ SLIM_MUTANTS = [
      "pw_we = SLIM ? ep[7+EX].v && ep[7+EX].good && !rst_i : Av;", "pw_we = SLIM ? ep[7+EX].v && !rst_i : Av;"),
 ]
 
+# mutants of the frame ledger (FRM = 1), caught with frames_cases.py's cases: MUTANTS=frames
+FRAMES_MUTANTS = [
+    ("rate not applied in the cycle of a load", "dl_r[i] <= (rp[0].v && rp[0].ld ? fpw_r[i] : rt_r[i])", "dl_r[i] <= (rp[0].v && rp[0].ld ? '0 : rt_r[i])"),
+    ("old rate in the cycle of a load", "dl_r[i] <= (rp[0].v && rp[0].ld ? fpw_r[i] : rt_r[i])", "dl_r[i] <= rt_r[i]"),
+    ("load does not take the rates", "if (rp[0].v && rp[0].ld) rt_r[i] <= fpw_r[i];", ""),
+    ("the loading pulse reads the old frame", "if (FRM && r.ld) begin pr.fwv", "if (FRM && 1'b0) begin pr.fwv"),
+    ("a write beats a load in its cycle", "st_r[i] ? 2'd3 : (rp[0].v && rp[0].ld) ? 2'd2 : fwe_d[FPD-1][i] ? 2'd1", "st_r[i] ? 2'd3 : fwe_d[FPD-1][i] ? 2'd1 : (rp[0].v && rp[0].ld) ? 2'd2"),
+    ("set treated as add", "&& rs.when_ == 2'd3;", "&& 1'b0;"),
+    ("set of the wrong frame", "st_r[i] <= rs.v && rs.fi == FXW'(i)", "st_r[i] <= rs.v && rs.fi[1:0] == 2'(i)"),
+    ("increment at every frame", "if (!rs.v || rs.fi != FXW'(i) || rs.when_ == 2'd0)", "if (!rs.v || rs.when_ == 2'd0)"),
+    ("increment without 'when'", "|| rs.when_ == 2'd0) ig_r", ") ig_r"),
+    ("prepared value a cycle late", "fpp_q[i] <= fpp_r[i];", "if (!(rp[0].v && rp[0].ld)) fpp_q[i] <= fpp_r[i];"),
+    ("prepared frame seen a stage early", "fs_r[i] == 2'd2 ? fpp_q[i]", "fs_r[i] == 2'd2 ? fpp_r[i]"),
+    ("prepared rate written to the frame too", "pw_i[FPD-2] == 4'(i))", "pw_i[FPD-2][2:0] == 3'(i))"),
+    ("rates survive a reset", "if (rst_i) begin rt_r[i] <= '0;  dl_r[i] <= '0; end", ""),
+    ("an update counted as an overlap", "&& !pr.upd &&", "&&"),
+]
+
 
 def main():
     work = os.path.abspath(sys.argv[1])
     os.makedirs(work, exist_ok=True)
     src = open(SRC).read()
     slim = os.environ.get("MUTANTS") == "slim"
-    muts = SLIM_MUTANTS if slim else MUTANTS
-    only = None if slim else os.environ.get("MUTANTS")        # e.g. MUTANTS=6 to rerun one
+    muts = SLIM_MUTANTS if slim else FRAMES_MUTANTS if os.environ.get("MUTANTS") == "frames" else MUTANTS
+    only = None if muts is not MUTANTS else os.environ.get("MUTANTS")        # e.g. MUTANTS=6 to rerun one
     caught = ran = 0
     for k, (name, old, new) in enumerate(muts):
         if only is not None and str(k) not in only.split(","):

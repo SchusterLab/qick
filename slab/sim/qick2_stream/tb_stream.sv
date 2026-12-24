@@ -8,6 +8,8 @@
 module tb_stream;
 parameter int N = 1;
 parameter int OUTST = 4;
+parameter bit FRM = 0;             // players with the frame ledger
+localparam int NF = FRM ? 8 : 2;
 parameter int RBW = 4;
 localparam int TW = 48, PAW = 8, SAW = 12, BAW = 8, TAW = 8, NC = N + 1, CW = $clog2(NC);
 localparam int MB = 18;                          // memory: 2^18 beats of 32 B
@@ -70,7 +72,7 @@ q2_stream_rd #(.N(NC), .RBW(RBW), .OUT(OUTST)) rd (.clk(mclk), .rst(mrst), .t_we
 // ------------------------------------------------------------------ players and channels
 logic rst = 1;  logic [TW-1:0] t_now = '0;
 logic [N-1:0] sel = '0;
-logic pt_we = 0, st_we = 0, bt_we = 0, tt_we = 0, sp_we = 0, dp_we = 0;
+logic pt_we = 0, st_we = 0, bt_we = 0, tt_we = 0, sp_we = 0, dp_we = 0, prep = 0;
 logic [15:0] wa;  logic [1023:0] wd;  int a1, a2, a3, a4, a5;
 typedef struct { int t; int k; longint a, b, c; } ev_t;
 ev_t evq [N][$];
@@ -82,7 +84,7 @@ generate for (genvar g = 0; g < N; g++) begin : G
    logic cmd_valid = 0;  logic [BAW-1:0] cmd_blk;  logic [TW-1:0] cmd_time;
    logic [3:0] slot_we = '0;  logic [127:0] slot_wdata;
    logic tslot_valid = 0;  logic [2:0] tslot_idx;  logic [31:0] tslot_data;  logic [TW-1:0] tslot_time;
-   logic [1:0] frame_we = '0;  logic [63:0] frame_wdata;  logic [15:0] bus_we = '0, bus_wdata;
+   logic [NF-1:0] frame_we = '0;  logic [32*NF-1:0] frame_wdata;  logic fp_we = 0;  logic [3:0] fp_idx;  logic [31:0] fp_data;  logic [15:0] bus_we = '0, bus_wdata;
    wire so_valid, sh_we, sh_room, sr_we, sr_room, su_valid, su_hdr, rdy, ferr;  wire [3:0] so_idx;
    wire [39:0] sh_dat;  wire [61:0] sr_dat;  wire [TW-1:0] su_t;  wire [SAW:0] su_lo;  wire [31:0] su_rec;
    wire ps_valid;  wire [TW-1:0] ps_t, ps_sched;  wire [3:0] ps_sub;  wire [51:0] ps_tabs;  wire [52:0] ps_prev_end;
@@ -95,7 +97,8 @@ generate for (genvar g = 0; g < N; g++) begin : G
    wire [2:0] tr_l_slot;  wire [3:0] tr_q_n;  wire [SAW:0] tr_u_a;  wire [SAW+1:0] tr_c_idx;
    wire [TW-1:0] tr_s_sched, tr_seq_t, tr_a_sched, tr_b_sched, tr_d_t, tr_d_sched, tr_c_t, tr_c_S, tr_g_t, tr_g_sched, tr_u_t, tr_q_t, tr_q_sched;
    wire [1:0] tr_am_kind, tr_c_kind;
-   qick2_player #(.CHIRP(1'b0), .SLIM(1'b1), .STREAM(1'b1)) p (
+   qick2_player #(.CHIRP(1'b0), .SLIM(1'b1), .STREAM(1'b1), .FRM(FRM), .NF(NF), .FIW(FRM ? 4 : 2)) p (
+      .fp_we(fp_we || (prep && sel[g])), .fp_idx(prep ? wa[3:0] : fp_idx), .fp_data(prep ? wd[31:0] : fp_data), .frm_q(), .ps_upd(),
       .clk(gclk), .rst(rst), .t_now(t_now),
       .pt_we(pt_we && sel[g]), .pt_addr(wa[PAW-1:0]), .pt_data(wd), .st_we(st_we && sel[g]), .st_addr(wa[SAW-1:0]), .st_data(wd),
       .bt_we(bt_we && sel[g]), .bt_addr(wa[BAW-1:0]), .bt_data(wd), .tt_we(tt_we && sel[g]), .tt_addr(wa[TAW-1:0]), .tt_data(wd),
@@ -130,7 +133,7 @@ generate for (genvar g = 0; g < N; g++) begin : G
    int tn;
    always @(posedge gclk) begin
       #120;
-      cmd_valid = 0;  slot_we = '0;  tslot_valid = 0;  frame_we = '0;  bus_we = '0;
+      cmd_valid = 0;  slot_we = '0;  tslot_valid = 0;  frame_we = '0;  bus_we = '0;  fp_we = 0;
       tn = t_now[31:0];                     // (xsim: comparing the queue's head with a cast of t_now fails)
       while (run && evq[g].size() != 0) begin
          ev_t e;
@@ -141,6 +144,7 @@ generate for (genvar g = 0; g < N; g++) begin : G
             "w": begin slot_we[e.a] = 1;  slot_wdata[32*e.a +: 32] = e.b; end
             "W": begin tslot_valid = 1;  tslot_idx = e.a;  tslot_data = e.b;  tslot_time = e.c; end
             "f": begin frame_we[e.a] = 1;  frame_wdata[32*e.a +: 32] = e.b; end
+            "q": begin fp_we = 1;  fp_idx = e.a;  fp_data = e.b; end
             "r": begin bus_we[e.a] = 1;  bus_wdata[e.a] = e.b; end
          endcase
       end
@@ -215,12 +219,13 @@ initial begin
          "s": begin r = $fscanf(fd, "%d %h", a1, wd);  wa = a1;  st_we = 1;  gtick();  st_we = 0; end
          "b": begin r = $fscanf(fd, "%d %h", a1, wd);  wa = a1;  bt_we = 1;  gtick();  bt_we = 0; end
          "g": begin r = $fscanf(fd, "%d %h", a1, wd);  wa = a1;  tt_we = 1;  gtick();  tt_we = 0; end
+         "P": begin r = $fscanf(fd, "%d %d", a1, v64);  wa = a1;  wd = v64;  prep = 1;  gtick();  prep = 0; end
          "k": begin r = $fscanf(fd, "%d %d %d", a1, a2, v64);  wa = a1 * 4 + a2;  wd = v64;  sp_we = 1;  gtick();  sp_we = 0; end
          "d": begin r = $fscanf(fd, "%d %d %d", a1, a2, a3);  wd = '0;  wd[31:0] = a1;  wd[63:32] = a2;  wd[95:64] = a3;  dp_we = 1;  gtick();  dp_we = 0; end
          "T": begin r = $fscanf(fd, "%d %d %d %d", a1, a2, a3, a4);  @(posedge mclk);  #1 t_we = 1;  t_addr = {CW'(a1), 4'(a2)};  t_base = a3 + (32'h4A000000 >> 10);  t_len = a4;
                     @(posedge mclk);  #1 t_we = 0;  if (a1 == N) begin wbase = a3;  wlen = a4; end gtick(); end
          "raw": begin r = $fscanf(fd, "%d", a1);  wn = 0;  wo_idx = a1;  wo_valid = 1;  gtick();  wo_valid = 0; end
-         "c", "f", "w", "W", "r": begin
+         "c", "f", "w", "W", "r", "q": begin
             e.k = tok[0];  e.c = 0;
             r = $fscanf(fd, "%d %d %d", e.t, e.a, e.b);  if (tok == "W") r = $fscanf(fd, "%d", e.c);
             evq[a5].push_back(e);

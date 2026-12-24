@@ -62,6 +62,8 @@ class Cfg:
                            # before the block's scheduled end, from result bits valid by
                            # then; its target is read in the next dlead - kE cycles
     lw: int = 4            # lookup width: result bits a lookup reads (0..4)
+    ledger: bool = False   # frames with rates, preload and updates without a pulse (Tables.frame_load, Pulse.load; the
+                           # RTL's FRM = 1, slab/notes/qick2-frames.md)
     lmin: int = 6          # minimum block length: a fixed or loop link is taken no earlier
                            # than lmin cycles after the last iteration was entered
     cnotice: int = 24      # a start command must arrive at least cnotice cycles before its
@@ -117,11 +119,12 @@ class Pulse:
     dur: Src = 1            # DAC samples
     frame: int = 0
     inc: Src = 0
-    when: str = "none"      # 'none' | 'before' | 'after' (frame increment)
+    when: str = "none"      # 'none' | 'before' | 'after' (frame increment) | 'set' (after the pulse, frame = inc)
     toff: Optional[int] = None  # slot holding a start-time offset in cycles
     frate: Src = 0          # frequency rate per sample, rf fractional bits, mod 2^(pw+rf)
     grate: Src = 0          # gain rate per sample, rf fractional bits, signed (gw+rf) bits
     rampEnd: str = "coherent"  # 'coherent' | 'toFrame' (final freq) | 'toFrameStart' (start freq)
+    load: bool = False      # (Cfg.ledger) first replace all frames and rates by the prepared ones
 
 
 @dataclass(frozen=True)
@@ -188,6 +191,16 @@ class Tables:
         self.nP: Optional[int] = None
         self.nS: Optional[int] = None
         self.nB: Optional[int] = None
+        self.fpre: List[int] = [0] * cfg.nFrames      # prepared frames and rates (Cfg.ledger)
+        self.frate: List[int] = [0] * cfg.nFrames
+
+    def frame_load(self, preload: Sequence[int], rates: Sequence[int] = ()) -> None:
+        """The values a pulse with ``load`` gives every frame, and the rates (phase words per clock cycle)."""
+        c = self.cfg
+        if not c.ledger:
+            raise ValueError("prepared frames need Cfg(ledger=True)")
+        self.fpre = [int(x) % c.mask for x in preload] + [0] * (c.nFrames - len(preload))
+        self.frate = [int(x) % c.mask for x in rates] + [0] * (c.nFrames - len(rates))
 
     # builder
     def pulse(self, **kw) -> int:
@@ -247,7 +260,7 @@ class Tables:
 
 @dataclass(frozen=True)
 class Cmd:
-    kind: str   # 'start' | 'startAt' | 'slot' | 'slotAt' | 'frame'
+    kind: str   # 'start' | 'startAt' | 'slot' | 'slotAt' | 'frame' | 'prepare'
     a: int
     b: int = 0
     c: int = 0
@@ -278,6 +291,12 @@ class Cmd:
     @staticmethod
     def frame(f: int, v: int) -> "Cmd":
         return Cmd("frame", f, v)
+
+    @staticmethod
+    def prepare(k: int, v: int) -> "Cmd":
+        """(``Cfg.ledger``) Prepared value for the next load: frame k, or for k >= nFrames the rate of
+        frame k - nFrames."""
+        return Cmd("prepare", k, v)
 
 
 @dataclass
@@ -359,7 +378,7 @@ def rec_faults(cfg: Cfg, r: tuple) -> List[Fault]:
         out = []
         if e.t != e.sched:
             out.append(Fault("late", e.t, e.blk, e.addr))
-        if e.tAbs < e.prevEnd and not cfg.overlapOK:
+        if e.tAbs < e.prevEnd and not cfg.overlapOK and not (cfg.ledger and e.dur == 0):   # (dur 0: no pulse)
             out.append(Fault("overlap", e.t, e.blk, e.addr))
         return out
     if k in ("bound", "cmd"):
@@ -458,6 +477,8 @@ class Player:
         self.acc: Dict[Tuple[int, int], int] = {}
         self.snap = [0] * c.nSlots
         self.frames: Dict[int, int] = {}
+        self.rate = [0] * c.nFrames                   # active rates; prepared frames and rates
+        self.fpre, self.fprw = list(self.tb.fpre), list(self.tb.frate)
         self.bus: Dict[int, Tuple[bool, int]] = {}
         self.busy = 0
         self.dec: Optional[Tuple[int, int]] = None   # current block's lookup: (index, cycle)
@@ -511,6 +532,8 @@ class Player:
                     self.spend[j] = (cm.b % c.smask, cm.c)
             elif cm.kind == "frame":
                 self.frames[cm.a % c.nFrames] = cm.b % c.mask
+            elif cm.kind == "prepare" and c.ledger:       # a = frame, or nFrames + frame for its rate
+                (self.fpre if cm.a < c.nFrames else self.fprw)[cm.a % c.nFrames] = cm.b % c.mask
             else:
                 raise ValueError(cm.kind)
 
@@ -715,9 +738,11 @@ class Player:
         snap, nS = tk.snap, c.nSlots
         fi = p.frame % c.nFrames
         inc = _get(snap, nS, p.inc)
+        if c.ledger and p.load:
+            self.frames, self.rate = dict(enumerate(self.fpre)), list(self.fprw)
         f0 = self.frames.get(fi, 0)
         fb = (f0 + inc) % c.mask if p.when == "before" else f0
-        fa = (fb + inc) % c.mask if p.when == "after" else fb
+        fa = (fb + inc) % c.mask if p.when == "after" else inc % c.mask if p.when == "set" else fb
         dur = _get(snap, nS, p.dur)
         frate = _get(snap, nS, p.frate) % c.emask
         sub = e.sub % c.spc
@@ -772,6 +797,10 @@ class Player:
         if self.hz:
             self.hz = self.hz[1:] + [h]
         self.fins = [f for f in self.fins if self.t + 1 < f + 2]
+        if self.cfg.ledger:                                # every frame turns at its rate, always
+            for k, w in enumerate(self.rate):
+                if w:
+                    self.frames[k] = (self.frames.get(k, 0) + w) % self.cfg.mask
         for r in rs:
             for f in rec_faults(self.cfg, r):
                 setattr(self.flags, f.kind, True)
@@ -871,7 +900,8 @@ def static_check(tb: Tables, bounds: Optional[Bounds] = None,
         return (e.dt + (0 if p.toff is None else hi(p.toff))) * c.spc + e.sub % c.spc + d
 
     def ents(blk):
-        return [entry(blk.start + k) for k in range(blk.n)]
+        es = [entry(blk.start + k) for k in range(blk.n)]
+        return [e for e in es if pulse(e.pulse).dur != 0] if c.ledger else es      # (dur 0: no pulse)
 
     def spill(blk):
         es = ents(blk)

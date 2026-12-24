@@ -66,11 +66,15 @@ def programs(desc, out_dir):
     if not desc.get("conductor"):
         return []
     progs = [("s2_test", [])]
+    if desc.get("stream") and any(((t.get("player") or {}).get("params") or {}).get("FRAMES") for t in desc["tones"]):
+        progs.append(("s3_frames", [f"-I{out_dir}"]))
     if desc.get("readouts"):
         progs.append(("s3_reset", [f"-I{out_dir}"]))
         progs.append(("s3_shots", [f"-I{out_dir}"]))
     if desc["conductor"].get("stream"):
         progs.append(("s3_stream", [f"-I{out_dir}"]))
+    if desc.get("bits"):
+        progs.append(("s3_bits", [f"-I{out_dir}"]))
     if desc.get("averagers"):
         progs.append(("s3_avg", [f"-I{out_dir}"]))
         progs.append(("s3_sweep", [f"-I{out_dir}"]))

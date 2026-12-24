@@ -37,12 +37,15 @@ NAMES = ("SPC", "PW", "RF", "GW", "SW", "NF", "NS", "NL", "OVERLAP_OK", "KE", "D
 
 
 def cfg_key(c):
-    return tuple(int(c[k]) for k in KEYS)
+    return tuple(int(c[k]) for k in KEYS) + (int(c.get("ledger", False)),)
 
 
 def generics(k):
     names = NAMES
     g = " ".join(f"-generic_top {n}={v}" for n, v in zip(names, k))
+    if k[len(KEYS)]:                                    # the frame ledger needs the slim build without ramps
+        g += " -generic_top FRM=1 -generic_top SLIM=1 -generic_top CHIRP=0"
+        return g
     if os.environ.get("QICK2_PLAYER_CMDQ"):             # start-command queue depth (default the RTL's 8)
         g += f" -generic_top CMDQ={int(os.environ['QICK2_PLAYER_CMDQ'])}"
     if os.environ.get("QICK2_PLAYER_SLIM"):             # the build with fewer LUTs (default 0)
@@ -78,12 +81,14 @@ def parse_out(path):
     for line in open(path):
         r = json.loads(line)
         if r[0] == "case":
-            cur = {"log": [], "flags": None, "first": None, "odd": []}
+            cur = {"log": [], "flags": None, "first": None, "odd": [], "frm": []}
             cases[r[1]] = cur
         elif r[0] == "flags":
             cur["flags"] = dict(zip(("late", "overlap", "stale", "underrun"), r[1:]))
         elif r[0] == "first":
             cur["first"] = None if r[1] is None else dict(zip(("kind", "t", "blk", "addr"), r[1:]))
+        elif r[0] == "frm":
+            cur["frm"].append(r[1:])
         elif r[0] == "end":
             pass
         elif r[0].isupper():
@@ -106,6 +111,11 @@ def compare(case, got):
     if len(a) != len(b):
         return f"{len(a)} records from the RTL, {len(b)} from the model; next: " \
                f"{(a[len(b)] if len(a) > len(b) else b[len(a)])}"
+    for r in got["frm"]:
+        if r[1:] != exp["frames"][r[0]]:
+            return f"frames of cycle {r[0]}: rtl {r[1:]} model {exp['frames'][r[0]]}"
+    if case["cfg"].get("ledger") and len(got["frm"]) < case["ncycles"] // 3 - 2:
+        return f"{len(got['frm'])} frame records"
     if got["flags"] != exp["flags"]:
         return f"flags rtl {got['flags']} model {exp['flags']}"
     if got["first"] != exp["first"]:
@@ -135,7 +145,7 @@ def main():
         if cfg["pipe"] != 12 or cfg["lmin"] != 6 or cfg["dq"] != 4:
             raise SystemExit("the RTL's pipeline, minimum block length and descriptor queue "
                              "are 12, 6 and 4 cycles/iterations")
-        W = Widths(spc=cfg["spc"], pw=cfg["pw"], rf=cfg["rf"], gw=cfg["gw"], sw=cfg["sw"], LW=cfg.get("lw", 4))
+        W = Widths(spc=cfg["spc"], pw=cfg["pw"], rf=cfg["rf"], gw=cfg["gw"], sw=cfg["sw"], LW=cfg.get("lw", 4), FIW=4 if cfg.get("ledger") else 2)
         with open(os.path.join(work, f"vec{i}.txt"), "w") as f:
             for c in groups[k]:
                 f.write("\n".join(case_vectors(c, W, cfg["nSlots"], cfg["nLevels"], cfg["nFrames"], early)) + "\n")

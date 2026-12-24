@@ -310,7 +310,13 @@ class Qick2Core:
         raise KeyError('no tone %r; tones: %s' % (name_or_index, [t['name'] for t in self.desc['tones']]))
 
     def player(self, tone):
-        return drv.Player(self.regions['player%d' % self.tone(tone)['index']])
+        t = self.tone(tone)
+        return drv.Player(self.regions['player%d' % t['index']], ledger=self.has_frames(t))
+
+    def has_frames(self, tone=0):
+        """Eight phase frames with rates ([player] frames; slab/notes/qick2-frames.md)?"""
+        t = tone if isinstance(tone, dict) else self.tone(tone)
+        return bool(((t.get('player') or {}).get('params') or {}).get('FRAMES', 0))
 
     def freq_word(self, f_mhz):
         """Generator frequency word for f_mhz at the DAC rate, any Nyquist zone (mod fs: a tone
@@ -385,9 +391,9 @@ class Qick2Core:
 
     def player_cfg(self):
         """The player model's configuration for this image (player_drv.default_cfg with the
-        image's PIPE, description timing.player_pipe): compile tables with it so that the
+        image's PIPE, description timing.player_pipe, and eight frames with [player] frames): compile tables with it so that the
         emulator predicts this image's flags."""
-        return drv.default_cfg(pipe=self.desc.get('timing', {}).get('player_pipe', 12))
+        return drv.default_cfg(pipe=self.desc.get('timing', {}).get('player_pipe', 12), ledger=bool(self.desc['tones']) and self.has_frames())
 
     def load_tables(self, tone, tables, stream=(), opens=None):
         """Write a tone player's tables (player_drv.compile_pulses output) and release it.
@@ -473,6 +479,50 @@ class Qick2Core:
         r.write(RO_REGS['TTHR_HI'], (thr >> 32) & 0xFFFF)
         r.write(RO_REGS['TWRITE'], 1)
         self._ro_wait(r, timeout)
+
+    def threshold2(self, ro, thr):
+        """Second threshold of readout ``ro`` ([player] bits; one for all its templates): a feedback window with
+        tag bit 13 also writes I >= thr into result bit tag[12:9] (tag2()), once bits_config(second=True)."""
+        if not self.desc.get('bits'):
+            raise RuntimeError('this image has no second threshold ([player] bits)')
+        r = self.regions['ro%d' % self.readout(ro)['index']]
+        r.write(RO_REGS['THR2_LO'], int(thr) & 0xFFFFFFFF)
+        r.write(RO_REGS['THR2_HI'], (int(thr) >> 32) & 0xFFFF)
+
+    def bits_config(self, direct=(), second=False, derived=()):
+        """Readout results straight to every tone player ([player] bits; slab/notes/qick2-bits.md). Call it while
+        no feedback window is being played.
+        ``direct``: result bits (0..15) a window's own bit reaches; ``second``: windows' second bits on;
+        ``derived``: up to desc['bits']['derived'] entries dict(bits=[..], out=bit, parity=True) or
+        dict(bits=[..], out=bit, at_least=n): written once all of ``bits`` have come from the readouts.
+        Returns (CTRL, entries) for the emulator (Q2Emu.result_bits). bits_config() turns everything off."""
+        d = self.desc.get('bits')
+        if not d:
+            raise RuntimeError('this image has no result bits to the players ([player] bits)')
+        if len(derived) > d['derived']:
+            raise ValueError('%d derived entries; the image has %d' % (len(derived), d['derived']))
+        der = []
+        for e in derived:
+            m = 0
+            for b in e['bits']:
+                m |= 1 << b
+            n = e.get('at_least', 0)
+            if not 0 < m < 1 << 16 or not 0 <= e['out'] < 16 or bool(e.get('parity')) == ('at_least' in e) or not 0 <= n < 32:
+                raise ValueError('derived entry %r: bits 0..15, out 0..15, and parity=True or at_least=n' % (e,))
+            der.append(m | n << 16 | int(bool(e.get('parity'))) << 24 | e['out'] << 28)
+        ctrl = sum(1 << b for b in set(direct)) | (1 << len(der)) - 1 << 16 | int(second) << 31
+        r = self.regions['bits']
+        r.write(BITS_REGS['CTRL'], 0)
+        for k in range(d['derived']):
+            r.write(BITS_REGS['DER0'] + 4 * k, der[k] if k < len(der) else 0)
+        r.write(BITS_REGS['STATUS'], 0)
+        r.write(BITS_REGS['CTRL'], ctrl)
+        return ctrl, der
+
+    def bits_repeated(self):
+        """Derived entries that saw one of their bits twice before the others came (cleared by bits_config)."""
+        s = self.regions['bits'].read(BITS_REGS['STATUS'])
+        return [k for k in range(self.desc['bits']['derived']) if s >> k & 1]
 
     @staticmethod
     def _ro_wait(r, timeout):
@@ -756,9 +806,16 @@ class Qick2Core:
 
 RO_REGS = dict(CTRL=0x00, STATUS=0x04, INFO=0x08, NRES=0x0C, TADDR=0x10, TPINC=0x14, TPHASE=0x18, TNM1=0x1C,
                TCTL=0x20, TTHR_LO=0x24, TTHR_HI=0x28, TWRITE=0x2C, WADDR=0x30, WDATA=0x34, FF_TIME=0x38,
-               FF_TAG=0x3C, RES0=0x40, RMODE=0x5C)
+               FF_TAG=0x3C, RES0=0x40, RMODE=0x5C, THR2_LO=0x60, THR2_HI=0x64)
+BITS_REGS = dict(ID=0x00, INFO=0x04, CTRL=0x08, STATUS=0x0C, DER0=0x10)      # q2_bits ([player] bits)
+BITS_ID = 0x51324249
 RO_WINDOW = 1
 PARAMS_OFFSET = 2048        # conductor parameter block: RAM end - 2 KB (firmware/qick2/sw/qick2.h)
+
+
+def tag2(b):
+    """Tag bits that send a feedback window's second bit to result bit b ([player] bits)."""
+    return 0x2000 | (b & 15) << 9
 
 
 def ro_word(tpl, t_sys, sub=0, tag=0x8000):

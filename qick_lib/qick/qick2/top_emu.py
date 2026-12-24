@@ -34,7 +34,7 @@ import struct
 import numpy as np
 
 from . import player_drv as drv
-from .player_emu import Player
+from .player_emu import Inp, Player
 from .stream import MemReader, StreamPlayer
 
 # measured in the RTL simulation of the generated core (firmware/qick2/sim/run_core.py)
@@ -46,6 +46,8 @@ CDC_RES = dict(G=0, **{"G/2": 4})
 RO_DLO = 16            # readout decision lead, R clocks (qick2_ro_tone)
 RO_RES_LAT = 12        # last input word to result, R clocks (full band, weights built)
 RO_RB_TO_G = 2         # result bus R -> G and the collector, G cycles (q2_ro, q2_core)
+RO_BITS_G = 6          # bit_at_g to the player's bus write, G cycles ([player] bits: q2_bits, direct bits); measured like the others
+RO_DER_G = 5           # and a derived bit after the last of its inputs
 RO_CMD_LAT = 5         # command word to the readout's record queue, R clocks (q2_ro: toggle into R, word, template, record)
 # conductor speed model: conductor clocks per instruction (RISC-Q, no predictors, registered
 # bus); a conductor on G/2 takes two G cycles per clock
@@ -195,7 +197,7 @@ class RV32:
 
 class Window:
     __slots__ = ("readout", "index", "T", "sub", "n0", "S", "sub_r", "tag", "template", "arrive_r", "A", "late",
-                 "ovl", "dropped", "I", "Q", "bit", "last_r", "bit_at_g", "seq")
+                 "ovl", "dropped", "I", "Q", "bit", "last_r", "bit_at_g", "seq", "bit2")
 
     def __init__(self, **kw):
         for k in self.__slots__:
@@ -212,6 +214,7 @@ class Result:
         self.marks = []
         self.done = None
         self.tones = {}           # name -> player_emu result
+        self.players = {}         # name -> the player model after its last cycle (frames, rate, ...)
         self.avg = {}             # readout name -> averager bookkeeping (Q2Emu.averager)
         self.flags = {}
         self.unsupported = {}     # tone name -> the player's sticky 'unsupported' flag (Q2Emu.tone_ramps)
@@ -238,6 +241,8 @@ class Q2Emu:
         self._avg = {}             # readout name -> averager configuration (see averager())
         self._streams = {}         # tone index -> (stream blocks, opens) (see tables())
         self._smem, self._stab = None, {}      # stream_memory()
+        self._bits = dict(ctrl=0, der=[0] * (desc.get("bits") or {}).get("derived", 0))    # q2_bits registers
+        self._thr2 = {}            # readout name -> second threshold
 
     def _with_pipe(self, tb):
         """The tables with the model's pipe set to the image's (description timing.player_pipe:
@@ -268,6 +273,41 @@ class Q2Emu:
 
     def _tone(self, t):
         return t if isinstance(t, int) else self.tone_names.index(t)
+
+    def result_bits(self, ctrl, der=()):
+        """q2_bits' registers ([player] bits; Qick2Core.bits_config returns them): CTRL and the derived entries."""
+        if not self.desc.get("bits"):
+            raise ValueError("this image has no result bits to the players ([player] bits)")
+        self._bits = dict(ctrl=ctrl, der=list(der))
+
+    def threshold2(self, ro, thr):
+        """The second threshold of a readout ([player] bits). The measurement model must then give I."""
+        self._thr2[ro] = thr
+
+    def _player_bits(self, windows):
+        """q2_bits: [(system time of the players' bus write, bit, value)]."""
+        ctrl, der = self._bits["ctrl"], self._bits["der"]
+        at = {}
+        for w in windows:
+            if w.tag & 0xC000:
+                g = at.setdefault(w.bit_at_g, {})
+                for i, v in [(w.tag & 15, w.bit)] + ([(w.tag >> 9 & 15, w.bit2)] if w.tag & 0x2000 and ctrl >> 31 else []):
+                    g[i] = g.get(i, 0) | int(v)
+        out, dw, got = {}, {}, [{} for _ in der]          # {(time, bit): value}
+        for t in sorted(at):
+            out.update({(t + RO_BITS_G, i): v for i, v in at[t].items() if ctrl >> i & 1})
+            for k, d in enumerate(der):
+                if not ctrl >> (16 + k) & 1:
+                    continue
+                hit = {i: v for i, v in at[t].items() if d >> i & 1}
+                got[k].update(hit)
+                if hit and len(got[k]) == bin(d & 0xFFFF).count("1"):
+                    n = sum(got[k].values())
+                    e = (t + RO_BITS_G + RO_DER_G, d >> 28)
+                    dw[e] = dw.get(e, 0) | (n & 1 if d >> 24 & 1 else int(n >= (d >> 16 & 31)))
+                    got[k] = {}
+        out.update(dw)                                    # one bit written both ways in one cycle: the derived value
+        return sorted((t, i, v) for (t, i), v in out.items())
 
     def stream_memory(self, read, table=None):
         """Sequence streaming: read(byte offset, n) -> bytes of the PL memory (stream_drv.FakeMem.read), and
@@ -438,7 +478,8 @@ class Q2Emu:
             rs["seq"] += 1
             out = self.model(w) if self.model is not None else 0
             if isinstance(out, tuple):
-                w.I, w.Q, w.bit = out
+                w.I, w.Q, w.bit = out[:3]
+                w.bit2 = out[3] if len(out) > 3 else int(w.I >= self._thr2.get(name, 0))
             else:
                 w.I, w.Q, w.bit = None, None, int(out)
             w.bit_at_g = 2 * (w.last_r + RO_RES_LAT) + RO_RB_TO_G
@@ -446,6 +487,11 @@ class Q2Emu:
             if tag & 0xC000:
                 # q2_core's collector: only windows with tag[15] or tag[14] write their bit
                 bi = tag & (rw - 1)             # bit index: tag[3:0], tag[4:0] with a 32-bit word
+                if tag & 0x2000 and self._bits["ctrl"] >> 31:
+                    b2 = tag >> 9 & 15          # [player] bits: the second threshold's bit
+                    if w.bit2 is None:
+                        raise ValueError("a window asks for its second bit: the measurement model must give (I, Q, bit)")
+                    acc[0] = (acc[0] & ~(1 << b2)) | (int(w.bit2) << b2)
                 acc[0] = (acc[0] & ~(1 << bi)) | (int(w.bit) << bi)
             self._avg_window(name, w, R)
             if tag & 0x8000:
@@ -516,6 +562,7 @@ class Q2Emu:
         allcmd = [(t + CMD_DELAY + sl, tg, w) for (t, tg, w) in self.ps_cmds] + \
                  [(t + CMD_DELAY + CDC_CMD[ck] + sl, tg, w) for (t, tg, w) in R.pushes if tg < nt]
         allcmd = [x for x in allcmd if x[1] < nt]
+        rbits = self._player_bits(R.windows) if self.desc.get("bits") else []
         for i, name in enumerate(self.tone_names):
             if i not in self._tables:
                 continue
@@ -535,7 +582,12 @@ class Q2Emu:
                 pl.reader = lambda i=i, pl=pl, t0=t0 - self.toff - lead: MemReader(lambda k: entry(i, k, t0 + pl.t))
             else:
                 pl = Player(tbr)
-            res = pl.run(until + self.toff + lead - t0, drv.cmd_inputs(sched, cfg, t0))
+            R.players[name] = pl
+            inp = drv.cmd_inputs(sched, cfg, t0)
+            for t, b, v in rbits:
+                if t + self.toff + lead >= t0:
+                    inp.setdefault(t + self.toff + lead - t0, Inp()).bus.append((b, v))
+            res = pl.run(until + self.toff + lead - t0, inp)
             # 'unsupported': a sub-clock start (the generators play whole clocks), or a ramp the
             # generator cannot play (then the records it plays are flat)
             unsup = any(e.sub for e in res.pulses)

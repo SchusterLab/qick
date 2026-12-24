@@ -33,6 +33,7 @@
 #define Q2_OP_SLOT_AT  4
 #define Q2_OP_FRAME    5
 #define Q2_OP_BITS     6
+#define Q2_OP_PREPARE  7      /* [player] frames = true */
 
 static inline uint64_t q2_time(void) {
   uint32_t lo = Q2_REG(Q2_TIME);
@@ -68,6 +69,8 @@ static inline void q2_push(uint32_t tone, uint32_t op, uint32_t idx, uint32_t da
 #define Q2_RO_WINDOW 1
 #define Q2_TAG_LAST 0x8000u
 #define Q2_TAG_BIT  0x4000u
+/* [player] bits, with q2_bits CTRL[31] set: a feedback window's second bit (I >= THR2) goes to bit b */
+#define Q2_TAG_BIT2(b) (0x2000u | ((b) & 15u) << 9)
 static inline void q2_window(uint32_t ro, uint32_t tpl, uint64_t T, uint32_t sub, uint32_t tag) {
   q2_push(ro, Q2_RO_WINDOW, tpl, (tag << 16) | (sub & 3u), T);
 }
@@ -88,6 +91,12 @@ static inline void q2_start_at(uint32_t tone, uint32_t block, uint64_t T) {
 static inline void q2_slot(uint32_t tone, uint32_t slot, int32_t v) {
   q2_push(tone, Q2_OP_SLOT, slot, (uint32_t)v, 0);
 }
+/* phase frames, 2^-32 turns. q2_frame: frame k = v at once (every image: frames 0, 1; [player] frames = true:
+   0..7). q2_frame_prepare ([player] frames): the value frame k gets at the tone's next pulse with the load
+   flag; k = Q2_RATE(j): the rate of frame j, in 2^-32 turns per G cycle, from that pulse on. */
+#define Q2_RATE(j) (8u + (j))
+static inline void q2_frame(uint32_t tone, uint32_t k, uint32_t v) { q2_push(tone, Q2_OP_FRAME, k, v, 0); }
+static inline void q2_frame_prepare(uint32_t tone, uint32_t k, uint32_t v) { q2_push(tone, Q2_OP_PREPARE, k, v, 0); }
 /* Sequence streaming from the conductor. q2_stream_set: stream idx (0..15) of a client (a tone, or
    Q2_STREAM for the conductor's own streams) is words 8-byte words at base_kb KB of the PL memory. It
    returns when the entry is in the table: a block started afterwards opens the new stream. Do not

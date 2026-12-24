@@ -16,7 +16,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "..", "..", "qick_lib"))
 from qick.qick2.player_emu import (  # noqa: E402
-    Cfg, Tables, Player, Slot, Stop, Fixed, Lookup, Loop, Inp, Cmd, Entry, Block)
+    Cfg, Tables, Player, Slot, Stop, Fixed, Lookup, Loop, Inp, Cmd, Entry, Block, Result)
 
 
 def _src(v):
@@ -43,7 +43,14 @@ C = Cfg().cnotice   # a start command at cycle 0 starts its block at C
 def to_case(name, tb, inputs, ncyc):
     """inputs: dict cycle -> Inp."""
     c = tb.cfg
-    res = Player(tb).run(ncyc, inputs)
+    pl, frames = Player(tb), []
+    if c.ledger:
+        for k in range(ncyc):
+            frames.append([pl.frames.get(i, 0) for i in range(c.nFrames)])
+            pl.step(inputs.get(k))
+        res = Result(pl.log, pl.flags, pl.first, c)
+    else:
+        res = pl.run(ncyc, inputs)
     steps = [[tb.get_step(i, j) for j in range(c.nLevels)] for i in range(c.nSlots)]
     ins = []
     for t in sorted(inputs):
@@ -56,15 +63,15 @@ def to_case(name, tb, inputs, ncyc):
         "pulses": [{"freq": _src(p.freq), "phase": _src(p.phase), "gain": _src(p.gain), "env": p.env,
                     "dur": _src(p.dur), "frame": p.frame, "inc": _src(p.inc), "when": p.when,
                     "toff": p.toff, "frate": _src(p.frate), "grate": _src(p.grate),
-                    "rampEnd": p.rampEnd} for p in tb.pulses],
+                    "rampEnd": p.rampEnd, **({"load": True} if p.load else {})} for p in tb.pulses],
         "sched": [{"pulse": e.pulse, "dt": e.dt, "sub": e.sub} for e in tb.sched],
         "blocks": [{"start": b.start, "n": b.n, "len": b.len, "reps": b.reps, "lvl": b.lvl,
                     "next": _next(b.next)} for b in tb.blocks],
         "steps": steps,
         "nP": tb._depth(tb.nP, tb.pulses), "nS": tb._depth(tb.nS, tb.sched),
         "nB": tb._depth(tb.nB, tb.blocks),
-        "ncycles": ncyc, "inputs": ins,
-        "expect": {"log": [_rec(r) for r in res.log], "flags": vars(res.flags),
+        "ncycles": ncyc, "inputs": ins, **({"prepared": tb.fpre + tb.frate} if c.ledger else {}),
+        "expect": {**({"frames": frames} if c.ledger else {}), "log": [_rec(r) for r in res.log], "flags": vars(res.flags),
                    "first": None if res.first is None else vars(res.first)},
     }
 
@@ -72,7 +79,7 @@ def to_case(name, tb, inputs, ncyc):
 def cfg_dict(c):
     return dict(spc=c.spc, pw=c.pw, nFrames=c.nFrames, nSlots=c.nSlots, overlapOK=c.overlapOK,
                 rf=c.rf, gw=c.gw, sw=c.sw, nLevels=c.nLevels, kE=c.kE, pipe=c.pipe, fifo=c.fifo,
-                dq=c.dq, dlead=c.dlead, lw=c.lw, lmin=c.lmin, cnotice=c.cnotice)
+                dq=c.dq, dlead=c.dlead, lw=c.lw, lmin=c.lmin, cnotice=c.cnotice, **({"ledger": True} if c.ledger else {}))
 
 
 def rb():

@@ -22,6 +22,7 @@ P, C, R = ("ip/qick2_player_v1/src/qick2_player.sv", "qick2/hdl/q2_stream_ch.sv"
 RB, MX, BR, ST, BD, M3, RO = (["rb", "--gates=5000"], ["mixed", "--cases=20", "--seed=5"], ["branch", "--cases=8", "--seed=5"],
                           ["starve", "--cases=8", "--seed=5"], ["bad", "--cases=20", "--seed=5"], ["mixed", "--n=3", "--cases=3", "--seed=5"],
                               ["reopen", "--cases=8", "--seed=5"])
+SP = ["stop", "--cases=4", "--seed=5"]
 M = [
     # the horizon compare in two halves (item: one register)
     ("hz_low", P, "(hzg_r || (hze_r && hzl_r))", "(hzg_r || hze_r)", [MX, ST]),
@@ -41,6 +42,7 @@ M = [
     ("flush_p", C, "if (flush) pv <= 1'b0;", "if (grst) pv <= 1'b0;", [RO]),
     ("flush_q", C, "if (flush) begin v1 <= 1'b0;  v2 <= 1'b0; end", "if (grst) begin v1 <= 1'b0;  v2 <= 1'b0; end", [RO]),
     ("start_stream", P, "hmn = cq_m[chW_r] || (STREAM && wstx[chW_r].st);", "hmn = cq_m[chW_r];", [BD]),
+    ("stop_waits", P, "Sstr_r && cd_r.next != NX_STOP", "Sstr_r", [SP]),
     ("seg_n", P, "pn = (STREAM && cx_r.st) ? KW'(hn_r)", "pn = (STREAM && cx_r.st) ? KW'(hn_r[11:0])", [RB]),
     # channel
     ("rest_played", C, "assign sr_we = ov && !(og && &od[7:0]);", "assign sr_we = ov;", [MX]),

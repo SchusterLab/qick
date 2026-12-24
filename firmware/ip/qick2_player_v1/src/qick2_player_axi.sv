@@ -25,7 +25,9 @@
 //   conf[14:12] op: 0 none, 1 start (block idx, at arrival + CNOTICE), 2 startAt (block idx at T),
 //                   3 slot (base of slot idx = data, now), 4 slotAt (slot idx = data for the
 //                   iterations starting at or after T), 5 frame (register idx = data),
-//                   6 result bits (write enable data[15:0], values data[31:16])
+//                   6 result bits (write enable data[15:0], values data[31:16]),
+//                   7 (FRAMES = 1) prepared value idx[3:0] = data: 0..7 a frame, 8..15 a rate; used by the next
+//                   pulse with the load flag
 //   conf[11:0]  idx (block, slot or frame register); for startAt and slotAt, idx[11] = 1 says
 //               T is tProc time (cycles of t_clk since time zero), converted to player time
 //               ceil(TP_NUM T / TP_DEN) (qick2_tconv below); the index is idx[10:0]
@@ -52,7 +54,8 @@
 // Register map (32-bit words, byte offsets):
 //   0x00 CTRL    rw  [0] hold the player in reset (1 after aresetn)
 //   0x04 SEL     rw  [2:0] table: 0 pulse, 1 schedule, 2 block, 3 lookup target,
-//                    4 slot step (ADDR = slot*4 + level, DATA0), 5 depths (DATA0 nP, DATA1 nS, DATA2 nB)
+//                    4 slot step (ADDR = slot*4 + level, DATA0), 5 depths (DATA0 nP, DATA1 nS, DATA2 nB),
+//                    6 (FRAMES = 1) prepared value ADDR (as command op 7), DATA0
 //   0x08 ADDR    rw
 //   0x0C COMMIT  w   write the staged word (DATA0..7, least significant first) to SEL/ADDR
 //   0x10 SNAP    w   take a snapshot of the status registers 0x40..
@@ -77,6 +80,9 @@
 //   0x70 SULO    r   which record (or, for a header, the first record of its segment), low 13 bits;
 //   0x74 SUREC   r   the record is the largest number up to this whose low 13 bits are SULO (counted from the reset)
 //   0x78/0x7C    r   its cycle, low / high
+//
+//   With FRAMES = 1 (0 otherwise), also of the snapshot:
+//   0x80..0x9C   r   frames 0..7 as they were 5 cycles before the player time in 0x5C (before that cycle's changes)
 //
 //   0x18 INFO    r   [7:0] T_OFF [15:8] CNOTICE [23:16] KE [31:24] CMD_LAT
 //   0x1C TPRATIO r   [15:0] TP_NUM [31:16] TP_DEN (player cycles per tProc cycles)
@@ -107,6 +113,10 @@ module qick2_player_axi #(
    parameter bit PASS    = 1'b1,  // 0: today's wave words (conf[15] = 0) are not passed to the generator: they are
                                   // dropped and set "unsupported". Needed with axis_sg_b_v1 SLIM = 1
    parameter bit STREAM  = 1'b0,  // 1: stream blocks (qick2_player STREAM; needs SLIM): block words of 151 bits, ports s?_*
+   parameter bit FRAMES  = 1'b0,  // 1: eight frames with rates, preload and readback (qick2_player FRM; needs SLIM, CHIRP = 0);
+                                  // pulse words two bits longer; a pulse of duration 0 only updates its frame
+   parameter bit BITS    = 1'b0,  // 1: result bits also from ports ro_we, ro_wd (aclk; q2_bits), beside command op 6; a
+                                  // bit written by both in one cycle takes the port's value
    parameter int WW      = RAMP_WORD ? 240 : 160   // wave word width (derived; do not set)
 )(
    input  wire          s_axi_aclk,
@@ -142,6 +152,8 @@ module qick2_player_axi #(
 
    input  wire          t_clk,
    input  wire [47:0]   t_time_abs,
+   input  wire [15:0]   ro_we,             // BITS = 1: result-bit writes from the readouts, one per bit
+   input  wire [15:0]   ro_wd,
 
    // streaming (STREAM = 1; to q2_stream_ch, aclk)
    output wire          st_rst,            // the player is in reset: close the stream
@@ -157,7 +169,7 @@ module qick2_player_axi #(
    input  wire          st_ferr,
    input  wire [12:0]   st_lvl
 );
-localparam int SPC = 16, PW = 32, RF = 16, GW = 16, SW = 32, NF = 2, NS = 4, NL = 3;
+localparam int SPC = 16, PW = 32, RF = 16, GW = 16, SW = 32, NF = FRAMES ? 8 : 2, NS = 4, NL = 3;
 localparam int TW = 48, PAW = 8, SAW = 12, BAW = 8, TAW = 8, BIW = 4, SIW = 3;
 localparam int NBUS = 1 << BIW;
 function automatic int tconv_ctz(input int x);
@@ -183,7 +195,7 @@ reg  [31:0] data_r [8];
 reg         c_req = 1'b0, s_req = 1'b0;
 (* ASYNC_REG = "TRUE" *) reg c_ack1 = 1'b0, c_ack2 = 1'b0;
 (* ASYNC_REG = "TRUE" *) reg s_ack1 = 1'b0, s_ack2 = 1'b0;
-reg  [31:0] snap_r [16:31];             // 0x40 .. 0x68 (STREAM: .. 0x7C), written in aclk
+reg  [31:0] snap_r [16:39];             // 0x40 .. 0x68 (STREAM: .. 0x7C; FRAMES: 0x80 .. 0x9C), written in aclk
 reg         c_ack_t = 1'b0, s_ack_t = 1'b0;   // aclk side
 assign s_axi_bresp = 2'b00;
 assign s_axi_rresp = 2'b00;
@@ -224,6 +236,7 @@ always @(posedge s_axi_aclk) begin
             default:
                if (s_axi_araddr[7:2] >= 6'h08 && s_axi_araddr[7:2] < 6'h10) s_axi_rdata <= SLIM ? 32'd0 : data_r[s_axi_araddr[4:2]];
                else if (s_axi_araddr[7:2] >= 6'd16 && s_axi_araddr[7:2] <= (STREAM ? 6'd31 : 6'd26)) s_axi_rdata <= snap_r[s_axi_araddr[7:2]];
+               else if (FRAMES && s_axi_araddr[7:5] == 3'b100) s_axi_rdata <= snap_r[s_axi_araddr[7:2]];
                else s_axi_rdata <= 32'd0;
          endcase
       end
@@ -303,6 +316,14 @@ logic [NS-1:0]   slot_we;    logic [NF-1:0]  frame_we;
 logic            tslot_valid; logic [SIW-1:0] tslot_idx;  logic [TW-1:0] tslot_time;
 logic [31:0]     dat;
 logic [NBUS-1:0] bus_we, bus_wdata;
+// prepared frames and rates: from a command, or (a cycle without one) from the registers
+logic            fp_we = 1'b0, fpx = 1'b0;  logic [3:0] fp_idx, fpx_i;  logic [31:0] fp_data, fpx_d;
+always_ff @(posedge aclk) if (FRAMES) begin
+   fp_we <= (c1.v && c1.op == 3'd7) || fpx;
+   if (c1.v && c1.op == 3'd7) begin fp_idx <= c1.idx[3:0];  fp_data <= c1.dat; end
+   else begin fp_idx <= fpx_i;  fp_data <= fpx_d;  fpx <= 1'b0; end
+   if (commit && sel_r[2:0] == 3'd6) begin fpx <= 1'b1;  fpx_i <= addr_r[3:0];  fpx_d <= data_r[0]; end
+end
 always_ff @(posedge aclk) begin
    cmd_valid   <= c1.v && (c1.op == 3'd1 || c1.op == 3'd2);
    cmd_blk     <= c1.idx[BAW-1:0];
@@ -312,13 +333,13 @@ always_ff @(posedge aclk) begin
    tslot_idx   <= c1.idx[SIW-1:0];
    tslot_time  <= c1.tp ? tC1 : tT1;
    frame_we    <= (c1.v && c1.op == 3'd5) ? NF'(1) << (c1.idx % NF) : '0;
-   bus_we      <= (c1.v && c1.op == 3'd6) ? c1.dat[NBUS-1:0] : '0;
-   bus_wdata   <= c1.dat[16 +: NBUS];
+   bus_we      <= ((c1.v && c1.op == 3'd6) ? c1.dat[NBUS-1:0] : '0) | (BITS ? NBUS'(ro_we) : '0);
+   for (int j = 0; j < NBUS; j++) bus_wdata[j] <= (BITS && ro_we[j]) ? ro_wd[j] : c1.dat[16 + j];
    dat         <= c1.dat;
 end
 
 // ===================================================================== the player
-wire          ps_valid;  wire [TW-1:0] ps_t;  wire [3:0] ps_sub;
+wire          ps_valid, ps_upd;  wire [NF*PW-1:0] frm_q;  wire [TW-1:0] ps_t;  wire [3:0] ps_sub;
 wire [PW-1:0] ps_freq, ps_phase, ps_frame, ps_q;  wire [SW-1:0] ps_ph0, ps_gain, ps_dur;
 wire [15:0]   ps_env;    wire [PW+RF-1:0] ps_frate;  wire [GW+RF-1:0] ps_grate;
 wire          fl_valid, fl_late, fl_overlap, fl_stale, fl_underrun, fl_cmd_lost, fl_slot_late;
@@ -330,7 +351,7 @@ assign st_rst = prst;
 wire          st_run;  wire [BAW-1:0] st_blk;  wire [$clog2(CMDQ + 1)-1:0] st_pending;
 qick2_player #(.SPC(SPC), .PW(PW), .RF(RF), .GW(GW), .SW(SW), .NF(NF), .NS(NS), .NL(NL),
                .CHIRP(CHIRP), .LW(LW), .KE(KE), .D_LEAD(D_LEAD), .CNOTICE(CNOTICE), .FIFO(FIFO),
-               .TW(TW), .PAW(PAW), .SAW(SAW), .BAW(BAW), .TAW(TAW), .BIW(BIW), .SIW(SIW), .CMDQ(CMDQ), .SLIM(SLIM), .STREAM(STREAM)) player (
+               .TW(TW), .PAW(PAW), .SAW(SAW), .BAW(BAW), .TAW(TAW), .BIW(BIW), .SIW(SIW), .FRM(FRAMES), .FIW(FRAMES ? 4 : 2), .CMDQ(CMDQ), .SLIM(SLIM), .STREAM(STREAM)) player (
    .so_valid(so_valid), .so_idx(so_idx), .sh_we(sh_we), .sh_dat(sh_dat), .sh_room(sh_room),
    .sr_we(sr_we), .sr_dat(sr_dat), .sr_room(sr_room),
    .su_valid(su_valid), .su_hdr(su_hdr), .su_t(su_t), .su_lo(su_lo), .su_rec(su_rec),
@@ -346,6 +367,7 @@ qick2_player #(.SPC(SPC), .PW(PW), .RF(RF), .GW(GW), .SW(SW), .NF(NF), .NS(NS), 
    .slot_we(slot_we), .slot_wdata({NS{dat}}),
    .tslot_valid(tslot_valid), .tslot_idx(tslot_idx), .tslot_data(dat), .tslot_time(tslot_time),
    .frame_we(frame_we), .frame_wdata({NF{dat}}),
+   .fp_we(fp_we), .fp_idx(fp_idx), .fp_data(fp_data), .frm_q(frm_q), .ps_upd(ps_upd),
    .bus_we(bus_we), .bus_wdata(bus_wdata),
    .ps_valid(ps_valid), .ps_t(ps_t), .ps_sub(ps_sub), .ps_tabs(), .ps_freq(ps_freq),
    .ps_phase(ps_phase), .ps_frame(ps_frame), .ps_ph0(ps_ph0), .ps_gain(ps_gain), .ps_env(ps_env),
@@ -388,7 +410,7 @@ always @(posedge aclk) begin : WAVE
       w[143:128] = cw[135:120];           // nsamp
       w[148:144] = cw[156:152];           // phrst, stdysel, mode, outsel
    end
-   m_wave_axis_tvalid <= (ps_valid && !prst) || pass;
+   m_wave_axis_tvalid <= (ps_valid && !ps_upd && !prst) || pass;
    m_wave_axis_tdata  <= w[WW-1:0];
    if (prst) begin wave_lost <= 1'b0; unsup <= 1'b0; npulse <= '0; ncmd <= '0; end
    else begin
@@ -419,6 +441,7 @@ always @(posedge aclk) begin
          snap_r[28] <= 32'(su_lo);   snap_r[29] <= su_rec;
          snap_r[30] <= su_t[31:0];   snap_r[31] <= 32'(su_t[TW-1:32]);
       end
+      if (FRAMES) for (int k = 0; k < NF; k++) snap_r[32 + k % 8] <= frm_q[PW*k +: PW];
       s_ack_t <= ~s_ack_t;
    end
 end
