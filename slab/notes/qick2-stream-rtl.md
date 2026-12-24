@@ -1,7 +1,7 @@
 # QICK II streaming hardware: pulse records from the PL DDR4 into every tone player
 
 Status: 2026-12-23. RTL, simulation, routed out-of-context (OOC) timing and a two-channel test image.
-Nothing has run on a board. Design and limits: `qick2-one-image.md`, section 2. Off by default
+The image has run on a board (below). Design and limits: `qick2-one-image.md`, section 2. Off by default
 (`STREAM = 0`, no `[player] stream`): the default player passes its old benches unchanged.
 Labels: **measured** (board), **simulated**, **routed** or **synthesis** (tool results), **est**.
 
