@@ -96,6 +96,7 @@ q2_pp #(.AW(11), .BW(21)) pp (
    .bclk(mclk), .b_in({m_seq, m_start, m_vis, m_eos}), .b_out({m_oseq, m_oidx, m_rdb}));
 
 logic ne, stall, issue, dead;
+(* keep = "true", dont_touch = "true" *) logic ren = 1'b1;     // !stall again, for the ring's RAMs alone: they can be far away
 logic flush;
 assign flush = so_valid || grst;
 assign issue = ne && !stall;
@@ -138,7 +139,7 @@ xpm_memory_sdpram #(
    .MEMORY_OPTIMIZATION("true")
 ) ring (
    .clka(mclk), .ena(1'b1), .wea(m_we), .addra(m_waddr), .dina(m_wdata),
-   .clkb(gclk), .enb(!stall), .regceb(!stall), .rstb(1'b0), .addrb(rp[RBW+6:0]), .doutb(q),
+   .clkb(gclk), .enb(ren), .regceb(ren), .rstb(1'b0), .addrb(rp[RBW+6:0]), .doutb(q),
    .sleep(1'b0), .injectsbiterra(1'b0), .injectdbiterra(1'b0), .sbiterrb(), .dbiterrb());
 logic v1, v2;
 always_ff @(posedge gclk) begin
@@ -154,9 +155,9 @@ generate if (RAW) begin : G_raw
    always_ff @(posedge gclk) begin
       if (push) m[wp] <= q;
       wp <= wp + push;  rq <= rq + pop;  n <= n + push - pop;
-      stall <= n >= 6'd27;
+      stall <= n >= 6'd27;  ren <= n < 6'd27;
       w_valid <= push || (n > 6'(pop));
-      if (flush) begin wp <= '0;  rq <= '0;  n <= '0;  w_valid <= 1'b0;  stall <= 1'b0; end
+      if (flush) begin wp <= '0;  rq <= '0;  n <= '0;  w_valid <= 1'b0;  stall <= 1'b0;  ren <= 1'b1; end
    end
    assign w_data = m[rq];
    assign sh_we = 1'b0;  assign sh_dat = '0;  assign sr_we = 1'b0;  assign sr_dat = '0;
@@ -215,8 +216,8 @@ end else begin : G_unp
       if (bwe) bm[bwp] <= bd;
       bwp <= bwp + bwe;  brp <= brp + bpop;  bn <= bn + bwe - bpop;
       bne <= bwe || (bn > 6'(bpop));
-      stall <= bn >= 6'd26 || !sh_room;
-      if (flush) begin bwp <= '0;  brp <= '0;  bn <= '0;  bne <= 1'b0;  stall <= 1'b0; end
+      stall <= bn >= 6'd26 || !sh_room;  ren <= bn < 6'd26 && sh_room;
+      if (flush) begin bwp <= '0;  brp <= '0;  bn <= '0;  bne <= 1'b0;  stall <= 1'b0;  ren <= 1'b1; end
    end
 
    // ---- B: one record per cycle

@@ -53,6 +53,8 @@ M = [
     ("vis_early", C, "return !d[PT-1];", "return 1'b1;", [RB, MX]),
     ("rdb_ahead", C, "a_in({gseq, oidx, rp[PT-1:7]})", "a_in({gseq, oidx, 6'(rp[PT-1:7] + 6'd3)})", [RB]),
     ("stall_late", C, "stall <= bn >= 6'd26 || !sh_room;", "stall <= bn >= 6'd32 || !sh_room;", [MX, RB]),
+    ("ring_enable", C, "ren <= bn < 6'd26 && sh_room;", "ren <= bn < 6'd26;", [MX, RB, ST]),
+    ("ring_enable_hi", C, "ren <= bn < 6'd26 && sh_room;", "ren <= 1'b1;", [MX, RB]),
     ("start_zero", C, "rp <= {g_start, 7'd0};  rp1 <= {g_start, 7'd1};", "rp <= {g_start[5:4], 11'd0};  rp1 <= {g_start[5:4], 11'd1};", [MX, BR]),
     ("full_time", C, "(wf == 2'd2) ? w[23:8]", "(wf == 2'd2) ? {1'b0, w[22:8]}", [MX]),
     # reader

@@ -110,6 +110,12 @@ end
 
 wire [N-1:0] c_oseq, c_seq, c_eos, c_we;  wire [N*4-1:0] c_oidx;  wire [N*6-1:0] c_rdb, c_start;
 wire [N*13-1:0] c_vis;  wire [8:0] c_waddr;  wire [255:0] c_wdata;  wire rerr;
+// the reader's outputs one stage later, all alike: with 16 tones they cross the whole device
+logic [N-1:0] d_seq = '0, d_eos = '0, d_we = '0;  logic [N*6-1:0] d_start = '0;  logic [N*13-1:0] d_vis = '0;
+logic [8:0] d_waddr;  logic [255:0] d_wdata;
+always_ff @(posedge mclk) begin
+   d_seq <= c_seq;  d_eos <= c_eos;  d_we <= c_we;  d_start <= c_start;  d_vis <= c_vis;  d_waddr <= c_waddr;  d_wdata <= c_wdata;
+end
 q2_stream_rd #(.N(N), .RBW(4), .OUT(4)) rd (.clk(mclk), .rst(mrst), .t_we(mt_we), .t_addr(mt_addr), .t_base(mt_base), .t_len(mt_len),
    .c_oseq(c_oseq), .c_oidx(c_oidx), .c_rdb(c_rdb), .c_seq(c_seq), .c_start(c_start), .c_vis(c_vis), .c_eos(c_eos),
    .c_we(c_we), .c_waddr(c_waddr), .c_wdata(c_wdata), .araddr(m_araddr), .arvalid(m_arvalid), .arready(m_arready),
@@ -122,12 +128,14 @@ always_ff @(posedge mclk) begin
 end
 
 // ---- per tone
+// the beats are registered again on their way to the rings: the data once for four tones (256 flip-flops each)
+(* keep = "true", dont_touch = "true" *) logic [255:0] wd_g [0:(NT+3)/4-1];
+always_ff @(posedge mclk) for (int g = 0; g < (NT+3)/4; g++) wd_g[g] <= d_wdata;
 generate for (genvar k = 0; k < NT; k++) begin : ch
-   // the beats are registered again beside each ring
-   logic we_q = 1'b0;  logic [8:0] wa_q;  logic [255:0] wd_q;
-   always_ff @(posedge mclk) begin we_q <= c_we[k];  wa_q <= c_waddr;  if (c_we[k]) wd_q <= c_wdata; end
+   logic we_q = 1'b0;  logic [8:0] wa_q;  wire [255:0] wd_q = wd_g[k/4];
+   always_ff @(posedge mclk) begin we_q <= d_we[k];  wa_q <= d_waddr; end
    q2_stream_ch u (.mclk(mclk), .m_we(we_q), .m_waddr(wa_q), .m_wdata(wd_q), .m_oseq(c_oseq[k]), .m_oidx(c_oidx[4*k +: 4]),
-      .m_rdb(c_rdb[6*k +: 6]), .m_seq(c_seq[k]), .m_start(c_start[6*k +: 6]), .m_vis(c_vis[13*k +: 13]), .m_eos(c_eos[k]),
+      .m_rdb(c_rdb[6*k +: 6]), .m_seq(d_seq[k]), .m_start(d_start[6*k +: 6]), .m_vis(d_vis[13*k +: 13]), .m_eos(d_eos[k]),
       .gclk(gclk), .grst(st_rst[k]), .so_valid(so_valid[k]), .so_idx(so_idx[4*k +: 4]),
       .sh_we(sh_we[k]), .sh_dat(sh_dat[40*k +: 40]), .sh_room(sh_room[k]), .sr_we(sr_we[k]), .sr_dat(sr_dat[62*k +: 62]), .sr_room(sr_room[k]),
       .w_valid(), .w_data(), .w_ready(1'b0), .rdy(st_rdy[k]), .ferr(st_ferr[k]), .lvl(st_lvl[13*k +: 13]));
@@ -136,10 +144,10 @@ end endgenerate
 // ---- the conductor: its table writes, its stream (plain words)
 generate if (COND) begin : cnd
    logic we_q = 1'b0;  logic [8:0] wa_q;  logic [255:0] wd_q;
-   always_ff @(posedge mclk) begin we_q <= c_we[NT];  wa_q <= c_waddr;  if (c_we[NT]) wd_q <= c_wdata; end
+   always_ff @(posedge mclk) begin we_q <= d_we[NT];  wa_q <= d_waddr;  if (d_we[NT]) wd_q <= d_wdata; end
    logic so_v = 1'b0, wr = 1'b0;  logic [3:0] so_i;  wire wv;  wire [63:0] wd;  wire [12:0] lvl;
    q2_stream_ch #(.RAW(1'b1)) u (.mclk(mclk), .m_we(we_q), .m_waddr(wa_q), .m_wdata(wd_q), .m_oseq(c_oseq[NT]), .m_oidx(c_oidx[4*NT +: 4]),
-      .m_rdb(c_rdb[6*NT +: 6]), .m_seq(c_seq[NT]), .m_start(c_start[6*NT +: 6]), .m_vis(c_vis[13*NT +: 13]), .m_eos(c_eos[NT]),
+      .m_rdb(c_rdb[6*NT +: 6]), .m_seq(d_seq[NT]), .m_start(d_start[6*NT +: 6]), .m_vis(d_vis[13*NT +: 13]), .m_eos(d_eos[NT]),
       .gclk(cclk), .grst(cs_rst), .so_valid(so_v), .so_idx(so_i), .sh_we(), .sh_dat(), .sh_room(1'b0), .sr_we(), .sr_dat(), .sr_room(1'b0),
       .w_valid(wv), .w_data(wd), .w_ready(wr), .rdy(), .ferr(), .lvl(lvl));
    (* ASYNC_REG = "TRUE" *) logic [1:0] na_s = '0, ok_s = '0;

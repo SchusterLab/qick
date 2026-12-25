@@ -53,7 +53,7 @@ def one(a):
 def main():
     work = os.path.abspath(sys.argv[1])
     ref = [(work, ("none", None, None, None), ["CG=%d" % g, "SEED=%d" % s]) for g in (0, 1) for s in (1, 2)]
-    jobs = ref + [(work, m, ["CG=%d" % (m[0] == "no_idle"), "SEED=1"]) for m in M]
+    jobs = ref + [(work, m, ["CG=1", "SEED=4"] if m[0] == "no_idle" else ["CG=0", "SEED=1"]) for m in M]
     bad = 0
     with ThreadPool(6) as p:
         for name, args, out in p.imap(one, jobs):

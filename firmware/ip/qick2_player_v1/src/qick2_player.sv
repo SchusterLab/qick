@@ -1449,7 +1449,7 @@ logic [3:0]     cmp2R;
 logic           cmpM;
 logic           pw_we;  rec_t pw_r;
 localparam int EPW_ = STREAM ? 8 + EX : 7 + EX;     // (STREAM: with the override)
-assign pw_we = SLIM ? ep[EPW_].v && ep[EPW_].good && !rst_i : Av;
+assign pw_we = SLIM ? ep[EPW_].v && ep[EPW_].good : Av;     // (in reset: a write that nothing reads)
 assign pw_r  = SLIM ? ep[EPW_].r : A.r;
 always_comb begin
    A = ep[PIPE];
