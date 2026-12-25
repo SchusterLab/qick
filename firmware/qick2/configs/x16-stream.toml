@@ -152,7 +152,4 @@ frames = true
 bits = true
 
 [generator]
-pipe_in = 1
-pipe_ph = 1
 pipe_out = 1
-pipe_dsp = 2

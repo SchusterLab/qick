@@ -162,7 +162,31 @@ the fault. There, end a streamed sequence with a short block from the tables, as
 ## 7. Not done
 
 - Interpolation is a separate item. Eight frames: `qick2-frames.md`. Readout bits to the players: `qick2-bits.md`.
-- 16 channels with streaming have not been built as an image.
+- 16 channels with streaming (`x16-stream`) have no image that meets timing; see section 8.
 - The memory benchmark measured a reader wired straight to the controller. The image has a SmartConnect in
   between, shared with the PS. It adds latency that has not been measured.
 - The PS memory has not been measured.
+
+## 8. 16 channels: one failed build, two trial placements
+
+All with streaming, frames, readout bits, slim players and four readouts. LUT, CLB and timing are measured by the tool;
+nothing below has been routed except build 1.
+
+| | `x16-slim` (no streaming, frames, bits) | build 1 | trial 1 | trial 2 |
+|---|---|---|---|---|
+| LUT | 190k (44.7 %) | 253k (59.6 %) | 243k (57.2 %) | 239k (56.2 %) |
+| Flip-flops | 410k (48 %) | 612k (72 %) | 462k (54 %) | 499k (59 %) |
+| CLBs occupied | 87.7 % | 99.3 % | 97.7 % | 98.2 % |
+| Setup after placement, ns | -0.055 | -0.442 | -0.468 | -0.166 |
+| Setup after physical optimisation, ns | +0.012 | -0.171 | -0.144 | **-0.036** (11 endpoints) |
+| Routed | +0.000 | -3.2 at worst, stopped | - | - |
+
+- Build 1 had three optional generator pipeline stages switched on (`pipe_in`, `pipe_ph`, `pipe_dsp`), about 110k flip-flops
+  in all. They are off now.
+- Trial 1 also moved the generator's delay lines to shift registers: 40k fewer flip-flops, 8k more LUTs. Trial 2 has them as
+  flip-flops again, and registers the stream reader's outputs once more on the way to the tones, one copy of the ring data per
+  four tones, and no reset in the player's queue write enable. The two trials differ in all of these, so the gain is not
+  attributed to one of them.
+- **Occupied CLBs do not follow flip-flops or control sets** (7.3k, 6.9 % of the limit): 150k fewer flip-flops moved the
+  figure by 1.6 points. The placer spreads the logic out. Between `x16-slim` and the trials it rises with LUTs.
+- Not in the trials: a separate enable register for the ring RAMs (`ren`), for the worst path of trial 1.

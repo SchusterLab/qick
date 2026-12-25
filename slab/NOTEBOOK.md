@@ -2833,3 +2833,10 @@ Image `g1-bfg1-branch` on a ZCU216, two tones.
 | q2t17 streaming | pass again on this image |
 
 With the conductor in the loop the same feedback took 374 to 435 ns.
+
+## 2026-12-24: 16 channels with streaming, trial placements
+
+Build 1 of `x16-stream` stopped: routing congestion. Two trial placements, no second build. Setup after physical
+optimisation went from -0.171 to -0.036 ns, but 98 % of the CLBs are still occupied (`x16-slim`, which met timing: 88 %).
+Numbers and what was changed: `slab/notes/qick2-stream-rtl.md`, section 8. The stream benches (short), the conductor-port
+bench and 647 Python tests pass with the changes; two new mutants for the ring enable are caught.
