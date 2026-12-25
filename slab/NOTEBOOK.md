@@ -2840,3 +2840,10 @@ Build 1 of `x16-stream` stopped: routing congestion. Two trial placements, no se
 optimisation went from -0.171 to -0.036 ns, but 98 % of the CLBs are still occupied (`x16-slim`, which met timing: 88 %).
 Numbers and what was changed: `slab/notes/qick2-stream-rtl.md`, section 8. The stream benches (short), the conductor-port
 bench and 647 Python tests pass with the changes; two new mutants for the ring enable are caught.
+
+## 2026-12-25: 16 channels with streaming, a routed trial
+
+Trial 2 of `x16-stream` routes completely: setup -0.068 ns (494 endpoints, all over the players, mostly wiring), hold and bus skew
+met. Not a delivery: it misses setup and lacks the ring RAMs' own enable. Full build from the current RTL started. The
+conductor-port bench passes with the ring enable (14 runs, 0 problems). What frames, streaming, slots and fewer
+channels would save, measured: `slab/notes/qick2-stream-rtl.md`, section 8.

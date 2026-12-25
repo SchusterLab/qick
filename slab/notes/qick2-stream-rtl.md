@@ -167,10 +167,10 @@ the fault. There, end a streamed sequence with a short block from the tables, as
   between, shared with the PS. It adds latency that has not been measured.
 - The PS memory has not been measured.
 
-## 8. 16 channels: one failed build, two trial placements
+## 8. 16 channels: one failed build, two trial placements, one routed
 
 All with streaming, frames, readout bits, slim players and four readouts. LUT, CLB and timing are measured by the tool;
-nothing below has been routed except build 1.
+build 1 and trial 2 have been routed.
 
 | | `x16-slim` (no streaming, frames, bits) | build 1 | trial 1 | trial 2 |
 |---|---|---|---|---|
@@ -179,7 +179,7 @@ nothing below has been routed except build 1.
 | CLBs occupied | 87.7 % | 99.3 % | 97.7 % | 98.2 % |
 | Setup after placement, ns | -0.055 | -0.442 | -0.468 | -0.166 |
 | Setup after physical optimisation, ns | +0.012 | -0.171 | -0.144 | **-0.036** (11 endpoints) |
-| Routed | +0.000 | -3.2 at worst, stopped | - | - |
+| Setup routed, ns | +0.000 | -3.2 at worst, stopped | - | **-0.068**, 494 endpoints |
 
 - Build 1 had three optional generator pipeline stages switched on (`pipe_in`, `pipe_ph`, `pipe_dsp`), about 110k flip-flops
   in all. They are off now.
@@ -190,3 +190,47 @@ nothing below has been routed except build 1.
 - **Occupied CLBs do not follow flip-flops or control sets** (7.3k, 6.9 % of the limit): 150k fewer flip-flops moved the
   figure by 1.6 points. The placer spreads the logic out. Between `x16-slim` and the trials it rises with LUTs.
 - Not in the trials: a separate enable register for the ring RAMs (`ren`), for the worst path of trial 1.
+
+**Trial 2 routed** (a test of routability: its RTL lacks `ren`). All 648,708 nets routed, no overlaps left. Setup -0.068 ns
+(TNS -12.1), hold +0.003 ns, all 97 bus-skew bounds met (smallest margin 0.594 ns). A further post-route optimisation changed
+nothing. The router took about 7 h on a loaded machine. So 98 % occupied CLBs do not stop the design from routing.
+
+- The failing paths are thin and everywhere: every player has some, player 13 most (85). Largest families: player time to its
+  offset copies (`t_now` to `tk`, `tvl_r`, `tA_r`), start-time compares (`tk` to `cq_*`, `th_z`), and the boundary decision
+  (`aF_r`). The worst ones are 72 to 91 % wiring.
+- Congestion, level 5 (32x32) southward on long wires, before and after routing, in the middle of the device
+  (X32-55, Y221-276): player 1 (45 %), top-level nets and registers (15 %), stream block (13 %), player 3 beside it. Smaller
+  regions, level 3 to 4: players 15, 10, 11, 13, and player 7 against the memory controller.
+
+### What could be removed
+
+LUTs, 16 channels, against trial 2 (239k). *Image*: counted in the placed trial 2. *Synthesis*: difference of two
+synthesis-only runs of the player at 537.6 MHz, one tone, times 16; no such variant was simulated. *Estimate*: as said.
+
+| Change | Per tone | Saves | Source |
+|---|---|---|---|
+| 12 channels with everything | 11,488 | **46.0k** | image (average generator 4448, player 6707, stream channel 333; shared splitter not counted) |
+| No streaming | 440 in the player | **29.7k** | 7.0k synthesis + 6.6k stream block, 10.4k memory controller, 5.7k SmartConnect, all image |
+| No frames ledger (back to two frame registers) | 1003 | **16.0k** | synthesis; 966 per tone, 15.5k, by routed runs of one tone |
+| No frames and no streaming | 1452 in the player | 45.9k | as above |
+| 4 frames per tone | 592 | 9.5k | synthesis |
+| 2 frames per tone, with ledger | 821 | 13.1k | synthesis |
+| 8 frames without rates | 464 | 7.4k | synthesis |
+| 4 frames without rates | 742 | 11.9k | synthesis |
+| 8 frames on 8 of the 16 tones, none on the others | - | 8.0k | half of the 16.0k; needs a per-tone option |
+| 2 parameter slots, not 4 | 865 | 13.8k | synthesis; U1, U2, U12, U24 use slots, so sweeps of more than two parameters per tone would go |
+| 3 slots | 457 | 7.3k | synthesis |
+| 4 frames and 2 slots | 1209 | 19.3k | synthesis |
+| 2 loop levels, not 3 | 399 | 6.4k | synthesis |
+| No lookups | 85 | 1.4k | synthesis; feedback needs them |
+| No readout bits to the players | 31 | 1.4k | 0.5k synthesis + 0.9k `q2_bits`, image |
+| Record queue of 16, not 32 | 77 | 1.2k | synthesis |
+| Two readouts, not four | - | 10.3k | image (5137 each) |
+
+- An earlier figure for streaming, 29k, was routed runs of one tone (786 LUT) times 16, the reader, and the measured memory path; the one for
+  frames, 15k, was the routed 966 times 16. The products are not image measurements. Check: the player grew from 5126 LUT in `x16-slim` to
+  6707 here, 1581 for frames, streaming and bits together; the synthesis differences give 1483.
+- Nothing was found in the generator that no kept use case needs: `SLIM` removed it. Its size is the 16 lanes of phase, sine and
+  envelope arithmetic.
+- 90 % occupied CLBs would need about 201k LUT (estimate: a line through `x16-slim` and trial 1). Only 12 channels, or
+  no streaming with a second item, gets there.
