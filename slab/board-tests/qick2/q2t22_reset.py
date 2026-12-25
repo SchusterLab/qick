@@ -26,6 +26,19 @@ Amplitudes: --max-amp for both tones, --max-amp-r (0.22) for the readout. Dry ru
 error, noisy readout) follows the decisions of the tables; the emulator runs the conductor program and the tables on some of
 those results and must play the same pulses. The planted fraction must come back. --dry-fault inverted (threshold) | missing (the
 conditional pulse) | ways (the two ways of the decision swapped in the player).
+
+--ef-freq F (MHz): what limits the reset? Instead of the rows above, every readout of every shot is kept, in these rows:
+  populations  no reset, pulses before one readout: none, ge, ef ge, ge ef ge give g, e and f at rest (q2_levels.py), and
+               their sum shows misreads; ge ef prepares f: where its cloud lies.
+  off          --rounds readouts and the last one, from g and from e, no pulses: transitions that the readout drives, and whether
+               a wrong answer repeats (f does, a misread does not).
+  ge           the reset above, from g, e and f.
+  ge+ef        after a 1, pi ge and then pi ef: e goes to g, f to e, and the next round takes it to g.
+Each with the threshold moved towards e by every --thr-sigma (standard deviations of the clouds): a higher one flips g less
+often, and what it leaves in e the next round finds. The fit is the likelihood of every pattern of bits: populations at
+rest, misreads, transitions per readout pulse up and down, pulse errors. Printed: the reset's leftover split into these, and
+the leftover for every kind, threshold and number of rounds. --ef-amp: pi amplitude at F (default --pi-amp / sqrt 2). The
+--fake-shelf, -misread, -up, -down, -cond-error and -ef-error of the dry run plant each mechanism; they must come back.
 """
 import sys
 import time
@@ -34,8 +47,10 @@ import numpy as np
 
 import q2_fit as F
 import q2_harness as Q
+import q2_levels as LV
 import q2_qubit as QQ
 import q2_shots as S1
+from q2_levels import excited_weight
 
 FINAL = 4                                    # result bit of the final readout (no decision reads it)
 
@@ -53,6 +68,17 @@ def add_args(p):
     p.add_argument('--latency-g', type=int, default=60, help='conditional pulse this many G cycles after the end of the window, or later')
     p.add_argument('--ringdown-ns', type=float, default=400.0, help='conditional pulse this long after the end of the readout pulse, or later')
     p.add_argument('--seed', type=int, default=22)
+    p.add_argument('--ef-freq', type=float, default=None, help='e-f frequency, MHz: find what limits the reset')
+    p.add_argument('--ef-amp', type=float, default=None, help='amplitude of the ef pi pulse (default --pi-amp / sqrt 2)')
+    p.add_argument('--thr-sigma', type=float, nargs='+', default=[0.0, 0.5], help='with --ef-freq: thresholds, moved towards e by this many standard deviations')
+    p.add_argument('--t1-us', type=float, default=250.0, help='T1, for the fit of --ef-freq')
+    p.add_argument('--tf-us', type=float, default=None, help='lifetime of f (default T1 / 2)')
+    p.add_argument('--fake-shelf', type=float, default=0.0, help='f population at rest')
+    p.add_argument('--fake-misread', type=float, default=0.0, help='g read as e without a change of state')
+    p.add_argument('--fake-up', type=float, default=0.0, help='g -> e in one readout pulse')
+    p.add_argument('--fake-down', type=float, default=0.0, help='e -> g in one readout pulse')
+    p.add_argument('--fake-cond-error', type=float, default=0.0, help='error of the conditional ge pulse, on top of --fake-pi-error')
+    p.add_argument('--fake-ef-error', type=float, default=0.01)
     p.add_argument('--fake-t1-us', type=float, default=250.0)
     p.add_argument('--fake-thermal', type=float, default=0.1)
     p.add_argument('--fake-pi-error', type=float, default=0.01)
@@ -64,12 +90,13 @@ def even(x):
     return 2 * int(np.ceil(x / 2))
 
 
-def row_word(r):
-    return r['prep'] | r['on'] << 1 | r['rounds'] << 4
+TAILS = list(LV.TAILS)                       # a row's 'prep' is an index into these: none, ge, then those with ef pulses
+POLICY = ((), ('ge',), ('ge', 'ef'))         # a row's 'on': the pulses after a 1
 
 
-def drive_tables(board, st, rounds, decide, rspace, drag, fault=None):
-    """Pulse 0: pi. Block k - 1 (k = 1 .. rounds): the decision with k rounds to go; then its two ways and the preparation."""
+def drive_tables(board, st, rounds, decide, rspace, drag, fault=None, ef=None):
+    """Pulse 0: pi, 1: pi ef. Block k - 1 (k = 1 .. rounds): the decision with k rounds to go; then its two ways; with ef (frequency
+    word, amplitude) the same for ge+ef; then the preparations. ``first``: {on: first block}, ``prep``: {prep: block}."""
     from qick.qick2.player_emu import Fixed, Lookup, Stop, Tables
     e = QQ.drag_env(st.args.sigma_ns, st.fs, drag)
     st.check_drive_len(len(e), 'the pi pulse')
@@ -79,24 +106,32 @@ def drive_tables(board, st, rounds, decide, rspace, drag, fault=None):
     tb = Tables(board.q2.player_cfg())
     tb.pulse(freq=st.fw_q, gain=board.gain_word(st.pi_amp), env=0, dur=len(e))
     n = len(e) // 16
-    for k in range(rounds):
-        idle, flip = rounds + 2 * k, rounds + 2 * k + 1
-        tb.block([], length=decide, next=Lookup((k,), (flip, idle) if fault == 'ways' else (idle, flip)))
-    for k in range(rounds):
-        nx = Fixed(k - 1) if k else Stop()
-        tb.block([], length=rspace - decide, next=nx)
-        tb.block([] if fault == 'missing' else [(0, 0)], length=rspace - decide, next=nx)
-    tb.block([(0, 0)], length=n)
+    if ef:
+        tb.pulse(freq=ef[0], gain=board.gain_word(ef[1]), env=0, dur=len(e))
+    tb.first, tb.prep = {}, {}
+    seq = lambda names: [(int(x == 'ef'), i * (n + 2)) for i, x in enumerate(names)]                      # noqa: E731
+    for on in (1, 2) if ef else (1,):
+        b = tb.first[on] = len(tb.blocks)
+        for k in range(rounds):
+            idle, flip = b + rounds + 2 * k, b + rounds + 2 * k + 1
+            tb.block([], length=decide, next=Lookup((k,), (flip, idle) if fault == 'ways' else (idle, flip)))
+        for k in range(rounds):
+            nx = Fixed(b + k - 1) if k else Stop()
+            tb.block([], length=rspace - decide, next=nx)
+            tb.block([] if fault == 'missing' else seq(POLICY[on]), length=rspace - decide, next=nx)
+    for i, names in enumerate(LV.TAILS.values()):
+        if i == 1 or ef and i:                                     # all end at the same time
+            tb.prep[i] = tb.block([(x, t + (3 - len(names)) * (n + 2) * bool(ef)) for x, t in seq(names)], length=(3 if ef else 1) * (n + 2))
     return tb
 
 
 def follow(tb, block, bits):
-    """The tables' own answer: start times (from the start of ``block``) of the drive pulses, for these result bits."""
+    """The tables' own answer: (start time from the start of ``block``, pulse) of the drive pulses, for these result bits."""
     from qick.qick2.player_emu import Fixed, Lookup
     t, out = 0, []
     while True:
         b = tb.blocks[block]
-        out += [t + e.dt for e in tb.sched[b.start:b.start + b.n]]
+        out += [(t + e.dt, e.pulse) for e in tb.sched[b.start:b.start + b.n]]
         t += b.len
         if isinstance(b.next, Fixed):
             block = b.next.b
@@ -107,48 +142,64 @@ def follow(tb, block, bits):
 
 
 class FakeQubit:
-    """A two-level qubit measured and flipped as the tables say. ``shot``: (true state at the final window, I + jQ of each window)."""
+    """Three levels (f only with --fake-shelf or ef pulses), measured and flipped as the tables say. ``shot``: (true state at the
+    final window, I + jQ of each window)."""
 
     def __init__(self, args, st, tb, tpre, rspace):
         self.rng, self.a, self.tb = np.random.default_rng(args.seed + 5), args, tb
-        self.t1 = args.fake_t1_us * 1000 * st.g
-        self.tpre, self.rspace, self.woff, self.win = tpre, rspace, st.woff, st.nsamp // 4
-        self.flip = 1 - args.fake_pi_error
+        self.tpre, self.rspace, self.woff, self.win, self.read_g = tpre, rspace, st.woff, st.nsamp // 4, st.nr // 16
+        us, a = 1000 * st.g, args
+        g = 1 - a.fake_thermal - a.fake_shelf
+        self.rest = np.cumsum([g, a.fake_thermal])
+        down = 1 / (a.fake_t1_us * us) / (1 + a.fake_thermal / g)
+        fd = 2 / (a.fake_t1_us * us)
+        # per G cycle, in each state: (to the next lower, to the next higher); the second pair during a readout pulse
+        self.rate = np.array([(0, down * a.fake_thermal / g), (down, fd * a.fake_shelf / max(a.fake_thermal, 1e-9)), (fd, 0)])
+        self.extra = np.array([(0, a.fake_up), (a.fake_down, 0), (0, 0)]) / self.read_g
 
-    def relax(self, s, t):
-        """T1 towards the thermal population over t G cycles."""
-        if self.rng.random() < 1 - np.exp(-t / self.t1):
-            return int(self.rng.random() < self.a.fake_thermal)
+    def relax(self, s, t0, t1, reads=()):
+        """From t0 to t1; ``reads``: starts of the readout pulses."""
+        on = sum(max(0, min(t1, r + self.read_g) - max(t0, r)) for r in reads)
+        lo, up = self.rate[s] * (t1 - t0) + self.extra[s] * on
+        if self.rng.random() < 1 - np.exp(-lo - up):
+            return s - 1 if self.rng.random() * (lo + up) < lo else s + 1
         return s
 
-    def shot(self, r, bit_of, prep_block):
+    def pulse(self, s, x, cond):
+        bad = self.a.fake_ef_error if x else self.a.fake_pi_error + (self.a.fake_cond_error if cond else 0)
+        return s if self.rng.random() < bad else {0: (1, 0, 2), 1: (0, 2, 1)}[x][s]
+
+    def shot(self, r, bit_of):
         rng, n = self.rng, r['rounds']
-        s = int(rng.random() < self.a.fake_thermal)
-        ev = [(0, 'pi')] * len(follow(self.tb, prep_block, {})) if r['prep'] else []
+        s = int(np.searchsorted(self.rest, rng.random()))
+        reads = [self.tpre + j * self.rspace for j in range(n + 1)]
+        ev = [(p, 'pi', x) for p, x in follow(self.tb, self.tb.prep[r['prep']], {})] if r['prep'] else []
         z, bits, t = [], {}, 0
         for j in range(n + 1):
-            w = self.tpre + j * self.rspace + self.woff
-            ev.append((w, 'read'))
+            w = reads[j] + self.woff
+            ev.append((w, 'read', 0))
             if r['on'] and j < n:                      # which pulses follow depends on this window's bit
-                ev.append((w + self.win, 'decide'))
-            for te, what in ev:
-                s = self.relax(s, te - t)
-                t = te
+                ev.append((w + self.win, 'decide', 0))
+            for te, what, x in ev:
+                s, t = self.relax(s, t, te, reads), te
                 if what == 'pi':
-                    s = 1 - s if rng.random() < self.flip else s
+                    s = self.pulse(s, x, False)
                 elif what == 'read':
-                    true, end = s, self.relax(s, self.win)
-                    v = float(s) if s == end else abs(s - rng.random())       # it changed inside the window
+                    true, end = s, self.relax(s, te, te + self.win, reads)
+                    v = float(s > 0)
+                    if (end > 0) != (s > 0):                                  # it changed inside the window
+                        v = abs(v - rng.random())
+                    if s == 0 and rng.random() < self.a.fake_misread:
+                        v = 1.0
                     s, t = end, te + self.win
                     z.append(complex(S1.fake_blobs(rng, v, self.a.fake_separation)))
                     bits[n - 1 - j if j < n else FINAL] = bit_of(z[-1])
                 else:
                     k = n - 1 - j
-                    late = [p for p in follow(self.tb, k, {i: bits.get(i, 0) for i in range(k + 1)}) if p < self.rspace]
-                    for p in late:                     # they start before the next round's window
-                        s = self.relax(s, self.tpre + j * self.rspace + p - t)
-                        t = self.tpre + j * self.rspace + p
-                        s = 1 - s if rng.random() < self.flip else s
+                    for p, x in follow(self.tb, self.tb.first[r['on']] + k, {i: bits.get(i, 0) for i in range(k + 1)}):
+                        if p < self.rspace:            # before the next round's window
+                            s, t = self.relax(s, t, reads[j] + p, reads), reads[j] + p
+                            s = self.pulse(s, x, True)
             ev = []
         return true, z, bits
 
@@ -164,7 +215,9 @@ class Test:
         read_g = st.nr // 16
         self.decide = even(max(self.wend + args.latency_g, read_g + args.ringdown_ns * g))
         pi_g = len(QQ.gauss_env(args.sigma_ns, st.fs)) // 16
-        self.tpre, self.rspace = even(pi_g + st.gap), even(self.decide + pi_g + st.gap)
+        self.ef = (board.q2.freq_word(args.ef_freq), args.ef_amp or args.pi_amp / np.sqrt(2)) if args.ef_freq else None
+        self.tpre = even((3 * (pi_g + 2) if self.ef else pi_g) + st.gap)
+        self.rspace = even(self.decide + (2 * (pi_g + 2) if self.ef else pi_g) + st.gap)
         self.lead, self.relax = 2500, 2 * int(round(args.period_us * 1000 * g / 2))
         if self.rspace < max(self.wend, read_g) + 8 or self.rspace < 1000:
             raise Q.Abort('a round is too short: %d G' % self.rspace)
@@ -177,9 +230,8 @@ class Test:
         print('  the conditional pulse starts %d G = %.0f ns after the end of the window, %.0f ns after the readout pulse; a round takes %.0f ns' % (
             self.latency, self.latency / g, (self.decide - read_g) / g, self.rspace / g))
         self.fault = args.dry_fault if board.fake else None
-        self.drv = drive_tables(board, st, args.rounds, self.decide, self.rspace, args.drag_ns, self.fault)
-        self.plain = drive_tables(board, st, args.rounds, self.decide, self.rspace, args.drag_ns)       # without a planted fault
-        self.prep = len(self.drv.blocks) - 1
+        self.drv = drive_tables(board, st, args.rounds, self.decide, self.rspace, args.drag_ns, self.fault, self.ef)
+        self.plain = drive_tables(board, st, args.rounds, self.decide, self.rspace, args.drag_ns, ef=self.ef)       # without a planted fault
         self.read = S1.readout_tables(board, st)
         self.phase, self.thr = 0, (1 << 47) - 1
         self.template()
@@ -198,8 +250,12 @@ class Test:
 
     def params(self, rows, n, relax=None):
         st = self.st
-        return [n, relax or self.relax, self.lead, st.woff, st.t_drv['index'], st.t_read['index'], st.ro['target'], 0, self.prep, 0,
-                self.tpre, self.rspace, len(rows), 0] + [0] * 10 + [row_word(r) for r in rows]
+        return [n, relax or self.relax, self.lead, st.woff, st.t_drv['index'], st.t_read['index'], st.ro['target'], 0, 0, 0,
+                self.tpre, self.rspace, len(rows), 0] + [0] * 10 + [self.row_word(r) for r in rows]
+
+    def row_word(self, r):
+        w = int(r['prep'] > 0) | int(r['on'] > 0) << 1 | r['rounds'] << 4
+        return w | (self.drv.prep[r['prep']] << 8 if r['prep'] else 0) | (self.drv.first[r['on']] + r['rounds'] - 1 << 16 if r['on'] and r['rounds'] else 0)
 
     def windows(self, rows, n, relax):
         """Every window of a run: (shot, row, round, tag, time after the first shot's start)."""
@@ -220,9 +276,9 @@ class Test:
             r = rows[s % len(rows)]
             k = r['rounds']
             if r['prep']:
-                out.append(t)
+                out += [t + x for x, _ in follow(tables, tables.prep[r['prep']], {})]
             if r['on'] and k:
-                out += [t + self.tpre + x for x in follow(tables, k - 1, {k - 1 - j: bits[i + j] for j in range(k)})]
+                out += [t + self.tpre + x for x, _ in follow(tables, tables.first[r['on']] + k - 1, {k - 1 - j: bits[i + j] for j in range(k)})]
             i += k + 1
             t += self.tpre + k * self.rspace + self.relax
         return out
@@ -238,7 +294,7 @@ class Test:
         if self.board.fake:
             rr = []
             for s in range(n):
-                f, z, _ = self.fake.shot(rows[s % len(rows)], self.bit_turned, self.prep)
+                f, z, _ = self.fake.shot(rows[s % len(rows)], self.bit_turned)
                 true.append(f)
                 rr += [v * np.exp(-2j * np.pi * self.phase / 2 ** 32) for v in z]
             rr = [dict(tag=x[3], A=x[4] // 2, I=v.real, Q=v.imag, bit=self.bit(v), late=0, overlap=0) for x, v in zip(w, rr)]
@@ -297,27 +353,6 @@ class Test:
         self.res.check('the latency used is one the image can make', self.latency >= lat, self.latency, '>= %d G' % lat)
 
 
-def excited_weight(x, mu, sd):
-    """Weight (0 .. 1) of the second Gaussian in ``x`` (centres and widths known), by maximum likelihood, and its error
-    (at 0 or 1: where the likelihood has dropped by one standard error's worth)."""
-    a, b = (np.exp(-0.5 * ((x - m) / s) ** 2) / s for m, s in zip(mu, sd))
-    d = b - a
-    mix = lambda w: np.maximum(a + w * d, 1e-300)              # noqa: E731
-
-    def bisect(up):                                            # where ``up`` turns false
-        lo, hi = 0.0, 1.0
-        for _ in range(50):
-            w = (lo + hi) / 2
-            lo, hi = (w, hi) if up(w) else (lo, w)
-        return (lo + hi) / 2
-    w = bisect(lambda w: np.sum(d / mix(w)) > 0)
-    if 1e-6 < w < 1 - 1e-6:
-        return w, float(1 / np.sqrt(np.sum((d / mix(w)) ** 2)))
-    top = np.sum(np.log(mix(w)))
-    e = bisect(lambda e: top - np.sum(np.log(mix(abs(round(w) - e)))) < 0.5)
-    return float(round(w)), e
-
-
 def calibrate(t):
     """Template phase and threshold from shots prepared in g and e. The Gaussians' (centres, widths)."""
     res, args = t.res, t.args
@@ -370,6 +405,118 @@ def calibrate(t):
     return (p['mu_g'], p['mu_e']), (p['sigma_g'], p['sigma_e'])
 
 
+def mechanisms(t, gauss):
+    """--ef-freq: every bit of every round, and what the reset's leftover is made of."""
+    args, res, board, st = t.args, t.res, t.board, t.st
+    n, thr0 = args.rounds, t.thr
+    rows = [dict(prep=p, on=0, rounds=0) for p in range(5)] + [dict(prep=p, on=0, rounds=n) for p in (0, 1)] + \
+        [dict(prep=p, on=on, rounds=n) for on in (1, 2) for p in (0, 1, 4)]
+    name = lambda r: '%s, prepared %s' % (('no reset', 'reset ge', 'reset ge+ef')[r['on']], ('rest', 'ge', 'ef ge', 'ge ef ge', 'ge ef')[r['prep']])   # noqa: E731
+    thrs = [int(round(thr0 + x * np.mean(gauss[1]))) for x in args.thr_sigma]
+    if len(set(thrs)) != len(thrs) or max(np.abs(args.thr_sigma)) > 1.5:
+        raise Q.Abort('--thr-sigma: different ones, within 1.5')
+    passes = min(1000, st.ro.get('results', 1024) - 24) // sum(r['rounds'] + 1 for r in rows)
+    nrun = -(-args.shots // passes) * len(thrs)
+    secs = nrun * passes * sum(t.tpre + r['rounds'] * t.rspace + t.relax for r in rows) / (st.g * 1e9)
+    print('  %d rows at %d thresholds, %d runs of %d passes, about %.0f s of play' % (len(rows), len(thrs), nrun, passes, secs))
+    rng, parts = np.random.default_rng(args.seed), []
+    for k in range(nrun):
+        if t.run.out_of_time():
+            res.note('stopped after %d of %d runs: --max-min %.1f' % (k, nrun, args.max_min))
+            break
+        o, h = rng.permutation(len(rows)), k % len(thrs)
+        t.thr = thrs[h]
+        t.template()
+        y = t.play([rows[i] for i in o], passes, 'run %d of %d' % (k + 1, nrun))
+        if y is not None:
+            m = len(y['z'])
+            parts.append(np.stack([np.full(m, k), y['shot'], o[y['row']], y['round'], np.full(m, h), y['z'].real, y['z'].imag]))
+        if k % 20 == 0 or k == nrun - 1:
+            print('  run %d of %d, %.0f s' % (k + 1, nrun, time.time() - t.run.t0))
+    t.run.finish()
+    if not parts:
+        res.note('no run without a fault: nothing to analyse')
+        return
+    run, shot, row, rnd, h, x, y = np.concatenate(parts, axis=1)
+    for nm, v in (('run', run), ('shot', shot), ('row', row), ('round', rnd), ('threshold', h)):
+        res.store('window_' + nm, v.astype(int))
+    res.store('window_I', x)
+    res.store('window_Q', y)
+    res.measure('rows', [dict(r, name=name(r)) for r in rows])
+    res.measure('thresholds', thrs)
+    # the clouds again, from all windows of the run: the calibration's few shots leave an error that would pass for misreads
+    on = np.array([r['on'] for r in rows])[row.astype(int)]
+    c = F.gauss2_hist(x[(on > 0) & (rnd > 0) & (row != 9)], x[np.isin(row, (1, 4, 6, 8, 11)) & (rnd == 0)])
+    if c['ok']:
+        q = {k: v[0] for k, v in c['params'].items()}
+        gauss = (q['mu_g'], q['mu_e']), (q['sigma_g'], q['sigma_e'])
+        res.measure('clouds from all windows', F.jsonable(c))
+
+    w = [LV.excited_weight(x[row == i], *gauss) for i in range(5)]
+    pop = LV.populations(*zip(*w[:4]))
+    print('  e cloud, one readout after: ' + ', '.join('%s %.4f+-%.4f' % (a, *b) for a, b in zip(TAILS, w)))
+    print('  RESULT populations at rest: g %.4f+-%.4f, e %.4f+-%.4f, f %.4f+-%.4f; misread g as e %.4f+-%.4f; ef pulse error %.3f+-%.3f' % (
+        pop['g'], pop['dg'], pop['e'], pop['de'], pop['f'], pop['df'], 1 - pop['total'], pop['dtotal'], pop['x'], pop['dx']))
+    res.measure('populations at rest from the tails', pop)
+    f_weight = w[4][0]
+    print('  prepared f: e cloud %.4f; mean I %+.2f, Q %+.2f sigma from the prepared e' % (f_weight, *(
+        (v[row == 4].mean() - v[row == 1].mean()) / np.mean(gauss[1]) for v in (x, y))))
+
+    us = 1000 * st.g
+    read = st.nr // 16
+    model = LV.Rounds(*gauss, args.t1_us, args.tf_us or args.t1_us / 2, st.woff / us, st.nsamp / 4 / us, max(read - t.wend, 0) / us,
+                      (t.decide - max(read, t.wend)) / us, (t.rspace - t.decide) / us)
+    data = []
+    for hh in range(len(thrs)):
+        for i, r in enumerate(rows):
+            b = (x[(row == i) & (h == hh)] >= thrs[hh]).reshape(-1, r['rounds'] + 1)
+            if len(b):
+                code = b @ (1 << np.arange(r['rounds'], -1, -1))
+                data.append((dict(tail=LV.TAILS[TAILS[r['prep']]], policy=POLICY[r['on']] or None, rounds=r['rounds']), thrs[hh],
+                             np.bincount(code, minlength=2 << r['rounds'])))
+    start = dict(e=max(pop['e'], 0.02), f=max(pop['f'], 0.02), misread=0.02, g_to_e=0.01, e_to_g=0.01, pi_error=0.01, pi_error_reset=0.01, ef_error=0.02)
+    fit, chi2, dof = model.fit(data, start)
+    print('  fit of every pattern of bits: chi2 %.0f for %d degrees of freedom' % (chi2, dof))
+    for k, v in fit.items():
+        print('    %-46s %.4f +- %.4f' % (LV.TEXT[k], *v))
+    res.measure('fit', dict(fit, chi2=chi2, dof=dof))
+    res.check('the fit describes the patterns of bits', chi2 < 2 * max(dof, 1), '%.0f / %d' % (chi2, dof), 'chi2 per degree < 2', required=False)
+    p = {k: v[0] for k, v in fit.items()}
+    left, parts = model.budget(p, ('ge',), 1, thr0)
+    print('  RESULT leftover of the plain reset, one round from rest: %.4f; without each mechanism it is lower by:' % left)
+    for k, v in parts.items():
+        print('    %-46s %+.4f' % (k, v))
+    res.measure('budget of one round from rest, plain reset', dict(parts, leftover=left))
+
+    print('  e cloud at each readout (measured; fitted by the model)')
+    table = {}
+    for i, r in enumerate(rows):
+        for hh in range(len(thrs)) if r['rounds'] else ():
+            sel = (row == i) & (h == hh)
+            v = [LV.excited_weight(x[sel & (rnd == j)], *gauss) for j in range(n + 1)]
+            m = [model.patterns(p, dict(tail=LV.TAILS[TAILS[r['prep']]], policy=POLICY[r['on']] or None, rounds=j), thrs[hh])[1] for j in range(n + 1)]
+            table['%s, threshold %+.2f sigma' % (name(r), args.thr_sigma[hh])] = v
+            print('    %-32s thr %+.2f  %s' % (name(r), args.thr_sigma[hh], '  '.join('%.3f(%.0f) %.3f' % (a, 1000 * b, c) for (a, b), c in zip(v, m))))
+    res.measure('e cloud at each readout', table)
+    best = min(((v[j][0], v[j][1], k, j) for k, v in table.items() if 'reset ge' in k and 'prepared ge,' in k for j in range(1, n + 1)))
+    print('  RESULT lowest leftover from e: %.4f +- %.4f (%s, %d rounds)' % (best[0], best[1], best[2], best[3]))
+    if board.fake:
+        a = args
+        plant = dict(e=a.fake_thermal, f=a.fake_shelf, misread=a.fake_misread, g_to_e=a.fake_up, e_to_g=a.fake_down, pi_error=a.fake_pi_error,
+                     pi_error_reset=a.fake_pi_error + a.fake_cond_error, ef_error=a.fake_ef_error)
+        for k, v in plant.items():
+            res.check('planted: %s' % LV.TEXT[k], abs(fit[k][0] - v) <= 4 * fit[k][1] + 0.003, '%.4f +- %.4f' % fit[k], round(v, 4))
+
+    def draw(ax):
+        for k, v in table.items():
+            if 'prepared ge,' in k:
+                ax.errorbar(range(n + 1), [q[0] for q in v], [q[1] for q in v], fmt='o-', label=k.replace(', prepared ge', ''))
+        ax.set_xlabel('readouts before')
+        ax.set_ylabel('e cloud, from e')
+        ax.legend(fontsize=6)
+    res.plot(draw)
+
+
 def body(board, args, res):
     q2, d = board.q2, board.desc
     if not d.get('bits'):
@@ -380,6 +527,8 @@ def body(board, args, res):
     try:
         t = Test(board, args, res)
         gauss = calibrate(t)
+        if args.ef_freq:
+            return mechanisms(t, gauss)
         rows = [dict(prep=p, on=0, rounds=0) for p in (0, 1)] + \
             [dict(prep=p, on=on, rounds=n) for n in range(1, args.rounds + 1) for on in (0, 1) for p in (0, 1)]
         res.measure('rows', rows)

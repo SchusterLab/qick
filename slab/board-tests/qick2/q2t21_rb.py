@@ -32,17 +32,29 @@ Amplitudes: --max-amp for both tones, --max-amp-r (0.22) for the readout. Dry ru
 memory run on the image's emulator for one shot per length, whose pulses must be those decoded from the memory; all
 shots then play on a simulated qubit (T1, T2, --fake-gate-error per gate, noisy readout) driven by the decoded pulses, and the
 planted error must come back. --dry-fault swap | recovery | missing changes the sequences in the memory.
+
+--ef-freq F (MHz): RB with all three levels. A curve that ends below 1/2 says that the qubit leaves g and e. Then every length is
+read three times, after no pulse, after pi ge and after pi ef, pi ge: these give the populations g, e and f (q2_levels.py). Four
+reference rows (also pi ge, pi ef, pi ge) and one prepared in f give the populations at rest, the ef pulse's error and where f lies.
+Fits: g - e = A p^m, which ends at 0 whatever leaks, so the gate error does not depend on the asymptote; f = f_end + (f_start - f_end) q^m:
+leakage per Clifford L1 = (1 - q) f_end. The error of a gate is (1 - p) / 2 + L1 / 2 per Clifford, divided over its gates. With
+--idle-ns, L1 of the sets separates leakage per gate (the pulses) from leakage per time (heating from e to f). It is compared with the
+heating that the f population at rest asks for: a rate e -> f of f / (e Tf). --ef-amp: pi amplitude at F (default --pi-amp / sqrt 2).
+Choose about 7 --lengths: the time grows with 3 x lengths x sets. --fake-shelf, -misread, -leak (per gate, from e), -ef-error plant them.
 """
 import sys
 import time
 
 import numpy as np
 
+import q2_fit as F
 import q2_harness as Q
+import q2_levels as LV
 import q2_qubit as QQ
 import q2_shots as S1
 
 GATES = ('x180', 'y180', 'x90', 'y90', 'mx90', 'my90')
+EF = len(GATES)                              # its own table entry: pi pulse between e and f (--ef-freq)
 NONE = 254                                   # padding of a sequence table (never written to the memory)
 
 
@@ -68,6 +80,14 @@ def add_args(p):
     p.add_argument('--survival-min', type=float, default=0.85, help='survival at length 0 of the fit, at least')
     p.add_argument('--fake-gate-error', type=float, default=1e-3, help='dry run: planted error per gate, on top of T1 and T2')
     p.add_argument('--fake-y-gain', type=float, default=1.0, help='dry run: strength of the qubit\'s Y drive relative to X')
+    p.add_argument('--ef-freq', type=float, default=None, help='e-f frequency, MHz: measure g, e and f')
+    p.add_argument('--ef-amp', type=float, default=None, help='amplitude of the ef pi pulse (default --pi-amp / sqrt 2)')
+    p.add_argument('--tf-us', type=float, default=None, help='lifetime of f, for the expected heating (default T1 / 2)')
+    p.add_argument('--fake-shelf', type=float, default=0.0, help='f population at rest, held there by heating from e')
+    p.add_argument('--fake-thermal', type=float, default=0.05, help='e population at rest')
+    p.add_argument('--fake-leak', type=float, default=0.0, help='from e to f in every gate')
+    p.add_argument('--fake-misread', type=float, default=0.0, help='g read as e without a change of state')
+    p.add_argument('--fake-ef-error', type=float, default=0.01)
     p.add_argument('--dry-fault', default=None, choices=['swap', 'recovery', 'missing'])
 
 
@@ -175,13 +195,18 @@ class Plan:
             step, per = grid(slot + int(round(idle * g)))
             self.sets.append(dict(idle=idle, step=step, per=per, slot=step * per, ns=step * per / g))
         self.rows = [dict(set=0, m=0, ref='g'), dict(set=0, m=0, ref='e')] + \
-            [dict(set=k, m=m, ref=None) for k in range(len(self.sets)) for m in args.lengths]
+            [dict(set=k, m=m, ref=None, tail=t) for k in range(len(self.sets)) for m in args.lengths
+             for t in (('none', 'ge', 'ef ge') if args.ef_freq else ('none',))]
+        self.rows[0]['tail'], self.rows[1]['tail'] = 'none', 'ge'
+        if args.ef_freq:
+            self.rows[2:2] = [dict(set=0, m=0, ref=t, tail=t) for t in ('ef ge', 'ge ef ge', 'ge ef')]
         self.image, self.kb, self.words, self.D, self.ngate, self.block = [], 0, [], [], [], []
         self.nsegs = []
         for r in self.rows:
             s = self.sets[r['set']]
-            seqs = [np.array([], int)] if r['ref'] == 'g' else [np.array([0])] if r['ref'] else sequences(rng, r['m'], args.seqs, group)
-            longest = max(len(x) for x in seqs) * s['slot']
+            tail = np.array([EF if x == 'ef' else 0 for x in LV.TAILS[r['tail']]], int)
+            seqs = [np.array([], int)] if r['ref'] else sequences(rng, r['m'], args.seqs, group)
+            longest = (max(len(x) for x in seqs) + len(tail)) * s['slot']
             nseg = max(1, -(-longest // 60000))
             if nseg not in self.nsegs:
                 self.nsegs.append(nseg)
@@ -189,6 +214,7 @@ class Plan:
             for x in seqs:
                 if fault and not r['ref']:
                     x = damage(x, fault, frng, group)
+                x = np.concatenate([x, tail]).astype(int)
                 data, places = encode(x, s['step'], s['per'], nseg)
                 self.words.append((self.kb, len(data)))
                 self.D.append((args.head + places * s['step'] + 1) & ~1)
@@ -268,6 +294,11 @@ def drive_tables(board, st, args, plan, gates, env):
             addr[dr] = len(mem) * len(env(dr))
             mem.append(env(dr))
         tb.pulse(freq=st.fw_q, phase=QQ.turns(ph), gain=board.gain_word(amp), env=addr[dr] // 16, dur=len(env(dr)))
+    if args.ef_freq:                                         # without DRAG
+        if 0.0 not in addr:
+            addr[0.0] = len(mem) * len(env(0.0))
+            mem.append(env(0.0))
+        tb.pulse(freq=board.q2.freq_word(args.ef_freq), gain=board.gain_word(args.ef_amp or args.pi_amp / np.sqrt(2)), env=addr[0.0] // 16, dur=len(env(0.0)))
     e = np.concatenate(mem)
     st.check_drive_len(len(e), 'the gate envelopes')
     if np.abs(e.imag).max() > 32767:
@@ -304,17 +335,18 @@ def gate_error(p, group):
 
 
 class FakeQubit:
-    """Two levels with T1, T2 and a depolarizing error per gate. A gate turns by its table entry's amplitude x the area of the
+    """Two levels (and f, only its population: --fake-shelf, --fake-leak, ef pulses) with T1, T2 and a depolarizing error per gate. A gate turns by its table entry's amplitude x the area of the
     envelope's in-phase part, about the axis of its phase. The x180 entry is taken as an exact pi pulse, and the Y drive as
     --fake-y-gain times as strong as the X drive. The quadrature part (DRAG) is taken to cancel the third level, which is not simulated."""
 
     def __init__(self, tb, env, args, g, t1, t2, seed):
-        self.rng, self.g, self.t1, self.t2, self.eps, self.th = np.random.default_rng(seed), g, t1 * 1e3, t2 * 1e3, args.fake_gate_error, 0.05
+        self.rng, self.g, self.t1, self.t2, self.eps, self.th = np.random.default_rng(seed), g, t1 * 1e3, t2 * 1e3, args.fake_gate_error, args.fake_thermal
+        self.f0, self.leak, self.xef, self.tf = args.fake_shelf, args.fake_leak, args.fake_ef_error, (args.tf_us or t1 / 2) * 1e3
         area = lambda p: p.gain * np.sum(env.real[16 * p.env:16 * p.env + p.dur])       # noqa: E731
         ref = [area(tb.pulses[0]), area(tb.pulses[0]) / args.fake_y_gain]
         self.R = np.zeros((256, 3, 3))
         self.R[:] = np.eye(3)
-        for i, p in enumerate(tb.pulses):
+        for i, p in enumerate(tb.pulses[:EF]):
             ph = 2 * np.pi * p.phase / 2 ** 32
             v = np.pi * area(p) * np.array([np.cos(ph) / ref[0], np.sin(ph) / ref[1], 0])
             a = np.linalg.norm(v)
@@ -322,15 +354,21 @@ class FakeQubit:
             self.R[i] = (np.eye(3) + np.sin(a) * k + (1 - np.cos(a)) * k @ k) * (1 - 2 * self.eps)
 
     def excited(self, slots, step):
-        """Excited population after each row of a table of gate places, ``step`` G cycles each."""
-        d1, d2, z0 = np.exp(-step / self.g / self.t1), np.exp(-step / self.g / self.t2), 1 - 2 * self.th
-        v = np.zeros((len(slots), 3))
-        v[:, 2] = z0
+        """Population of e and f after each row of a table of gate places, ``step`` G cycles each."""
+        dt = step / self.g
+        d1, d2, z0 = np.exp(-dt / self.t1), np.exp(-dt / self.t2), 1 - 2 * self.th / (1 - self.f0)
+        heat, cool = self.f0 / self.th / self.tf * dt, dt / self.tf
+        v, f = np.zeros((len(slots), 3)), np.full(len(slots), self.f0)           # v: Bloch vector x population of g and e
+        v[:, 2] = z0 * (1 - f)
         for k in range(slots.shape[1]):
             on = slots[:, k] != NONE
-            w = np.einsum('nij,nj->ni', self.R[slots[:, k]], v) * [d2, d2, d1] + [0, 0, z0 * (1 - d1)]
-            v = np.where(on[:, None], w, v)
-        return (1 - v[:, 2]) / 2
+            w = np.einsum('nij,nj->ni', self.R[slots[:, k]], v) * [d2, d2, d1]
+            w[:, 2] += z0 * (1 - d1) * (1 - f)
+            e = (1 - f - w[:, 2]) / 2
+            up = e * (heat + self.leak * (slots[:, k] < EF)) - f * cool + (e - f) * (1 - self.xef) * (slots[:, k] == EF)
+            w[:, 2] += up                                    # e loses it
+            v, f = np.where(on[:, None], w, v), np.where(on, f + up, f)
+        return (1 + f - v[:, 2]) / 2
 
 
 # ------------------------------------------------------------------------------------------------ the analysis
@@ -358,9 +396,96 @@ def fit_decay(m, y, s):
     return dict(p=p, dp=e[0], r=(1 - p) / 2, dr=e[0] / 2, A=A, dA=e[1], B=B, dB=e[2], start=A + B, dstart=s0, chi2=chi2 / dof)
 
 
+def levels(args, res, plan, row, z, group):
+    """--ef-freq: populations against length, the error of a gate and its leakage."""
+    ref = {r['ref']: i for i, r in enumerate(plan.rows) if r['ref']}
+    zg, ze = z[row == ref['g']], z[row == ref['e']]
+    ax = np.conj(ze.mean() - zg.mean()) / abs(ze.mean() - zg.mean())
+    x = z * ax
+    x, y = x.real, x.imag
+    h = F.gauss2_hist(x[row == ref['g']], x[row == ref['e']])
+    if not res.check('the clouds of g and e are at least 2 sigma apart', h['ok'] and h['significant'], h['summary'], '>= 2'):
+        return None
+    q = {k: v[0] for k, v in h['params'].items()}
+    cl = (q['mu_g'], q['mu_e']), (q['sigma_g'], q['sigma_e'])
+    w = {i: LV.excited_weight(x[row == i], *cl) for i in range(len(plan.rows)) if (row == i).any()}
+    rest = LV.populations(*zip(*(w[ref[t]] for t in ('g', 'e', 'ef ge', 'ge ef ge'))))
+    show = lambda p: 'g %.3f(%.0f) e %.3f(%.0f) f %.3f(%.0f), sum %.3f(%.0f)' % tuple(          # noqa: E731
+        b for n in ('g', 'e', 'f', 'total') for b in (p[n], 1000 * p['d' + n]))
+    print('  at rest: %s; ef pulse error %.3f(%.0f)' % (show(rest), rest['x'], 1000 * rest['dx']))
+    i = ref['ge ef']
+    print('  prepared f: weight of the e cloud %.3f, mean I %+.2f, Q %+.2f sigma from the prepared e' % (
+        w[i][0], *((v[row == i].mean() - v[row == ref['e']].mean()) / np.mean(cl[1]) for v in (x, y))))
+    res.measure('populations at rest', rest)
+    res.check('the ef pulse works', rest['x'] - 2 * rest['dx'] < 0.1, round(rest['x'], 3), 'error < 0.1; else set --ef-amp or --ef-freq', required=False)
+    ng, out = float((group[0] != NONE).sum(axis=1).mean()), []
+    allp = []
+    for k, s in enumerate(plan.sets):
+        ms = sorted({r['m'] for r in plan.rows if not r['ref'] and r['set'] == k})
+        ps = []
+        for m in ms:
+            j = [next(i for i, r in enumerate(plan.rows) if not r['ref'] and (r['set'], r['m'], r['tail']) == (k, m, t)) for t in ('none', 'ge', 'ef ge')]
+            a = np.array([w[i] for i in j])
+            ps.append(LV.raw(1 - a[:, 0], a[:, 1], rest['x']))
+            print('    gate %.1f ns apart, %5d Cliffords: %s' % (s['ns'], m, show(ps[-1])))
+        allp += ps
+        get = lambda n: np.array([p[n] for p in ps])                            # noqa: E731
+        m, pol, dpol, f, df = np.array(ms, float), get('pol'), get('dpol'), get('f'), get('df')
+        (A, lr), C, c1 = LV.least_squares(lambda v: (v[0] * np.exp(-2 * m * np.exp(v[1])) - pol) / dpol, [pol[0], np.log(1e-3)], [0, -14], [1.2, -1], 100)
+        dA, dlr = np.sqrt(np.diag(C))
+        r, dr = float(np.exp(lr)), float(np.exp(lr) * dlr)                      # (1 - p) / 2 per Clifford, p = exp(-2 r)
+        # f, from the value at rest: v = its end, the rate per Clifford, the start; L1 = end x rate goes up, L2 = the rest comes back
+        ff = lambda v: v[0] + (v[2] - v[0]) * np.exp(-m * v[1])                 # noqa: E731
+        tc = s['ns'] * ng / 1e3
+        cool = tc / (args.tf_us or args.t1_us / 2)
+        # the lifetime of f is only known roughly: within a factor of 2
+        (end, k_, f0), C, c2 = LV.least_squares(lambda v: np.concatenate([(ff(v) - f) / df, [(v[2] - rest['f']) / rest['df'], np.log(v[1] * (1 - v[0]) / cool) / 0.7]]),
+                                                             [0.2, 1.2 * cool, rest['f']], [0, cool / 20, 0], [0.6, cool * 20, 0.6], 100)
+        L1, L2, dend = end * k_, (1 - end) * k_, float(C[0, 0] ** 0.5)
+        dL1, dL2 = (float((np.array(v) @ C[:2, :2] @ v) ** 0.5) for v in ([k_, end], [-k_, 1 - end]))
+        rg, drg = (r + L1 / 2) / ng, float(np.hypot(dr, dL1 / 2)) / ng
+        o = dict(name='gate %.1f ns apart' % s['ns'], ns=s['ns'], A=A, dA=dA, r=r, dr=dr, L1=L1, dL1=dL1, L2=L2, dL2=dL2, f_end=end, df_end=dend, rg=rg, drg=drg,
+                 rg_ge=r / ng, chi2=[c1 / max(len(m) - 2, 1), c2 / max(len(m) - 1, 1)])
+        o['heat'] = rest['f'] / max(rest['e'], 1e-3) * cool / 2                  # expected L1: half of g and e is in e
+        o['m'], o['populations'] = ms, ps
+        out.append(o)
+        lim = gate_error_time(s['ns'], args.t1_us, args.t2_us)
+        print('  RESULT %s: error per gate %.3e +- %.1e, of which g-e %.3e and leakage %.3e; coherence limit (T2*) %.3e; chi2 %.1f %.1f' % (
+            o['name'], rg, drg, r / ng, L1 / 2 / ng, lim, *o['chi2']))
+        print('    leakage per Clifford %.2e +- %.1e, back %.2e +- %.1e, f ends at %.3f(%.0f); expected from heating (f at rest): %.2e, end %.3f' % (
+            L1, dL1, L2, dL2, end, 1000 * dend, o['heat'], o['heat'] / (o['heat'] + cool)))
+        res.measure('%s: three levels' % o['name'], o)
+        res.check('%s: the decay of g - e is resolved' % o['name'], dr < r / 3, '%.2e +- %.1e' % (r, dr), 'to better than 1/3')
+        res.check('%s: exponentials describe g - e and f' % o['name'], max(o['chi2']) < 4, [round(c, 2) for c in o['chi2']], 'chi2 per dof < 4', required=False)
+    tot = np.array([[p['total'], p['dtotal']] for p in allp + [rest]])
+    u, du = 1 - np.average(tot[:, 0], weights=tot[:, 1] ** -2), float((tot[:, 1] ** -2).sum() ** -0.5)
+    print('  RESULT 1 - sum of the three: %.4f +- %.4f (g read as e without a change of state, and pulse errors)' % (u, du))
+    res.measure('1 - sum of g, e and f', [u, du])
+    if len(out) > 1:                                                             # L1 per Clifford = a ng + b t
+        t = np.array([o['ns'] * ng / 1e3 for o in out])
+        d = np.array([o['dL1'] for o in out])
+        X = np.stack([np.full(len(t), ng), t], axis=1) / d[:, None]
+        C = np.linalg.pinv(X.T @ X)
+        c = C @ X.T @ (np.array([o['L1'] for o in out]) / d)
+        print('  RESULT leakage: per gate (pulses) %.2e +- %.1e; per us (heating) %.2e +- %.1e, expected from f at rest %.2e' % (
+            c[0], C[0, 0] ** 0.5, c[1], C[1, 1] ** 0.5, out[0]['heat'] / t[0]))
+        res.measure('leakage per gate, and per us', [[c[0], C[0, 0] ** 0.5], [c[1], C[1, 1] ** 0.5]])
+
+    def draw(axs):
+        for o, mk in zip(out, 'os^v'):
+            for n, c in zip('gef', ('C0', 'C1', 'C2')):
+                axs.errorbar(o['m'], [p[n] for p in o['populations']], [p['d' + n] for p in o['populations']], fmt=mk + '-', color=c, label='%s, %.0f ns' % (n, o['ns']))
+        axs.set_xscale('log')
+        axs.set_xlabel('Cliffords')
+        axs.set_ylabel('population')
+        axs.legend(fontsize=6)
+    res.plot(draw)
+    return out, u, du, rest
+
+
 def analyse(args, res, plan, row, seq, z, group):
     """Survival per length, the fits and the error budget."""
-    ref = {r['ref']: z[row == i] for i, r in enumerate(plan.rows) if r['ref']}
+    ref = {r['ref']: z[row == i] for i, r in enumerate(plan.rows) if r['ref'] in ('g', 'e')}
     zg, ze = ref['g'].mean(), ref['e'].mean()
     ax = (ze - zg) / abs(ze - zg)
     x = ((z - zg) * np.conj(ax)).real / abs(ze - zg)                # 0: as g, 1: as e
@@ -372,7 +497,7 @@ def analyse(args, res, plan, row, seq, z, group):
     for k, s in enumerate(plan.sets):
         m, y, dy = [], [], []
         for i, r in enumerate(plan.rows):
-            if r['ref'] or r['set'] != k:
+            if r['ref'] or r['set'] != k or r['tail'] != 'none':
                 continue
             sel = row == i
             q, inv = np.unique(seq[sel], return_inverse=True)
@@ -506,8 +631,9 @@ def body(board, args, res):
     mem.wait_memory()
     res.check('the memory reads back as written', plan.write(mem.mem, d['stream']['mem_bytes']), '%d KB' % plan.kb, 'equal')
     tables = [plan.decode(r) for r in plan.rows]
-    wrong = sum(int((net_clifford(t, plan.group) != 0).sum()) for t, r in zip(tables, plan.rows) if not r['ref'])
-    res.check('every sequence in the memory multiplies out to the identity', wrong == 0, '%d of %d wrong' % (wrong, len(plan.words) - 2), 0)
+    ends = [plan.group[3][0] if LV.TAILS[r['tail']].count('ge') % 2 else 0 for r in plan.rows]              # the tail is not part of the identity
+    wrong = sum(int((net_clifford(t, plan.group) != e).sum()) for t, r, e in zip(tables, plan.rows, ends) if not r['ref'])
+    res.check('every sequence in the memory multiplies out to the identity', wrong == 0, '%d of %d wrong' % (wrong, sum(r['n'] for r in plan.rows if not r['ref'])), 0)
     print('  memory written and checked after %.0f s' % (time.time() - t0))
     tb, stream, opens, e = drive_tables(board, st, args, plan, gates, env)
     read = S1.readout_tables(board, st)
@@ -520,7 +646,7 @@ def body(board, args, res):
     if board.fake:
         emulate(board, st, args, res, plan, words, (tb, stream, opens), read, par)
         fq = FakeQubit(tb, e, args, st.g, args.t1_us, t2, args.seed + 2)
-        pe = np.concatenate([fq.excited(t, plan.sets[r['set']]['step']) for t, r in zip(tables, plan.rows)])
+        pe = np.concatenate([args.fake_misread + (1 - args.fake_misread) * fq.excited(t, plan.sets[r['set']]['step']) for t, r in zip(tables, plan.rows)])
         played = np.concatenate([(t < NONE).sum(axis=1) for t in tables])
     used, z = [], []
     D, ngate = np.array(plan.D), np.array(plan.ngate)
@@ -559,6 +685,21 @@ def body(board, args, res):
     res.store('shot_sequence', plan.shot_seq[used])
     res.store('shot_I', z.real)
     res.store('shot_Q', z.imag)
+    if args.ef_freq:
+        res.measure('rows', plan.rows)
+        three = levels(args, res, plan, plan.shot_row[used], z, plan.group)
+        if board.fake and three:
+            out, u, du, rest = three
+            ng = float((plan.group[0] != NONE).sum(axis=1).mean())
+            res.check('planted: f and e at rest', abs(rest['f'] - args.fake_shelf) < 4 * rest['df'] and abs(rest['e'] - args.fake_thermal) < 4 * rest['de'],
+                      [round(rest['f'], 3), round(rest['e'], 3)], [args.fake_shelf, args.fake_thermal])
+            res.check('planted: misread', abs(u - args.fake_misread) < 4 * du + 0.01, '%.4f +- %.4f' % (u, du), args.fake_misread)
+            for f in out:
+                want = 0.5 - 0.5 * (1 - 2 * args.fake_gate_error) * (1 - 2 * gate_error_time(f['ns'], args.t1_us, t2))
+                leak = ng * (args.fake_leak + args.fake_shelf / args.fake_thermal * f['ns'] / 1e3 / (args.tf_us or args.t1_us / 2)) / 2
+                res.check('%s: the planted error between g and e comes back' % f['name'], abs(f['rg_ge'] - want) <= 3 * f['dr'] / ng, '%.3e +- %.1e' % (f['rg_ge'], f['dr'] / ng), '%.3e' % want)
+                res.check('%s: the planted leakage comes back' % f['name'], abs(f['L1'] - leak) <= 3 * f['dL1'], '%.2e +- %.1e' % (f['L1'], f['dL1']), '%.2e' % leak)
+        return
     out = analyse(args, res, plan, plan.shot_row[used], plan.shot_seq[used], z, plan.group)
     if board.fake:
         for f in out:

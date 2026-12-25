@@ -2853,3 +2853,20 @@ Two board tests for `g1-bfg1-branch`, dry runs only. Checks: `slab/tests/test_qi
 - DRAG sign: the dry-run transmon of `q2_qubit.py` drives with eps a^+, but a generator that plays Re[env exp(+j theta)] drives
   with conj(eps) a^+. The best beta of the simulation therefore has the opposite sign from a real qubit's. Found by
   calculation, not measured; the crossing that q2t11 measures on a qubit is right either way. Not changed here.
+
+## 2026-12-24: three levels in the RB and reset tests (`--ef-freq`, branch `lab/qick2-qubit-tests`)
+
+- Why: two readout clouds do not mean two levels. If f lies in the e cloud, an f population looks like e, a ge pi pulse does not move it,
+  a reset cannot remove it, and an RB curve ends below 1/2.
+- Pi pulses before the readout (none; ge; ef ge) move g, e or f into the g cloud: three rows give three populations. A
+  readout that shows g as e without changing the state lowers their sum below 1, so it cannot be taken for f. A fourth row (ge ef ge)
+  gives the error of the ef pulse.
+- An f population at rest is itself enough for an RB curve to end low: with a fixed rate e -> f from heating, driving the qubit keeps
+  e near 1/2 instead of its small value at rest, and f rises with it. The end is then the same for every gate spacing; leakage in the
+  pulses gives an end that falls with the spacing. The second set (`--idle-ns`) tells them apart. In RB, g - e ends at 0 in either case.
+- Reset: the likelihood of every pattern of bits in up to five readouts separates the causes because they repeat differently: f stays,
+  a misread does not, a transition changes all later readouts. Dry runs with each cause planted alone: it comes back, the others stay
+  at zero (`test_reset_mechanisms`, `test_rb_three_levels`).
+- After a 1, pi ge then pi ef: e goes to g in one round, f in two.
+- The first version of q2t22 kept only the last readout of a row, so such questions could not be answered from its shots. With
+  `--ef-freq` every readout is stored.

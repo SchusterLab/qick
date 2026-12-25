@@ -1,9 +1,9 @@
 /* Rounds of readout with the reset decision in the drive player (board test q2t22_reset; images with
    [player] bits = true, slab/notes/qick2-bits.md). The conductor starts blocks and windows and never reads a result.
 
-   Row p = s mod NROWS, ROW[p] = prep | active << 1 | rounds << 4. Shot s at T:
-     prep: the drive's block PREP at T;
-     active: the drive's block DBASE + rounds - 1 at T + TPRE: it ends in a decision on result bit rounds - 1, plays the pi
+   Row p = s mod NROWS, ROW[p] = prep | active << 1 | rounds << 4 | prep block << 8 | decision block << 16. Shot s at T:
+     prep: the drive's prep block at T;
+     active: the drive's decision block at T + TPRE: it ends in a decision on result bit rounds - 1, plays the pi
        pulse or not, and goes on by itself to the block of the next round (bit rounds - 2, ..., 0);
      round j = 0 .. rounds (the last one is the final readout) at R = T + TPRE + j RSPACE: the readout block, and a window
        WOFF later that writes result bit rounds - 1 - j (bit 4 for the final one).
@@ -12,7 +12,7 @@
    Tag: 0x4000 (0x8000 for the final one) | j << 9 | p << 4 | bit.
    Parameter block (Q2_PARAMS, int32):
      P[0] NSHOTS  P[1] RELAX (G, even)  P[2] LEAD (G)  P[3] WOFF (G, even)  P[4] drive tone  P[5] readout tone
-     P[6] readout target  P[7] readout block  P[8] PREP  P[9] DBASE  P[10] TPRE (even)  P[11] RSPACE (even)
+     P[6] readout target  P[7] readout block  P[8] P[9] not used  P[10] TPRE (even)  P[11] RSPACE (even)
      P[12] NROWS (1..31)  P[13] template  P[24 + p] ROW[p] */
 #include "qick2.h"
 #include "q2_build.h"
@@ -29,9 +29,9 @@ int main(void) {
     uint32_t row = (uint32_t)P[24 + p], nr = row >> 4 & 15;
     while (q2_time() + lead < T) {
     }
-    if (row & 1) q2_start_at(drive, (uint32_t)P[8], T + Q2_PLAYER_OFFSET);
+    if (row & 1) q2_start_at(drive, row >> 8 & 255, T + Q2_PLAYER_OFFSET);
     uint64_t R = T + tpre;
-    if ((row & 2) && nr) q2_start_at(drive, (uint32_t)P[9] + nr - 1, R + Q2_PLAYER_OFFSET);
+    if ((row & 2) && nr) q2_start_at(drive, row >> 16 & 255, R + Q2_PLAYER_OFFSET);
     for (uint32_t j = 0; j <= nr; j++, R += rspace) {
       while (q2_time() + lead < R) {
       }

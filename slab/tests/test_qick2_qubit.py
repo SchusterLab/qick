@@ -258,3 +258,51 @@ def test_play_on_the_simulated_registers(image):
     r = S1.Runner(board, SimpleNamespace(max_min=1), res, st, [0x13] * 8, [(0, tb, (), None), (1, tb, (), None)])
     plan = dict(tag=[1], t=[0], seconds=0.01, drive=lambda rr: 1, read=1)
     assert r.play([1, 1000], plan, "run") is None and "0 results, 1 planned" in seen[-1][1]
+
+
+# ------------------------------------------------------------------------------------------------ three levels (--ef-freq)
+def test_populations_from_tails():
+    """The four tails give back g, e, f, the misread and the ef error from exact weights; the misread changes only the sum."""
+    import q2_levels as LV
+    m = LV.Rounds((0, 1), (1, 1), 1e9, 1e9, 0, 1, 0, 0, 0)
+    for u, x in ((0, 0), (0.05, 0.1)):
+        p = dict(e=0.2, f=0.11, misread=u, g_to_e=0, e_to_g=0, pi_error=0, pi_error_reset=0, ef_error=x)
+        w = [m.patterns(p, dict(tail=LV.TAILS[t], policy=None, rounds=0), 0.5)[1] for t in ("none", "ge", "ef ge", "ge ef ge")]
+        r = LV.populations(w, [0.01] * 4)
+        assert np.allclose([r["g"], r["e"], r["f"], r["total"], r["x"]], [0.69, 0.2, 0.11, 1 - u, x], atol=1e-3)
+
+
+def test_rounds_model_sums_to_one():
+    import q2_levels as LV
+    m = LV.Rounds((0, 4), (1, 1), 220, 110, 1, 3.5, 0.5, 0.4, 0.2)
+    p = dict(e=0.2, f=0.1, misread=0.02, g_to_e=0.02, e_to_g=0.01, pi_error=0.01, pi_error_reset=0.03, ef_error=0.02)
+    q, w = m.patterns(p, dict(tail=("ge",), policy=("ge", "ef"), rounds=4), 2.0)
+    assert len(q) == 32 and abs(q.sum() - 1) < 1e-9 and q.min() > 0 and 0 < w < 1
+    left, parts = m.budget(p, ("ge",), 1, 2.0)
+    assert parts["f at rest (not moved by a ge pulse)"] > 0.08 and all(v > 0 for v in parts.values()) and left > 0.15
+
+
+PLANTS = {"shelf": ["--fake-shelf", "0.12"], "misread": ["--fake-misread", "0.08"], "readout": ["--fake-up", "0.05", "--fake-down", "0.03"],
+          "pulse": ["--fake-cond-error", "0.1"], "ef": ["--fake-shelf", "0.12", "--fake-ef-error", "0.08"], "overlap": ["--fake-separation", "3"]}
+
+
+@needs_gcc
+@pytest.mark.parametrize("plant", PLANTS)
+def test_reset_mechanisms(image, tmp_path, plant):
+    """Every mechanism planted alone comes back, and none of the others is blamed for it."""
+    rc, ok, meas, out = dry(image, tmp_path, "q2t22_reset", "--ef-freq", "4400", "--fake-thermal", "0.2", "--read-us", "5", "--window-ns", "4000",
+                            *PLANTS[plant])
+    assert rc == 0 and sum(k.startswith("planted:") for k in ok) == 8, out[-4000:]
+    assert ok["emulator: one shot of each of 13 rows plays the pulses that the bits ask for, at their times"]
+    b = meas["budget of one round from rest, plain reset"]
+    assert abs(b["f at rest (not moved by a ge pulse)"]) < 0.02 or plant in ("shelf", "ef")
+
+
+@needs_gcc
+@pytest.mark.parametrize("plant", [["--fake-shelf", "0.12", "--fake-thermal", "0.2"], ["--fake-leak", "4e-4", "--fake-ef-error", "0.05"],
+                                   ["--fake-misread", "0.08", "--fake-thermal", "0.2"]])
+def test_rb_three_levels(image, tmp_path, plant):
+    """Heating, leakage per gate, and a misread: the gate error, the leakage and the populations come back."""
+    rc, ok, meas, out = dry(image, tmp_path, "q2t21_rb", "--ef-freq", "4400", "--idle-ns", "80", "--lengths", "1", "60", "200", "600", "1000", "1600",
+                            "2500", "--fake-gate-error", "2e-4", *plant)
+    assert rc == 0 and sum("comes back" in k for k in ok) == 4 and ok["planted: misread"], out[-4000:]
