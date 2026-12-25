@@ -9,7 +9,7 @@ module tb_stream;
 parameter int N = 1;
 parameter int OUTST = 4;
 parameter bit FRM = 0;             // players with the frame ledger
-localparam int NF = FRM ? 8 : 2;
+parameter bit [63:0] NFS = {16{4'd8}};      // FRM: frames of channel g in bits 4g+3:4g (bench.py --frames=3,8,1)
 parameter int RBW = 4;
 localparam int TW = 48, PAW = 8, SAW = 12, BAW = 8, TAW = 8, NC = N + 1, CW = $clog2(NC);
 localparam int MB = 18;                          // memory: 2^18 beats of 32 B
@@ -81,6 +81,7 @@ logic run = 0;
 wire [N-1:0] fin;
 string csname;
 generate for (genvar g = 0; g < N; g++) begin : G
+   localparam int NF = FRM ? int'(NFS[4*g +: 4]) : 2;
    logic cmd_valid = 0;  logic [BAW-1:0] cmd_blk;  logic [TW-1:0] cmd_time;
    logic [3:0] slot_we = '0;  logic [127:0] slot_wdata;
    logic tslot_valid = 0;  logic [2:0] tslot_idx;  logic [31:0] tslot_data;  logic [TW-1:0] tslot_time;

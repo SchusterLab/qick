@@ -213,6 +213,11 @@ def main():
     P_OUT = 15 - (schema.SLIM_CLOCKS if schema.player_slim(c) else 0)
     global FRAMES_ON
     FRAMES_ON = schema.player_frames(c)
+    # the fixed times below hold for two tones; each further one adds a table load over the bus and its commands
+    global ST_START
+    more = max(0, len(P["tones"]) - 2)
+    ST_START += 30000 * more
+    FRM.update(period=FRM["period"] + 2200 * more, lead=FRM["lead"] + 2200 * more)
     DESC.clear()
     DESC.update(desc)
     global RO_QD
@@ -785,9 +790,15 @@ def cstream_check(c, P, g, reads, cst, envs, arr_all, pushed, fails):
 FRM = dict(shots=6, period=5200, lead=4300, head=2500, seed=0x2468ACE, shift=20, kb=300)
 
 
+def frames_missing(P):
+    """Mask of the tones that s3_frames.c sends commands for a frame they do not have."""
+    return sum(1 << t["index"] for t in P["tones"] if t["index"] % 2 == 0 and drv.frame_count(DESC, t["index"]) < 8)
+
+
 def frames_phase(c, P, v, reg, gdir, strm):
-    """[player] frames: sw/s3_frames.c prepares eight frames and rates per shot and tone; the shot loads them,
-    plays pulses of all eight frames, frame updates and pulses from a stream, and reads all frames again."""
+    """[player] frames: sw/s3_frames.c prepares each tone's frames and rates per shot; the shot loads them,
+    plays pulses of all its frames, frame updates and pulses from a stream, and reads all frames again. Where a channel has
+    fewer than eight, frame 7 is also named: by commands at the end (even tones) or by a pulse of the last block (odd)."""
     kb = c["conductor"]["memory_kb"]
     prefix = os.path.join(v.work, "s3_frames")
     subprocess.run([os.path.join(Q2, "sw", "build.sh"), prefix, os.path.join(Q2, "sw", "s3_frames.c"), str(kb), f"-I{gdir}"], check=True)
@@ -798,26 +809,28 @@ def frames_phase(c, P, v, reg, gdir, strm):
     v.mark("frames_load")
     for t in P["tones"]:
         i = t["index"]
-        tb = Tables(drv.default_cfg(ledger=True))
+        nf = drv.frame_count(DESC, i)
+        tb = Tables(dataclasses.replace(drv.default_cfg(ledger=True, nframes=nf), frame_check=False))
         fw = 0x0A3D70A4 + 0x01234567 * i
         tb.pulse(freq=0, phase=0, gain=0, env=0, dur=0, load=True)
-        for k in range(8):
+        for k in range(nf):
             tb.pulse(freq=fw + 0x00345678 * k, phase=k << 28, gain=6000 + 500 * k, env=k, dur=32, frame=k,
                      when=["none", "before", "after", "set"][k % 4], inc=0x11111111 * k)
-        for k in range(8):                                # updates alone, their value from the stream's record
+        for k in range(nf):                               # updates alone, their value from the stream's record
             tb.pulse(freq=0, phase=0, gain=0, env=0, dur=0, frame=k, when=["before", "set"][k % 2], inc=0)
-        tb.block([(0, 8)] + [(1 + k, 12 + 3 * k) for k in range(8)], length=K["head"], next=Fixed(1))
+        tb.block([(0, 8)] + [(1 + k, 12 + 3 * k) for k in range(nf)], length=K["head"], next=Fixed(1))
         tb.block([], length=8, reps=3, next=Fixed(2))
-        tb.block([(1 + k, 2 + 3 * k) for k in range(8)], length=40)
+        miss = [tb.pulse(freq=fw, phase=1 << 29, gain=7000, env=1, dur=32, frame=7, when="after", inc=99)] if nf < 8 and i % 2 else []
+        tb.block([(1 + k, 2 + 3 * k) for k in range(nf)] + [(x, 30) for x in miss], length=40)
         d = b""
         for _ in range(3):
             rec, at = [], 2
             for _ in range(60):
                 if rng.random() < 0.5:
-                    rec.append((int(rng.integers(9, 17)), at, 0, 3, int(rng.integers(0, 1 << 32))))
+                    rec.append((int(rng.integers(1 + nf, 1 + 2 * nf)), at, 0, 3, int(rng.integers(0, 1 << 32))))
                     at += 1
                 else:
-                    rec.append((int(rng.integers(1, 9)), at, 0, 1, int(rng.integers(0, 1 << 32))))
+                    rec.append((int(rng.integers(1, 1 + nf)), at, 0, 1, int(rng.integers(0, 1 << 32))))
                     at += int(rng.integers(2, 5))
             d += sm.segment(sm.FULL64, at + 6, rec)
         tbs.append(tb)
@@ -835,7 +848,7 @@ def frames_phase(c, P, v, reg, gdir, strm):
             else:
                 v.p(r + drv.STATUS, 0, 0)
         v.w(r + drv.CTRL, 0)
-    load_program(v, cr, words, [K["shots"], K["period"], K["lead"], 0, 0, K["seed"], len(P["tones"]), K["shift"]], kb * 1024)
+    load_program(v, cr, words, [K["shots"], K["period"], K["lead"], frames_missing(P), 0, K["seed"], len(P["tones"]), K["shift"]], kb * 1024)
     v.mark("frames_run")
     v.w(cr + 0x00, 1)
     v.p(cr + 0x04, 1, 1)
@@ -879,19 +892,21 @@ def frames_check(c, P, g, reads, frm, envs, arr_all, pushed, fails):
         sched = phase_cmds(P, g, arr_all, pushed, i, lo, hi)
         t0 = sched[0][0] - 10
         q = rr[NR * i:NR * (i + 1)]
-        end = (sched[-1][1] >> 32 & (1 << 48) - 1) + K["head"] + 2000
+        end = max(w >> 32 & (1 << 48) - 1 for _, w in sched if w >> 164 & 7 == drv.OP_START_AT) + K["head"] + 2000
         p = model_tone(frm["tbs"][i], sched, t0, end, [frm["data"][i]], [1], {0: 0})
         res = types.SimpleNamespace(pulses=[r[1] for r in p.log if r[0] == "pulse"])
         # the frames run on at their rates: take the model to the snapshot's cycle
         dt = (q[2] - drv.FRAMES_LAG - (t0 + p.t)) % (1 << 32)
         dt -= (dt >> 31) << 32
-        want = [(p.frames.get(k, 0) + p.rate[k] * dt) % (1 << 32) for k in range(8)]
+        nf = drv.frame_count(DESC, i)
+        want = [(p.frames.get(k, 0) + p.rate[k] * dt) % (1 << 32) if k < nf else 0 for k in range(8)]
         npl = sum(e.dur > 0 for e in res.pulses)
-        ok = q[0] & 0xFF == 0 and q[1] == npl and q[3:] == want and len(sched) == 17 * K["shots"]
+        ok = q[0] & 0xFF == (0x80 if nf < 8 else 0) and p.no_frame == (nf < 8) and q[1] == npl and q[3:] == want
+        ok = ok and len(sched) == (2 * nf + 1) * K["shots"] + 2 * (frames_missing(P) >> i & 1)
         fl = p.flags
         ok = ok and not (fl.late or fl.underrun or fl.stale or fl.overlap)
         print(f"frames: tone {i}: {len(sched)} commands, {q[1]} pulses (model {npl}, and {len(res.pulses) - npl} updates alone), flags 0x{q[0] & 0xFF:X}, "
-              f"eight frames read back at player time {q[2] - drv.FRAMES_LAG}: {'ok' if ok else 'FAIL'}")
+              f"its {nf} frames read back at player time {q[2] - drv.FRAMES_LAG}: {'ok' if ok else 'FAIL'}")
         if not ok:
             fails.append(f"frames: tone {i}: read {[hex(x) for x in q]}, model {npl} {[hex(x) for x in want]} {fl}")
         ch.setdefault(t["channel"], []).append((t0, expected_tone(res, t0, envs[i], end + 200)))

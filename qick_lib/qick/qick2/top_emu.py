@@ -325,6 +325,10 @@ class Q2Emu:
         cfg, tb = tables_and_cfg
         if isinstance(tb, tuple):
             tb = tb[0]
+        i = self._tone(tone)
+        if ((self.desc["tones"][i].get("player") or {}).get("params") or {}).get("FRAMES"):
+            tb = drv.fit_frames(tb, drv.frame_count(self.desc, i), drv.channel_name(self.desc, i))
+            cfg = tb.cfg if tb.cfg.ledger else cfg
         self._tables[self._tone(tone)] = (cfg, tb)
 
     def template(self, ro, idx, pinc, phase=0, nm1=127, wen=0, waddr=0, thr=0, trace=0):

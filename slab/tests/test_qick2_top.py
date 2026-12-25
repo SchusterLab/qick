@@ -1358,7 +1358,7 @@ def test_cmd_slice(tmp_path):
     # x16-ref, the configuration it was made for, and its successors set it (and no other configuration does)
     for f in sorted(os.listdir(os.path.join(Q2, "configs"))):
         cx, _ = schema.normalize(schema.load(os.path.join(Q2, "configs", f)))
-        assert bool((cx["conductor"] or {}).get("cmd_slice")) == (f in ("x16-ref.toml", "x16-slim.toml", "x16-stream.toml")), f
+        assert bool((cx["conductor"] or {}).get("cmd_slice")) == (f in ("x16-ref.toml", "x16-slim.toml", "x16-stream.toml", "x16-frames3.toml")), f
 
 
 def test_emulator_cmd_slice(tmp_path):
@@ -2248,21 +2248,124 @@ def test_player_options_off(opt):
     c, _ = schema.normalize(raw)
     raw = schema.load(f)
     raw["player"][opt] = False
+    if opt == "frames":
+        del raw["player"]["frame_count"]             # (alone it is an error)
     c0, _ = schema.normalize(raw)
     del raw["player"][opt]
     c1, _ = schema.normalize(raw)
     assert c0 == c1 and gen.cfg_hash(c0) == gen.cfg_hash(c1) != gen.cfg_hash(c)
+    if opt == "frames":
+        assert "frame_count" not in c0["player"]
     word = {"frames": ".FRAMES(1)", "bits": "q2_bits"}[opt]
     assert word not in gen.gen_core(c0, gen.plan(c0)) and word in gen.gen_core(c, gen.plan(c))
 
 
+def test_frame_count_config():
+    """[player] frame_count: 3 unless set, per channel; in the HDL, the description and q2_build.h; wrong ones refused."""
+    raw = schema.load(os.path.join(Q2, "configs", "s3-bf1-chip-frames.toml"))
+    c, _ = schema.normalize(copy.deepcopy(raw))
+    P = gen.plan(c)
+    assert c["player"]["frame_count"] == 3 and [schema.frame_count(c, i) for i in range(2)] == [3, 8]
+    hdl = gen.gen_core(c, P)
+    assert hdl.count(".NFRAMES(3)") == 2 and hdl.count(".NFRAMES(8)") == 1
+    assert "Q2_FRAME_COUNTS {3, 3, 8}" in gen.gen_c_header(c, P)
+    for where, v in ((None, 0), (None, 9), (None, True), (1, "3"), (0, 0)):
+        bad = copy.deepcopy(raw)
+        (bad["player"] if where is None else bad["channels"][where])["frame_count"] = v
+        with pytest.raises(schema.ConfigErrors, match="1 to 8"):
+            schema.normalize(bad)
+    del raw["player"]["frames"]
+    with pytest.raises(schema.ConfigErrors, match=r"channels\[1\] \(m\).*frames = true"):
+        schema.normalize(raw)
+
+
+@pytest.fixture(scope="module")
+def frames_image(tmp_path_factory):
+    d = tmp_path_factory.mktemp("frames")
+    c, _ = schema.normalize(schema.load(os.path.join(Q2, "configs", "s3-bf1-chip-frames.toml")))
+    return d, gen.generate(c, str(d), uid=1)["desc"]
+
+
+def test_frame_count_library(frames_image):
+    """A frame a channel does not have is refused by the tables, the loader, the commands and the emulator, naming the
+    channel and its count; the rates are at 8.. for every count."""
+    from qick.qick2 import player_drv as drv, top, top_emu
+    from qick.qick2.player_emu import Cmd, Inp, Player, Tables
+    desc = frames_image[1]
+    q2 = top.Qick2Core.__new__(top.Qick2Core)
+    q2.desc = desc
+    assert [q2.frame_count(i) for i in range(3)] == [3, 3, 8]
+    with pytest.raises(ValueError, match="different numbers"):
+        q2.player_cfg()
+    err = r"channel q has 3 phase frames \(0\.\.2\)"
+    cfg = q2.player_cfg("drive")
+    assert (cfg.nFrames, q2.player_cfg(2).nFrames) == (3, 8)
+    tb = Tables(cfg)
+    tb.pulse(gain=1, dur=16, frame=2)
+    with pytest.raises(ValueError, match=err):
+        tb.pulse(gain=1, dur=16, frame=3)
+    with pytest.raises(ValueError, match=err):
+        tb.frame_load([0] * 4)
+    for f in (lambda: drv.cmd_frame(3, 0, cfg), lambda: drv.cmd_prepare(3, 0, cfg), lambda: drv.cmd_prepare(11, 0, cfg)):
+        with pytest.raises(ValueError, match=err):
+            f()
+    drv.cmd_prepare(10, 0, cfg)
+    tb.block([(0, 0)], length=8)
+    for w in (drv.cmd_frame(3, 5), drv.cmd_prepare(3, 5), drv.cmd_prepare(11, 5)):
+        with pytest.raises(ValueError, match=err):
+            Player(tb).run(5, drv.cmd_inputs([(1, w)], cfg))
+    p = Player(tb)
+    p.run(5, {0: Inp([Cmd.prepare(10, 7), Cmd.prepare(2, 9)])})
+    assert (p.fpre, p.fprw) == ([0, 0, 9], [0, 0, 7])
+    # tables compiled for another channel: taken if they use no more than this one has
+    big = Tables(q2.player_cfg("multimode"))
+    big.pulse(gain=1, dur=16, frame=2)
+    big.block([(0, 0)], length=8)
+    big.frame_load([1, 2, 3], [4, 5, 6])
+    ops = drv.load_ops(big, nframes=3, channel="q")
+    ad = [ops[i + 1][2] for i, o in enumerate(ops) if o == ("w", drv.SEL, drv.TBL["frames"])]
+    assert ad == [0, 1, 2, 8, 9, 10]
+    em = top_emu.Q2Emu(desc)
+    em.tables("drive", (big.cfg, big))
+    for change in (lambda: big.pulse(gain=1, dur=16, frame=5), lambda: big.frame_load([0] * 4 + [1]), lambda: big.frame_load([], [0] * 4 + [1])):
+        n = len(big.pulses)
+        change()
+        for f in (lambda: drv.load_ops(big, nframes=3, channel="q"), lambda: em.tables("drive", (big.cfg, big))):
+            with pytest.raises(ValueError, match=err):
+                f()
+        em.tables("multimode", (big.cfg, big))
+        del big.pulses[n:]
+        big.frame_load([])
+    old = copy.deepcopy(desc)                      # an image from before frame_count: eight
+    del old["tones"][0]["player"]["params"]["NFRAMES"]
+    assert drv.frame_count(old, 0) == 8
+
+
+@pytest.mark.skipif(not os.path.exists(GCC), reason="no RISC-V GCC")
+def test_frame_count_conductor(frames_image, tmp_path):
+    """q2_frame and q2_frame_prepare with a constant frame that the tone does not have do not compile."""
+    d = frames_image[0]
+    for body, ok in (("q2_frame(0, 2, 1); q2_frame_prepare(1, Q2_RATE(2), 1); q2_frame(2, 7, 1);", True), ("q2_frame(0, 3, 1);", False),
+                     ("q2_frame_prepare(1, 3, 1);", False), ("q2_frame_prepare(1, Q2_RATE(3), 1);", False), ("q2_frame(2, 8, 1);", False)):
+        for inc in ('#include "qick2.h"\n#include "q2_build.h"\n', '#include "q2_build.h"\n#include "qick2.h"\n'):
+            (tmp_path / "t.c").write_text(inc + "int main(void) { %s return 0; }\n" % body)
+            r = subprocess.run([GCC, "-march=rv32im_zicsr", "-mabi=ilp32", "-O2", "-Wall", "-Werror", "-ffreestanding", "-c", "-I", str(d), "-I",
+                                os.path.join(Q2, "sw"), str(tmp_path / "t.c"), "-o", str(tmp_path / "t.o")], capture_output=True, text=True)
+            assert (r.returncode == 0) == ok, (body, r.stderr)
+            assert ok or "no such phase frame" in r.stderr
+
+
 @pytest.mark.skipif(not os.path.exists(GCC), reason="no RISC-V GCC")
 @pytest.mark.parametrize("script,faults", [("q2t18_condstream", ["stuck", "drop"]), ("q2t19_frames", ["rate", "set", "frame"]),
-                                          ("q2t20_bits", ["off", "second", "slow"])])
+                                          ("q2t20_bits", ["off", "second", "slow"]), ("q2t19_frames 1 3", ["rate", "set", "frame"])])
 def test_branch_image_board_tests(script, faults, tmp_path):
     """q2t18, q2t19 and q2t20 on the emulator of g1-bfg1-branch: they pass, and fail with every planted fault."""
     from q2cfg import deliver
-    c, _ = schema.normalize(schema.load(os.path.join(Q2, "configs", "g1-bfg1-branch.toml")))
+    raw = schema.load(os.path.join(Q2, "configs", "g1-bfg1-branch.toml"))
+    script, *counts = script.split()               # other frame counts per channel
+    for ch, k in zip(raw["channels"], counts):
+        ch["frame_count"] = int(k)
+    c, _ = schema.normalize(raw)
     img = tmp_path / "img"
     desc = gen.generate(c, str(img), uid=1)["desc"]
     for p, extra in deliver.programs(desc, str(img)):

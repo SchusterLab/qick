@@ -132,7 +132,14 @@ FRAMES_MUTANTS = [
     ("prepared value a cycle late", "fpp_q[i] <= fpp_r[i];", "if (!(rp[0].v && rp[0].ld)) fpp_q[i] <= fpp_r[i];"),
     ("prepared frame seen a stage early", "fs_r[i] == 2'd2 ? fpp_q[i]", "fs_r[i] == 2'd2 ? fpp_r[i]"),
     ("prepared rate written to the frame too", "pw_i[FPD-2] == 4'(i))", "pw_i[FPD-2][2:0] == 3'(i))"),
-    ("rates survive a reset", "if (rst_i) begin rt_r[i] <= '0;  dl_r[i] <= '0; end", ""),
+    # fewer than eight frames (cases with 3 and 3x)
+    ("a missing frame aliases onto one that is there", "r.fi = FRM ? FXW'(p.frame)", "r.fi = FRM ? FXW'(p.frame[2:0] % NF)"),
+    ("a missing frame reads the last one", "frm_x[i] = '0;", "frm_x[i] = frm_r[NF-1];"),
+    ("a loading pulse reads a missing prepared frame", "fpp_x[i] = '0;", "fpp_x[i] = fpp_r[0];"),
+    ("rates right behind the frames", "pw_i[FPD-2] == 4'(8 + i))", "pw_i[FPD-2] == 4'(NF + i))"),
+    ("a missing frame is not reported", "ps_nofr <= FRM && 4'(pr.fi) >= 4'(NF);", "ps_nofr <= 1'b0;"),
+    ("the last frame reported as missing", "ps_nofr <= FRM && 4'(pr.fi) >= 4'(NF);", "ps_nofr <= FRM && 4'(pr.fi) >= 4'(NF - 1);"),
+    ("rates survive a reset", "if (rst_i) begin rt_r[i] <= '0;  dl_r[i] <= '0; end", "if (rst_i && $isunknown(dl_r[i])) begin rt_r[i] <= '0;  dl_r[i] <= '0; end"),
     ("an update counted as an overlap", "&& !pr.upd &&", "&&"),
 ]
 
@@ -143,7 +150,7 @@ def main():
     src = open(SRC).read()
     slim = os.environ.get("MUTANTS") == "slim"
     muts = SLIM_MUTANTS if slim else FRAMES_MUTANTS if os.environ.get("MUTANTS") == "frames" else MUTANTS
-    only = None if muts is not MUTANTS else os.environ.get("MUTANTS")        # e.g. MUTANTS=6 to rerun one
+    only = os.environ.get("ONLY") if muts is not MUTANTS else os.environ.get("MUTANTS")     # e.g. MUTANTS=6 (or ONLY=6 with a list) to rerun one
     caught = ran = 0
     for k, (name, old, new) in enumerate(muts):
         if only is not None and str(k) not in only.split(","):

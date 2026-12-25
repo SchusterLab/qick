@@ -19,8 +19,9 @@ def case_vectors(case, W, nslots, nlevels, nframes, early=0):
     out = [f"case {case['name']} {case['ncycles']}"]
     for i, p in enumerate(case["pulses"]):
         out.append(f"p {i} {pulse_word(p, W):x}")
-    for i, v in enumerate(case.get("prepared", [])):
-        out.append(f"P {i} {v}")
+    pre = case.get("prepared", [])                # the frames, then their rates: at 0.. and 8.. for every number of frames
+    for i, v in enumerate(pre):
+        out.append(f"P {i if 2 * i < len(pre) else i - len(pre) // 2 + 8} {v}")
     for i, e in enumerate(case["sched"]):
         out.append(f"s {i} {entry_word(e, W, case['pulses']):x}")
     tg, tbase = [], []

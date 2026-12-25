@@ -2847,3 +2847,10 @@ Trial 2 of `x16-stream` routes completely: setup -0.068 ns (494 endpoints, all o
 met. Not a delivery: it misses setup and lacks the ring RAMs' own enable. Full build from the current RTL started. The
 conductor-port bench passes with the ring enable (14 runs, 0 problems). What frames, streaming, slots and fewer
 channels would save, measured: `slab/notes/qick2-stream-rtl.md`, section 8.
+
+## 2026-12-25: the number of phase frames is a setting per channel
+
+`frame_count`, 1 to 8, default 3, for the image and per channel. Frame k and its rate keep their numbers at every count. A
+frame a channel lacks is refused by name in the library, the compiler and the emulator; the player does not alias it onto another one
+but reads 0, updates nothing and sets `unsupported`. Three frames save 506 LUT per tone against eight (synthesis, same RTL).
+Rules, checks and costs: `slab/notes/qick2-frames.md`. A 16-channel image with three frames everywhere (`x16-frames3`) is next.

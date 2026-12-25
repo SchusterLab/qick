@@ -149,6 +149,7 @@ stream = true
 slim = true
 stream = true
 frames = true
+frame_count = 8
 bits = true
 
 [generator]

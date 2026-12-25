@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Q2T19 eight phase frames per tone: preload, rates, set, updates from the tables and from a stream, readback.
+"""Q2T19 the phase frames of every tone (as many as its channel has): preload, rates, set, updates from the tables and from a stream, readback.
 
 For images with [player] frames = true (g1-bfg1-branch; slab/notes/qick2-frames.md). The conductor (s3_frames.hex)
-prepares eight new frames and eight new rates per tone for every shot while the shot before still plays; the shot loads them,
+prepares new frames and rates per tone for every shot while the shot before still plays; the shot loads them,
 plays pulses in all frames, changes the frames (add before, add after, set) from the tables and from a stream, and
 ends with pulses in all frames.
 
-  digital    --shots shots, every value new per shot (xorshift32), --runs seeds. Pass: the eight frames read back from
+  digital    --shots shots, every value new per shot (xorshift32), --runs seeds. Pass: the frames read back from
              every player equal the emulator's for the last shot, turned on at their rates to the moment of the
              snapshot, bit for bit; the exact number of pulses; no late, stale, underrun or lost-command flag.
   phase      the readout tone plays the same one-shot program --reps times and ends with --marks long pulses in the
@@ -58,7 +58,7 @@ def add_args(p):
     p.add_argument('--dry-fault', default=None, choices=['rate', 'set', 'frame'])
 
 
-HEAD, LEAD = 5000, 2300                         # LEAD: G cycles per tone for its 17 commands
+HEAD, LEAD = 5000, 2300                         # LEAD: G cycles per tone for its commands (17 with eight frames)
 
 
 def tables(board, i, rng, gain, dur, marks=0):
@@ -66,31 +66,32 @@ def tables(board, i, rng, gain, dur, marks=0):
     update, the wait for the stream; block 1 the stream (updates, and pulses with added phases); block 2 pulses in all frames."""
     from qick.qick2 import stream as S
     from qick.qick2.player_emu import Fixed, Tables
-    tb = Tables(board.q2.player_cfg())
+    tb = Tables(board.q2.player_cfg(i))
+    nf = tb.cfg.nFrames
     fw = Q.pulse_freq_word(board, i, board.args.freq)
     tb.pulse(gain=0, dur=0, load=True)
-    for k in range(8):
+    for k in range(nf):
         tb.pulse(freq=fw, phase=int(rng.integers(0, 1 << 32)), gain=gain, env=0, dur=32, frame=k,
                  when=['none', 'before', 'after', 'set'][k % 4], inc=int(rng.integers(0, 1 << 32)))
-    for k in range(8):
+    for k in range(nf):
         tb.pulse(gain=0, dur=0, frame=k, when=['before', 'set'][k % 2])
-    for k in range(8):
+    for k in range(nf):
         tb.pulse(freq=fw, phase=0, gain=gain, env=0, dur=dur, frame=k)
-    tb.block([(0, 8)] + [(1 + k, 12 + 3 * k) for k in range(8)], length=HEAD, next=Fixed(1))
+    tb.block([(0, 8)] + [(1 + k, 12 + 3 * k) for k in range(nf)], length=HEAD, next=Fixed(1))
     tb.block([], length=8, reps=4, next=Fixed(2))
-    n = marks or 8
-    order = ORDER[:n] if marks else range(8)
-    tb.block([(17 + k, 8 + j * (dur // 16)) for j, k in enumerate(order)], length=16 + n * (dur // 16))
+    n = marks or nf
+    order = [k % nf for k in ORDER[:n]] if marks else range(nf)
+    tb.block([(1 + 2 * nf + k, 8 + j * (dur // 16)) for j, k in enumerate(order)], length=16 + n * (dur // 16))
     data, total = b'', HEAD + 16 + n * (dur // 16)
     for _ in range(4):
         rec, at = [], 2
         for _ in range(200):
             v = int(rng.integers(0, 1 << 32))
             if rng.random() < 0.6:
-                rec.append((int(rng.integers(9, 17)), at, 0, 3, v))
+                rec.append((int(rng.integers(1 + nf, 1 + 2 * nf)), at, 0, 3, v))
                 at += 1
             else:
-                rec.append((int(rng.integers(1, 9)), at, 0, 1, v))
+                rec.append((int(rng.integers(1, 1 + nf)), at, 0, 1, v))
                 at += int(rng.integers(2, 6))
         data += S.segment(S.FULL64, at + 6, rec)
         total += at + 6
@@ -103,7 +104,8 @@ def last_shot(board, tb, data, draws, shift, T, total):
     from qick.qick2 import stream as S
     from qick.qick2.player_emu import Cmd, Inp
     t2 = copy.copy(tb)
-    t2.fpre, t2.frate = list(draws[:8]), [x >> shift for x in draws[8:]]
+    nf = tb.cfg.nFrames
+    t2.fpre, t2.frate = list(draws[:nf]), [x >> shift for x in draws[8:8 + nf]]
     p = S.StreamPlayer(t2, [], stream=[1], opens={0: 0}, reader=lambda: S.MemReader(lambda k: data))
     p.run(total + 200, {0: Inp([Cmd.start_at(0, 100)])})
     p.t0 = T - 100                               # player time of the model's cycle 0
@@ -116,11 +118,11 @@ def faulty(tb, fault):
     import dataclasses
     if fault not in ('set', 'frame'):
         return tb
-    t2 = copy.copy(tb)
+    t2, nf = copy.copy(tb), tb.cfg.nFrames
     if fault == 'set':
         t2.pulses = [dataclasses.replace(p, when='after') if p.when == 'set' else p for p in tb.pulses]
     else:
-        t2.pulses = [dataclasses.replace(p, frame=(p.frame + 1) % 8) if k >= 17 else p for k, p in enumerate(tb.pulses)]
+        t2.pulses = [dataclasses.replace(p, frame=(p.frame + 1) % nf) if k > 2 * nf else p for k, p in enumerate(tb.pulses)]
     return t2
 
 
@@ -166,7 +168,7 @@ def digital(board, args, res, st, words):
                 p, z = r.players[t['name']], r.tones[t['name']]
                 at = 1777                                     # the snapshot comes this much later
                 snaps.append(dict(r.flags[t['name']], cmd_lost=False, first=None, pulses=sum(e.dur > 0 for e in z.pulses),
-                                  frames=[(p.frames.get(k, 0) + p.rate[k] * at) % (1 << 32) for k in range(8)], frames_t=p.t + z.t0 + at,
+                                  frames=[(p.frames.get(k, 0) + p.rate[k] * at) % (1 << 32) for k in range(p.cfg.nFrames)], frames_t=p.t + z.t0 + at,
                                   stream=dict(late=False, bad_header=False)))
         else:
             c = run_program(board, words, par, shots * period / g)
@@ -177,9 +179,9 @@ def digital(board, args, res, st, words):
             T = s['frames_t'] - ((s['frames_t'] - mark - d['timing']['player_time_offset']) & 0xFFFFFFFF)    # the last shot's player time
             p = last_shot(board, tbs[i], streams[i], draws[16 * i:16 * i + 16], args.rate_shift, T, total)
             dt = s['frames_t'] - (p.t0 + p.t)
-            want = [(p.frames.get(k, 0) + p.rate[k] * dt) % (1 << 32) for k in range(8)]
+            want = [(p.frames.get(k, 0) + p.rate[k] * dt) % (1 << 32) for k in range(p.cfg.nFrames)]
             off = [((a - b + (1 << 31)) % (1 << 32) - (1 << 31)) * 360 / 2 ** 32 for a, b in zip(s['frames'], want)]
-            res.check('%s: the eight frames read back as predicted' % nm, s['frames'] == want, 'largest difference %.4g deg' % max(map(abs, off)), 'equal')
+            res.check('%s: the frames read back as predicted' % nm, s['frames'] == want, 'largest difference %.4g deg' % max(map(abs, off)), 'equal')
             n = shots * sum(r[0] == 'pulse' and r[1].dur > 0 for r in p.log)
             res.check('%s: every pulse counted' % nm, s['pulses'] == n, s['pulses'], n)
             bad = [k for k in ('late', 'stale', 'underrun', 'cmd_lost') if s[k]] + [k for k in ('late', 'bad_header') if s['stream'][k]]
@@ -212,6 +214,7 @@ def phase(board, args, res, st, words):
     setup_env(board, tone, 16 * LAG_MARK)
     N = args.marks
     tb, data, total = tables(board, tone, rng, board.gain_word(args.amp), 16 * LAG_MARK, marks=N)
+    nf = tb.cfg.nFrames
     st.put(tone, 1, data)
     seed = int(rng.integers(1, 1 << 31))
     nt = tone + 1
@@ -275,7 +278,7 @@ def phase(board, args, res, st, words):
     lim = float(ctl.mean() + Q.DETECT_SIGMA * ctl.std())
     err = np.angle(z[i] * np.exp(-2j * np.pi * sense * phi[:ng]))
     err = np.angle(np.exp(1j * (err - np.angle(np.exp(1j * err).mean()))))
-    by = [np.degrees(np.angle(np.exp(1j * err[np.array(ORDER[:ng]) == k]).mean())) for k in range(8)]
+    by = [np.degrees(np.angle(np.exp(1j * err[np.array(ORDER[:ng]) % nf == k]).mean())) for k in range(nf)]
     res.measure('phase: pulses analysed, captures averaged', [int(ng), int(args.reps)])
     res.measure('phase: delay to the capture', round(off[i] / fs * 1000, 1), 'ns')
     res.measure('phase: scatter per pulse', round(float(np.degrees(err.std())), 1), 'deg')

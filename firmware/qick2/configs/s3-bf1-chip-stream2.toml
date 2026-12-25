@@ -7,6 +7,7 @@ description = "core bench of streaming from the conductor: s3-bf1-chip-stream wi
 slim = true
 stream = true
 frames = true
+frame_count = 8
 bits = true
 
 [generator]

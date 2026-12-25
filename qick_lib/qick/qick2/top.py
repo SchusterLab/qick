@@ -311,12 +311,16 @@ class Qick2Core:
 
     def player(self, tone):
         t = self.tone(tone)
-        return drv.Player(self.regions['player%d' % t['index']], ledger=self.has_frames(t))
+        return drv.Player(self.regions['player%d' % t['index']], ledger=self.has_frames(t), nframes=self.frame_count(t['index']), channel=drv.channel_name(self.desc, t['index']))
 
     def has_frames(self, tone=0):
-        """Eight phase frames with rates ([player] frames; slab/notes/qick2-frames.md)?"""
+        """Phase frames with rates ([player] frames; slab/notes/qick2-frames.md)? How many: frame_count."""
         t = tone if isinstance(tone, dict) else self.tone(tone)
         return bool(((t.get('player') or {}).get('params') or {}).get('FRAMES', 0))
+
+    def frame_count(self, tone=0):
+        """Phase frames of a tone: its channel's frame_count (1 to 8) in an image with [player] frames, else 2."""
+        return drv.frame_count(self.desc, self.tone(tone)['index'])
 
     def freq_word(self, f_mhz):
         """Generator frequency word for f_mhz at the DAC rate, any Nyquist zone (mod fs: a tone
@@ -389,11 +393,20 @@ class Qick2Core:
         (only its low bits count)."""
         return s % self.tone(tone)['multi']['sets']
 
-    def player_cfg(self):
+    def player_cfg(self, tone=None):
         """The player model's configuration for this image (player_drv.default_cfg with the
-        image's PIPE, description timing.player_pipe, and eight frames with [player] frames): compile tables with it so that the
-        emulator predicts this image's flags."""
-        return drv.default_cfg(pipe=self.desc.get('timing', {}).get('player_pipe', 12), ledger=bool(self.desc['tones']) and self.has_frames())
+        image's PIPE, description timing.player_pipe, and the tone's phase frames with [player] frames): compile tables with it
+        so that the emulator predicts this image's flags. ``tone`` may be left out if every channel has the same number of
+        frames; with it, an error about a frame names the channel."""
+        pipe = self.desc.get('timing', {}).get('player_pipe', 12)
+        if not self.desc['tones'] or not self.has_frames():
+            return drv.default_cfg(pipe=pipe)
+        counts = {t['name']: self.frame_count(t['index']) for t in self.desc['tones']}
+        if tone is None and len(set(counts.values())) > 1:
+            raise ValueError('the channels of this image have different numbers of phase frames (%s): player_cfg(tone)' % counts)
+        i = 0 if tone is None else self.tone(tone)['index']
+        return drv.default_cfg(pipe=pipe, ledger=True, nframes=self.frame_count(i),
+                               channel='' if tone is None else drv.channel_name(self.desc, i))
 
     def load_tables(self, tone, tables, stream=(), opens=None):
         """Write a tone player's tables (player_drv.compile_pulses output) and release it.

@@ -41,7 +41,8 @@ SCHEMA = {
     "player.chirp": dict(type="bool", default=False, doc="frequency and gain ramps (chirps) on every single tone: its player built with CHIRP = 1 and a 240-bit wave word carrying frate and grate (qick2_player_axi RAMP_WORD = 1), its generator with RAMPS = 1 (axis_sg_b_v1, gain order 1). The ramped core is 2 G later (RAMP_CLOCKS): Q2_DAC_LATENCY grows by 2 for the whole image and a multi-tone block's player leads 2 G less, so every tone still meets at the DAC. Multi-tone blocks have no ramps (their players stay CHIRP = 0, which drops ramps silently). The description says per tone (player.params.CHIRP, generator.ramps). Cost per tone: see `q2.py estimate`. Left out of the normalized configuration when false, so existing configurations keep their hash"),
     "player.slim": dict(type="bool", default=False, doc="players and single-tone generators with about half the LUTs (SLIM = 1, slab/notes/qick2-slim-player.md): same pulses and flags; old tProc wave words are dropped and set 'unsupported', the player's DATA registers read 0. The player's pipeline is 9 G shorter (SLIM_CLOCKS): T_OFF 11, Q2_PLAYER_OFFSET 6 and Q2_DAC_LATENCY 9 less. Not together with chirp or pipe = 13 (not simulated). Left out of the normalized configuration when false, so existing configurations keep their hash"),
     "player.stream": dict(type="bool", default=False, doc="blocks whose pulses come from the PL DDR4 memory (sequence streaming, slab/notes/qick2-stream-rtl.md): players with STREAM = 1, a 16 KB ring and an unpacker per tone, one shared reader (q2_stream, region 3), and the PL DDR4 controller in the shell, which the PS writes through its second port at 0x5_0000_0000. Needs slim = true. Left out of the normalized configuration when false, so existing configurations keep their hash"),
-    "player.frames": dict(type="bool", default=False, doc="eight phase frames per tone instead of two, each with a rate, set as well as add, and a value prepared for the next load (qick2_player_axi FRAMES = 1, slab/notes/qick2-frames.md). Needs slim = true. Left out of the normalized configuration when false, so existing configurations keep their hash"),
+    "player.frame_count": dict(type="int", default=3, doc="with player.frames: phase frames of every channel that does not set its own (channels[].frame_count), 1 to 8. A pulse, table or command that names a frame at or above the count is refused by the library, naming the channel; the player itself reads 0, changes no frame and sets the 'unsupported' flag"),
+    "player.frames": dict(type="bool", default=False, doc="player.frame_count phase frames per tone instead of two, each with a rate, set as well as add, and a value prepared for the next load (qick2_player_axi FRAMES = 1, slab/notes/qick2-frames.md). Needs slim = true. Left out of the normalized configuration when false, so existing configurations keep their hash"),
     "player.bits": dict(type="bool", default=False, doc="the readouts' result bits go straight to every tone player (q2_bits, region 4, slab/notes/qick2-bits.md), with derived bits (parity, at least n of m) and a second threshold per readout, so a branch needs no conductor. Off after a load until its CTRL is written. Needs a readout, at most 16. Left out of the normalized configuration when false, so existing configurations keep their hash"),
     "player.start_queue": dict(type="int", default=8, doc="startAt commands each tone player holds before their times (8, 16, 32; power of two; 64 needs a redesign of the queue). One more is dropped and sets the player's cmd_lost flag. Each slot has its own time comparators: see the cost in slab/notes/qick2-top.md, \"Queue depths\". Left out of the normalized configuration at 8"),
     "dac_power": dict(type="str", default="VOP", doc="RF-DAC output current mode: \"20mA\" as the stock and lab tProc designs (DAC_AVTT stays 2.5 V) or \"VOP\" (variable output power; the library raises DAC_AVTT to 3.0 V on load). Left out of the normalized configuration when VOP, which every image before 12-20 used, so existing configurations keep their hash"),
@@ -55,6 +56,7 @@ SCHEMA = {
     "channels": dict(type="list", default=[], doc="DAC channels (array of tables [[channels]])"),
     "channels[].name": dict(type="str", doc="channel name (default ch<i>)"),
     "channels[].dac": dict(type="str", required=True, doc="converter: tile and block, e.g. \"00\" (DAC tile 0 = 228, block 0)"),
+    "channels[].frame_count": dict(type="int", default=None, doc="with player.frames: phase frames of each of this channel's tones, 1 to 8 (a multimode channel needs one per mode); absent: player.frame_count"),
     "channels[].kind": dict(type="str", default="full-band", choices=CHANNEL_KINDS, doc="full-band: every tone computed at the DAC rate (16 samples per G clock). band-limited, multi-tone: not built yet"),
     "channels[].tones": dict(type="list", default=[{}], doc="tones summed on this DAC (array of tables [[channels.tones]]); each has its own player and generator"),
     "channels[].tones[].name": dict(type="str", doc="tone name (default <channel>.t<k>)"),
@@ -199,8 +201,23 @@ def player_stream(c):
 
 
 def player_frames(c):
-    """[player] frames: eight phase frames with rates per tone."""
+    """[player] frames: phase frames with rates (frame_count of them per tone)."""
     return bool((c.get("player") or {}).get("frames", False))
+
+
+FRAME_COUNT = 3       # default of player.frame_count
+
+
+def frame_count(c, ch):
+    """Phase frames of the tones of channel ch (its index), 1..8, with [player] frames."""
+    return c["channels"][ch].get("frame_count", c["player"].get("frame_count", FRAME_COUNT))
+
+
+def _frame_count(v, where, on, p):
+    if not on:
+        p.append(f"{where}: needs [player] frames = true.")
+    elif isinstance(v, bool) or not isinstance(v, int) or not 1 <= v <= 8:
+        p.append(f"{where} = {v!r}: an integer from 1 to 8.")
 
 
 BITS_DERIVED = 4      # derived entries of q2_bits
@@ -291,7 +308,7 @@ def normalize(raw):
         if not isinstance(pl, dict):
             p.append("player: a table, e.g. [player] pipe = 13.")
         else:
-            _unknown(pl, {"pipe", "start_queue", "chirp", "slim", "stream", "frames", "bits"}, "player", p)
+            _unknown(pl, {"pipe", "start_queue", "chirp", "slim", "stream", "frames", "frame_count", "bits"}, "player", p)
             if pl.get("chirp", False) not in (True, False):
                 p.append(f"player.chirp = {pl.get('chirp')!r}: true or false.")
             elif not pl.get("chirp", False):
@@ -314,6 +331,10 @@ def normalize(raw):
                 pl.pop("frames", None)
             elif not pl.get("slim"):
                 p.append("player.frames: needs slim = true.")
+            if pl.get("frames") is True:
+                pl.setdefault("frame_count", FRAME_COUNT)
+            if "frame_count" in pl:
+                _frame_count(pl["frame_count"], "player.frame_count", pl.get("frames") is True, p)
             if pl.get("bits", False) not in (True, False):
                 p.append(f"player.bits = {pl.get('bits')!r}: true or false.")
             elif not pl.get("bits", False):
@@ -385,7 +406,10 @@ def normalize(raw):
         if not isinstance(ch, dict):
             p.append(f"{where}: each channel is a table ([[channels]]).")
             continue
-        _unknown(ch, {"name", "dac", "kind", "tones", "band_MHz", "output_options"}, where, p)
+        _unknown(ch, {"name", "dac", "kind", "tones", "band_MHz", "output_options", "frame_count"}, where, p)
+        if "frame_count" in ch:
+            _frame_count(ch["frame_count"], f"{where} ({ch.get('name', 'ch%d' % i)}).frame_count",
+                         isinstance(c.get("player"), dict) and c["player"].get("frames") is True, p)
         if "output_options" in ch:
             if not isinstance(ch["output_options"], bool):
                 p.append(f"{where}.output_options = {ch['output_options']!r}: true or false.")

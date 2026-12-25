@@ -215,9 +215,10 @@ synthesis-only runs of the player at 537.6 MHz, one tone, times 16; no such vari
 | No frames and no streaming | 1452 in the player | 45.9k | as above |
 | 4 frames per tone | 592 | 9.5k | synthesis |
 | 2 frames per tone, with ledger | 821 | 13.1k | synthesis |
+| 3 frames per tone (now the default, `frame_count`) | 696 | 11.1k | synthesis; 190 of it from the rewritten frame logic, which eight frames get too |
 | 8 frames without rates | 464 | 7.4k | synthesis |
 | 4 frames without rates | 742 | 11.9k | synthesis |
-| 8 frames on 8 of the 16 tones, none on the others | - | 8.0k | half of the 16.0k; needs a per-tone option |
+| 8 frames on 8 of the 16 tones, none on the others | - | 8.0k | half of the 16.0k; not an option today (`frame_count` sets a number of 1 to 8) |
 | 2 parameter slots, not 4 | 865 | 13.8k | synthesis; U1, U2, U12, U24 use slots, so sweeps of more than two parameters per tone would go |
 | 3 slots | 457 | 7.3k | synthesis |
 | 4 frames and 2 slots | 1209 | 19.3k | synthesis |

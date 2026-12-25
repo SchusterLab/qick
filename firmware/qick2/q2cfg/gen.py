@@ -122,7 +122,7 @@ def player_params(t, c):
     if schema.player_stream(c):
         prm.update(STREAM=1)
     if schema.player_frames(c):
-        prm.update(FRAMES=1)
+        prm.update(FRAMES=1, NFRAMES=schema.frame_count(c, t["channel"]))
     if schema.player_bits(c):
         prm.update(BITS=1)
     return prm
@@ -1510,6 +1510,18 @@ def gen_c_header(c, P):
         if t["lead"]:
             L.append(f"#define Q2_LEAD_{ident(nm)} {t['lead']}   /* its player runs this many G cycles ahead: "
                      f"its commands need this much more notice (same T, same DAC time) */")
+    if schema.player_frames(c) and P["tones"]:
+        ns = [schema.frame_count(c, t["channel"]) for t in P["tones"]]
+        L += [f"#define Q2_FRAME_COUNTS {{{', '.join(map(str, ns))}}}   /* phase frames of tone 0, 1, .. ([player] frames) */",
+              "#include <stdint.h>", "static const uint8_t q2_frame_counts[] __attribute__((unused)) = Q2_FRAME_COUNTS;",
+              "/* k: a frame, or Q2_RATE(frame) (qick2.h) */",
+              "#define Q2_HAS_FRAME(tone, k) ((k) < 16u && ((k) & 7u) < q2_frame_counts[tone])",
+              "/* A frame that a tone does not have is an error when tone and index are constants; the player ignores such a",
+              "   command and sets 'unsupported'. */",
+              "extern void q2_no_such_frame(void) __attribute__((error(\"no such phase frame: Q2_FRAME_COUNTS (q2_build.h) has the number of each tone\")));",
+              "#define Q2_FRAME_CHECK(tone, k) do { if (__builtin_constant_p((tone) + (k)) && !Q2_HAS_FRAME(tone, k)) q2_no_such_frame(); } while (0)",
+              "#define q2_frame(tone, k, v) do { Q2_FRAME_CHECK(tone, k); if (__builtin_constant_p(k) && (k) > 7u) q2_no_such_frame(); (q2_frame)(tone, k, v); } while (0)",
+              "#define q2_frame_prepare(tone, k, v) do { Q2_FRAME_CHECK(tone, k); (q2_frame_prepare)(tone, k, v); } while (0)"]
     for r in P["readouts"]:
         L.append(f"#define Q2_RO_{ident(r['name'])} {r['target']}   /* command target of readout {r['index']}, ADC {r['adc']} */")
     # Defaults the conductor programs use, chosen by position as the board-test scripts choose them

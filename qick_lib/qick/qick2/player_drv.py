@@ -21,10 +21,11 @@ command places it at the tProc time T rounded up to the generator clock. A tProc
 command needs about ``min_lead_tproc()`` tProc cycles of notice (it must reach the player
 ``cnotice`` cycles before its time, and the player's time runs ``T_OFF`` ahead).
 """
+from copy import copy
 from dataclasses import replace
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
-from .player_emu import Cfg, Tables, Inp, Cmd, Bounds, static_check
+from .player_emu import RATE, check_frame, Cfg, Tables, Inp, Cmd, Bounds, static_check
 from .player_layout import Widths, tables_dict, table_images
 
 # register map (byte offsets)
@@ -49,11 +50,13 @@ SPC = 16
 WIDTHS = Widths(spc=16, pw=32, rf=16, gw=16, sw=32)
 
 
-def default_cfg(pipe: int = 12, ledger: bool = False) -> Cfg:
+def default_cfg(pipe: int = 12, ledger: bool = False, nframes: int = 8, channel: str = "") -> Cfg:
     """The emulator configuration of qick2_player_axi's player (``pipe``: the image's
     timing.player_pipe, 12 unless the configuration sets player.pipe; ``ledger``: an image with
-    [player] frames = true, eight frames with rates)."""
-    return Cfg(spc=16, pw=32, nFrames=8 if ledger else 2, ledger=ledger, nSlots=4, rf=16, gw=16, sw=32, nLevels=3, pipe=pipe)
+    [player] frames = true, with ``nframes`` frames with rates on this channel; Qick2Core.player_cfg(tone)
+    gives a channel's own)."""
+    return Cfg(spc=16, pw=32, nFrames=nframes if ledger else 2, ledger=ledger, nSlots=4, rf=16, gw=16, sw=32, nLevels=3, pipe=pipe,
+               channel=channel)
 
 
 # ----------------------------------------------------------------------------- tables
@@ -85,7 +88,7 @@ def compile_pulses(pulses: Sequence[dict], cfg: Optional[Cfg] = None, reps: int 
       play whole G clocks: a pulse starts on a clock (``sub`` is not used) and a dur that is not
       a multiple of 16 plays rounded up to one (seen in the core bench: dur 40 plays 48 samples);
       the player's records (and this module's emulators) keep the dur given;
-    - ``frame``: frame register (0..NF-1) whose value is added to theta; ``inc``: added to that
+    - ``frame``: frame register (0..NF-1; an image with [player] frames: NF is the channel's frame_count) whose value is added to theta; ``inc``: added to that
       frame (32-bit turn fraction, like phase) before or after the pulse (``when``);
     - ``frate`` / ``grate``: per-sample frequency and gain ramps with 16 fractional bits;
     - ``toff``: index of a slot whose value (G clock cycles, >= 0) is added to the pulse's start
@@ -125,20 +128,52 @@ def compile_pulses(pulses: Sequence[dict], cfg: Optional[Cfg] = None, reps: int 
     return tb, b
 
 
-def load_ops(tb: Tables, W: Widths = WIDTHS, stream=(), opens=None, ledger=None) -> List[Tuple[str, int, int]]:
+def frame_count(desc: dict, tone: int) -> int:
+    """Phase frames of a tone, from an image's description: its channel's frame_count (1..8) with [player] frames
+    (8 in descriptions written before frame_count existed), else 2."""
+    prm = (desc["tones"][tone].get("player") or {}).get("params") or {}
+    return int(prm.get("NFRAMES", 8)) if prm.get("FRAMES") else 2
+
+
+def channel_name(desc: dict, tone: int) -> str:
+    return desc["channels"][desc["tones"][tone]["channel"]]["name"]
+
+
+def fit_frames(tb: Tables, nframes: int, channel: str = "") -> Tables:
+    """The tables as a channel with ``nframes`` phase frames (frame ledger) takes them. ValueError, naming the
+    channel, if a pulse or a prepared value is for a frame it does not have."""
+    for i, p in enumerate(tb.pulses):
+        if tb.cfg.frame_check:
+            check_frame(nframes, p.frame, channel, f"pulse table entry {i} in frame")
+    if not tb.cfg.ledger:
+        return tb
+    for what, vals in (("prepared frame", tb.fpre), ("prepared rate of frame", tb.frate)):
+        for k, v in enumerate(vals):
+            if v:
+                check_frame(nframes, k, channel, what)
+    out = copy(tb)
+    out.fpre, out.frate = [([*x] + [0] * nframes)[:nframes] for x in (tb.fpre, tb.frate)]
+    out.cfg = replace(tb.cfg, nFrames=nframes, channel=channel)
+    return out
+
+
+def load_ops(tb: Tables, W: Widths = WIDTHS, stream=(), opens=None, ledger=None, nframes=None, channel="") -> List[Tuple[str, int, int]]:
     """Register operations that load the tables: ("w", offset, value) writes and
     ("wait", STATUS, 1) (wait until STATUS bit 0, commit pending, is clear). Commits are not
     gated by the hold: run them with the player held (Player.load does), or a block-table
     commit can meet a start command of the same block (undefined entry in player 75acd21b).
     ``stream``: indices of stream blocks, ``opens``: {block: stream it opens} (a player built with
     STREAM = 1; stream.py). ``ledger``: the player has the frame ledger (default: as the tables' Cfg);
-    its pulse words are wider, and the prepared frames and rates are loaded too."""
+    its pulse words are wider, and the prepared frames and rates are loaded too. ``nframes``: the frames the
+    channel has (default: as the tables' Cfg, 8 without a ledger there); ``channel``: its name, for errors."""
     if ledger is None:
         ledger = tb.cfg.ledger
     if tb.cfg.ledger and not ledger:
-        raise ValueError("these tables need eight frames with rates ([player] frames = true); this image has none")
+        raise ValueError("these tables need phase frames with rates ([player] frames = true); this image has none")
     if ledger:
         W = replace(W, FIW=4)
+        nframes = nframes or (tb.cfg.nFrames if tb.cfg.ledger else 8)
+        tb = fit_frames(tb, nframes, channel)
     d = tables_dict(tb)
     for b in stream:
         d["blocks"][b]["stream"] = True
@@ -161,8 +196,9 @@ def load_ops(tb: Tables, W: Widths = WIDTHS, stream=(), opens=None, ledger=None)
     for i, j, v in img["steps"]:
         put(TBL["step"], i * 4 + j, v)
     if ledger:
-        for k, v in enumerate([*tb.fpre, *tb.frate] if tb.cfg.ledger else [0] * 16):
-            put(TBL["frames"], k, v)
+        for r, vals in ((0, tb.fpre), (RATE, tb.frate)):
+            for k in range(nframes):
+                put(TBL["frames"], r + k, vals[k] if tb.cfg.ledger else 0)
     nP, nS, nB = img["depths"]
     put(TBL["depths"], 0, nP | (nS << 32) | (nB << 64))
     return ops
@@ -213,12 +249,19 @@ def cmd_slot_at(slot: int, value: int, T: int, tproc: bool = False) -> int:
     return _word(OP_SLOT_AT, slot | (TPROC_FLAG if tproc else 0), value, T)
 
 
-def cmd_frame(frame: int, value: int) -> int:
+def cmd_frame(frame: int, value: int, cfg: Optional[Cfg] = None) -> int:
+    """Frame ``frame`` = value at once. With ``cfg`` (Qick2Core.player_cfg(tone)) a frame the channel does not have is an
+    error here; the player ignores such a command and sets 'unsupported'."""
+    if cfg is not None:
+        check_frame(cfg.nFrames, frame, cfg.channel, "command for frame")
     return _word(OP_FRAME, frame, value)
 
 
-def cmd_prepare(k: int, value: int) -> int:
-    """(image with [player] frames) The value the next load gives frame k (0..7), or the rate of frame k - 8."""
+def cmd_prepare(k: int, value: int, cfg: Optional[Cfg] = None) -> int:
+    """(image with [player] frames) The value the next load gives frame k (0..7), or the rate of frame k - 8,
+    for every number of frames. ``cfg``: as for :func:`cmd_frame`."""
+    if cfg is not None:
+        check_frame(cfg.nFrames, k - RATE * (k >= RATE), cfg.channel, "command for prepared frame or rate of frame")
     return _word(OP_PREPARE, k, value)
 
 
@@ -257,7 +300,7 @@ def decode(word: int, cfg: Cfg, ratio: Tuple[int, int] = (1, 1)) -> Tuple[List[C
     if op == OP_FRAME:
         return [Cmd.frame(idx, data)], []
     if op == OP_PREPARE and cfg.ledger:
-        return [Cmd.prepare(idx % 16, data)], []
+        return [Cmd.prepare(idx, data)], []
     if op == OP_BITS:
         return [], [(b, bool((data >> (16 + b)) & 1)) for b in range(16) if (data >> b) & 1]
     return [], []
@@ -285,8 +328,8 @@ class Player:
     """Register access through ``mmio`` (an object with ``read(offset)`` and
     ``write(offset, value)``, e.g. pynq.MMIO over the player's address range)."""
 
-    def __init__(self, mmio, ledger: bool = False):
-        self.mmio, self.ledger = mmio, ledger
+    def __init__(self, mmio, ledger: bool = False, nframes: int = 8, channel: str = ""):
+        self.mmio, self.ledger, self.nframes, self.channel = mmio, ledger, nframes, channel
 
     def _wait(self, bit: int, tries: int = 100000):
         for _ in range(tries):
@@ -301,7 +344,7 @@ class Player:
         """Hold the player in reset and load the tables (it stays held: call release).
         ``stream``, ``opens``: as for :func:`load_ops`."""
         self.hold(True)
-        for kind, off, v in load_ops(tb, stream=stream, opens=opens, ledger=self.ledger):
+        for kind, off, v in load_ops(tb, stream=stream, opens=opens, ledger=self.ledger, nframes=self.nframes if self.ledger else None, channel=self.channel):
             if kind == "w":
                 self.mmio.write(off, v)
             else:
@@ -344,7 +387,7 @@ class Player:
         out["flags_t"] = r(FLT_LO) | (r(FLT_HI) << 32)
         out["time"] = r(TIME_LO) | (r(TIME_HI) << 32)
         if self.ledger:
-            # the eight frames as they were at player time ``frames_t``
-            out["frames"], out["frames_t"] = [r(FRAMES + 4 * k) for k in range(8)], out["time"] - FRAMES_LAG
+            # the channel's frames as they were at player time ``frames_t``
+            out["frames"], out["frames_t"] = [r(FRAMES + 4 * k) for k in range(self.nframes)], out["time"] - FRAMES_LAG
         out["pulses"], out["cmds"] = r(NPULSE), r(NCMD)
         return out
