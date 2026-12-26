@@ -98,8 +98,29 @@ All in simulation.
 - Core bench: `s3-bf1-chip-stream2`, `s3-bf1-chip-n35-avg` and `s3-bf1-chip-frames`: all pass (short form).
 - Python tests of `slab/tests`: 653 passed.
 
-`slab/sim/qick2_player/mutants.py`'s first list has 12 entries whose source line no longer exists, all from before this
-work; that list was not run.
+After the first report (no RTL change):
+
+- The player's first mutant list: 12 of its 37 entries no longer matched the source (from before this work); repaired.
+  36 caught. The other, "late compare on 8 bits of time", is equivalent, as `qick2-player-rtl.md` already found: a late start
+  always follows an earlier late fault. Default build, 358 cases.
+- Core bench in full length: `s3-bf1-chip-stream2` and `s3-bf1-chip-n35-avg` pass. `s3-bf1-chip-frames`, which had only been run in the
+  short form, failed its readout checks: the bench's fixed start time for the readout case (165000) came before the end of its own
+  table loads (189622, one more tone than the others), so every window was late, one more result than expected stayed in the FIFO,
+  and the later FIFO checks were off by one. Bench schedule corrected (`run_core.py`); rerun: PENDING.
+- Corner values, `GEN_CORNERS=<seed>` and `RO_CORNERS=<seed>` of the two `check_rtl.py`: all bit-exact.
+
+| Corner | In the earlier runs | Now |
+|---|---|---|
+| Gain at +/- full scale | yes (two thirds of pulses) | yes, with 0, 1, -1 |
+| I and Q at full scale together | generator: only +,+ on 2 % of samples; readout: about 1 % of samples, independent | every sign pair; readout inputs also with the signs that add up most (sum within 512 of 2^24), weights all at full scale |
+| Negative frequencies | yes (random over 32 bits) | also -1, half the rate and one step either side, 0 |
+| Phase wrap and table edges | wrap yes; edges by chance | one step around every octant and table step |
+| Time counter wrap | readout 32-bit yes; generator no | generator 32-bit; readout 32-bit and 48-bit |
+| Chirps | yes; the full-image options have none | extreme rates, with the DSP fold |
+| Shortest spacing | 100 starts (generator), 60 windows (readout) on consecutive clocks | 280 and 400 |
+| Output saturation (generator) | about 50 samples a run | about 3000 a run |
+
+The generator's own time counter in `sg_b_top` was not run through its wrap; the wrap was driven at the core's time input.
 
 ## Open
 
