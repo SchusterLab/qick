@@ -337,7 +337,7 @@ always_ff @(posedge aclk) begin
    slot_we     <= (c1.v && c1.op == 3'd3) ? NS'(1) << (c1.idx % NS) : '0;
    tslot_valid <= c1.v && c1.op == 3'd4;
    tslot_idx   <= c1.idx[SIW-1:0];
-   tslot_time  <= c1.tp ? tC1 : tT1;
+   tslot_time  <= c1.tp ? tC1 : tT1;             // (= cmd_time when tslot_valid: TS_CMD, SLIM)
    frame_we    <= (c1.v && c1.op == 3'd5) ? (FRAMES ? (c1.idx < 11'(NF) ? NF'(1) << c1.idx[2:0] : '0) : NF'(1) << (c1.idx % NF)) : '0;
    bus_we      <= ((c1.v && c1.op == 3'd6) ? c1.dat[NBUS-1:0] : '0) | (BITS ? NBUS'(ro_we) : '0);
    for (int j = 0; j < NBUS; j++) bus_wdata[j] <= (BITS && ro_we[j]) ? ro_wd[j] : c1.dat[16 + j];
@@ -346,7 +346,7 @@ end
 
 // ===================================================================== the player
 wire          ps_valid, ps_upd, ps_nofr;  wire [NF*PW-1:0] frm_q;  wire [TW-1:0] ps_t;  wire [3:0] ps_sub;
-wire [PW-1:0] ps_freq, ps_phase, ps_frame, ps_q;  wire [SW-1:0] ps_ph0, ps_gain, ps_dur;
+wire [PW-1:0] ps_freq, ps_phase, ps_f0, ps_incb, ps_q;  wire [SW-1:0] ps_ph0, ps_gain, ps_dur;
 wire [15:0]   ps_env;    wire [PW+RF-1:0] ps_frate;  wire [GW+RF-1:0] ps_grate;
 wire          fl_valid, fl_late, fl_overlap, fl_stale, fl_underrun, fl_cmd_lost, fl_slot_late;
 wire [TW-1:0] fl_t, ff_t;
@@ -355,7 +355,7 @@ wire [SAW+1:0] ff_addr;
 wire          su_valid, su_hdr;  wire [TW-1:0] su_t;  wire [SAW:0] su_lo;  wire [31:0] su_rec;
 assign st_rst = prst;
 wire          st_run;  wire [BAW-1:0] st_blk;  wire [$clog2(CMDQ + 1)-1:0] st_pending;
-qick2_player #(.SPC(SPC), .PW(PW), .RF(RF), .GW(GW), .SW(SW), .NF(NF), .NS(NS), .NL(NL),
+qick2_player #(.TS_CMD(SLIM), .SPC(SPC), .PW(PW), .RF(RF), .GW(GW), .SW(SW), .NF(NF), .NS(NS), .NL(NL),
                .CHIRP(CHIRP), .LW(LW), .KE(KE), .D_LEAD(D_LEAD), .CNOTICE(CNOTICE), .FIFO(FIFO),
                .TW(TW), .PAW(PAW), .SAW(SAW), .BAW(BAW), .TAW(TAW), .BIW(BIW), .SIW(SIW), .FRM(FRAMES), .FIW(FRAMES ? 4 : 2), .CMDQ(CMDQ), .SLIM(SLIM), .STREAM(STREAM)) player (
    .so_valid(so_valid), .so_idx(so_idx), .sh_we(sh_we), .sh_dat(sh_dat), .sh_room(sh_room),
@@ -376,7 +376,7 @@ qick2_player #(.SPC(SPC), .PW(PW), .RF(RF), .GW(GW), .SW(SW), .NF(NF), .NS(NS), 
    .fp_we(fp_we), .fp_idx(fp_idx), .fp_data(fp_data), .frm_q(frm_q), .ps_upd(ps_upd), .ps_nofr(ps_nofr),
    .bus_we(bus_we), .bus_wdata(bus_wdata),
    .ps_valid(ps_valid), .ps_t(ps_t), .ps_sub(ps_sub), .ps_tabs(), .ps_freq(ps_freq),
-   .ps_phase(ps_phase), .ps_frame(ps_frame), .ps_ph0(ps_ph0), .ps_gain(ps_gain), .ps_env(ps_env),
+   .ps_phase(ps_phase), .ps_frame(), .ps_f0(ps_f0), .ps_incb(ps_incb), .ps_ph0(ps_ph0), .ps_gain(ps_gain), .ps_env(ps_env),
    .ps_dur(ps_dur), .ps_frate(ps_frate), .ps_grate(ps_grate), .ps_q(ps_q), .ps_sched(),
    .ps_blk(), .ps_addr(), .ps_pulse(), .ps_prev_end(),
    .fl_valid(fl_valid), .fl_t(fl_t), .fl_late(fl_late), .fl_overlap(fl_overlap), .fl_stale(fl_stale),
@@ -400,7 +400,7 @@ always @(posedge aclk) begin : WAVE
    w = '0;
    if (ps_valid || !PASS) begin
       w[31:0]    = ps_freq;
-      w[63:32]   = ps_frame + ps_ph0[PW-1:0];
+      w[63:32]   = ps_f0 + ps_incb + ps_ph0[PW-1:0];   // (one three-input adder)
       w[79:64]   = ps_env;
       w[111:96]  = ps_gain[15:0];
       w[143:128] = (ps_dur == 0) ? 16'd1 : 16'((ps_dur + SW'(SPC - 1)) / SPC);

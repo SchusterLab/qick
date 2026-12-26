@@ -40,10 +40,10 @@ module sg_b_top #(
    parameter FOLD_NEG    = 0,    // carrier fold negations precomputed (area only, same output)
    parameter TZ_FLAG     = 0,    // 1: time zero from t_time_zero_i (registered by the time source) instead of a 48-bit compare
    parameter RAMPS       = 0,    // 1: frequency and gain ramps, 240-bit wave word (above)
-   // SLIM also puts the fold, the Taylor products and the lane phases in DSPs (slab/notes/qick2-lean.md); outsel 1 plays as 0
+   // SLIM also puts the fold, the Taylor products and the lane phases in DSPs (slab/notes/qick2-lean.md)
    parameter SLIM        = 0,    // 1: fewer LUTs (slab/notes/qick2-slim-player.md): the carrier correction in one DSP per
                                  // lane (same output and latency), and only the words qick2_player_axi writes: outsel
-                                 // 0 or 1, zero when idle, no periodic replay, no phase reset (those fields are ignored)
+                                 // 0, zero when idle, no periodic replay, no phase reset (those fields are ignored)
    parameter WW          = (RAMPS != 0) ? 240 : 160   // wave word width (derived; do not set)
 )(
    input  wire               aresetn,

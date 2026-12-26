@@ -12,6 +12,7 @@ parameter bit OVERLAP_OK = 1'b0;
 parameter int KE = 16, D_LEAD = 24, CNOTICE = 24, FIFO = 32;
 parameter int LW = 4;
 parameter bit SLIM = 1'b0;     // QICK2_PLAYER_SLIM in replay.py
+parameter bit TS_CMD = 1'b0;   // QICK2_PLAYER_TS_CMD: one time input for commands and timed slot writes (cases without both in one cycle)
 parameter bit CHIRP = 1'b1;    // QICK2_PLAYER_CHIRP (0: cases without ramps, noramps.py)
 parameter bit FRM = 1'b0;      // the frame ledger (cases with cfg.ledger: frames_cases.py)
 parameter int CMDQ = 8;        // start-command queue (QICK2_PLAYER_CMDQ in replay.py)
@@ -57,7 +58,7 @@ wire [TW-1:0] tr_s_sched, tr_seq_t, tr_q_t, tr_a_sched, tr_b_sched, tr_q_sched, 
 wire [1:0] tr_am_kind, tr_c_kind; wire [QNW-1:0] tr_q_n; wire [SAW+1:0] tr_c_idx;
 
 qick2_player #(.SPC(SPC), .PW(PW), .RF(RF), .GW(GW), .SW(SW), .NF(NF), .NS(NS), .NL(NL),
-               .OVERLAP_OK(OVERLAP_OK), .LW(LW), .KE(KE), .D_LEAD(D_LEAD), .CNOTICE(CNOTICE), .FIFO(FIFO), .CMDQ(CMDQ), .SLIM(SLIM), .CHIRP(CHIRP),
+               .OVERLAP_OK(OVERLAP_OK), .LW(LW), .KE(KE), .D_LEAD(D_LEAD), .CNOTICE(CNOTICE), .FIFO(FIFO), .TS_CMD(TS_CMD), .CMDQ(CMDQ), .SLIM(SLIM), .CHIRP(CHIRP),
                .FRM(FRM), .FIW(FRM ? 4 : 2), .TW(TW), .PAW(PAW), .SAW(SAW), .BAW(BAW), .TAW(TAW), .BIW(BIW)) dut (
    .fp_we(fp_we), .fp_idx(fp_idx), .fp_data(fp_data), .frm_q(frm_q), .ps_nofr(ps_nofr),
    .clk(clk), .rst(rst), .t_now(t_now),
@@ -271,6 +272,10 @@ task automatic run_case();
       slot_we = (c < ncyc) ? i_swe[c] : '0;
       tslot_valid = (c < ncyc) ? i_tv[c] : 1'b0;  tslot_idx = i_ti[c % MAXC];
       tslot_data = i_td[c % MAXC];  tslot_time = i_tt[c % MAXC] + TW'(T0);
+      if (TS_CMD && tslot_valid) begin
+         if (cmd_valid) $fatal(1, "TS_CMD: a command and a timed slot write in one cycle");
+         cmd_time = tslot_time;  tslot_time = '0;
+      end
       for (int i = 0; i < NS; i++) slot_wdata[i*SW +: SW] = i_swd[c % MAXC][i];
       frame_we = (c < ncyc) ? i_fwe[c] : '0;
       for (int i = 0; i < NF; i++) frame_wdata[i*PW +: PW] = i_fwd[c % MAXC][i];
