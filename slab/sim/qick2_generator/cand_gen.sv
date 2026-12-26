@@ -23,6 +23,7 @@ module cand_gen #(
    parameter BB  = 0,
    parameter COMPAT_HALF = 0,
    parameter GORD = 2,
+   parameter [31:0] T_START = 32'd0,   // sample time after reset (a multiple of 16)
    parameter MOD = 0,
    parameter PIPE_IN = 0, PIPE_PH = 0, PIPE_DSP = 0, PIPE_OUT = 0, FOLD_NEG = 0, TAY_DSP = 0, FOLD_DSP = 0, TH_DSP = 0, OS_ENV = 1, OS_DDS = 1, HOLD = 1
 )(
@@ -55,7 +56,7 @@ always @(posedge clk) begin
    if (tab_we) tab[tab_addr] <= tab_din;
    tab_q1 <= tab[ci_r];  tab_q2 <= tab_q1;
    cv_1 <= cv_r;  cv_2 <= cv_1;  cs_1 <= cs_r;  cs_2 <= cs_1;
-   tcnt <= rst ? 32'd0 : tcnt + L;
+   tcnt <= rst ? T_START : tcnt + L;
 end
 
 // ------------------------------------------------------------------ envelope

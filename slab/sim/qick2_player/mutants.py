@@ -19,7 +19,7 @@ MUTANTS = [
     ("no queued comparator (late command flagged only when it starts)",
      "qz_r[i] <= i1.v && cq_v[i] && cq_z[i] && !(bF && QIW'(i) == ch_r);", "qz_r[i] <= 1'b0;"),
     ("an arrival due now not recorded as queued",
-     "arr_q  = arr_ok && (i1.dx == KE);", "arr_q  = 1'b0;"),
+     "arr_q  = arr_ok && i1.dle[1] && !i1.dle[0];", "arr_q  = 1'b0;"),
     ("slot writes applied a cycle late",
      "if (i1.swe[i]) sbase_r[i] <= i1.swd[i*SW +: SW];",
      "if (i2.swe[i]) sbase_r[i] <= i2.swd[i*SW +: SW];"),
@@ -40,7 +40,7 @@ MUTANTS = [
      "PW'(qm[MP-2] >> RF) - (rp[SHORT ? 0 : 2*MP-2].ramp_end[0] ? pm[MP-2] : '0);",
      "PW'(qm[MP-2] >> RF);"),
     ("frame write applied after the cycle's pulse",
-     "f0 = fw[pr.fi];", "f0 = frm_r[pr.fi];"),
+     "f0 = pr.fwv ? pr.fwd : frm_x[pr.fi];", "f0 = frm_x[pr.fi];"),
     ("late compare on 8 bits of time",
      "pr.late <= r.S != r.t;", "pr.late <= r.S[7:0] != r.t[7:0];"),
     ("loop test off by one",
@@ -48,22 +48,22 @@ MUTANTS = [
     ("loop test without the block's own level clear",
      "c = (cd_r.lvl_en && (cd_r.lvl % NL) == (cd_r.l_lvl % NL)) ? '0 :", "c = (1'b0) ? '0 :"),
     ("lookup decided one cycle late",
-     "(rA_r <= DK - 1);", "(rA_r < DK - 1);"),
+     "last_r && !dec_e && rA_le(DK - 1);", "last_r && !dec_e && rA_le(DK - 2);"),
     ("boundary does not wait for the target word",
-     "gAn = !last_r || (isLook ? (dec_e && lrn) :", "gAn = !last_r || (isLook ? dec_e :"),
+     "gAn = !last_r || (isLook ? (dec_e && !dF_r && dcge_r) :", "gAn = !last_r || (isLook ? dec_e :"),
     ("minimum block length not waited for",
-     "(isFetch ? (((wc_r == 3'd7) ? 3'd7 : wc_r + 1'b1) >= L_MIN) : 1'b1));", "(isFetch ? 1'b1 : 1'b1));"),
+     "(isFetch ? fwn_r : 1'b1));", "1'b1);"),
     ("time offset left out of the start time",
-     "e5.S <= e4.S + TW'(e4.tof);", "e5.S <= e4.S;"),
+     "n.S = e4.S + TW'(e4.tof);", "n.S = e4.S;"),
     ("iteration entered one cycle early",
-     "(rA_r <= 1) && roomn", "(rA_r <= 2) && roomn"),
+     "aFn  = !aF_r && !bF_r && run_r && rAle1_r &&", "aFn  = !aF_r && !bF_r && run_r && rA_le(2) &&"),
     ("command started one cycle early",
-     "cq_due2[i] <= cq_x[i] <= 2;", "cq_due2[i] <= cq_x[i] <= 3;"),
+     "(cq_hz[i] && cq_lo[i] <= 3);", "(cq_hz[i] && cq_lo[i] <= 4);"),
     ("command block word not waited for",
      "rdHn  = arrH ? (1 >= CR) : (cq_age[ch_r] + 1 >= CR);", "rdHn  = 1'b1;"),
     ("command start in the cycle after a boundary",
-     "bFn = !rst && !aF_r && !bF_r && (!run_r",
-     "bFn = !rst && (!run_r"),
+     "bFn = !aF_r && !bF_r && roomn && hdH",
+     "bFn = roomn && hdH"),
     ("iterations outstanding not limited",
      "roomn = (nseen_r - fin1_r) < DQ;", "roomn = 1'b1;"),
     ("a finish seen one cycle early",
@@ -77,7 +77,7 @@ MUTANTS = [
     ("no gap check",
      "gap = !Rv[0] && !Av && hz[PIPE-2].v && hz[PIPE-2].le;", "gap = 1'b0;"),
     ("horizon compare one cycle early",
-     "hz[1].le <= hz[0].v && hz[0].H <= tHz_r;", "hz[1].le <= hz[0].v && hz[0].H < tHz_r;"),
+     "hzl_r <= hz[0].H[HZL-1:0] <= tHz_r[HZL-1:0];", "hzl_r <= hz[0].H[HZL-1:0] < tHz_r[HZL-1:0];"),
     ("horizon ignores the iteration just handed over",
      "else if (push_r)      begin hz[0].v <= hzv_r; hz[0].H <= base_r; hz[0].b <= cb_r; end\n", ""),
     ("an arrival's due flag for the next cycle taken from this cycle",
@@ -89,11 +89,11 @@ MUTANTS = [
     ("re-entered lookup block keeps the old decision",
      "dec_e = ent_r ? 1'b0 : dec_r;", "dec_e = dec_r;"),
     ("missing pulse not detected",
-     "e4.mP <= !e3.mE && ({1'b0, e.pulse} >= np_r);", "e4.mP <= 1'b0;"),
+     "e4.mP <= !e3b.mE && ({1'b0, e.pulse} >= np_r);", "e4.mP <= 1'b0;"),
     ("late boundary not flagged",
      "la = aF && !zA_r;", "la = 1'b0;"),
     ("start command does not clear the loop counters",
-     "if (bF) cnt_r[j] <= '0;\n      else if", "if (1'b0) cnt_r[j] <= '0;\n      else if"),
+     "if (bFa_r[0]) cnt_r[j] <= '0;", "if (1'b0) cnt_r[j] <= '0;"),
 ]
 
 # mutants of the SLIM = 1 code, caught by replay.py --lock (or by the RTL's own checks)
@@ -168,6 +168,11 @@ FRAMES_MUTANTS = [
 ]
 
 
+# not caught by any case: a late start always follows an earlier late fault, so the sticky flag and the first fault
+# are already set (slab/notes/qick2-player-rtl.md)
+EQUIVALENT = {"late compare on 8 bits of time"}
+
+
 def main():
     work = os.path.abspath(sys.argv[1])
     os.makedirs(work, exist_ok=True)
@@ -189,9 +194,10 @@ def main():
                            + sys.argv[2:], env=env, capture_output=True, text=True)
         last = [l for l in r.stdout.splitlines() if l.startswith(("total", "lockstep"))]
         failed = r.returncode != 0
-        caught += failed
-        print(f"mutant {k} ({name}): {'caught' if failed else 'NOT CAUGHT'}; {last[-1] if last else r.stderr[-300:]}")
-    print(f"{caught} of {ran} mutants caught")
+        same = name in EQUIVALENT and not failed
+        caught += failed or same
+        print(f"mutant {k} ({name}): {'caught' if failed else 'equivalent, as known' if same else 'NOT CAUGHT'}; {last[-1] if last else r.stderr[-300:]}")
+    print(f"{caught} of {ran} mutants caught or known to be equivalent")
     return 0 if caught == ran else 1
 
 

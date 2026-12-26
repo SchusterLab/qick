@@ -34,7 +34,21 @@ CONFIGS = {   # name: (L, CPLX, W)
 NW, RSTC = 10, 1100
 QD = int(os.environ.get("RO_QD", 4))   # record queue depth built and modelled (RO_QD=64: the deeper queue)
 T0 = 0x11FFFF800          # = tb_ro.T0; 8 T wraps 2^32 inside the run
-rng = np.random.default_rng(29)
+# RO_CORNERS=<seed>: corner values (inputs, weights, frequencies, phases, thresholds), 400 one-clock windows in a row.
+# RO_T0: the system time at the start (default T0)
+CORNERS = int(os.environ.get("RO_CORNERS", 0))
+T0 = int(os.environ.get("RO_T0", str(T0)), 0)
+rng = np.random.default_rng(CORNERS or 29)
+
+
+def corner(r):
+    m = (1 << 32) - 1
+    r["pinc"] = [0, 1, m, 1 << 31, (1 << 31) - 1, (1 << 31) + 1, int(rng.integers(0, 8)) << 29, m - int(rng.integers(0, 1 << 24)),
+                 int(rng.integers(1 << 31, 1 << 32))][int(rng.integers(0, 9))] & m
+    b = int(rng.integers(0, 8)) << 29 if rng.random() < 0.6 else int(rng.integers(0, 1 << 11)) << 21
+    r["phase"] = (b + int(rng.integers(-2, 3))) & m
+    r["thr"] = int(rng.choice([0, (1 << 47) - 1, 1 << 47, (1 << 48) - 1]))
+    return r
 
 
 def u(v, bits):
@@ -53,6 +67,8 @@ def build(cfg):
                  pinc=int(rng.integers(0, 1 << 32)), phase=int(rng.integers(0, 1 << 32)),
                  wen=0, waddr=int(rng.integers(0, 1 << NW)), thr=0, tag=tagn[0] & 0xFFFF,
                  trace=0)
+        if CORNERS:
+            r = corner(r)
         r.update(kw)
         return r
 
@@ -89,7 +105,7 @@ def build(cfg):
         put_on_time(rec(S, sub, n)); advance(sub, n, 0)
     S += 2
     sections.append(("chain", s0, S)); s0 = S
-    for _ in range(60):                 # dense: one-clock windows on every clock
+    for _ in range(400 if CORNERS else 60):   # dense: one-clock windows on every clock
         n = int(rng.integers(1, L + 1)); sub = int(rng.integers(0, L - n + 1))
         put_on_time(rec(S, sub, n)); advance(sub, n, 0)
     for _ in range(30):                 # two-clock windows
@@ -150,6 +166,22 @@ def inputs(cfg, recs, NC):
     x = np.clip(np.round(x), -32768, 32767).astype(np.int64)
     ext = rng.random(shape) < 0.01                       # full-scale extremes
     x[ext] = rng.choice([-32768, 32767], int(ext.sum()))
+    if CORNERS:                                          # full scale: random signs, or the signs that add up most
+        x = rng.choice([32767, -32768, -32768, 32767, -32767, 0], shape).astype(np.int64)
+        for r in recs.values():
+            q = (r["sub"] + r["nm1"]) // L
+            c0 = r["S"] - T0
+            if c0 < 0 or c0 + q >= NC or rng.random() < 0.3:
+                continue
+            nn = (L * (r["S"] + np.arange(q + 1)))[:, None] + np.arange(L)[None, :]
+            c, s = rm.carrier((r["pinc"] * (nn & 0xFFFFFFFF) + r["phase"]) & 0xFFFFFFFF)
+            f = lambda v, sg: np.where(v * sg >= 0, 32767, -32768)
+            sg = int(rng.choice([1, -1]))
+            if cfg.CPLX:
+                a, b = (c, s) if rng.random() < 0.5 else (-s, c)
+                x[c0:c0 + q + 1, :, 0] = f(a, sg); x[c0:c0 + q + 1, :, 1] = f(b, sg)
+            else:
+                x[c0:c0 + q + 1] = f(c if rng.random() < 0.5 else s, sg)
     return x
 
 
@@ -162,6 +194,8 @@ def run(name, work):
             for _ in range(1 << NW)]
     for i in rng.integers(0, 1 << NW, 20):              # some full-scale weights
         wmem[int(i)] = u(-32768, 16) | (u(32767, 16) << 16)
+    if CORNERS:
+        wmem = [u(int(rng.choice([32767, -32768])), 16) | (u(int(rng.choice([32767, -32768])), 16) << 16) for _ in range(1 << NW)]
     # thresholds exactly at the result: a model pre-pass gives each window's I (the threshold
     # does not change I), then a third of the threshold windows get thr = I and a third I + 1
     pre = rm.run(x, T0, {T0 + c: r for c, r in recs.items()}, wmem, cfg, NC + 40)
@@ -200,7 +234,7 @@ def run(name, work):
         subprocess.run(["cp", os.environ["RO_TONE"] if fn == "qick2_ro_tone.sv" and "RO_TONE" in os.environ else f"{src}/{fn}", d], check=True)
     subprocess.run(["cp", f"{here}/tb_ro.sv", d], check=True)
     gen = " ".join(f"-generic_top {k}={v}" for k, v in
-                   dict(L=L, CPLX=CPLX, W=W, NW=NW, QD=QD, NC=NC, RSTC=RSTC).items())
+                   dict(L=L, CPLX=CPLX, W=W, NW=NW, QD=QD, NC=NC, RSTC=RSTC, T0=f"48'h{T0:012x}".replace("'", "\\'")).items())
     script = (f"set -e; cd {d}; xvlog -sv qick2_ro_pkg.sv qick2_ro_tone.sv qick2_readout.sv tb_ro.sv $XILINX_VIVADO/data/verilog/src/glbl.v > xvlog.log; "
               f"xelab -debug off {gen} tb_ro glbl -L unisims_ver -s tb > xelab.log; xsim tb -R > xsim.log")
     for attempt in range(2):
@@ -223,14 +257,15 @@ def run(name, work):
     # model; bench arrivals keyed by t_now
     arr = {T0 + c: r for c, r in recs.items()}
     m = rm.run(x, T0, arr, wmem, cfg, NC + 40)
-    exp_R = [(t, r["tag"], r["seq"], r["A"], r["I"], r["Q"], r["bit"], r["late"], r["ovl"])
+    M48 = (1 << 48) - 1                                  # (times are 48-bit counters: RO_T0 near the wrap)
+    exp_R = [(t & M48, r["tag"], r["seq"], r["A"] & M48, r["I"], r["Q"], r["bit"], r["late"], r["ovl"])
              for t, r in m["res"]]
-    exp_B = [(t, b["bit"], b["tag"]) for t, b in m["rb"]]
-    exp_T = [(t, s["I"], s["Q"], s["tag"], s["first"], s["last"]) for t, s in m["tr"]]
-    exp_F = sorted((t, k) for k, t, _ in m["faults"])
+    exp_B = [(t & M48, b["bit"], b["tag"]) for t, b in m["rb"]]
+    exp_T = [(t & M48, s["I"], s["Q"], s["tag"], s["first"], s["last"]) for t, s in m["tr"]]
+    exp_F = sorted((t & M48, k) for k, t, _ in m["faults"])
     ff = m["ff"]
     exp_S = [m["flags"][1], m["flags"][2], m["flags"][3], int(ff is not None),
-             ff["kind"] if ff else 0, ff["time"] if ff else 0, ff["tag"] if ff else 0]
+             ff["kind"] if ff else 0, ff["time"] & M48 if ff else 0, ff["tag"] if ff else 0]
     ok = True
     print(f"[{name}] L={L} CPLX={CPLX} W={W}: lat res/rb {cfg.lat('res')}, trace {cfg.lat('tr')}, "
           f"decision lead {rm.DLO}")
@@ -260,6 +295,8 @@ def run(name, work):
     thr_of = {r["tag"]: r["thr"] for r in recs.values()}
     eq = sum(1 for _, r in m["res"] if thr_of.get(r["tag"]) == u(r["I"], 48))
     eq1 = sum(1 for _, r in m["res"] if thr_of.get(r["tag"]) == u(r["I"] + 1, 48))
+    ty = [abs(v) for _, s in m["tr"] for v in (s["I"], s["Q"])]
+    print(f"    largest trace value {max(ty, default=0)} (of 2^24 = {1 << 24} at L (CPLX + 1) = 8)")
     print(f"    thresholds: {eq} windows with thr = I, {eq1} with thr = I + 1")
     return ok
 
