@@ -423,8 +423,12 @@ always_ff @(posedge clk) if (SLIM) begin
 end
 // SLIM: a start whose time's high part is below tvl_r is 2^(RW-3) cycles or more late, and every
 // start 2 x 2^(RW-3) late or more is (xvl; the head's x is then not read from its low bits). None just before time 0 (all ones)
-logic [TW-RW+2:0] tvl_r;
-always_ff @(posedge clk) tvl_r <= (!SLIM || t_now[TW-1:RW-3] == 0 || &t_now[TW-1:RW-3]) ? '0 : t_now[TW-1:RW-3] - 1'b1;
+// (from tm_r, a cycle behind t_now, with the two tests registered: tvl_r may step a cycle late, "2 x" is then one cycle more)
+logic [TW-RW+2:0] tvl_r;  logic tvz_r;
+always_ff @(posedge clk) begin
+   tvz_r <= !SLIM || t_now[TW-1:RW-3] == 0 || &t_now[TW-1:RW-3];
+   tvl_r <= tvz_r ? '0 : tm_r[TW-1:RW-3] - 1'b1;
+end
 
 typedef struct packed {
    logic             v;                // a model cycle (not reset)
@@ -540,7 +544,7 @@ always_ff @(posedge clk) cvA_r <= {CMDQ{!rst && cmd_valid}};   // (= i1.v && i1.
 (* keep = "true", dont_touch = "true" *) logic [QIW-1:0] chT_r, chT1_r;
 // the head's valid, time and block for this cycle (= cq_v/cq_T/cq_b at ch_r), registered a
 // cycle ahead with the arrival bypassed in: the horizon reads them without the 8-way select
-logic                  hdV_r;  logic [TW-1:0] hdT_r;  logic [BAW-1:0] hdB_r;
+logic                  hdV_r, hdH_r;  logic [TW-1:0] hdT_r;  logic [BAW-1:0] hdB_r;
 logic [3:0]            cq_age [CMDQ];
 block_t                wst    [CMDQ];
 logic signed [RW-1:0]  cs_r   [CMDQ];   // satx(x) a cycle ago
@@ -665,23 +669,32 @@ logic [SW-1:0]    sbase_r [NS];
 logic [NS-1:0]    th_v, th_z;
 logic [SW-1:0]    th_d [NS];
 logic [TW-1:0]    th_c [NS];
+// SLIM: th_c == tk[2] in two cycles: th_c == tk[3] a cycle earlier in THS parts, registered, then joined. In the cycle after
+// an arrival th_c is new: the parts of its time itself (th_a) count then (th_n)
+localparam int THS = 8, THW = (TW + THS - 1) / THS;
+logic [THS-1:0]   th_e [NS], th_a;  logic [NS-1:0] th_n;
+logic [NS-1:0]    th_f;                  // the held write applies in this cycle
+assign th_f = SLIM ? th_z : th_v & th_z;
 logic             tl_arr;                // a timed write late at arrival (model cycle of i1)
 logic             sl_r;  logic [SIW-1:0] sl_j;  logic sll_r;
 assign tl_arr = i1.v && i1.tv && ((SLIM ? i1.xslt : i1.xs < 0) || th_v[i1.ti]);
 always_ff @(posedge clk) begin
+   for (int j = 0; j < THS; j++) th_a[j] <= THW'(i1.tT >> (j*THW)) == THW'(tk[3] >> (j*THW));
+   th_n <= i1.tio;
    for (int i = 0; i < NS; i++) begin
+      for (int j = 0; j < THS; j++) th_e[i][j] <= THW'(th_c[i] >> (j*THW)) == THW'(tk[3] >> (j*THW));
       if (i1.tio[i]) begin                       // (i1.tv && i1.ti == i)
          th_v[i] <= !i1.xsle;  th_d[i] <= i1.td;
          th_c[i] <= SLIM ? i1.tT : TW'(i1.xs);  th_z[i] <= SLIM ? i1.xs1 : i1.xs == 1;
-      end else if (SLIM) begin                   // th_c holds the write's time
-         if (th_v[i] && th_z[i]) th_v[i] <= 1'b0;
-         th_z[i] <= th_c[i] == tk[2];
+      end else if (SLIM) begin                   // th_c holds the write's time; th_z only with th_v
+         if (th_z[i]) th_v[i] <= 1'b0;
+         th_z[i] <= th_v[i] && (th_n[i] ? &th_a : &th_e[i]);     // (= th_v && th_c == tk[2])
       end else if (th_v[i] && th_z[i]) th_v[i] <= 1'b0;
       else if (th_v[i]) begin th_c[i] <= th_c[i] - 1'b1;  th_z[i] <= th_c[i] == TW'(2); end
    end
    sl_r <= tl_arr;  sl_j <= i1.ti;
    if (sl_r) sll_r <= 1'b1;
-   if (rst_i) begin th_v <= '0; sl_r <= 1'b0; sll_r <= 1'b0; end
+   if (rst_i) begin th_v <= '0; th_z <= '0; sl_r <= 1'b0; sll_r <= 1'b0; end
 end
 logic [NL-1:0]    rs_r, lb_r, lbs_r, lc_r;
 // lookup decision (handled a cycle later, in cycle t + 2)
@@ -790,7 +803,8 @@ always_comb begin
    // The head's readiness: vHn && dueHn && rdHn is hdH: an arrival into the head slot (arrH)
    // is never ready (its word is read CR >= 4 cycles later), and when the queue holds a
    // command (hdV_r) the arrival does not go to the head slot.
-   hdH = hdV_r && cq_dr[chB_r];
+   // hdH_r = hdV_r && cq_dr[chB_r], selected a cycle ahead as hdV_r is.
+   hdH = hdH_r;
    // a stream block is entered only with its header (hrdy_r). Sstr_r keeps the last successor fetched: a
    // block that ends in a stop has none (without this term one entered from a stream's own fetch waited for a header)
    hblk = STREAM && !hrdy_r && (last_r ? Sstr_r && cd_r.next != NX_STOP : cx_r.st);
@@ -907,9 +921,11 @@ always_ff @(posedge clk) begin
    // writes (a pop clears ch_r, not ch_r + 1; an arrival into it is bypassed)
    // (slot ch_r + bF: both candidates read with registered indexes, bF selects last)
    begin
-      logic an;
+      logic an;  logic [CMDQ-1:0] rn;
       an = i1.v && i1.cv && cq_roomH_r && (bF ? ctl_r == chT1_r : ctl_r == chT_r);   // (arr_ok && ...)
       hdV_r <= an || (bF ? cq_v[chT1_r] : cq_v[chT_r]);
+      for (int i = 0; i < CMDQ; i++) rn[i] = cq_v[i] && cq_due3[i] && ((cq_age[i] == 4'hf) ? 5'd16 : 5'(cq_age[i]) + 5'd2) >= CR;
+      hdH_r <= !an && (bF ? rn[chT1_r] : rn[chT_r]);
       hdT_r <= an ? i1.ct : (bF ? Thd1 : Thd);
       hdB_r <= an ? i1.cb : (bF ? cq_b[chT1_r] : cq_b[chT_r]);
    end
@@ -989,7 +1005,7 @@ always_ff @(posedge clk) begin
    c_cmd_r <= ((SLIM && xv_r[pop_r]) ? $signed({3'b101, xs_r[pop_r][RW-4:0]}) : xs_r[pop_r]) + hm4_r[pop_r];   // (= xs - 4 + len)
    D_cmd_r <= hT2_r[pop_r] + TW'(hl_r[pop_r]);
    if (rst_i) begin cq_v <= '0; ch_r <= '0; chB_r <= '0; chW_r <= '0; chX_r <= '0; chT_r <= '0; chT1_r <= QIW'(1); roomA_r <= '1;
-                    hdV_r <= 1'b0; ctl_oh_r <= CMDQ'(1); cq_room_r <= 1'b1; cq_roomH_r <= 1'b1; ctl_r <= '0; cqn_r <= '0; lost_r <= 1'b0; cw_v <= 1'b0; cwe_v <= 1'b0; cw2_v <= 1'b0; cw3_v <= 1'b0;
+                    hdV_r <= 1'b0; hdH_r <= 1'b0; ctl_oh_r <= CMDQ'(1); cq_room_r <= 1'b1; cq_roomH_r <= 1'b1; ctl_r <= '0; cqn_r <= '0; lost_r <= 1'b0; cw_v <= 1'b0; cwe_v <= 1'b0; cw2_v <= 1'b0; cw3_v <= 1'b0;
                     vH_r <= 1'b0; pop_r <= 1'b0; aF_r <= 1'b0; bF_r <= 1'b0; bFa_r <= '0; end
 end
 
@@ -1112,7 +1128,7 @@ always_ff @(posedge clk) begin
       // held (replacing a held one); a held one applies when its count runs out
       if (i1.tio[i]) begin
          if (i1.xsle) sbase_r[i] <= i1.td;       // (i1.xs <= 0)
-      end else if (th_v[i] && th_z[i]) sbase_r[i] <= th_d[i];
+      end else if (th_f[i]) sbase_r[i] <= th_d[i];
    end
    // iterations outstanding (handed, minus finished two cycles or more ago)
    nseen_r <= nseen_r + hand - fin1_r;
@@ -1445,6 +1461,8 @@ logic           fmnz_r;                    // RAM not empty
 logic [FQW:0]   fmn_r;
 rec_t           fm [FIFO];
 logic [FQW-1:0] fwp_r, frp_r;
+logic           Av_r;                      // ep[PIPE].v && ep[PIPE].good
+always_ff @(posedge clk) Av_r <= ep[PIPE-1].v && ep[PIPE-1].good && !rst_i;
 tok_t           A;
 logic           Av, gap, popR, Ast, toM, toR, fromM;
 rec_t           hr, fmo;
@@ -1456,7 +1474,7 @@ assign pw_we = SLIM ? ep[EPW_].v && ep[EPW_].good : Av;     // (in reset: a writ
 assign pw_r  = SLIM ? ep[EPW_].r : A.r;
 always_comb begin
    A = ep[PIPE];
-   Av = A.v && A.good;
+   Av = Av_r;
    drop_p = A.v && !A.good;
    popR = Rv[0] && le_r[0];
    start_p = Rv[0] ? le0p_r : (Av && A.le);
@@ -1476,9 +1494,10 @@ always_ff @(posedge clk) begin
    logic [4:0] nn; logic at [4];
    for (int k = 0; k < 4; k++) at[k] = toR && (popR ? nr_r[k+1] : nr_r[k]);   // the arrival's slot
    for (int k = 0; k < 4; k++) begin
-      if (at[k]) R[k] <= A.r;
-      else if (fmnzR_r && popR && k == 3) R[k] <= fmo;    // (fromM)
-      else if (popR && k < 3) R[k] <= R[k+1];
+      // the slot behind the last record always takes A.r, a record or not (then Rv stays 0): the arrival's
+      // flags do not reach these enables and selects
+      if (popR) R[k] <= Rv[(k+1)%4] && k < 3 ? R[(k+1)%4] : (fmnzR_r && k == 3) ? fmo : A.r;
+      else if (!Rv[k]) R[k] <= A.r;
       if (k < 3) le_r[k] <= at[k] ? A.le1 : (popR ? le1_r[k+1] : le1_r[k]);
       if (k == 0) le0p_r <= at[0] ? A.le1 : (popR ? le1_r[1] : le1_r[0]);
       le1_r[k] <= at[k] ? A.le2 : (fromM && k == 3) ? cmpM : ((popR && k < 3) ? cmp2R[k+1] : cmp2R[k]);

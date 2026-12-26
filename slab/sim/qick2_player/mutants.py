@@ -103,7 +103,16 @@ SLIM_MUTANTS = [
     ("command block word read a cycle earlier without the bypass",
      "bq0 <= bmemC[RDLATE ? i1.cb : cmd_blk];", "bq0 <= bmemC[cmd_blk];"),
     ("held timed slot write applied a cycle late",
-     "th_z[i] <= th_c[i] == tk[2];", "th_z[i] <= th_c[i] == tk[1];"),
+     "THW'(th_c[i] >> (j*THW)) == THW'(tk[3] >> (j*THW))", "THW'(th_c[i] >> (j*THW)) == THW'(tk[2] >> (j*THW))"),
+    ("held timed slot write due in the cycle after it arrived missed",
+     "(th_n[i] ? &th_a : &th_e[i])", "(!th_n[i] && &th_e[i])"),
+    ("held timed slot write compared with the time held before it", "(th_n[i] ? &th_a : &th_e[i])", "&th_e[i]"),
+    ("held timed slot write compared in all parts but one", "(th_n[i] ? &th_a : &th_e[i])", "(th_n[i] ? &th_a : &th_e[i][THS-1:1])"),
+    ("the head's readiness of the popped slot", "(bF ? rn[chT1_r] : rn[chT_r])", "rn[chT_r]"),
+    ("the head ready in spite of an arrival into its slot", "hdH_r <= !an && ", "hdH_r <= "),
+    ("a record behind a pop overwritten by the arrival", "Rv[(k+1)%4] && k < 3 ? R", "Rv[(k+1)%4] && k < 2 ? R"),
+    ("an arrival behind a pop lost", "Rv[(k+1)%4] && k < 3 ? R", "k < 3 ? R"),
+    ("a waiting record overwritten", "else if (!Rv[k]) R[k] <= A.r;", "else R[k] <= A.r;"),
     ("queued start due a cycle late",
      "cq_e3[i] <= cq_T[i] == tk[4];  cq_due3[i] <= cq_due3[i] || cq_T[i] == tk[4];",
      "cq_e3[i] <= cq_T[i] == tk[3];  cq_due3[i] <= cq_due3[i] || cq_T[i] == tk[3];"),
@@ -115,7 +124,7 @@ SLIM_MUTANTS = [
     ("loop count compared on level 0 only",
      "(j == 0) && ({1'b0, cnt_r[cd_r.l_lvl % NL]} + 1'b1)", "(j == 0) && ({1'b0, cnt_r[0]} + 1'b1)"),
     ("payload of an unresolved record written",
-     "pw_we = SLIM ? ep[7+EX].v && ep[7+EX].good && !rst_i : Av;", "pw_we = SLIM ? ep[7+EX].v && !rst_i : Av;"),
+     "pw_we = SLIM ? ep[EPW_].v && ep[EPW_].good : Av;", "pw_we = SLIM ? ep[EPW_].v : Av;"),
 ]
 
 # mutants of the frame ledger (FRM = 1), caught with frames_cases.py's cases: MUTANTS=frames
