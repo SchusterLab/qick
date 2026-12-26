@@ -197,12 +197,12 @@ def run(name, work):
             f.write(f"{v:08x}\n")
     src = os.path.normpath(os.path.join(here, "../../../firmware/ip/qick2_readout_v1/src"))
     for fn in ["qick2_ro_pkg.sv", "qick2_ro_tone.sv", "qick2_readout.sv"]:
-        subprocess.run(["cp", f"{src}/{fn}", d], check=True)
+        subprocess.run(["cp", os.environ["RO_TONE"] if fn == "qick2_ro_tone.sv" and "RO_TONE" in os.environ else f"{src}/{fn}", d], check=True)
     subprocess.run(["cp", f"{here}/tb_ro.sv", d], check=True)
     gen = " ".join(f"-generic_top {k}={v}" for k, v in
                    dict(L=L, CPLX=CPLX, W=W, NW=NW, QD=QD, NC=NC, RSTC=RSTC).items())
-    script = (f"set -e; cd {d}; xvlog -sv qick2_ro_pkg.sv qick2_ro_tone.sv qick2_readout.sv tb_ro.sv > xvlog.log; "
-              f"xelab -debug off {gen} tb_ro -s tb > xelab.log; xsim tb -R > xsim.log")
+    script = (f"set -e; cd {d}; xvlog -sv qick2_ro_pkg.sv qick2_ro_tone.sv qick2_readout.sv tb_ro.sv $XILINX_VIVADO/data/verilog/src/glbl.v > xvlog.log; "
+              f"xelab -debug off {gen} tb_ro glbl -L unisims_ver -s tb > xelab.log; xsim tb -R > xsim.log")
     for attempt in range(2):
         rr = subprocess.run(["nice", "-n", "15", "/opt/xilinx/vivado-shell", "bash", "-c", script])
         if rr.returncode == 0:

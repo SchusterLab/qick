@@ -212,12 +212,13 @@ always @(posedge clk) begin
    phi <= phi_lo + ph4;
 end
 // lane offsets k * pinc (D2), delayed to D5
-(* use_dsp = "no" *) reg [31:0] pk2 [0:L-1];
+(* use_dsp = "yes" *) reg [31:0] pk2 [0:L-1];         // (two shifted terms: one adder each)
 reg [31:0] pk3 [0:L-1], pk4 [0:L-1], pk5 [0:L-1];
 integer kk;
 always @(posedge clk)
    for (kk = 0; kk < L; kk = kk + 1) begin
-      pk2[kk] <= c_pinc * kk; pk3[kk] <= pk2[kk]; pk4[kk] <= pk3[kk]; pk5[kk] <= pk4[kk];
+      pk2[kk] <= (kk == 7) ? (c_pinc << 3) - c_pinc : (kk[2] ? c_pinc << 2 : 32'd0) + (kk[1] ? c_pinc << 1 : kk[0] ? c_pinc : 32'd0) + ((kk == 3) ? c_pinc : 32'd0);
+      pk3[kk] <= pk2[kk]; pk4[kk] <= pk3[kk]; pk5[kk] <= pk4[kk];
    end
 
 // lane masks (D2), delayed to T+1 (= D(DLO+1))
@@ -237,100 +238,88 @@ reg [L*(CPLX+1)*16-1:0] xr;
 always @(posedge clk) xr <= x_in;
 
 // ------------------------------------------------------------------ lanes
-// residual-phase constant dk[d] = round(d * pi), d = -128..127, in LUTs
-(* rom_style = "distributed" *) reg signed [9:0] dkr [0:255];
-integer ii;
-initial for (ii = 0; ii < 256; ii = ii + 1) dkr[ii] = dkrom(ii);
+// residual-phase constant dk[d] = round(d * pi), d = -128..127, with the sign of the lane's quadrant: {q[0], d} ->
+// q[0] ? dk[d] : -dk[d]; block RAM, one RAMB18 per two lanes (address register in the lane, two clocks)
+localparam LP = (L + 1) / 2 * 2;
+wire [LP*9-1:0] kaddr;  wire [LP*10-1:0] kdata;
+genvar jk;
+generate for (jk = 0; jk < LP; jk = jk + 2) begin : G_dkr
+   (* ram_style = "block" *) reg [9:0] rom [0:511];
+   reg [9:0] a3, b3, a4, b4;
+   integer ik;
+   initial for (ik = 0; ik < 512; ik = ik + 1) rom[ik] = (ik >= 256) ? dkrom(ik[7:0]) : -dkrom(ik[7:0]);
+   always @(posedge clk) begin a3 <= rom[kaddr[9*jk +: 9]];  b3 <= rom[kaddr[9*jk+9 +: 9]];  a4 <= a3;  b4 <= b3; end
+   assign kdata[10*jk +: 20] = {b4, a4};
+end
+if (LP > L) begin : G_dkx assign kaddr[9*L +: 9] = 9'd0; end
+endgenerate
 
 wire signed [39:0] prodI [0:NP-1];
 wire signed [39:0] prodQ [0:NP-1];
 genvar j;
 generate for (j = 0; j < L; j = j + 1) begin : G_lane
    // D6: lane phase
-   reg [31:0] th;
+   (* use_dsp = "yes" *) reg [31:0] th;
    always @(posedge clk) th <= phi + pk5[j];
-   // D7, D8: addresses; D9..D11 table read; dk alongside
-   reg [9:0] ia, ib, iar, ibr; reg [1:0] q7, q7b; reg [7:0] fd7, fd7b;
-   always @(posedge clk) begin
-      ia <= th[29:20];  ib <= ~th[29:20];  q7 <= th[31:30];  fd7 <= th[19:12];
-      iar <= ia;  ibr <= ib;  q7b <= q7;  fd7b <= fd7;
-   end
+   // The carrier, with the fold's adders inside the DSPs (the generator's G_carf, cand_gen_core.sv). With q the
+   // quadrant, s and c the table at the address a and at its complement, r(v) = floor((v + 512) / 1024):
+   //   s' = s + r(dk c), c' = c - r(dk s); cos = c', -s', -c', s' and sin = s', c', -s', -c' for q = 0..3.
+   // u = (q[0] ? s : c) and v the other one, by address. dkq = q[0] ? dk : -dk, f(w) = floor((dkq w + 511 + q[0]) / 1024):
+   // f = r(dk w) for odd q and -r(dk w) for even q (-floor((x + 512) / 1024) = floor((-x + 511) / 1024)), so
+   //   cos = (q[1] ^ q[0] ? -1 : 1) (u + f(v)),  sin = (q[1] ? -1 : 1) (v - f(u)).
+   reg [9:0] iu, iv, iur, ivr; reg [1:0] qd [7:17]; reg [7:0] fd7; reg [8:0] kad;
    (* ram_style = "block" *) reg [16:0] tabl [0:1023];
    integer it;
    initial for (it = 0; it < 1024; it = it + 1) tabl[it] = sintab(it);
-   reg [16:0] s0a, c0a, s0b, c0b, s0, c0; reg [1:0] q8, q8b, q9; reg signed [9:0] dk8, dk8b, dk9;
+   reg [16:0] u3, v3, u4, v4;
+   (* shreg_extract = "no" *) reg [16:0] ud [11:15], vd [11:16];
+   wire signed [9:0] dk4 = kdata[10*j +: 10];           // D10
+   assign kaddr[9*j +: 9] = kad;
+   reg signed [9:0] dkd, dkb;
+   (* use_dsp = "yes" *) reg signed [26:0] ta;
+   (* use_dsp = "yes" *) reg signed [36:0] tm;
+   (* use_dsp = "yes" *) reg signed [37:0] tp;
+   reg signed [8:0] fv9, fv10, fu9;                     // f(v), f(u) from D15
+   integer k;
    always @(posedge clk) begin
-      s0a <= tabl[iar];  c0a <= tabl[ibr];  s0b <= s0a;  c0b <= c0a;  s0 <= s0b;  c0 <= c0b;
-      q8 <= q7b; q8b <= q8; q9 <= q8b;
-      dk8 <= dkr[fd7b ^ 8'h80];  dk8b <= dk8;  dk9 <= dk8b;
+      iu <= th[29:20] ^ {10{~th[30]}};  iv <= th[29:20] ^ {10{th[30]}};  fd7 <= th[19:12];      // D7
+      iur <= iu;  ivr <= iv;  kad <= {qd[7][0], ~fd7[7], fd7[6:0]};                             // D8
+      u3 <= tabl[iur];  v3 <= tabl[ivr];  u4 <= u3;  v4 <= v3;                                  // D9, D10
+      qd[7] <= th[31:30];
+      for (k = 8; k <= 17; k = k + 1) qd[k] <= qd[k-1];
+      ud[11] <= u4;  vd[11] <= v4;
+      for (k = 12; k <= 15; k = k + 1) ud[k] <= ud[k-1];
+      for (k = 12; k <= 16; k = k + 1) vd[k] <= vd[k-1];
+      dkd <= dk4;                                                                               // D11
+      // D12..D14: both products dkq * (top 8 bits of the other value) in one DSP; in each 18-bit field the
+      // rounding term 511 + q[0] and 2^17, which keeps the low field positive
+      dkb <= dkd;  ta <= {1'b0, ud[11][16:9], 10'd0, vd[11][16:9]};                             // D12
+      tm <= ta * dkb;                                                                           // D13
+      tp <= tm + $signed({2'b00, {2{1'b1, 7'd0, qd[13][0], {9{~qd[13][0]}}}}});                 // D14
+      fv9 <= $signed({~tp[17], tp[16:10]});  fu9 <= $signed({~tp[35], tp[34:28]});              // D15
+      fv10 <= fv9;
    end
-   // D12..D14: Taylor products dk * (top 8 bits of the other value)
-   (* use_dsp = "no" *) reg signed [12:0] cp0, cp1, cp2, cp3, sp0, sp1, sp2, sp3;
-   (* use_dsp = "no" *) reg signed [16:0] csa, csb, cca, ccb;
-   (* use_dsp = "no" *) reg signed [18:0] cs, cc;
-   reg [16:0] s9b, c9b, s9c, c9c, s10, c10; reg [1:0] q9b, q9c, q10;
-   always @(posedge clk) begin
-      cp0 <= dk9 * $signed({1'b0, c0[10:9]});   cp1 <= dk9 * $signed({1'b0, c0[12:11]});
-      cp2 <= dk9 * $signed({1'b0, c0[14:13]});  cp3 <= dk9 * $signed({1'b0, c0[16:15]});
-      sp0 <= dk9 * $signed({1'b0, s0[10:9]});   sp1 <= dk9 * $signed({1'b0, s0[12:11]});
-      sp2 <= dk9 * $signed({1'b0, s0[14:13]});  sp3 <= dk9 * $signed({1'b0, s0[16:15]});
-      s9b <= s0; c9b <= c0; q9b <= q9;
-      csa <= cp0 + (cp1 <<< 2);  csb <= cp2 + (cp3 <<< 2);
-      cca <= sp0 + (sp1 <<< 2);  ccb <= sp2 + (sp3 <<< 2);
-      s9c <= s9b; c9c <= c9b; q9c <= q9b;
-      cs <= csa + (csb <<< 4);   cc <= cca + (ccb <<< 4);
-      s10 <= s9c; c10 <= c9c; q10 <= q9c;
-   end
-   // D15: round the correction; D16: apply it; D17: quadrant fold -> cos, sin, -sin
-   reg signed [8:0] csr, ccr; reg [16:0] s12, c12; reg [1:0] q12;
-   always @(posedge clk) begin
-      csr <= (cs + 19'sd512) >>> 10;  ccr <= (cc + 19'sd512) >>> 10;
-      s12 <= s10; c12 <= c10; q12 <= q10;
-   end
-   reg signed [17:0] s11, c11; reg [1:0] q11;
-   always @(posedge clk) begin
-      s11 <= $signed({1'b0, s12}) + csr;
-      c11 <= $signed({1'b0, c12}) - ccr;
-      q11 <= q12;
-   end
-   (* dont_touch = "true" *) reg signed [17:0] cosv, sinv, nsinv;
-   always @(posedge clk) begin
-      case (q11)
-         2'd0: begin cosv <=  c11; sinv <=  s11; nsinv <= -s11; end
-         2'd1: begin cosv <= -s11; sinv <=  c11; nsinv <= -c11; end
-         2'd2: begin cosv <= -c11; sinv <= -s11; nsinv <=  s11; end
-         2'd3: begin cosv <=  s11; sinv <= -c11; nsinv <=  c11; end
-      endcase
-   end
-   // T+2: DSP input registers (mask resets A); T+3: M; T+4: P (+ rounding on lane 0)
-   localparam signed [39:0] RND = (j == 0) ? 40'sd1024 : 40'sd0;
+   // T+2 = D18: DSP input registers and pre-adder sums (mask resets the sample's); T+3: M; T+4: P (+ rounding on lane 0)
+   localparam [47:0] RND = (j == 0) ? 48'd1024 : 48'd0;
+   wire mz = !mask[j];
+   reg cn, sn;  always @(posedge clk) begin cn <= qd[17][1] ^ qd[17][0];  sn <= qd[17][1]; end    // signs of cos, sin (D18)
    if (CPLX == 0) begin : G_real
-      reg signed [15:0] a_i, a_q; reg signed [17:0] b_i, b_q;
-      reg signed [33:0] m_i, m_q; reg signed [39:0] p_i, p_q;
-      always @(posedge clk) begin
-         a_i <= mask[j] ? $signed(xr[16*j +: 16]) : 16'sd0;
-         a_q <= mask[j] ? $signed(xr[16*j +: 16]) : 16'sd0;
-         b_i <= cosv;  b_q <= nsinv;
-         m_i <= a_i * b_i;  m_q <= a_q * b_q;
-         p_i <= m_i + RND;  p_q <= m_q + RND;
-      end
-      assign prodI[j] = p_i;
-      assign prodQ[j] = p_q;
+      wire [17:0] xi = {{2{xr[16*j+15]}}, xr[16*j +: 16]};
+      wire [47:0] pi, pq;
+      qick2_ro_dsp #(.SUB(0)) u_i (.clk(clk), .a({10'd0, ud[15]}), .d(27'(fv10)), .b(xi), .bz(mz), .c(RND), .neg(cn), .p(pi));
+      qick2_ro_dsp #(.SUB(1)) u_q (.clk(clk), .a(27'(fu9)), .d({10'd0, vd[16]}), .b(xi), .bz(mz), .c(RND), .neg(~sn), .p(pq));
+      assign prodI[j] = pi[39:0];
+      assign prodQ[j] = pq[39:0];
    end else begin : G_cplx
-      reg signed [15:0] a_ic, a_qs, a_qc, a_is; reg signed [17:0] b_ic, b_qs, b_qc, b_is;
-      reg signed [33:0] m_ic, m_qs, m_qc, m_is; reg signed [39:0] p_ic, p_qs, p_qc, p_is;
-      wire signed [15:0] xi = xr[32*j +: 16];
-      wire signed [15:0] xq = xr[32*j+16 +: 16];
-      always @(posedge clk) begin
-         a_ic <= mask[j] ? xi : 16'sd0;  b_ic <= cosv;
-         a_qs <= mask[j] ? xq : 16'sd0;  b_qs <= sinv;
-         a_qc <= mask[j] ? xq : 16'sd0;  b_qc <= cosv;
-         a_is <= mask[j] ? xi : 16'sd0;  b_is <= nsinv;
-         m_ic <= a_ic * b_ic;  m_qs <= a_qs * b_qs;  m_qc <= a_qc * b_qc;  m_is <= a_is * b_is;
-         p_ic <= m_ic + RND;   p_qs <= m_qs;         p_qc <= m_qc + RND;   p_is <= m_is;
-      end
-      assign prodI[2*j] = p_ic;  assign prodI[2*j+1] = p_qs;
-      assign prodQ[2*j] = p_qc;  assign prodQ[2*j+1] = p_is;
+      wire [17:0] xi = {{2{xr[32*j+15]}}, xr[32*j +: 16]};
+      wire [17:0] xq = {{2{xr[32*j+31]}}, xr[32*j+16 +: 16]};
+      wire [47:0] pic, pqs, pqc, pis;
+      qick2_ro_dsp #(.SUB(0)) u_ic (.clk(clk), .a({10'd0, ud[15]}), .d(27'(fv10)), .b(xi), .bz(mz), .c(RND), .neg(cn), .p(pic));
+      qick2_ro_dsp #(.SUB(1)) u_qs (.clk(clk), .a(27'(fu9)), .d({10'd0, vd[16]}), .b(xq), .bz(mz), .c(48'd0), .neg(sn), .p(pqs));
+      qick2_ro_dsp #(.SUB(0)) u_qc (.clk(clk), .a({10'd0, ud[15]}), .d(27'(fv10)), .b(xq), .bz(mz), .c(RND), .neg(cn), .p(pqc));
+      qick2_ro_dsp #(.SUB(1)) u_is (.clk(clk), .a(27'(fu9)), .d({10'd0, vd[16]}), .b(xi), .bz(mz), .c(48'd0), .neg(~sn), .p(pis));
+      assign prodI[2*j] = pic[39:0];  assign prodI[2*j+1] = pqs[39:0];
+      assign prodQ[2*j] = pqc[39:0];  assign prodQ[2*j+1] = pis[39:0];
    end
 end endgenerate
 
@@ -340,8 +329,8 @@ generate if (NLV == 0) begin : G_t0
    assign sumI = prodI[0];
    assign sumQ = prodQ[0];
 end else begin : G_tree
-   reg signed [39:0] tI [1:NLV][0:NP-1];
-   reg signed [39:0] tQ [1:NLV][0:NP-1];
+   (* use_dsp = "yes" *) reg signed [39:0] tI [1:NLV][0:NP-1];
+   (* use_dsp = "yes" *) reg signed [39:0] tQ [1:NLV][0:NP-1];
    integer lv, ti;
    always @(posedge clk)
       for (lv = 1; lv <= NLV; lv = lv + 1)
@@ -417,7 +406,7 @@ end endgenerate
 
 // ------------------------------------------------------------------ accumulate (T + LACC)
 wire a_act = cxd[DAC-1][19], a_first = cxd[DAC-1][18];   // context of z (one clock earlier)
-reg signed [47:0] accI, accQ;
+(* use_dsp = "yes" *) reg signed [47:0] accI, accQ;
 reg signed [48:0] accD;                             // I - thr
 always @(posedge clk) begin
    if (a_act) begin
@@ -439,4 +428,26 @@ always @* begin
    {res_a, res_seq, res_late, res_ovl} = rxd[DAC];
 end
 
+endmodule
+
+// One DSP48E2 with all registers: p = c +- (d + a) b (SUB = 0) or c +- (d - a) b (SUB = 1), neg = 1: minus.
+// Clocks to p: a 5, d 4, b 3, c and neg 2. bz clears b's register.
+module qick2_ro_dsp #(parameter SUB = 0)(
+   input  wire        clk,
+   input  wire [26:0] a, d,
+   input  wire [17:0] b,
+   input  wire        bz,
+   input  wire [47:0] c,
+   input  wire        neg,
+   output wire [47:0] p
+);
+DSP48E2 #(.AMULTSEL("AD"), .AREG(2), .ACASCREG(2), .BREG(1), .BCASCREG(1), .CREG(1), .DREG(1), .ADREG(1), .MREG(1), .PREG(1),
+          .ALUMODEREG(1), .OPMODEREG(0), .INMODEREG(0), .CARRYINREG(0), .CARRYINSELREG(0), .USE_MULT("MULTIPLY")) dsp (
+   .CLK(clk), .A({{3{a[26]}}, a}), .B(b), .C(c), .D(d), .P(p), .PCIN(48'd0), .PCOUT(),
+   .OPMODE(9'b00_011_01_01), .ALUMODE({2'b00, neg, neg}), .INMODE(SUB ? 5'b01100 : 5'b00100),
+   .CARRYIN(1'b0), .CARRYINSEL(3'd0), .ACIN(30'd0), .BCIN(18'd0), .CARRYCASCIN(1'b0), .MULTSIGNIN(1'b0),
+   .CEA1(1'b1), .CEA2(1'b1), .CEAD(1'b1), .CEALUMODE(1'b1), .CEB1(1'b1), .CEB2(1'b1), .CEC(1'b1), .CECARRYIN(1'b1), .CECTRL(1'b1), .CED(1'b1),
+   .CEINMODE(1'b1), .CEM(1'b1), .CEP(1'b1),
+   .RSTA(1'b0), .RSTALLCARRYIN(1'b0), .RSTALUMODE(1'b0), .RSTB(bz), .RSTC(1'b0), .RSTCTRL(1'b0), .RSTD(1'b0), .RSTINMODE(1'b0), .RSTM(1'b0), .RSTP(1'b0),
+   .ACOUT(), .BCOUT(), .CARRYCASCOUT(), .MULTSIGNOUT(), .CARRYOUT(), .OVERFLOW(), .PATTERNBDETECT(), .PATTERNDETECT(), .UNDERFLOW(), .XOROUT());
 endmodule
