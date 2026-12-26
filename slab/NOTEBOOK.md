@@ -2853,4 +2853,10 @@ channels would save, measured: `slab/notes/qick2-stream-rtl.md`, section 8.
 `frame_count`, 1 to 8, default 3, for the image and per channel. Frame k and its rate keep their numbers at every count. A
 frame a channel lacks is refused by name in the library, the compiler and the emulator; the player does not alias it onto another one
 but reads 0, updates nothing and sets `unsupported`. Three frames save 506 LUT per tone against eight (synthesis, same RTL).
-Rules, checks and costs: `slab/notes/qick2-frames.md`. A 16-channel image with three frames everywhere (`x16-frames3`) is next.
+Rules, checks and costs: `slab/notes/qick2-frames.md`. A 16-channel image with three frames everywhere (`x16-frames3`) is being built.
+
+## 2026-12-26: 16 channels, three frames: 0.06 ns short after shortening player paths
+
+The first build with three frames missed setup by 0.305 ns. Shorter paths in the player (same timing at the outputs) brought the same flow to
+-0.058 ns, 475 endpoints; hold and bus skew met. Place directive `ExtraNetDelay_high` looks best. Diagnosis, table and builds:
+`slab/notes/qick2-stream-rtl.md`, section 8.

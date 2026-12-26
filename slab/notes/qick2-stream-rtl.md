@@ -235,3 +235,37 @@ synthesis-only runs of the player at 537.6 MHz, one tone, times 16; no such vari
   envelope arithmetic.
 - 90 % occupied CLBs would need about 201k LUT (estimate: a line through `x16-slim` and trial 1). Only 12 channels, or
   no streaming with a second item, gets there.
+
+### Full builds, 2026-12-25 and 26
+
+None meets timing yet. Setup is the only miss of the routed ones; hold and bus skew are met. *b3 and b4 differ only in the
+player's RTL (below)*; both use the place directive `EarlyBlockPlacement`.
+
+| Build | Frames | Setup WNS / TNS, routed | Failing endpoints | Hold | Remark |
+|---|---|---|---|---|---|
+| b2 | 8 | -0.059 ns; **-0.036** after the second polish round | - | +0.003 ns | stopped after 22 h, in the third round; bus skew of the polished design not reported |
+| b3 | 3 | -0.305 / -281 ns | 4116 | +0.003 ns | stopped in post-route optimisation |
+| b4 | 3 | **-0.058 / -6.3 ns** | 475 | +0.002 ns | polish rounds running |
+
+**What failed in b3** (after physical optimisation, before routing: 2089 endpoints, -107 ns; b2: 823, -21.6 ns):
+
+- Clock skew, a matter of placement: median -0.11 ns (b2: -0.15), up to -0.39 ns in a player spread over six clock regions. 1691
+  of the 2089 (b2: 789 of 823) would pass without it.
+- The record FIFO's times `R[S]`: 437 endpoints, -24.8 ns (b2: 34, -1.1 ns). Synthesis gave them 5 logic levels, in b2 2 or 3, from the same
+  source. Whether the per-channel frame count or the smaller number of frames tipped synthesis was not separated.
+- The compare of held timed slot writes (`th_z`): the worst path (-0.219 ns, skew -0.385), but only 9 endpoints.
+
+**Changes to the player** (outputs in every cycle as before): the FIFO registers take the arriving record whenever they are free, without
+its flags; held writes are compared in eight parts, a register, then joined; the queue head's readiness has a register; the limit
+for very late starts takes two stages. About 1.8k LUT for the image. All suites and mutants pass.
+
+**Place directives**, b3's netlist, after physical optimisation, not routed:
+
+| Directive | WNS | TNS | CLB |
+|---|---|---|---|
+| `EarlyBlockPlacement` (b3) | -0.219 | -107 | 96.8 % |
+| `ExtraNetDelay_high` | **-0.160** | **-4.8** | 98.1 % |
+| `ExtraTimingOpt` | -0.222 | -136 | 97.6 % |
+| `AltSpreadLogic_high` | -0.258 | -43 | 97.5 % |
+
+One run each; other seeds would scatter. `ExtraNetDelay_high` with the new RTL is being placed.
