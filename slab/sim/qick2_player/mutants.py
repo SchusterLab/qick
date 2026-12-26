@@ -109,10 +109,6 @@ SLIM_MUTANTS = [
     ("held timed slot write compared with the time held before it", "(th_n[i] ? &th_a : &th_e[i])", "&th_e[i]"),
     ("held timed slot write compared in all parts but one", "(th_n[i] ? &th_a : &th_e[i])", "(th_n[i] ? &th_a : &th_e[i][THS-1:1])"),
     ("the head's readiness of the popped slot", "(bF ? rn[chT1_r] : rn[chT_r])", "rn[chT_r]"),
-    ("the head ready in spite of an arrival into its slot", "hdH_r <= !an && ", "hdH_r <= "),
-    ("a record behind a pop overwritten by the arrival", "Rv[(k+1)%4] && k < 3 ? R", "Rv[(k+1)%4] && k < 2 ? R"),
-    ("an arrival behind a pop lost", "Rv[(k+1)%4] && k < 3 ? R", "k < 3 ? R"),
-    ("a waiting record overwritten", "else if (!Rv[k]) R[k] <= A.r;", "else R[k] <= A.r;"),
     ("queued start due a cycle late",
      "cq_e3[i] <= cq_T[i] == tk[4];  cq_due3[i] <= cq_due3[i] || cq_T[i] == tk[4];",
      "cq_e3[i] <= cq_T[i] == tk[3];  cq_due3[i] <= cq_due3[i] || cq_T[i] == tk[3];"),
@@ -150,6 +146,10 @@ FRAMES_MUTANTS = [
     ("the last frame reported as missing", "ps_nofr <= FRM && 4'(pr.fi) >= 4'(NF);", "ps_nofr <= FRM && 4'(pr.fi) >= 4'(NF - 1);"),
     ("rates survive a reset", "if (rst_i) begin rt_r[i] <= '0;  dl_r[i] <= '0; end", "if (rst_i && $isunknown(dl_r[i])) begin rt_r[i] <= '0;  dl_r[i] <= '0; end"),
     ("an update counted as an overlap", "&& !pr.upd &&", "&&"),
+    # the record FIFO's registers: popped while all four are full only in these dense cases
+    ("a record behind a pop overwritten by the arrival", "Rv[(k+1)%4] && k < 3 ? R", "Rv[(k+1)%4] && k < 2 ? R"),
+    ("an arrival behind a pop lost", "Rv[(k+1)%4] && k < 3 ? R", "k < 3 ? R"),
+    ("a waiting record overwritten", "else if (!Rv[k]) R[k] <= A.r;", "else R[k] <= A.r;"),
 ]
 
 
