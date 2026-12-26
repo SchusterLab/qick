@@ -1,0 +1,107 @@
+# QICK II: fewer LUTs in the 16-channel image
+
+Status: 2026-12-26. RTL, simulation, out-of-context (OOC) synthesis and routing. **No 16-channel image
+has been built with these changes**, and nothing has run on a board. Before this: `qick2-slim-player.md`,
+`qick2-stream-rtl.md`, `qick2-frames.md`.
+
+## Short answer
+
+- The three changed blocks save about 70k LUT over 16 channels and 4 readouts (estimate: routed OOC
+  saving x count). The three-frame image was at about 54 % LUT, so about 38 % is expected.
+- The price is about 576 DSP (27 % to about 40 %) and 72 block RAM tiles (47 % to about 54 %).
+- Slack out of context: player better, generator the same, readout lower but still +0.6 ns (table).
+- Every output word, cycle, register and default is unchanged, with the changes behind `SLIM` in the
+  player and generator. The readout changed for every build.
+
+## Measurements
+
+xczu49dr, 1.860 ns (537.6 MHz), Vivado 2024.1. Parameters of the image: three frames, streaming, bits;
+generator with 4096 envelope words. All rows are **routed out of context**, before and after with the same script.
+
+| Block | LUT | FF | block RAM tiles | DSP | setup slack (ns) |
+|---|---|---|---|---|---|
+| Player, before | 5840 | 12328 | 11.5 | 0 | +0.119 |
+| **Player, after** | **5093** | 12524 | 11.5 | 12 | **+0.156** |
+| Generator, before | 4581 | 11341 | 8 | 67 | +0.418 |
+| **Generator, after** | **1932** | 9546 | 12 | 82 | **+0.405** |
+| Readout, before | 5348 | 6915 | 10.5 | 23 | +0.736 |
+| **Readout, after** | **1539** | 5169 | 12.5 | 59 | **+0.616** |
+
+Hold is met in every row. The worst paths after the change in the generator (sample counter to a register
+enable) and the readout (time to `t_jump`) are in logic that was not touched, so those two slack differences are
+placement, not the new arithmetic. Synthesis: player 5945 to 5157, generator 4707 to 2042, readout 5538 to 1650 LUT.
+
+## What was done
+
+**Generator, 2649 LUT each.** With q the quadrant, u and v the two table values (addresses swapped in odd
+quadrants), dkq = q[0] ? dk : -dk and f(w) = floor((dkq w + 511 + q[0]) / 1024), exactly:
+cos = (q1 ^ q0 ? -1 : 1)(u + f(v)), sin = (q1 ? -1 : 1)(v - f(u)). So the fold's negations and the
+rounding go into the DSP that forms the correction, and the sign goes into the subtract of the next DSP. The
+signed dk comes from one block RAM per two lanes. The lane phases ph + j f are one DSP per lane. The carrier
+uses the same path. The DSP is instantiated (`cand_gen_dsp`): Vivado's inference left out its pipeline
+registers and built the adders from LUTs (synthesis slack +0.106 instead of +0.609 ns).
+`outsel` 1 is no longer built with `SLIM`; the player always writes 0, so no program can reach it.
+
+**Readout, 3809 LUT each.** The same method in the readout's tone, plus the window sums in DSPs.
+
+**Player, 747 LUT each.**
+
+| Change | LUT per player (synthesis) |
+|---|---|
+| Delay lines in flip-flops; queued block numbers in LUT RAM with one read index; arrival compares as one magnitude compare and equalities; time copies as a delay chain; frame value, increment and pulse phase in one three-input adder | 296 |
+| The 12 slot accumulators in DSPs, one cycle later (the snapshot had one cycle to spare) and the pulse word's own phase, gain and increment chosen together with a stream record's override | 383 |
+| A timed slot write and a start share their time compares (`TS_CMD`); "last entry" decided from a stored flag | 109 |
+
+One detail differs for a host, not for a program: a slot's step written over AXI while the block that uses it
+is running takes effect as before relative to the accumulator, whose own update is a cycle later inside.
+No output moves.
+
+## Candidates, ranked
+
+Savings are for the image. Done rows are routed OOC x count; the others are estimates.
+
+| # | Candidate | LUT | Timing risk | Verification | State |
+|---|---|---|---|---|---|
+| 1 | Generator fold, Taylor step, lane phase in DSPs | 42.4k | low | low (bit model) | done |
+| 2 | Readout tone and sums in DSPs | 15.2k | low | low (bit model) | done |
+| 3 | Player: accumulators, compares, small arrays | 12.0k | low | medium | done |
+| 4 | Own arbiter in place of the SmartConnect (5.7k) | ~4k | low | high (two clocks, widths, bursts) | not started |
+| 5 | Player: command and record times compared in DSPs | ~4k | medium | medium | not started |
+| 6 | Generator wave FIFO of our own (240 LUT each, 80 of them RAM) | ~2k | low | medium (exact latency) | not started |
+| 7 | Generator register block (198 LUT, 558 FF each) as LUT RAM | ~2k | none | low | not started |
+| 8 | One command merge for all channels instead of 16 | ~1.5k | high (one LUT drives all channels) | low | needs a decision: a host command would wait while the conductor sends one |
+| 9 | Register splitter: one valid register and a one-hot select in place of five per region | ~0.4k | none | low | not started |
+| 10 | Debug hub | 0.4k | none | none | not started; it is probably the DDR4 controller's |
+
+## Tried or examined, and rejected
+
+- Letting Vivado infer the add/subtract DSPs (above).
+- A sign by XOR in front of the DSP: about 26 LUT per lane.
+- The splitter's read select as an explicit tree of 4-way selects: 1883 LUT against 1376 (synthesis).
+- The player's word tables and record buffers in block RAM: too many tiles, or a different read time.
+- Times shorter than 48 bits: changes what happens to a very late command.
+- The crossing from the conductor (1.8k in the report) is not large itself. About 1.5k of that is the merge in
+  front of the 16 channels, which the tools count there (row 8). In the splitter's 3.3k, about half is its read select.
+
+## Checks
+
+All in simulation.
+
+- Generator against its bit model, ten runs over the option sets: every word and latency equal. 22 mutants, all caught
+  (`slab/sim/qick2_generator/mut_lean.py`).
+- Readout against its bit model, configurations A, A0, B, B0, B2: bit-exact. 25 mutants, all caught.
+- Player against the model's event traces, 358 cases on the default build and four slim ones, no failure; slim
+  against default in lockstep, no difference; one to four and eight frames, 400 cases, no failure. 27 slim and 23
+  frame mutants, all caught; three more for the shared time compares, all caught.
+- Player with the generator against the emulator (`integ_check.py`), default and slim: all DAC words equal, latencies as before.
+- Streaming bench: all nine runs pass. 40 mutants, all caught.
+- Core bench: `s3-bf1-chip-stream2`, `s3-bf1-chip-n35-avg` and `s3-bf1-chip-frames`: all pass (short form).
+- Python tests of `slab/tests`: 653 passed.
+
+`slab/sim/qick2_player/mutants.py`'s first list has 12 entries whose source line no longer exists, all from before this
+work; that list was not run.
+
+## Open
+
+- The 16-channel build. DSP and block RAM columns add wire, which an OOC run does not show.
+- Block RAM is now the fuller resource; interpolated envelopes and the result DMA should be planned against it.

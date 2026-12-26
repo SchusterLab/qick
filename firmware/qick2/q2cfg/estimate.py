@@ -28,8 +28,9 @@ BLOCKS = {
                    src="est: the CHIRP=1 routed run less the measured synthesis difference to CHIRP=0 "
                        "(slab/notes/qick2-player-rtl.md, seventh round)", clock="G", slack=0.053),
     # [player] slim (SLIM = 1, CHIRP = 0)
-    "player_slim": dict(res=(4914, 10467, 11.5, 0, 0),
-                        src="measured, routed OOC at 537.6 MHz (slab/notes/qick2-slim-player.md)", clock="G", slack=0.178),
+    "player_slim": dict(res=(4914 - 747, 10467 + 196, 11.5, 0, 12),
+                        src="est: the routed OOC run without streaming (slab/notes/qick2-slim-player.md) less the measured "
+                            "saving of slab/notes/qick2-lean.md (routed, with streaming and frames)", clock="G", slack=0.156),
     # [player] stream: per tone on top of player_slim (ring, unpacker, queues), and once
     "stream_tone": dict(res=(786, 1474, 4, 0, 0), src="measured, routed OOC at 537.6 MHz: player_slim with streaming less without "
                         "(slab/notes/qick2-stream-rtl.md)", clock="G", slack=0.118),
@@ -41,10 +42,9 @@ BLOCKS = {
                         "(slab/notes/qick2-frames.md)", clock="G", slack=0.104),
     "bits": dict(res=(536, 500, 0, 0, 0), src="LUT measured, routed in g1-bfg1-branch (two players, one readout); FF est", clock="G", slack=None),
     "bits_readout": dict(res=(60, 90, 0, 0, 0), src="est (second threshold and its bit index)", clock="R", slack=None),
-    # the generator with SLIM = 1: the N = 12 block above with the measured N = 9 difference (-4187 LUT, -2134 FF, +16 DSP)
-    "generator_slim": dict(res=(7239 - 4187, 8399 - 2134, 10, 8, 51 + 16),
-                           src="est: the N=12 routed run less the measured N=9 difference (slab/notes/qick2-slim-player.md)",
-                           clock="G", slack=0.372),
+    # the generator with SLIM = 1, N = 12
+    "generator_slim": dict(res=(1932, 9546, 12, 8, 82), src="measured, routed OOC at 537.6 MHz (slab/notes/qick2-lean.md)",
+                           clock="G", slack=0.405),
     "player_chirp": dict(res=(9444, 10859, 12.5, 0, 21),
                          src="measured, routed OOC, CHIRP=1 (slab/notes/qick2-player-rtl.md)", clock="G", slack=0.053),
     "generator": dict(res=(7239, 8399, 10, 8, 51),
@@ -84,9 +84,9 @@ BLOCKS = {
     "conductor": dict(res=(1777, 1736, 4.5, 0, 4),
                       src="measured, routed OOC as a system, rq_np_zicond_mulreg_rrr (slab/notes/qick2-conductor-cores.md)",
                       clock="G", slack=0.012),
-    "readout_fullband": dict(res=(4750, 5445, 5, 0, 23),
-                             src="measured, routed OOC at 307.2 MHz, candidate A, NW=10 (slab/notes/qick2-readout.md)",
-                             clock="R", slack=0.954),
+    "readout_fullband": dict(res=(4750 - 3809, 5445 - 1746, 7, 0, 59),
+                             src="est: the routed OOC run of candidate A, NW=10 (slab/notes/qick2-readout.md) less the measured "
+                                 "saving of slab/notes/qick2-lean.md (routed, in q2_ro)", clock="R", slack=0.616),
     "averager": dict(res=(2229, 3312, 7.5, 32, 4),
                      src="measured, routed OOC at 299.52 MHz, q2_avg AW=16 RB=12 (slab/notes/qick2-avgcap.md 12.8); URAM scales with AW",
                      clock="R", slack=0.370),

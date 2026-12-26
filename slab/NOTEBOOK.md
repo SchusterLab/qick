@@ -2860,3 +2860,9 @@ Rules, checks and costs: `slab/notes/qick2-frames.md`. A 16-channel image with t
 The first build with three frames missed setup by 0.305 ns. Shorter paths in the player (same timing at the outputs) brought the same flow to
 -0.058 ns, 475 endpoints; hold and bus skew met. Place directive `ExtraNetDelay_high` looks best. Diagnosis, table and builds:
 `slab/notes/qick2-stream-rtl.md`, section 8.
+
+## 2026-12-26: about 30 % fewer LUTs for the 16-channel image, measured per block
+
+Sine arithmetic of the generator and readout, and the player's slot accumulators, moved into DSP blocks. Routed out of context:
+generator 4581 to 1932 LUT, readout 5348 to 1539, player 5840 to 5093, slack about the same or better except the readout (+0.74 to
++0.62 ns). About 70k LUT less for the image (estimate). Outputs and cycle counts unchanged. No 16-channel build yet. `slab/notes/qick2-lean.md`.
