@@ -106,7 +106,7 @@ After the first report (no RTL change):
 - Core bench in full length: `s3-bf1-chip-stream2` and `s3-bf1-chip-n35-avg` pass. `s3-bf1-chip-frames`, which had only been run in the
   short form, failed its readout checks: the bench's fixed start time for the readout case (165000) came before the end of its own
   table loads (189622, one more tone than the others), so every window was late, one more result than expected stayed in the FIFO,
-  and the later FIFO checks were off by one. Bench schedule corrected (`run_core.py`); rerun: PENDING.
+  and the later FIFO checks were off by one. Bench schedule corrected (`run_core.py`); rerun in full: passes.
 - Corner values, `GEN_CORNERS=<seed>` and `RO_CORNERS=<seed>` of the two `check_rtl.py`: all bit-exact.
 
 | Corner | In the earlier runs | Now |
