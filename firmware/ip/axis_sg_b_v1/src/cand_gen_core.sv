@@ -75,6 +75,13 @@ module cand_gen_core
    parameter TAY_DSP     = 0,    // 1: the carrier table's correction (both products and their rounding) in
                                  // one DSP per lane instead of LUTs, and the quadrant fold's negation in the
                                  // fold's own adder, short delays in flip-flops. Same output, same latency.
+   parameter FOLD_DSP    = 0,    // 1 (needs TAY_DSP = 1, FOLD_NEG = 0): the quadrant fold without LUT adders. Odd quadrants
+                                 // read the table with swapped addresses, dk comes with its sign from a block RAM
+                                 // (one RAMB18 per two lanes), the correction is added in the carrier DSPs'
+                                 // pre-adders and the sign is applied in their ALUs. Same output, same latency.
+   parameter TH_DSP      = 0,    // 1 (RAMPS = MOD = PIPE_PH = 0): the lane phase ph + j f in one DSP per lane (lanes 1..15).
+                                 // Same output, same latency.
+   parameter OS_DDS      = 1,    // 0: outsel 1 (output = carrier, no envelope) not built: it plays as outsel 0
    parameter OS_ENV      = 1,    // 0: outsel 2 (envelope only) and 3 (zero) not built: they play as outsel 0
    parameter HOLD        = 1,    // 0: no hold of the last sample (idle output is 0 whatever ev_hold; SR = BB = 0)
    parameter DURW        = 21
@@ -559,6 +566,29 @@ initial for (ii = 0; ii < 256; ii = ii + 1) dkr[ii] = dkrom(ii);
 
 wire [L*16-1:0] ysat_all; wire [L-1:0] hold_all;
 
+// FOLD_DSP: dk with the sign of the lane's quadrant, {q[0], d} -> q[0] ? dk[d] : -dk[d], two lanes per block RAM
+// (address register in the lane, two cycles)
+wire [L*9-1:0] kaddr;  wire [L*10-1:0] kdata;
+genvar jk;
+generate if (FOLD_DSP != 0) begin : G_dkr
+   for (jk = 0; jk < L; jk = jk + 2) begin : G_p
+      (* ram_style = "block" *) reg [9:0] rom [0:511];
+      reg [9:0] a3, b3, a4, b4;
+      integer ik;
+      initial for (ik = 0; ik < 512; ik = ik + 1) rom[ik] = (ik >= 256) ? dkrom(ik[7:0]) : -dkrom(ik[7:0]);
+      always @(posedge clk) begin
+         a3 <= rom[kaddr[9*jk +: 9]];  b3 <= rom[kaddr[9*jk+9 +: 9]];  a4 <= a3;  b4 <= b3;
+      end
+      assign kdata[10*jk +: 20] = {b4, a4};
+   end
+end else begin : G_nodkr
+   assign kaddr = '0;  assign kdata = '0;
+end endgenerate
+initial begin
+   if (FOLD_DSP != 0 && (TAY_DSP == 0 || FOLD_NEG != 0 || PIPE_DSP[1])) $fatal(1, "cand_gen_core: FOLD_DSP needs TAY_DSP = 1, FOLD_NEG = 0, PIPE_DSP bit 1 = 0");
+   if (TH_DSP != 0 && (RAMPS != 0 || MOD != 0 || PIPE_PH != 0)) $fatal(1, "cand_gen_core: TH_DSP needs RAMPS = MOD = PIPE_PH = 0");
+end
+
 genvar j;
 generate for (j = 0; j < L; j = j + 1) begin : G_lane
    localparam integer G = j / 4;
@@ -684,7 +714,17 @@ generate for (j = 0; j < L; j = j + 1) begin : G_lane
    end else begin : G_nr
       reg [15:0] gn2;
       always @(posedge clk) gn2 <= gn1;
-      if (PIPE_PH == 0) begin : G_ph0
+      if (TH_DSP != 0 && j != 0) begin : G_phd
+         // ph + j f mod 2^32 = (ph + 2^26 (j f[31:26] mod 64)) + j f[25:0]: the first sum is six bits
+         // of adder behind six LUTs, the rest one DSP (A, C, M and P registers: stages 1..3)
+         function automatic [5:0] jhi(input [5:0] h); jhi = h * j; endfunction
+         reg [31:0] pc1;  wire [47:0] pth;
+         always @(posedge clk) pc1 <= {phx[31:26] + jhi(fx[31:26]), phx[25:0]};
+         cand_gen_dsp #(.AREG(1), .PRE(0), .CASC(0)) u_th (.clk(clk), .a({1'b0, fx[25:0]}), .d(27'd0), .b(18'(j)), .c({16'd0, pc1}),
+                                                           .neg(1'b0), .pcin(48'd0), .p(pth), .pcout());
+         always @(*) th = pth[31:0];
+         always @(posedge clk) gain_th <= gn2;
+      end else if (PIPE_PH == 0) begin : G_ph0
          always @(posedge clk) begin
             th <= ph2 + f2;        // stage 3
             gain_th <= gn2;
@@ -711,7 +751,7 @@ generate for (j = 0; j < L; j = j + 1) begin : G_lane
    reg signed [15:0] mal; reg signed [16:0] gms;
    always @(posedge clk) begin mal <= zm_ad[G][MDA-1]; gms <= $signed(gd[GT+1]) + mal; end
    always @(posedge clk) begin
-      osd[S2] <= os1; dcd[S2] <= os_dc1; hd[S2] <= hold1;
+      osd[S2] <= (OS_DDS != 0) ? os1 : (os1 & 2'd2); dcd[S2] <= os_dc1; hd[S2] <= hold1;
       for (k = S2+1; k <= XS; k = k + 1) osd[k] <= osd[k-1];
       for (k = S2+1; k <= OY-1; k = k + 1) dcd[k] <= dcd[k-1];
       for (k = S2+1; k <= OY; k = k + 1) hd[k] <= hd[k-1];
@@ -726,7 +766,58 @@ generate for (j = 0; j < L; j = j + 1) begin : G_lane
    always @(posedge clk) begin e1 <= ei; e2 <= e1; e3 <= e2; e4 <= e3; e5 <= e4; end
    wire signed [15:0] ex = (XD != 0) ? e5 : e4;         // I at stage XS
    wire signed [17:0] x;
-   if (BB == 0) begin : G_car
+   if (BB == 0 && FOLD_DSP != 0) begin : G_carf
+      // The carrier of G_car below, with the fold's adders inside the DSPs. With q the quadrant, s and c the table
+      // at the address a and at its complement, r(v) = floor((v + 512) / 1024):
+      //   s' = s + r(dk c), c' = c - r(dk s); cos = c', -s', -c', s' and sin = s', c', -s', -c' for q = 0..3.
+      // u = (q[0] ? s : c) and v the other one, by address. dkq = q[0] ? dk : -dk, f(w) = floor((dkq w + 511 + q[0]) / 1024):
+      // f = r(dk w) for odd q and -r(dk w) for even q (-floor((x + 512) / 1024) = floor((-x + 511) / 1024)), so
+      //   cos = (q[1] ^ q[0] ? -1 : 1) (u + f(v)),  sin = (q[1] ? -1 : 1) (v - f(u)).
+      reg [9:0] iu, iv, iur, ivr; reg [1:0] qd [TH+1:CA]; reg [7:0] fd7; reg [8:0] kad;
+      (* ram_style = "block" *) reg [16:0] tabl [0:1023];
+      integer it;
+      initial for (it = 0; it < 1024; it = it + 1) tabl[it] = sintab(it);
+      reg [16:0] u3, v3, u4, v4;
+      (* shreg_extract = SRX *) reg [16:0] ud [TH+5:TH+9], vd [TH+5:CA-1];
+      wire signed [9:0] dk4;                               // stage TH+4 (G_dkr)
+      assign kaddr[9*j +: 9] = kad;  assign dk4 = kdata[10*j +: 10];
+      reg signed [9:0] dkd, dkb;
+      (* use_dsp = "yes" *) reg signed [26:0] ta;
+      (* use_dsp = "yes" *) reg signed [36:0] tm;
+      (* use_dsp = "yes" *) reg signed [37:0] tp;
+      reg signed [8:0] fv9, fv10, fu9, fu10;               // f(v), f(u) from stage TH+9
+      always @(posedge clk) begin
+         iu <= th[29:20] ^ {10{~th[30]}};  iv <= th[29:20] ^ {10{th[30]}};  fd7 <= th[19:12];      // TH+1
+         iur <= iu;  ivr <= iv;  kad <= {qd[TH+1][0], ~fd7[7], fd7[6:0]};                          // TH+2
+         u3 <= tabl[iur];  v3 <= tabl[ivr];  u4 <= u3;  v4 <= v3;                                  // TH+3, TH+4
+         qd[TH+1] <= th[31:30];
+         for (k = TH+2; k <= CA; k = k + 1) qd[k] <= qd[k-1];
+         ud[TH+5] <= u4;  vd[TH+5] <= v4;
+         for (k = TH+6; k <= TH+9; k = k + 1) ud[k] <= ud[k-1];
+         for (k = TH+6; k <= CA-1; k = k + 1) vd[k] <= vd[k-1];
+         dkd <= dk4;                                                                               // TH+5
+         dkb <= dkd;  ta <= {1'b0, ud[TH+5][16:9], 10'd0, vd[TH+5][16:9]};                         // TH+6
+         tm <= ta * dkb;                                                                           // TH+7
+         // in each 18-bit field the rounding term 511 + q[0] and 2^17, which keeps the low field positive
+         tp <= tm + $signed({2'b00, {2{1'b1, 7'd0, qd[TH+7][0], {9{~qd[TH+7][0]}}}}});             // TH+8
+         fv9 <= $signed({~tp[17], tp[16:10]});  fu9 <= $signed({~tp[35], tp[34:28]});              // TH+9
+         fv10 <= fv9;  fu10 <= fu9;
+      end
+      // CA .. XS: x = c I - s Q, both DSPs with pre-adder and the sign in the ALU, cascaded. Their registers, stage by stage:
+      //   TH+10  A1 = u              TH+11  A2 = u, D = f(v), A1 = f(u)
+      //   CA     AD = u + f(v), B = I, A2 = f(u), D = v, B1 = Q      CA+1  M, C = rounding, sign; AD = v - f(u), B2 = Q
+      //   CA+2   P = C +- M, second M, its sign                      XS    P = PCIN -+ M
+      wire signed [15:0] iw = (osd[CA-1] == 2'd1) ? 16'sd32767 : ei, qw = (osd[CA-1] == 2'd1) ? 16'sd0 : eq;
+      reg cn, snn;  always @(posedge clk) begin cn <= qd[CA-1][1] ^ qd[CA-1][0];  snn <= ~qd[CA][1]; end
+      wire half1 = (COMPAT_HALF != 0) && (osd[CA] == 2'd0), half19 = (COMPAT_HALF != 0) && (osd[XS] == 2'd0);
+      wire [47:0] pcas, pp2;
+      cand_gen_dsp #(.AREG(2), .PRE(1), .CASC(0)) u_c (.clk(clk), .a({10'd0, ud[TH+9]}), .d(27'(fv10)), .b(18'(iw)), .c(half1 ? 48'd131072 : 48'd65536),
+                                                       .neg(cn), .pcin(48'd0), .p(), .pcout(pcas));
+      cand_gen_dsp #(.AREG(2), .BREG(2), .PRE(2), .CASC(1)) u_s (.clk(clk), .a(27'(fu10)), .d({10'd0, vd[CA-1]}), .b(18'(qw)), .c(48'd0),
+                                                       .neg(snn), .pcin(pcas), .p(pp2), .pcout());
+      assign x = (OS_ENV != 0 && osd[XS] == 2'd2) ? $signed({{2{ex[15]}}, ex}) : (OS_ENV != 0 && osd[XS] == 2'd3) ? 18'sd0 :
+                 half19 ? pp2[35:18] : pp2[34:17];
+   end else if (BB == 0) begin : G_car
       // TH+1: addresses (fabric); TH+2: address register at the RAM (no logic in front of
       // the RAM, so the route to a distant RAMB18 has the whole cycle)
       reg [9:0] ia, ib, iar, ibr; reg [1:0] q7, q7b; reg [7:0] fd7, fd7b;
@@ -890,7 +981,8 @@ generate for (j = 0; j < L; j = j + 1) begin : G_lane
    // OY: dc offset; saturation (PIPE_OUT: the saturated sample and the hold bit registered)
    reg signed [19:0] y;
    always @(posedge clk) y <= (yp >>> 15) + $signed(dcd[OY-1]);
-   wire [15:0] ysat = (y > 20'sd32767) ? 16'h7fff : (y < -20'sd32768) ? 16'h8000 : y[15:0];
+   wire yov = (y[19:15] != {5{y[19]}});       // outside 16 bits: 7fff or 8000 by the sign
+   wire [15:0] ysat = yov ? {y[19], {15{~y[19]}}} : y[15:0];
    if (PIPE_OUT != 0) begin : G_pout
       reg [15:0] ysr; reg hr;
       always @(posedge clk) begin ysr <= ysat; hr <= hd[OY]; end
@@ -979,4 +1071,28 @@ end else begin : G_scan
    end
 end endgenerate
 
+endmodule
+
+// One DSP48E2, every register on: p = c + a b, or with the pre-adder c +- (d + a) b (PRE = 1), c +- (d - a) b (PRE = 2);
+// CASC = 1: pcin in place of c. Written as the primitive because synthesis does not map the
+// add-or-subtract form with a pre-adder and a cascade onto the registers.
+// Cycles to p: a AREG + PRE's one + 2, d and b (BREG = 1, no pre-adder) 3 resp. BREG + 2, c and neg 2, pcin 1.
+module cand_gen_dsp #(parameter AREG = 1, BREG = 1, PRE = 0, CASC = 0)(
+   input  wire        clk,
+   input  wire [26:0] a, d,
+   input  wire [17:0] b,
+   input  wire [47:0] c,
+   input  wire        neg,        // 1: subtract the product
+   input  wire [47:0] pcin,
+   output wire [47:0] p, pcout
+);
+DSP48E2 #(.AMULTSEL(PRE != 0 ? "AD" : "A"), .AREG(AREG), .ACASCREG(AREG), .BREG(BREG), .BCASCREG(BREG), .CREG(CASC ? 0 : 1), .DREG(PRE != 0), .ADREG(PRE != 0),
+          .MREG(1), .PREG(1), .ALUMODEREG(1), .OPMODEREG(0), .INMODEREG(0), .CARRYINREG(0), .CARRYINSELREG(0), .USE_MULT("MULTIPLY")) dsp (
+   .CLK(clk), .A({{3{a[26]}}, a}), .B(b), .C(c), .D(d), .P(p), .PCIN(pcin), .PCOUT(pcout),
+   .OPMODE(CASC ? 9'b00_001_01_01 : 9'b00_011_01_01), .ALUMODE({2'b00, neg, neg}), .INMODE(PRE == 2 ? 5'b01100 : PRE == 1 ? 5'b00100 : 5'b00000),
+   .CARRYIN(1'b0), .CARRYINSEL(3'd0), .ACIN(30'd0), .BCIN(18'd0), .CARRYCASCIN(1'b0), .MULTSIGNIN(1'b0),
+   .CEA1(1'b1), .CEA2(1'b1), .CEAD(1'b1), .CEALUMODE(1'b1), .CEB1(1'b1), .CEB2(1'b1), .CEC(1'b1), .CECARRYIN(1'b1), .CECTRL(1'b1), .CED(1'b1),
+   .CEINMODE(1'b1), .CEM(1'b1), .CEP(1'b1),
+   .RSTA(1'b0), .RSTALLCARRYIN(1'b0), .RSTALUMODE(1'b0), .RSTB(1'b0), .RSTC(1'b0), .RSTCTRL(1'b0), .RSTD(1'b0), .RSTINMODE(1'b0), .RSTM(1'b0), .RSTP(1'b0),
+   .ACOUT(), .BCOUT(), .CARRYCASCOUT(), .MULTSIGNOUT(), .CARRYOUT(), .OVERFLOW(), .PATTERNBDETECT(), .PATTERNDETECT(), .UNDERFLOW(), .XOROUT());
 endmodule

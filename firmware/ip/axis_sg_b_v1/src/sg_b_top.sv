@@ -40,6 +40,7 @@ module sg_b_top #(
    parameter FOLD_NEG    = 0,    // carrier fold negations precomputed (area only, same output)
    parameter TZ_FLAG     = 0,    // 1: time zero from t_time_zero_i (registered by the time source) instead of a 48-bit compare
    parameter RAMPS       = 0,    // 1: frequency and gain ramps, 240-bit wave word (above)
+   // SLIM also puts the fold, the Taylor products and the lane phases in DSPs (slab/notes/qick2-lean.md); outsel 1 plays as 0
    parameter SLIM        = 0,    // 1: fewer LUTs (slab/notes/qick2-slim-player.md): the carrier correction in one DSP per
                                  // lane (same output and latency), and only the words qick2_player_axi writes: outsel
                                  // 0 or 1, zero when idle, no periodic replay, no phase reset (those fields are ignored)
@@ -259,7 +260,8 @@ wire [255:0] core_dout; wire core_dvalid;
 wire [L*N-1:0] env_raddr_c;
 cand_gen_core #(.L(L), .NE(N), .ENV_LAT(ENV_LAT), .COMPAT_HALF(COMPAT_HALF), .SR(0), .RAMPS(RAMPS), .BB(0), .GORD(1),
               .PIPE_IN(PIPE_IN), .PIPE_PH(PIPE_PH), .PIPE_DSP(PIPE_DSP), .PIPE_OUT(PIPE_OUT), .FOLD_NEG(FOLD_NEG),
-              .TAY_DSP(SLIM != 0), .OS_ENV(SLIM == 0), .HOLD(SLIM == 0)) core (
+              .TAY_DSP(SLIM != 0), .FOLD_DSP(SLIM != 0 && FOLD_NEG == 0 && PIPE_DSP < 2), .TH_DSP(SLIM != 0 && RAMPS == 0 && PIPE_PH == 0),
+              .OS_ENV(SLIM == 0), .OS_DDS(SLIM == 0), .HOLD(SLIM == 0)) core (
    .clk(aclk), .t(t_core), .ev_valid(ev_v), .ev_sub(4'd0),
    .ev_dur({(nsamp0 == 16'd0), nsamp0, 4'd0}), .ev_pinc(pinc_a), .ev_phase(phase_a),
    .ev_gain(gain_a), .ev_grate(grate_a), .ev_gacc(28'd0), .mod_freq(32'd0), .mod_phase(32'd0), .mod_amp(16'd0), .ev_frate(frate_a), .ev_dc(16'd0), .ev_addr(addr0),

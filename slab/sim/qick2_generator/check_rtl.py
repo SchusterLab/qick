@@ -44,9 +44,9 @@ names = sys.argv[2:] or list(CONFIGS)
 # the expected latencies follow them (gen_model.latency)
 PIPE = dict(kv.split("=") for kv in os.environ.get("GEN_PIPE", "").split())
 PIPE = {k: int(v) for k, v in PIPE.items()}
-assert set(PIPE) <= {"PIPE_IN", "PIPE_PH", "PIPE_DSP", "PIPE_OUT", "FOLD_NEG", "TAY_DSP", "OS_ENV", "HOLD"}, PIPE   # last four: area only
-# OS_ENV=0 (no outsel 2, 3) and HOLD=0 (no hold of the last sample): the schedule keeps to what those builds play
-OS_ENV, HOLD = PIPE.get("OS_ENV", 1), PIPE.get("HOLD", 1)
+assert set(PIPE) <= {"PIPE_IN", "PIPE_PH", "PIPE_DSP", "PIPE_OUT", "FOLD_NEG", "TAY_DSP", "FOLD_DSP", "TH_DSP", "OS_ENV", "OS_DDS", "HOLD"}, PIPE   # from FOLD_NEG on: area only
+# OS_ENV=0 (no outsel 2, 3), OS_DDS=0 (no outsel 1) and HOLD=0 (no hold of the last sample): the schedule keeps to what those builds play
+OS_ENV, OS_DDS, HOLD = PIPE.get("OS_ENV", 1), PIPE.get("OS_DDS", 1), PIPE.get("HOLD", 1)
 if PIPE: print(f"pipeline options {PIPE}: +{gm.pipe_clocks(PIPE)} clocks")
 os.makedirs(work, exist_ok=True)
 
@@ -74,6 +74,7 @@ def entry(**kw):
 def put(c, sub, p):
     assert c not in cmds, c
     if not OS_ENV: p["outsel"] &= 1
+    if not OS_DDS: p["outsel"] &= 2
     if not HOLD: p["hold"] = 0
     cmds[c] = (sub, p)
 
@@ -215,7 +216,7 @@ with open(f"{work}/sched.hex", "w") as f:
             f.write("0000\n")
 
 ip = os.path.normpath(f"{here}/../../../firmware/ip/axis_sg_b_v1/src")
-for name in [f"{here}/cand_gen.sv", f"{ip}/cand_gen_core.sv", f"{ip}/cand_gen_pkg.sv", f"{here}/tb_cand_gen.sv"]:
+for name in [f"{here}/cand_gen.sv", os.environ.get("GEN_CORE", f"{ip}/cand_gen_core.sv"), f"{ip}/cand_gen_pkg.sv", f"{here}/tb_cand_gen.sv"]:
     subprocess.run(["cp", name, work], check=True)
 
 def run(cfgname):
@@ -226,8 +227,8 @@ def run(cfgname):
     subprocess.run(["cp", f"{work}/{'modz' if MOD == 2 else 'mod'}.hex", f"{d}/mod.hex"], check=True)
     gen = " ".join(f"-generic_top {k}={v}" for k, v in
                    dict(SR=SR, RAMPS=RAMPS, BB=BB, COMPAT_HALF=HALF, GORD=GORD, MOD=int(MOD > 0), NC=NC, **PIPE).items())
-    script = (f"set -e; cd {d}; xvlog -sv cand_gen_pkg.sv cand_gen_core.sv cand_gen.sv tb_cand_gen.sv > xvlog.log; "
-              f"xelab -debug off {gen} tb_cand_gen -s tb > xelab.log; xsim tb -R > xsim.log")
+    script = (f"set -e; cd {d}; xvlog -sv cand_gen_pkg.sv cand_gen_core.sv cand_gen.sv tb_cand_gen.sv $XILINX_VIVADO/data/verilog/src/glbl.v > xvlog.log; "
+              f"xelab -debug off {gen} tb_cand_gen glbl -L unisims_ver -s tb > xelab.log; xsim tb -R > xsim.log")
     for attempt in range(2):
         r = subprocess.run(["/opt/xilinx/vivado-shell", "bash", "-c", script])
         if r.returncode == 0: break
