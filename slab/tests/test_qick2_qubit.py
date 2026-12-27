@@ -306,3 +306,26 @@ def test_rb_three_levels(image, tmp_path, plant):
     rc, ok, meas, out = dry(image, tmp_path, "q2t21_rb", "--ef-freq", "4400", "--idle-ns", "80", "--lengths", "1", "60", "200", "600", "1000", "1600",
                             "2500", "--fake-gate-error", "2e-4", *plant)
     assert rc == 0 and sum("comes back" in k for k in ok) == 4 and ok["planted: misread"], out[-4000:]
+
+
+# ------------------------------------------------------------------------------------------------ readout scan
+SCAN = ["--ef-freq", "4400", "--fake-thermal", "0.2", "--fake-shelf", "0.08", "--fake-up", "0.012", "--fake-down", "0.01", "--windows-ns", "3500", "6500"]
+
+
+@needs_gcc
+def test_readout_scan(image, tmp_path):
+    """Separation, driven transitions and populations come back at every point; the printed best is the table's first."""
+    rc, ok, meas, out = dry(image, tmp_path, "q2t23_readout", *SCAN, "--amps-r", "0.05", "0.1", "--shots", "2000", "--cycles", "10")
+    assert rc == 0 and sum(k.startswith("planted:") for k in ok) == 5, out[-4000:]
+    assert ok["emulator: one shot of each of 4 rows plays the pulses that the bits ask for, at their times"]
+    t = meas["points, best first"]
+    assert len(t) == 4 and [r["left"] for r in t] == sorted(r["left"] for r in t) and t[0]["amp"] == 0.1
+    assert meas["best point"]["leftover"] == t[0]["left"] and meas["best point"]["window_ns"] == t[0]["window"]
+
+
+@needs_gcc
+@pytest.mark.parametrize("args,what", [(["--windows-ns", "3500", "20000"], "do not fit the readout tone"),
+                                       (["--amps-r", "0.1", "0.3"], "above the readout limit")])
+def test_readout_scan_refuses(image, tmp_path, args, what):
+    rc, _, _, out = dry(image, tmp_path, "q2t23_readout", *args)
+    assert rc == 3 and what in out, out[-3000:]
