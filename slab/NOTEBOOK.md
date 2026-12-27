@@ -2860,3 +2860,9 @@ Rules, checks and costs: `slab/notes/qick2-frames.md`. A 16-channel image with t
 The first build with three frames missed setup by 0.305 ns. Shorter paths in the player (same timing at the outputs) brought the same flow to
 -0.058 ns, 475 endpoints; hold and bus skew met. Place directive `ExtraNetDelay_high` looks best. Diagnosis, table and builds:
 `slab/notes/qick2-stream-rtl.md`, section 8.
+
+## 2026-12-26, evening: a 16-channel image with streaming and three frames meets timing
+
+`x16-frames3` (4 slots, streaming, readout bits, 4 readouts) from commit 44e8b4630: setup 0.000 ns, hold +0.006 ns, bus skew met, routing clean, no
+constraint changed. There is no margin, and it took five polish rounds; the build with fewer LUTs (`lab/qick2-lean`) is running to get some. Not on a board
+yet. `slab/notes/qick2-stream-rtl.md`, section 8.
