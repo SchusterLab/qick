@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Q2T24 frequency and amplitude of the e-f pi pulse.
+"""Q2T24 frequency and amplitude of the e-f pi pulse, or with --fh-freq of the f-h pi pulse.
 
 For images with [player] bits (single shots run like q2t22_reset's, sw/s3_rounds.c). A row: pi ge, N times the ef pulse (Gaussian,
 --sigma-ns) with one amplitude and one frequency, pi ge, readout. The last pulse takes what is left in e to g, so the readout's e cloud
@@ -8,6 +8,8 @@ narrow one, and over frequencies within --span-mhz: N pulses in a row show an er
 All rows are fitted together: weight of the e cloud = offset + contrast x P(f), P(f) from the two-level equation for the pulses as played.
 Results: pi amplitude and frequency with errors, and the error of one pulse with the values given on the command line.
 q2t22_reset and q2t23_readout take them as --ef-amp and --ef-freq.
+
+--fh-freq F [--fh-amp A]: the same for f-h, with the ef pulse of --ef-freq and --ef-amp: pi ge, pi ef, N times fh, pi ef, pi ge.
 
 Start from --ef-freq (within about --span-mhz) and --ef-amp (default --pi-amp / sqrt 2, within 30 %). The frequency comes out sharp (below
 0.1 MHz) when the start amplitude is within 10 %: else run it again with the result; the test says so. Dry run: a simulated e-f line at
@@ -60,19 +62,22 @@ class Test(RS.Test):
     """q2t22's shots with one preparation block per row."""
 
     def rows24(self, todo):
+        pre = (0, 1) if self.fh else (0,)                                       # table entries of the pulses before; after: the same, backwards
         from qick.qick2.player_emu import Stop, Tables
         st, board, a = self.st, self.board, self.args
         env = QQ.drag_env(a.sigma_ns, st.fs, 0.0)
         n, slot = len(env) // 16, len(env) // 16 + 2
         tb = Tables(board.q2.player_cfg())
         tb.pulse(freq=st.fw_q, gain=board.gain_word(st.pi_amp), env=0, dur=len(env))
-        total = (max(k for k, _, _ in todo) + 2) * slot
+        if self.fh:
+            tb.pulse(freq=self.ef[0], gain=board.gain_word(self.ef[1]), env=0, dur=len(env))
+        total = (max(k for k, _, _ in todo) + 2 * len(pre)) * slot
         tb.first, tb.prep, idx = {}, {}, {}
         for i, (k, amp, f) in enumerate(todo):
             if (amp, f) not in idx:
                 idx[amp, f] = tb.pulse(freq=board.q2.freq_word(f), gain=board.gain_word(amp), env=0, dur=len(env))
-            t0 = total - (k + 2) * slot                                         # all rows end at the same time
-            ev = [(0, t0)] + [(idx[amp, f], t0 + (j + 1) * slot) for j in range(k)] + [(0, t0 + (k + 1) * slot)]
+            t0 = total - (k + 2 * len(pre)) * slot                              # all rows end at the same time
+            ev = [(x, t0 + j * slot) for j, x in enumerate(pre + (idx[amp, f],) * k + pre[::-1])]
             tb.prep[i + 1] = tb.block(ev, length=total + 2, next=Stop())
         self.tpre = RS.even(total + 2 + st.gap)
         self.drv = self.plain = tb
@@ -87,12 +92,19 @@ class Fake:
     def __init__(self, t, todo):
         a, self.a = t.args, t.args
         self.rng = np.random.default_rng(a.seed + 9)
-        self.p = [p_flip(t.env, t.slot, k, amp, (f - a.ef_freq - a.fake_ef_df) / (1000 * t.st.fs), t.ef[1] * a.fake_ef_scale) for k, amp, f in todo]
+        self.p = [p_flip(t.env, t.slot, k, amp, (f - (a.fh_freq or a.ef_freq) - a.fake_ef_df) / (1000 * t.st.fs), (t.fh or t.ef)[1] * a.fake_ef_scale) for k, amp, f in todo]
 
     def shot(self, r, bit_of):
-        a, u, p = self.a, self.rng.random(), self.p[r['prep'] - 1]
-        # where it starts: rest g (moved to e, then p to f), rest e (moved to g, back to e), rest f (p of it to e, then to g)
-        up = self.rng.random() < (p if u < 1 - a.fake_thermal - a.fake_shelf else 1.0 if u < 1 - a.fake_shelf else 1 - p)
+        a, p, pre = self.a, self.p[r['prep'] - 1], ((0, 1), (1, 2)) if self.a.fh_freq else ((0, 1),)
+        s = int(np.searchsorted(np.cumsum([1 - a.fake_thermal - a.fake_shelf - a.fake_h, a.fake_thermal, a.fake_shelf]), self.rng.random()))
+        swap = lambda s, x: x[1] if s == x[0] else x[0] if s == x[1] else s                      # noqa: E731
+        for x in pre:
+            s = swap(s, x)
+        if self.rng.random() < p:                                               # the N pulses under test, as one flip
+            s = swap(s, (len(pre), len(pre) + 1))
+        for x in pre[::-1]:
+            s = swap(s, x)
+        up = s > 0
         z = complex(S1.fake_blobs(self.rng, float(up), a.fake_separation))
         return int(up), [z], {RS.FINAL: bit_of(z)}
 
@@ -108,8 +120,8 @@ def body(board, args, res):
     try:
         t = Test(board, args, res)
         gauss = RS.calibrate(t)
-        a0 = t.ef[1]
-        todo = rows_of(args, args.ef_freq, a0)
+        a0, args.f0 = (t.fh or t.ef)[1], args.fh_freq or args.ef_freq
+        todo = rows_of(args, args.f0, a0)
         rows = t.rows24(todo)
         passes = min(1000, t.st.ro.get('results', 1024) - 24) // len(rows)
         nrun = -(-args.shots // passes)
@@ -142,7 +154,7 @@ def fit(t, res, args, todo, wd, a0):
     w, dw = np.array(wd).T
     dw = np.maximum(dw, 0.003)
     fs = 1000 * t.st.fs
-    P = lambda s, d: np.array([p_flip(t.env, t.slot, k, a, (f - args.ef_freq - d) / fs, a0 * s) for k, a, f in todo])     # noqa: E731
+    P = lambda s, d: np.array([p_flip(t.env, t.slot, k, a, (f - args.f0 - d) / fs, a0 * s) for k, a, f in todo])     # noqa: E731
 
     def linear(s, d):
         """Offset and contrast by weighted least squares; residuals."""
@@ -165,20 +177,21 @@ def fit(t, res, args, todo, wd, a0):
     c, r = linear(*v)
     chi2, dof = float((r ** 2).sum()), len(w) - 4
     err = np.sqrt(np.diag(np.linalg.inv(J.T @ J)) * max(chi2 / dof, 1))
-    amp, damp, f, df = a0 * v[0], a0 * err[0], args.ef_freq + v[1], err[1]
+    amp, damp, f, df = a0 * v[0], a0 * err[0], args.f0 + v[1], err[1]
     one = 1 - p_flip(t.env, t.slot, 1, a0, -v[1] / fs, amp)
     print('  pulses  amplitude  frequency   e cloud          fit')
     for (k, a, fr), x, d, y in zip(todo, w, dw, c[0] + c[1] * P(*v)):
         print('  %4d    %.5f  %10.3f   %.4f+-%.4f   %.4f' % (k, a, fr, x, d, y))
-    print('  RESULT ef pi pulse: frequency %.4f +- %.4f MHz, amplitude %.5f +- %.5f; contrast %.3f; chi2 %.0f / %d' % (f, df, amp, damp, c[1], chi2, dof))
-    print('  RESULT with the values given (%.4f MHz, %.5f) one pulse misses %.4f' % (args.ef_freq, a0, one))
+    nm = 'fh' if t.fh else 'ef'
+    print('  RESULT %s pi pulse: frequency %.4f +- %.4f MHz, amplitude %.5f +- %.5f; contrast %.3f; chi2 %.0f / %d' % (nm, f, df, amp, damp, c[1], chi2, dof))
+    print('  RESULT with the values given (%.4f MHz, %.5f) one pulse misses %.4f' % (args.f0, a0, one))
     if abs(v[0] - 1) > 0.1 or df > 0.15:
         res.note('the start amplitude was %.0f %% off: run again with these values for a sharper frequency' % (100 * (1 / v[0] - 1)))
-    res.measure('ef pi pulse', dict(freq=[float(f), float(df)], amp=[float(amp), float(damp)], contrast=float(c[1]), offset=float(c[0]), chi2=chi2, dof=dof,
+    res.measure(nm + ' pi pulse', dict(freq=[float(f), float(df)], amp=[float(amp), float(damp)], contrast=float(c[1]), offset=float(c[0]), chi2=chi2, dof=dof,
                                     error_with_given=one))
     res.measure('rows', [dict(pulses=k, amp=float(a), freq=float(fr), w=float(x), dw=float(d)) for (k, a, fr), x, d in zip(todo, w, dw)])
     res.check('the fit describes the rows', chi2 < 3 * dof, '%.0f / %d' % (chi2, dof), 'chi2 per degree < 3')
-    res.check('the ef pulses move the state', c[1] > 0.2, round(float(c[1]), 3), '> 0.2')
+    res.check('the %s pulses move the state' % nm, c[1] > 0.2, round(float(c[1]), 3), '> 0.2')
     res.check('amplitude and frequency lie inside the ranges scanned', 0.7 < v[0] < 1.45 and abs(v[1]) < args.span_mhz, [round(float(x), 3) for x in v],
               'amplitude 0.7 .. 1.45 x the start, frequency within %.1f MHz' % args.span_mhz)
     if t.board.fake:

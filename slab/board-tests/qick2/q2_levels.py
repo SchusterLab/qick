@@ -11,7 +11,8 @@ from math import erf, sqrt
 
 import numpy as np
 
-TAILS = {'none': (), 'ge': ('ge',), 'ef ge': ('ef', 'ge'), 'ge ef ge': ('ge', 'ef', 'ge'), 'ge ef': ('ge', 'ef')}
+TAILS = {'none': (), 'ge': ('ge',), 'ef ge': ('ef', 'ge'), 'ge ef ge': ('ge', 'ef', 'ge'), 'ge ef': ('ge', 'ef'), 'fh ef ge': ('fh', 'ef', 'ge')}
+PAIR = dict(ge=(0, 1), ef=(1, 2), fh=(2, 3))     # the levels that a pi pulse swaps
 
 
 def excited_weight(x, mu, sd):
@@ -84,14 +85,14 @@ def least_squares(fun, x0, lo, hi, steps=60):
 
 
 # ------------------------------------------------------------------------------------------------ rounds of readout and reset
-PARAMS = ('e', 'f', 'misread', 'g_to_e', 'e_to_g', 'pi_error', 'pi_error_reset', 'ef_error')
+PARAMS = ('e', 'f', 'misread', 'g_to_e', 'e_to_g', 'pi_error', 'pi_error_reset', 'ef_error', 'h', 'fh_error')     # the last two: four levels
 TEXT = dict(e='e at rest', f='f at rest', misread='g read as e, state unchanged', g_to_e='g -> e in one readout pulse', e_to_g='e -> g in one readout pulse',
-            pi_error='error of the ge pulse, preparation', pi_error_reset='error of the ge pulse, after a decision', ef_error='error of the ef pulse')
+            pi_error='error of the ge pulse, preparation', pi_error_reset='error of the ge pulse, after a decision', ef_error='error of the ef pulse', h='h at rest', fh_error='error of the fh pulse')
 
 
 def step(rate, t):
     """exp(rate matrix x t) for small rates."""
-    B = np.eye(3) + rate * (t / 16) + rate @ rate * (t * t / 512)
+    B = np.eye(len(rate)) + rate * (t / 16) + rate @ rate * (t * t / 512)
     for _ in range(4):
         B = B @ B
     return B
@@ -100,22 +101,26 @@ def step(rate, t):
 class Rounds:
     """Probabilities of every pattern of bits of a row: prepare, n times (readout, decision, wait), last readout. Rates in 1/us;
     times in us: dead (readout start to window), win, tail (window end to readout end), ring (from there to the decision),
-    after (the conditional pulses). mu, sd: centres and widths of the clouds; mu_f: centre of f on the same axis (default: that of e)."""
+    after (the conditional pulses). mu, sd: centres and widths of the clouds; mu_f: centre of f on the same axis (default: that of e).
+    With 'h' in the parameters there is a fourth level: it reads as f does, lives 2/3 as long, and the readout drives every step up and down
+    the ladder in proportion to the level (in the three-level model only between g and e)."""
 
     def __init__(self, mu, sd, t1, tf, dead, win, tail, ring, after, mu_f=None):
         self.mu, self.sd, self.t1, self.tf, self.t = mu, sd, t1, tf, (dead, win, tail, ring, after)
         self.at = np.array([0.0, 1.0, 1.0 if mu_f is None else (mu_f - mu[0]) / (mu[1] - mu[0])])
 
     def rest(self, p):
-        return np.array([1 - p['e'] - p['f'], p['e'], p['f']])
+        r = [p['e'], p['f']] + ([p['h']] if 'h' in p else [])
+        return np.array([1 - sum(r)] + r)
 
     def pulses(self, names, p, reset=False):
         """The matrix of pi pulses in this order."""
-        M = np.eye(3)
+        N = 4 if 'h' in p else 3
+        M = np.eye(N)
         for n in names:
-            x = p['ef_error'] if n == 'ef' else p['pi_error_reset' if reset else 'pi_error']
-            a, b = (1, 2) if n == 'ef' else (0, 1)
-            m = np.eye(3)
+            x = p[n + '_error'] if n != 'ge' else p['pi_error_reset' if reset else 'pi_error']
+            a, b = PAIR[n]
+            m = np.eye(N)
             m[a, a] = m[b, b] = x
             m[a, b] = m[b, a] = 1 - x
             M = m @ M
@@ -124,23 +129,34 @@ class Rounds:
     def kernels(self, p, thr):
         """(H, L, W, wait): state before the readout -> state at the decision, and the bit was 1 (H) or 0 (L); W: the e weight that
         a fit of the clouds shows, per state before the readout; the wait after a decision."""
-        g, e, f = self.rest(p)
+        rest = self.rest(p)
+        N, (g, e, f) = len(rest), rest[:3]
         down, dead, win, tail, ring, after = 1 / self.t1 / (1 + e / g), *self.t
-        A, B = np.zeros((3, 3)), np.zeros((3, 3))
+        A, B = np.zeros((N, N)), np.zeros((N, N))
         read = dead + win + tail
         for M, k in ((A, 0.0), (B, 1 / read)):                 # B: during the readout pulse
-            for a, b, r in ((0, 1, down * e / g + k * p['g_to_e']), (1, 0, down + k * p['e_to_g']), (1, 2, f / e / self.tf), (2, 1, 1 / self.tf)):
+            steps = [(0, 1, down * e / g + k * p['g_to_e']), (1, 0, down + k * p['e_to_g']), (1, 2, f / e / self.tf), (2, 1, 1 / self.tf)]
+            if N == 4:
+                u, d = k * p['g_to_e'], k * p['e_to_g']
+                steps[2:] = [(1, 2, f / e / self.tf + 2 * u), (2, 1, 1 / self.tf + 2 * d), (2, 3, 1.5 * rest[3] / f / self.tf + 3 * u), (3, 2, 1.5 / self.tf + 3 * d)]
+            for a, b, r in steps:
                 M[b, a] += r
                 M[a, a] -= r
         D, W2, T = step(B, dead), step(B, win / 2), step(A, ring) @ step(B, tail)
+        at = np.append(self.at, self.at[2])
+        seen = {}
         above = lambda v: 0.5 * (1 - erf((thr - (self.mu[0] + v * (self.mu[1] - self.mu[0]))) / (self.sd[0] + v * (self.sd[1] - self.sd[0])) / sqrt(2)))    # noqa: E731
-        H, L, W = np.zeros((3, 3)), np.zeros((3, 3)), np.zeros(3)
-        for a in range(3):
-            for b in range(3):
-                for c in range(3):
+        H, L, W = np.zeros((N, N)), np.zeros((N, N)), np.zeros(N)
+        for a in range(N):
+            for b in range(N):
+                for c in range(N):
                     v, q = ((a > 0) + 2 * (b > 0) + (c > 0)) / 4, W2[b, a] * W2[c, b]
                     u = p['misread'] if a == 0 else 0.0
-                    h = u * above(1) + (1 - u) * above((self.at[a] + 2 * self.at[b] + self.at[c]) / 4)
+                    y = (at[a] + 2 * at[b] + at[c]) / 4
+                    for t in (1.0, y):
+                        if t not in seen:
+                            seen[t] = above(t)
+                    h = u * seen[1.0] + (1 - u) * seen[y]
                     H[c, a] += q * h
                     L[c, a] += q * (1 - h)
                     W[a] += q * (u + (1 - u) * v)
@@ -151,16 +167,16 @@ class Rounds:
         bit; e weight that the clouds of the last readout show)"""
         H, L, W, wait = ker or self.kernels(p, thr)
         q = (self.pulses(row['tail'], p) @ self.rest(p))[None]
-        X = wait @ (self.pulses(row['policy'], p, True) if row['policy'] else np.eye(3))
+        X = wait @ (self.pulses(row['policy'], p, True) if row['policy'] else np.eye(len(H)))
         for _ in range(row['rounds']):
-            q = np.stack([q @ (wait @ L).T, q @ (X @ H).T], axis=1).reshape(-1, 3)
+            q = np.stack([q @ (wait @ L).T, q @ (X @ H).T], axis=1).reshape(-1, len(H))
         return np.stack([(q @ L.T).sum(axis=1), (q @ H.T).sum(axis=1)], axis=1).ravel(), float((q @ W).sum())
 
     def fit(self, data, start, fixed=()):
         """data: [(row, thr, counts of the patterns)]. Maximum likelihood (scoring). {parameter: (value, error)}, chi2, degrees."""
-        names = [n for n in PARAMS if n not in fixed]
+        names = [n for n in PARAMS if n in start and n not in fixed]
         x = np.array([start[n] for n in names])
-        hi = np.array([0.6 if n in 'ef' else 0.4 for n in names])
+        hi = np.array([0.6 if n in ('e', 'f', 'h') else 0.4 for n in names])
 
         def P(x):
             p = dict(start, **dict(zip(names, x)))
@@ -203,11 +219,13 @@ class Rounds:
         far = Rounds((self.mu[0], self.mu[1]), (1e-3 * self.sd[0], 1e-3 * self.sd[1]), self.t1, self.tf, *self.t)
         still = Rounds(self.mu, self.sd, 1e9, 1e9, *self.t)
         out['f at rest (not moved by a ge pulse)'] = all_ - left(dict(p, f=1e-9))
+        if 'h' in p:
+            out['h at rest'] = all_ - left(dict(p, h=1e-9))
         out['wrong decisions (overlap of the clouds)'] = all_ - left(p, far, sum(self.mu) / 2)
         out['g read as e'] = all_ - left(dict(p, misread=0.0))
         out['transitions driven by the readout'] = all_ - left(dict(p, g_to_e=0.0, e_to_g=0.0))
         out['T1 and heating'] = all_ - left(p, still)
-        out['errors of the conditional pulses'] = all_ - left(dict(p, pi_error_reset=0.0, ef_error=0.0))
+        out['errors of the conditional pulses'] = all_ - left(dict(p, pi_error_reset=0.0, ef_error=0.0, **({'fh_error': 0.0} if 'h' in p else {})))
         return all_, out
 
 

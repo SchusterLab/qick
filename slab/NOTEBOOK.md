@@ -2926,3 +2926,7 @@ The branch has `lab/qick2-stream` merged, so the qubit tests run on the 16-chann
 - First board run of both: q2t24 found the e-f amplitude 14 % below pi amplitude / sqrt 2, the default of `--ef-amp`: calibrate it. q2t23 took f to lie in the
   e cloud; on that sample f moves towards g at other readout frequencies, and the ranking was wrong. With `--ef-freq` g, e and f are now three clouds of
   their own (`q2_levels.three_clouds`), also in what a reset would leave; dry runs plant an f cloud near g.
+- **A fourth level.** On a warm qubit the reset with ge and ef pulses kept leaving more than the three-level model says. In late rounds a clear e reading,
+  followed by both pulses, was mostly followed by e again: a state that no pulse moves. With h (third excited state) in the model the misfit of all bit
+  patterns halves and an odd "error of the ge pulse after a decision" goes away. `q2t24_ef --fh-freq` calibrates the f-h pulse, `q2t22_reset --fh-freq` adds it to
+  the reset and h to the analysis. Dry runs only so far.

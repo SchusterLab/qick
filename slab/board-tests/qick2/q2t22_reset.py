@@ -34,6 +34,7 @@ conditional pulse) | ways (the two ways of the decision swapped in the player).
                a wrong answer repeats (f does, a misread does not).
   ge           the reset above, from g, e and f.
   ge+ef        after a 1, pi ge and then pi ef: e goes to g, f to e, and the next round takes it to g.
+  ge+ef+fh     with --fh-freq: also pi fh; levels above f that no pulse moves stay behind otherwise (h: the third excited state).
 Each with the threshold moved towards e by every --thr-sigma (standard deviations of the clouds): a higher one flips g less
 often, and what it leaves in e the next round finds. The fit is the likelihood of every pattern of bits: populations at
 rest, misreads, transitions per readout pulse up and down, pulse errors. Printed: the reset's leftover split into these, and
@@ -70,10 +71,13 @@ def add_args(p):
     p.add_argument('--seed', type=int, default=22)
     p.add_argument('--ef-freq', type=float, default=None, help='e-f frequency, MHz: find what limits the reset')
     p.add_argument('--ef-amp', type=float, default=None, help='amplitude of the ef pi pulse (default --pi-amp / sqrt 2)')
+    p.add_argument('--fh-freq', type=float, default=None, help='with --ef-freq: f-h frequency, MHz: a third pulse, and a fourth level in the analysis')
+    p.add_argument('--fh-amp', type=float, default=None, help='amplitude of the fh pi pulse (default --ef-amp); q2t24_ef measures it')
     p.add_argument('--thr-sigma', type=float, nargs='+', default=[0.0, 0.5], help='with --ef-freq: thresholds, moved towards e by this many standard deviations')
     p.add_argument('--t1-us', type=float, default=250.0, help='T1, for the fit of --ef-freq')
     p.add_argument('--tf-us', type=float, default=None, help='lifetime of f (default T1 / 2)')
     p.add_argument('--fake-f-shift', type=float, nargs=2, default=[0.0, 0.0], help='dry run: the f cloud lies this far from the e cloud (along g to e, across), standard deviations')
+    p.add_argument('--fake-h', type=float, default=0.0, help='h (third excited state) population at rest')
     p.add_argument('--fake-shelf', type=float, default=0.0, help='f population at rest')
     p.add_argument('--fake-misread', type=float, default=0.0, help='g read as e without a change of state')
     p.add_argument('--fake-up', type=float, default=0.0, help='g -> e in one readout pulse')
@@ -92,10 +96,10 @@ def even(x):
 
 
 TAILS = list(LV.TAILS)                       # a row's 'prep' is an index into these: none, ge, then those with ef pulses
-POLICY = ((), ('ge',), ('ge', 'ef'))         # a row's 'on': the pulses after a 1
+POLICY = ((), ('ge',), ('ge', 'ef'), ('ge', 'ef', 'fh'))         # a row's 'on': the pulses after a 1
 
 
-def drive_tables(board, st, rounds, decide, rspace, drag, fault=None, ef=None):
+def drive_tables(board, st, rounds, decide, rspace, drag, fault=None, ef=None, fh=None):
     """Pulse 0: pi, 1: pi ef. Block k - 1 (k = 1 .. rounds): the decision with k rounds to go; then its two ways; with ef (frequency
     word, amplitude) the same for ge+ef; then the preparations. ``first``: {on: first block}, ``prep``: {prep: block}."""
     from qick.qick2.player_emu import Fixed, Lookup, Stop, Tables
@@ -109,9 +113,11 @@ def drive_tables(board, st, rounds, decide, rspace, drag, fault=None, ef=None):
     n = len(e) // 16
     if ef:
         tb.pulse(freq=ef[0], gain=board.gain_word(ef[1]), env=0, dur=len(e))
+    if fh:
+        tb.pulse(freq=fh[0], gain=board.gain_word(fh[1]), env=0, dur=len(e))
     tb.first, tb.prep = {}, {}
-    seq = lambda names: [(int(x == 'ef'), i * (n + 2)) for i, x in enumerate(names)]                      # noqa: E731
-    for on in (1, 2) if ef else (1,):
+    seq = lambda names: [(('ge', 'ef', 'fh').index(x), i * (n + 2)) for i, x in enumerate(names)]                      # noqa: E731
+    for on in (1, 2, 3) if fh else (1, 2) if ef else (1,):
         b = tb.first[on] = len(tb.blocks)
         for k in range(rounds):
             idle, flip = b + rounds + 2 * k, b + rounds + 2 * k + 1
@@ -121,7 +127,7 @@ def drive_tables(board, st, rounds, decide, rspace, drag, fault=None, ef=None):
             tb.block([], length=rspace - decide, next=nx)
             tb.block([] if fault == 'missing' else seq(POLICY[on]), length=rspace - decide, next=nx)
     for i, names in enumerate(LV.TAILS.values()):
-        if i == 1 or ef and i:                                     # all end at the same time
+        if i == 1 or ef and i and ('fh' not in names or fh):                             # all end at the same time
             tb.prep[i] = tb.block([(x, t + (3 - len(names)) * (n + 2) * bool(ef)) for x, t in seq(names)], length=(3 if ef else 1) * (n + 2))
     return tb
 
@@ -150,14 +156,16 @@ class FakeQubit:
         self.rng, self.a, self.tb = np.random.default_rng(args.seed + 5), args, tb
         self.tpre, self.rspace, self.woff, self.win, self.read_g = tpre, rspace, st.woff, st.nsamp // 4, st.nr // 16
         us, a = 1000 * st.g, args
-        g = 1 - a.fake_thermal - a.fake_shelf
-        self.rest = np.cumsum([g, a.fake_thermal])
+        g = 1 - a.fake_thermal - a.fake_shelf - a.fake_h
+        self.rest = np.cumsum([g, a.fake_thermal] + ([a.fake_shelf] if a.fake_h else []))
         down = 1 / (a.fake_t1_us * us) / (1 + a.fake_thermal / g)
         fd = 2 / (a.fake_t1_us * us)
         # per G cycle, in each state: (to the next lower, to the next higher); the second pair during a readout pulse
-        self.rate = np.array([(0, down * a.fake_thermal / g), (down, fd * a.fake_shelf / max(a.fake_thermal, 1e-9)), (fd, 0)])
-        self.at = (0.0, 1.0, 1.0 + complex(*a.fake_f_shift) / a.fake_separation if any(a.fake_f_shift) else 1.0)        # the clouds of g, e, f
-        self.extra = np.array([(0, a.fake_up), (a.fake_down, 0), (0, 0)]) / self.read_g
+        self.rate = np.array([(0, down * a.fake_thermal / g), (down, fd * a.fake_shelf / max(a.fake_thermal, 1e-9)), (fd, 1.5 * fd * a.fake_h / max(a.fake_shelf, 1e-9)), (1.5 * fd, 0)])
+        self.at = (0.0, 1.0) + (1.0 + complex(*a.fake_f_shift) / a.fake_separation if any(a.fake_f_shift) else 1.0,) * 2        # the clouds of g, e, f
+        self.extra = np.array([(0, a.fake_up), (a.fake_down, 0), (0, 0), (0, 0)]) / self.read_g
+        if a.fake_h:                              # the readout drives the whole ladder
+            self.extra = np.array([(j * a.fake_down, (j + 1) * a.fake_up * (j < 3)) for j in range(4)]) / self.read_g
 
     def relax(self, s, t0, t1, reads=()):
         """From t0 to t1; ``reads``: starts of the readout pulses."""
@@ -169,7 +177,7 @@ class FakeQubit:
 
     def pulse(self, s, x, cond):
         bad = self.a.fake_ef_error if x else self.a.fake_pi_error + (self.a.fake_cond_error if cond else 0)
-        return s if self.rng.random() < bad else {0: (1, 0, 2), 1: (0, 2, 1)}[x][s]
+        return s if self.rng.random() < bad else {0: (1, 0, 2, 3), 1: (0, 2, 1, 3), 2: (0, 1, 3, 2)}[x][s]
 
     def shot(self, r, bit_of):
         rng, n = self.rng, r['rounds']
@@ -218,8 +226,9 @@ class Test:
         self.decide = even(max(self.wend + args.latency_g, read_g + args.ringdown_ns * g))
         pi_g = len(QQ.gauss_env(args.sigma_ns, st.fs)) // 16
         self.ef = (board.q2.freq_word(args.ef_freq), args.ef_amp or args.pi_amp / np.sqrt(2)) if args.ef_freq else None
+        self.fh = (board.q2.freq_word(args.fh_freq), args.fh_amp or self.ef[1]) if args.fh_freq else None
         self.tpre = even((3 * (pi_g + 2) if self.ef else pi_g) + st.gap)
-        self.rspace = even(self.decide + (2 * (pi_g + 2) if self.ef else pi_g) + st.gap)
+        self.rspace = even(self.decide + ((3 if self.fh else 2) * (pi_g + 2) if self.ef else pi_g) + st.gap)
         self.lead, self.relax = 2500, 2 * int(round(args.period_us * 1000 * g / 2))
         if self.rspace < max(self.wend, read_g) + 8 or self.rspace < 1000:
             raise Q.Abort('a round is too short: %d G' % self.rspace)
@@ -232,8 +241,8 @@ class Test:
         print('  the conditional pulse starts %d G = %.0f ns after the end of the window, %.0f ns after the readout pulse; a round takes %.0f ns' % (
             self.latency, self.latency / g, (self.decide - read_g) / g, self.rspace / g))
         self.fault = args.dry_fault if board.fake else None
-        self.drv = drive_tables(board, st, args.rounds, self.decide, self.rspace, args.drag_ns, self.fault, self.ef)
-        self.plain = drive_tables(board, st, args.rounds, self.decide, self.rspace, args.drag_ns, ef=self.ef)       # without a planted fault
+        self.drv = drive_tables(board, st, args.rounds, self.decide, self.rspace, args.drag_ns, self.fault, self.ef, self.fh)
+        self.plain = drive_tables(board, st, args.rounds, self.decide, self.rspace, args.drag_ns, ef=self.ef, fh=self.fh)       # without a planted fault
         self.read = S1.readout_tables(board, st)
         self.phase, self.thr = 0, (1 << 47) - 1
         self.template()
@@ -415,7 +424,9 @@ def mechanisms(t, gauss):
     n, thr0 = args.rounds, t.thr
     rows = [dict(prep=p, on=0, rounds=0) for p in range(5)] + [dict(prep=p, on=0, rounds=n) for p in (0, 1)] + \
         [dict(prep=p, on=on, rounds=n) for on in (1, 2) for p in (0, 1, 4)]
-    name = lambda r: '%s, prepared %s' % (('no reset', 'reset ge', 'reset ge+ef')[r['on']], ('rest', 'ge', 'ef ge', 'ge ef ge', 'ge ef')[r['prep']])   # noqa: E731
+    if t.fh:                                      # behind the others: their numbers stay
+        rows += [dict(prep=5, on=0, rounds=0)] + [dict(prep=p, on=3, rounds=n) for p in (0, 1, 4)]
+    name = lambda r: '%s, prepared %s' % (('no reset', 'reset ge', 'reset ge+ef', 'reset ge+ef+fh')[r['on']], ('rest', 'ge', 'ef ge', 'ge ef ge', 'ge ef', 'fh ef ge')[r['prep']])   # noqa: E731
     thrs = [int(round(thr0 + x * np.mean(gauss[1]))) for x in args.thr_sigma]
     if len(set(thrs)) != len(thrs) or max(np.abs(args.thr_sigma)) > 1.5:
         raise Q.Abort('--thr-sigma: different ones, within 1.5')
@@ -463,6 +474,10 @@ def mechanisms(t, gauss):
         pop['g'], pop['dg'], pop['e'], pop['de'], pop['f'], pop['df'], 1 - pop['total'], pop['dtotal'], pop['x'], pop['dx']))
     res.measure('populations at rest from the tails', pop)
     f_weight = w[4][0]
+    if t.fh:
+        a, da = LV.excited_weight(x[row == 13], *gauss)
+        print('  RESULT h at rest: about %.4f+-%.4f (g cloud after fh ef ge, which also moves the errors of three pulses there)' % (1 - a, da))
+        res.measure('g cloud after fh ef ge', [1 - a, da])
     print('  prepared f: e cloud %.4f; mean I %+.2f, Q %+.2f sigma from the prepared e' % (f_weight, *(
         (v[row == 4].mean() - v[row == 1].mean()) / np.mean(gauss[1]) for v in (x, y))))
 
@@ -479,6 +494,8 @@ def mechanisms(t, gauss):
                 data.append((dict(tail=LV.TAILS[TAILS[r['prep']]], policy=POLICY[r['on']] or None, rounds=r['rounds']), thrs[hh],
                              np.bincount(code, minlength=2 << r['rounds'])))
     start = dict(e=max(pop['e'], 0.02), f=max(pop['f'], 0.02), misread=0.02, g_to_e=0.01, e_to_g=0.01, pi_error=0.01, pi_error_reset=0.01, ef_error=0.02)
+    if t.fh:
+        start.update(h=min(max(1 - a, 0.01), 0.1), fh_error=0.02)
     fit, chi2, dof = model.fit(data, start)
     print('  fit of every pattern of bits: chi2 %.0f for %d degrees of freedom' % (chi2, dof))
     for k, v in fit.items():
@@ -508,6 +525,8 @@ def mechanisms(t, gauss):
         a = args
         plant = dict(e=a.fake_thermal, f=a.fake_shelf, misread=a.fake_misread, g_to_e=a.fake_up, e_to_g=a.fake_down, pi_error=a.fake_pi_error,
                      pi_error_reset=a.fake_pi_error + a.fake_cond_error, ef_error=a.fake_ef_error)
+        if t.fh:
+            plant.update(h=a.fake_h, fh_error=a.fake_ef_error)
         for k, v in plant.items():
             res.check('planted: %s' % LV.TEXT[k], abs(fit[k][0] - v) <= 4 * fit[k][1] + 0.003, '%.4f +- %.4f' % fit[k], round(v, 4))
 
@@ -525,6 +544,8 @@ def body(board, args, res):
     q2, d = board.q2, board.desc
     if not d.get('bits'):
         raise Q.Skip('this image has no readout bits to the players ([player] bits)')
+    if args.fh_freq and not args.ef_freq:
+        raise Q.Abort('--fh-freq needs --ef-freq')
     if not 1 <= args.rounds <= 4 or args.shots < 50:
         raise Q.Abort('--rounds 1 .. 4, --shots at least 50')
     S1.readout_limit(board, args)

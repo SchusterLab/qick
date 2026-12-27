@@ -369,3 +369,21 @@ def test_ef_calibration(image, tmp_path, plant):
     rc, ok, meas, out = dry(image, tmp_path, "q2t24_ef", "--ef-freq", "4400", "--fake-thermal", "0.2", "--fake-shelf", "0.08", *plant)
     assert rc == 0 and ok["planted: amplitude comes back"] and ok["planted: frequency comes back"], out[-4000:]
     assert ok["emulator: one shot of each of 27 rows plays the pulses that the bits ask for, at their times"]
+
+
+@needs_gcc
+def test_fh_calibration(image, tmp_path):
+    rc, ok, meas, out = dry(image, tmp_path, "q2t24_ef", "--ef-freq", "4400", "--fh-freq", "4290", "--fh-amp", "0.2", "--fake-thermal", "0.2", "--fake-shelf",
+                            "0.08", "--fake-h", "0.04", "--fake-ef-scale", "0.9", "--fake-ef-df", "0.5")
+    assert rc == 0 and ok["planted: amplitude comes back"] and ok["planted: frequency comes back"] and meas["fh pi pulse"], out[-4000:]
+
+
+@needs_gcc
+def test_reset_four_levels(image, tmp_path):
+    """A planted h population comes back; the pulse on f-h takes it out of what the reset leaves."""
+    rc, ok, meas, out = dry(image, tmp_path, "q2t22_reset", "--ef-freq", "4400", "--fh-freq", "4290", "--fake-thermal", "0.2", "--fake-shelf", "0.09", "--fake-h",
+                            "0.05", "--fake-up", "0.01", "--read-us", "5", "--window-ns", "4000")
+    assert rc == 0 and sum(k.startswith("planted:") for k in ok) == 10, out[-4000:]
+    t = meas["e cloud at each readout"]
+    a, b = (t["reset %s, prepared rest, threshold +0.50 sigma" % k][4][0] for k in ("ge+ef", "ge+ef+fh"))
+    assert b < a - 0.02, (a, b)
