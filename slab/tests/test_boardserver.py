@@ -2258,3 +2258,44 @@ def test_stop_on_disconnect_queued_and_taken_over(board):
     b.abort()
     wait_for(lambda: jk.state == 'done')
     assert jk.reason == 'disconnect'
+
+
+# --- repeated loads must not use up file handles ------------------------------
+
+class HandleSoc(FakeSoc):
+    """Like QickSoc: holds open device files (PYNQ keeps one per mapped memory window) and a real DataStreamer,
+    whose thread refers back to the soc; and a reference cycle, as the drivers have."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.windows = [open(os.devnull, 'rb') for _ in range(25)]
+        self.driver = {'soc': self}
+        self._streamer = DataStreamer(self)
+
+
+@pytest.mark.skipif(not os.path.isdir('/proc/self/fd'), reason='needs /proc')
+@pytest.mark.parametrize('how', ['load', 'attach', 'release'])
+def test_repeated_loads_keep_no_handles(tmp_path, how):
+    bit, hwh = tmp_path / 'a.bit', tmp_path / 'a.hwh'
+    b, h = fake_image_files('fake-w')
+    bit.write_bytes(b)
+    hwh.write_bytes(h)
+    be = QickSocBackend(soc_factory=lambda bitfile, download: HandleSoc(json.loads(h)['fake_soccfg']), pl_bitfile=lambda: None)
+    count = lambda: (len(os.listdir('/proc/self/fd')), threading.active_count())      # noqa: E731
+    be.load_image(str(bit), str(hwh))
+    first = count()
+    for _ in range(6):
+        if how == 'attach':
+            be.attach(str(bit), str(hwh))
+        else:
+            if how == 'release':
+                be.release()
+            be.load_image(str(bit), str(hwh))
+    assert count() == first
+
+
+def test_streamer_close_and_restart():
+    s = DataStreamer(None)
+    assert s.close() and not s.readout_worker.is_alive()
+    s.start_worker()
+    assert s.readout_worker.is_alive() and s.close()

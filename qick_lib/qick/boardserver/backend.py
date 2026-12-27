@@ -24,6 +24,7 @@ slab/notes/board-server-install.md).
 FakeBackend is QickSocBackend driving a FakeSoc instead of a QickSoc: the server,
 job and drain logic are the same code; only the QickSoc/pynq layer is simulated.
 """
+import gc
 import json
 import os
 import threading
@@ -243,10 +244,8 @@ class QickSocBackend:
             elif old_rf is not None:
                 rf_rec['before'] = {'skipped': True, 'why': 'RF procedure off (--no-rf-safe-on-load)'}
             # drop the old object first: after the download its IP handles are stale
-            self.soc = None
-            self.rf = None
-            self.overlay = None
-            self.description = None
+            had_rf, old_rf = old_rf is not None, None       # old_rf holds the old soc too
+            self._drop_soc()
             t0 = time.monotonic()
             soc = self._factory(bit_path, True)
             duration = time.monotonic() - t0
@@ -267,7 +266,7 @@ class QickSocBackend:
                         rf_rec['after'] = {'ok': False, 'error': '%s: %s' % (type(e).__name__, e),
                                            'traceback': traceback.format_exc()}
                     rf_rec['state'] = self.rf.read(flags=False)
-            if old_rf is None and self.rf is None:
+            if not had_rf and self.rf is None:
                 rf_rec = None
         clocks = bool(getattr(soc, '_bs_clocks_reprogrammed', False))
         return {
@@ -284,6 +283,17 @@ class QickSocBackend:
                 'rf': _plain(rf_rec),
             },
         }
+
+    def _drop_soc(self):
+        """Let go of the loaded image's objects for real. QickSoc's readout thread refers to the QickSoc, and with it to every
+        memory window PYNQ mapped (one open /dev/mem each): unless the thread ends, each load leaves them all behind and the
+        server runs out of file handles (seen after about 40 loads)."""
+        streamer = getattr(self.soc, '_streamer', None)
+        self.soc = self.rf = self.overlay = self.description = None
+        if hasattr(streamer, 'close') and not streamer.close():
+            print('board server: the readout thread of the previous image did not end; its file handles stay open', flush=True)
+        del streamer
+        gc.collect()            # soc, drivers and streamer refer to each other
 
     def _constructor_note(self):
         from ..rfbox import LIBRARY_CONSTRUCTOR
@@ -309,23 +319,14 @@ class QickSocBackend:
                     rec = {'skipped': True, 'why': 'skip_rf_safe in the request'}
                 else:
                     rec = self.rf.before_load()       # raises RfSafeFailed: nothing released
-            self.soc = None
-            self.rf = None
-            self.overlay = None
-            self.description = None
-        # the QickSoc's DMA buffers are CMA memory the RISC-Q driver needs too
-        import gc
-        gc.collect()
+            self._drop_soc()          # also frees the QickSoc's DMA buffers: CMA memory the RISC-Q driver needs too
         return {'rf_before': _plain(rec)}
 
     def attach(self, bit_path, hwh_path):
         """Construct QickSoc for a bitstream assumed to be on the FPGA already (no download).
         Whether it really is that bitstream cannot be checked here."""
         with self.hw_lock:
-            self.soc = None
-            self.rf = None
-            self.overlay = None
-            self.description = None
+            self._drop_soc()
             # PYNQ 2.7 accepts download=False only under the path it downloaded the bitstream from
             # (BFG1, 2026-12-20: 'Overlay not currently loaded' for the store's copy). Use that path when
             # its .bit and .hwh have the same content as the store image; refuse when they differ.

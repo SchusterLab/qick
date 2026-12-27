@@ -56,6 +56,20 @@ class DataStreamer():
         self.readout_worker = self.WORKERTYPE(target=self._run_readout, daemon=True)
         self.readout_worker.start()
 
+    def close(self, timeout=2.0):
+        """
+        End the worker thread. A running thread keeps this object, the QickSoc and every memory window PYNQ
+        mapped for it (one open file each) alive for good, so call this before dropping a QickSoc.
+        start_worker() starts a new thread.
+
+        :return: True if the thread has ended
+        :rtype: bool
+        """
+        self.stop_flag.set()
+        self.job_queue.put(None)
+        self.readout_worker.join(timeout)
+        return not self.readout_worker.is_alive()
+
     def stop_readout(self):
         """
         Signal the readout loop to break.
@@ -94,9 +108,12 @@ class DataStreamer():
         :type reads_per_count: list of int
         """
         while True:
+            # wait for a job
+            job = self.job_queue.get(block=True)
+            if job is None: # close()
+                return
             try:
-                # wait for a job
-                total_shots, counter_addr, ch_list, reads_per_count, stride = self.job_queue.get(block=True)
+                total_shots, counter_addr, ch_list, reads_per_count, stride = job
                 #print("streamer loop: start", total_count)
 
                 # the drain loop itself is iter_accumulated() (shared with the board server);
