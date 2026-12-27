@@ -5,6 +5,7 @@
 # Not here yet: the readouts themselves and the bias channel (DC Out card, slot 1).
 name = "bf1-4a"
 description = "step 4a: 3 channels x (drive + readout tone), 3 raw captures, conductor"
+dac_power = "VOP"   # as built (the default until 12-27): the library raises DAC_AVTT to 3.0 V on load
 
 [clocks]
 N = 39

@@ -1282,10 +1282,18 @@ def test_sweep_separate_dacs_no_rf_board(tmp_path):
 def test_dac_power_mode(tmp_path):
     # Before 12-20 every image took the RFDC IP's default, VOP (the library raises DAC_AVTT to 3.0 V);
     # the stock and lab designs set DAC_VOP_Mode 0 (20 mA, 2.5 V). dac_power = "20mA" matches stock;
-    # leaving it out keeps VOP and the configuration's hash (s4ap: 0x9436B00C, as read on BF1).
+    # it is the default since 12-27. "VOP", or a normalized configuration from before (it has "schema" and no
+    # dac_power), keeps VOP and the configuration's hash (s4ap: 0x9436B00C, as read on BF1).
+    raw = schema.load(os.path.join(Q2, "configs", "s4ap-bf1-box.toml"))
+    assert raw.pop("dac_power") == "VOP"
+    d, _ = schema.normalize(raw)
+    assert d["dac_power"] == "20mA" and "CONFIG.DAC_VOP_Mode {0}" in gen.gen_shell(d, gen.plan(d))[0]
+    assert schema.normalize(d)[0] == d
     c, _ = schema.normalize(schema.load(os.path.join(Q2, "configs", "s4ap-bf1-box.toml")))
     assert "dac_power" not in c and gen.cfg_hash(c) == 0x9436B00C
     assert "DAC_VOP_Mode" not in gen.gen_shell(c, gen.plan(c))[0]
+    again, warn = schema.normalize(c)
+    assert again == c and any("VOP image" in x for x in warn)
     g, _ = schema.normalize(schema.load(os.path.join(Q2, "configs", "g1-bfg1.toml")))
     assert g["dac_power"] == "20mA" and "CONFIG.DAC_VOP_Mode {0}" in gen.gen_shell(g, gen.plan(g))[0]
     with pytest.raises(Exception):
@@ -1358,7 +1366,8 @@ def test_cmd_slice(tmp_path):
     # x16-ref, the configuration it was made for, and its successors set it (and no other configuration does)
     for f in sorted(os.listdir(os.path.join(Q2, "configs"))):
         cx, _ = schema.normalize(schema.load(os.path.join(Q2, "configs", f)))
-        assert bool((cx["conductor"] or {}).get("cmd_slice")) == (f in ("x16-ref.toml", "x16-slim.toml", "x16-stream.toml", "x16-frames3.toml")), f
+        assert bool((cx["conductor"] or {}).get("cmd_slice")) == (f in ("x16-ref.toml", "x16-slim.toml", "x16-stream.toml", "x16-frames3.toml",
+                                                                         "x16-bfg1.toml")), f
 
 
 def test_emulator_cmd_slice(tmp_path):

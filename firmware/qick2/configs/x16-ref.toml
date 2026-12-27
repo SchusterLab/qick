@@ -4,6 +4,7 @@
 # slab/tests/test_qick2_top.py keeps this configuration passing check and inside the device.
 name = "x16-ref"
 description = "reference target: 16 DACs x one full-rate tone, 4 readouts, conductor"
+dac_power = "VOP"   # as built (the default until 12-27): the library raises DAC_AVTT to 3.0 V on load
 
 [clocks]
 N = 35

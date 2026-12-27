@@ -8,6 +8,7 @@
 # region sized for a six-tone block yet.
 name = "s3-bf1-chip-n35-mt6"
 description = "one BF1 chip: DAC 00 drive tone + six readout tones (multi-tone block), DAC 10 bias, six readouts and a capture on ADC 20, conductor; N = 35"
+dac_power = "VOP"   # as built (the default until 12-27): the library raises DAC_AVTT to 3.0 V on load
 floorplan = "none"
 place_directive = "ExtraTimingOpt"
 

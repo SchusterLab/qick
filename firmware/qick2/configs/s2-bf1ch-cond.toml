@@ -2,6 +2,7 @@
 # push commands to both tones of the channel; its program is loaded by the PS.
 name = "s2-bf1ch-cond"
 description = "step 2: step 1 plus the conductor (RISC-Q, 16 KB, helper registers)"
+dac_power = "VOP"   # as built (the default until 12-27): the library raises DAC_AVTT to 3.0 V on load
 
 [clocks]
 plan = "integer"

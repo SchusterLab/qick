@@ -1,6 +1,7 @@
 # x16-ref with [player] slim = true and nothing else changed (slab/notes/qick2-slim-player.md)
 name = "x16-slim"
 description = "reference target with slim players and generators: 16 DACs x one full-rate tone, 4 readouts, conductor"
+dac_power = "VOP"   # as built (the default until 12-27): the library raises DAC_AVTT to 3.0 V on load
 
 [clocks]
 N = 35

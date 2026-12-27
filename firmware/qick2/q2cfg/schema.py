@@ -45,7 +45,7 @@ SCHEMA = {
     "player.frames": dict(type="bool", default=False, doc="player.frame_count phase frames per tone instead of two, each with a rate, set as well as add, and a value prepared for the next load (qick2_player_axi FRAMES = 1, slab/notes/qick2-frames.md). Needs slim = true. Left out of the normalized configuration when false, so existing configurations keep their hash"),
     "player.bits": dict(type="bool", default=False, doc="the readouts' result bits go straight to every tone player (q2_bits, region 4, slab/notes/qick2-bits.md), with derived bits (parity, at least n of m) and a second threshold per readout, so a branch needs no conductor. Off after a load until its CTRL is written. Needs a readout, at most 16. Left out of the normalized configuration when false, so existing configurations keep their hash"),
     "player.start_queue": dict(type="int", default=8, doc="startAt commands each tone player holds before their times (8, 16, 32; power of two; 64 needs a redesign of the queue). One more is dropped and sets the player's cmd_lost flag. Each slot has its own time comparators: see the cost in slab/notes/qick2-top.md, \"Queue depths\". Left out of the normalized configuration at 8"),
-    "dac_power": dict(type="str", default="VOP", doc="RF-DAC output current mode: \"20mA\" as the stock and lab tProc designs (DAC_AVTT stays 2.5 V) or \"VOP\" (variable output power; the library raises DAC_AVTT to 3.0 V on load). Left out of the normalized configuration when VOP, which every image before 12-20 used, so existing configurations keep their hash"),
+    "dac_power": dict(type="str", default="20mA", doc="RF-DAC output current mode: \"20mA\" (default, as the stock and lab tProc designs: DAC_AVTT stays 2.5 V) or \"VOP\" (variable output power; the library raises DAC_AVTT to 3.0 V on load). The normalized configuration names 20mA and leaves VOP out, so the images built before 12-27, when VOP was the default, keep their hash"),
     "place_directive": dict(type="str", default="EarlyBlockPlacement", doc="Vivado place_design directive of the build: " + ", ".join(PLACE_DIRECTIVES) + " (left out of the normalized configuration when it is the default, so existing configurations keep their hash)"),
     "board": dict(type="str", default="zcu216-rfbv2", choices=BOARDS, doc="the hardware: ZCU216 with the QICK-box RF board v2"),
     "clocks.plan": dict(type="str", default="integer", choices=("integer",), doc="clock plan (slab/notes/clock-plan.md); only the integer plan"),
@@ -357,9 +357,13 @@ def normalize(raw):
                          "relies on it.")
             if not pl:
                 del c["player"]
-    if c.get("dac_power") == "VOP":
+    # 20 mA is the default since 12-27 (VOP before). A normalized configuration without the field (it carries "schema")
+    # is a VOP one, from build.json or a description, and stays one: it must build the same image again.
+    if "dac_power" not in c and "schema" in raw:
+        w.append("dac_power: a normalized configuration without this field is a VOP image (DAC_AVTT 3.0 V); kept as VOP.")
+    elif c.setdefault("dac_power", "20mA") == "VOP":
         del c["dac_power"]
-    elif "dac_power" in c and c["dac_power"] != "20mA":
+    elif c["dac_power"] != "20mA":
         p.append(f"dac_power = {c['dac_power']!r}: \"20mA\" or \"VOP\".")
     if c.get("place_directive") == "EarlyBlockPlacement":
         del c["place_directive"]
