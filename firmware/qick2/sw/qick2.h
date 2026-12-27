@@ -92,11 +92,11 @@ static inline void q2_slot(uint32_t tone, uint32_t slot, int32_t v) {
   q2_push(tone, Q2_OP_SLOT, slot, (uint32_t)v, 0);
 }
 /* phase frames, 2^-32 turns. q2_frame: frame k = v at once (every image: frames 0, 1; [player] frames = true:
-   0..7). q2_frame_prepare ([player] frames): the value frame k gets at the tone's next pulse with the load
+   those of the tone's channel, Q2_FRAME_COUNTS in q2_build.h). q2_frame_prepare ([player] frames): the value frame k gets at the tone's next pulse with the load
    flag; k = Q2_RATE(j): the rate of frame j, in 2^-32 turns per G cycle, from that pulse on. */
 #define Q2_RATE(j) (8u + (j))
-static inline void q2_frame(uint32_t tone, uint32_t k, uint32_t v) { q2_push(tone, Q2_OP_FRAME, k, v, 0); }
-static inline void q2_frame_prepare(uint32_t tone, uint32_t k, uint32_t v) { q2_push(tone, Q2_OP_PREPARE, k, v, 0); }
+static inline void (q2_frame)(uint32_t tone, uint32_t k, uint32_t v) { q2_push(tone, Q2_OP_FRAME, k, v, 0); }
+static inline void (q2_frame_prepare)(uint32_t tone, uint32_t k, uint32_t v) { q2_push(tone, Q2_OP_PREPARE, k, v, 0); }
 /* Sequence streaming from the conductor. q2_stream_set: stream idx (0..15) of a client (a tone, or
    Q2_STREAM for the conductor's own streams) is words 8-byte words at base_kb KB of the PL memory. It
    returns when the entry is in the table: a block started afterwards opens the new stream. Do not

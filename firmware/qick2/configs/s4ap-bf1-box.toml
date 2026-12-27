@@ -3,6 +3,7 @@
 # Step 4 candidate A (BF1 box): build U2 plus single drive+readout channels on DAC 01 and 02, readouts on ADC 22 and 21 (no averager)
 name = "s4ap-bf1-box"
 description = "U2 + DAC 01, 02 drive+readout, readouts ADC 22, 21"
+dac_power = "VOP"   # as built (the default until 12-27): the library raises DAC_AVTT to 3.0 V on load
 floorplan = "none"
 place_directive = "ExtraTimingOpt"
 

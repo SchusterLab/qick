@@ -122,7 +122,7 @@ def player_params(t, c):
     if schema.player_stream(c):
         prm.update(STREAM=1)
     if schema.player_frames(c):
-        prm.update(FRAMES=1)
+        prm.update(FRAMES=1, NFRAMES=schema.frame_count(c, t["channel"]))
     if schema.player_bits(c):
         prm.update(BITS=1)
     return prm
@@ -944,13 +944,15 @@ def gen_shell(c, P):
   set ck300 [create_bd_intf_port -mode Slave -vlnv xilinx.com:interface:diff_clock_rtl:1.0 default_sysclk_c0_300mhz]
   set_property CONFIG.FREQ_HZ {300000000} $ck300
   create_bd_cell -type ip -vlnv xilinx.com:ip:proc_sys_reset:5.0 rst_ddr4
+  # the interconnect's switch runs on aclk, at 32 bytes per cycle: it has to be the memory's clock
+  # (on the PS clock, 100 MHz, all streams together get 3.2 GB/s)
   create_bd_cell -type ip -vlnv xilinx.com:ip:smartconnect:1.0 ddr_sc
   set_property -dict [list CONFIG.NUM_SI {2} CONFIG.NUM_MI {1} CONFIG.NUM_CLKS {2}] [get_bd_cells ddr_sc]
   create_bd_port -dir O -type clk ddr_ui_clk
   create_bd_port -dir O -type rst ddr_aresetn
   create_bd_port -dir O ddr_calib
   set S_AXI_STR [create_bd_intf_port -mode Slave -vlnv xilinx.com:interface:aximm_rtl:1.0 S_AXI_STR]
-  connect_bd_net [get_bd_pins ddr4_0/c0_ddr4_ui_clk] [get_bd_ports ddr_ui_clk] [get_bd_pins rst_ddr4/slowest_sync_clk] [get_bd_pins ddr_sc/aclk1]
+  connect_bd_net [get_bd_pins ddr4_0/c0_ddr4_ui_clk] [get_bd_ports ddr_ui_clk] [get_bd_pins rst_ddr4/slowest_sync_clk] [get_bd_pins ddr_sc/aclk]
   set uif [get_property CONFIG.FREQ_HZ [get_bd_pins ddr4_0/c0_ddr4_ui_clk]]
   puts "SHELL ddr4 user clock $uif Hz"
   set_property -dict [list CONFIG.ADDR_WIDTH {32} CONFIG.DATA_WIDTH {256} CONFIG.PROTOCOL {AXI4} CONFIG.READ_WRITE_MODE {READ_ONLY} \\
@@ -962,7 +964,7 @@ def gen_shell(c, P):
   connect_bd_intf_net [get_bd_intf_pins zynq_ultra_ps_e_0/M_AXI_HPM1_FPD] [get_bd_intf_pins ddr_sc/S00_AXI]
   connect_bd_intf_net [get_bd_intf_ports S_AXI_STR] [get_bd_intf_pins ddr_sc/S01_AXI]
   connect_bd_intf_net [get_bd_intf_pins ddr_sc/M00_AXI] [get_bd_intf_pins ddr4_0/C0_DDR4_S_AXI]
-  connect_bd_net [get_bd_pins zynq_ultra_ps_e_0/pl_clk0] [get_bd_pins ddr_sc/aclk] [get_bd_pins zynq_ultra_ps_e_0/maxihpm1_fpd_aclk]
+  connect_bd_net [get_bd_pins zynq_ultra_ps_e_0/pl_clk0] [get_bd_pins ddr_sc/aclk1] [get_bd_pins zynq_ultra_ps_e_0/maxihpm1_fpd_aclk]
   connect_bd_net [get_bd_pins rst_ps8_0_99M/interconnect_aresetn] [get_bd_pins ddr_sc/aresetn]
   connect_bd_net [get_bd_pins rst_ps8_0_99M/bus_struct_reset] [get_bd_pins ddr4_0/sys_rst]
   connect_bd_net [get_bd_pins ddr4_0/c0_ddr4_ui_clk_sync_rst] [get_bd_pins rst_ddr4/ext_reset_in]
@@ -1265,6 +1267,13 @@ set_property ip_repo_paths [list $here/ip] [current_project]
 update_ip_catalog
 source $here/shell_{n}.tcl
 generate_target all [get_files q2_shell.bd]
+# streaming: the interconnect's switch must run on its aclk pin, the memory's clock
+foreach v [glob -nocomplain $here/proj/q2.gen/sources_1/bd/q2_shell/ip/q2_shell_ddr_sc_0/bd_0/synth/bd_*.v] {{
+  set t [read [set fh [open $v]]];  close $fh
+  if {{ ![regexp {{assign swbd_aclk = clk_map_aclk_net;}} $t] || ![regexp {{assign clk_map_aclk_net = aclk;}} $t] }} {{
+    puts "BUILD_RESULT the DDR interconnect's switch is not on the memory clock ($v)"; exit 1 }}
+  puts "SHELL ddr interconnect switch on aclk (memory clock)"
+}}
 set_property synth_checkpoint_mode Hierarchical [get_files q2_shell.bd]
 make_wrapper -files [get_files q2_shell.bd] -top -force
 stamp shell
@@ -1510,6 +1519,18 @@ def gen_c_header(c, P):
         if t["lead"]:
             L.append(f"#define Q2_LEAD_{ident(nm)} {t['lead']}   /* its player runs this many G cycles ahead: "
                      f"its commands need this much more notice (same T, same DAC time) */")
+    if schema.player_frames(c) and P["tones"]:
+        ns = [schema.frame_count(c, t["channel"]) for t in P["tones"]]
+        L += [f"#define Q2_FRAME_COUNTS {{{', '.join(map(str, ns))}}}   /* phase frames of tone 0, 1, .. ([player] frames) */",
+              "#include <stdint.h>", "static const uint8_t q2_frame_counts[] __attribute__((unused)) = Q2_FRAME_COUNTS;",
+              "/* k: a frame, or Q2_RATE(frame) (qick2.h) */",
+              "#define Q2_HAS_FRAME(tone, k) ((k) < 16u && ((k) & 7u) < q2_frame_counts[tone])",
+              "/* A frame that a tone does not have is an error when tone and index are constants; the player ignores such a",
+              "   command and sets 'unsupported'. */",
+              "extern void q2_no_such_frame(void) __attribute__((error(\"no such phase frame: Q2_FRAME_COUNTS (q2_build.h) has the number of each tone\")));",
+              "#define Q2_FRAME_CHECK(tone, k) do { if (__builtin_constant_p((tone) + (k)) && !Q2_HAS_FRAME(tone, k)) q2_no_such_frame(); } while (0)",
+              "#define q2_frame(tone, k, v) do { Q2_FRAME_CHECK(tone, k); if (__builtin_constant_p(k) && (k) > 7u) q2_no_such_frame(); (q2_frame)(tone, k, v); } while (0)",
+              "#define q2_frame_prepare(tone, k, v) do { Q2_FRAME_CHECK(tone, k); (q2_frame_prepare)(tone, k, v); } while (0)"]
     for r in P["readouts"]:
         L.append(f"#define Q2_RO_{ident(r['name'])} {r['target']}   /* command target of readout {r['index']}, ADC {r['adc']} */")
     # Defaults the conductor programs use, chosen by position as the board-test scripts choose them

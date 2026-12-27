@@ -89,6 +89,8 @@ def parse_out(path):
             cur["first"] = None if r[1] is None else dict(zip(("kind", "t", "blk", "addr"), r[1:]))
         elif r[0] == "frm":
             cur["frm"].append(r[1:])
+        elif r[0] == "nofr":
+            cur["nofr"] = r[1]
         elif r[0] == "end":
             pass
         elif r[0].isupper():
@@ -116,6 +118,8 @@ def compare(case, got):
             return f"frames of cycle {r[0]}: rtl {r[1:]} model {exp['frames'][r[0]]}"
     if case["cfg"].get("ledger") and len(got["frm"]) < case["ncycles"] // 3 - 2:
         return f"{len(got['frm'])} frame records"
+    if case["cfg"].get("ledger") and got.get("nofr") != exp["no_frame"]:
+        return f"a frame that is not there: rtl {got.get('nofr')} model {exp['no_frame']}"
     if got["flags"] != exp["flags"]:
         return f"flags rtl {got['flags']} model {exp['flags']}"
     if got["first"] != exp["first"]:

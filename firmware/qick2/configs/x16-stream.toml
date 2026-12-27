@@ -2,6 +2,7 @@
 # generators' pipeline options (slab/notes/qick2-one-image.md). Not for a board yet.
 name = "x16-stream"
 description = "16 DACs x one full-rate tone with streaming, frames and readout bits, 4 single-tone readouts, conductor"
+dac_power = "VOP"   # as built (the default until 12-27): the library raises DAC_AVTT to 3.0 V on load
 
 [clocks]
 N = 35
@@ -149,10 +150,8 @@ stream = true
 slim = true
 stream = true
 frames = true
+frame_count = 8
 bits = true
 
 [generator]
-pipe_in = 1
-pipe_ph = 1
 pipe_out = 1
-pipe_dsp = 2

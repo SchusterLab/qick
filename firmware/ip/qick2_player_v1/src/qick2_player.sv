@@ -77,8 +77,9 @@ module qick2_player #(
                                 // one more emitter stage, after the pulse RAM's output (EX)
    parameter bit SLIM = 1'b0,   // 1: fewer LUTs, the same cycle-for-cycle behaviour (slab/notes/qick2-slim-player.md).
                                 // t_now must count for the last 4 cycles of rst; with CHIRP = 0 P_OUT is 6, not 15
-   parameter bit FRM  = 1'b0,   // 1: the frame ledger (slab/notes/qick2-frames.md; rules: Cfg.ledger of player_emu.py): NF = 8,
-                                // FIW = 4 (load flag on top), SLIM = 1, CHIRP = 0. 0: fp_* ignored, no 'set', no load
+   parameter bit FRM  = 1'b0,   // 1: the frame ledger (slab/notes/qick2-frames.md; rules: Cfg.ledger of player_emu.py): NF = 1..8,
+                                // FIW = 4 (load flag on top), SLIM = 1, CHIRP = 0. A frame index is not taken mod NF: one of a frame
+                                // that is not there reads 0, changes nothing and raises ps_nofr. 0: fp_* ignored, no 'set', no load
    parameter bit STREAM = 1'b0, // 1: stream blocks (slab/notes/qick2-stream-rtl.md; rules: qick2/stream.py): six more
                                 // bits per block word, the ports s?_*. Needs SLIM = 1. 0: the ports are ignored
    localparam int STB  = STREAM ? 6 : 0,                  // block word: {open index, open, stream}, on top
@@ -147,7 +148,7 @@ module qick2_player #(
    input  logic [TW-1:0]        tslot_time,   // (after this cycle's slot_we writes)
    input  logic [NF-1:0]        frame_we,     // frame register writes
    input  logic [NF*PW-1:0]     frame_wdata,
-   input  logic                 fp_we,        // FRM: prepared value fp_idx (0..NF-1 frame, NF.. rate); a load of
+   input  logic                 fp_we,        // FRM: prepared value fp_idx (k: frame, 8 + k: rate, for every NF; k >= NF: ignored); a load of
    input  logic [3:0]           fp_idx,       //      this cycle or later uses it. Not reset, like the tables
    input  logic [PW-1:0]        fp_data,
    output logic [NF*PW-1:0]     frm_q,        // FRM: the frames of model cycle t_now - FPD, before its writes and pulse
@@ -188,6 +189,7 @@ module qick2_player #(
    output logic [DVW-1:0]       ps_dur,       // samples
    output logic [EPW-1:0]       ps_frate,
    output logic signed [GRW-1:0] ps_grate,
+   output logic                 ps_nofr,      // FRM: the pulse named a frame that is not there (k >= NF)
    output logic                 ps_upd,       // FRM: duration 0: a frame update only, no pulse to play
    output logic [PW-1:0]        ps_q,         // phase given to the frame at the ramp's end
    output logic [TW-1:0]        ps_sched,
@@ -318,7 +320,8 @@ localparam int CR   = CNOTICE - KE;            // cycles to read a command's blo
 localparam bit WLATE = CR >= 5;                // the queue's word store written a cycle later
 localparam bit RDLATE = SLIM && CR >= 7;       // the command's block word read from the registered input
 localparam bit WLM3  = CR >= 6;                // ... and its len - 4 (wlm_r) a cycle after that, from a register
-localparam int FXW  = $clog2(NF > 1 ? NF : 2);
+localparam int FXW  = FRM ? 3 : $clog2(NF > 1 ? NF : 2);
+localparam int NFX  = FRM ? 8 : NF;                  // frames an index can name
 localparam int FQW  = $clog2(FIFO);
 localparam int SIDW = 3;                       // snapshot ring: 8 iterations
 localparam logic signed [RW-1:0] RMIN = -(RW'(1) <<< (RW - 2));
@@ -334,7 +337,7 @@ initial begin
    if (LENW >= TW) $fatal(1, "qick2_player: LENW must be below TW (successor end in two parts)");
    if (D_LEAD - KE > 255) $fatal(1, "qick2_player: D_LEAD - KE must fit the rA counter's low part");
    if (RW - RL < 2) $fatal(1, "qick2_player: LENW too small for the split rA counter");
-   if (FRM && (!SHORT || NF != 8 || FIW != 4)) $fatal(1, "qick2_player: FRM needs SLIM = 1, CHIRP = 0, NF = 8, FIW = 4");
+   if (FRM && (!SHORT || NF < 1 || NF > 8 || FIW != 4)) $fatal(1, "qick2_player: FRM needs SLIM = 1, CHIRP = 0, NF = 1..8, FIW = 4");
    if ((1 << QIW) != CMDQ) $fatal(1, "qick2_player: CMDQ must be a power of two");
    if ((1 << FQW) != FIFO || FIFO < 8) $fatal(1, "qick2_player: FIFO must be a power of two, at least 8");
    if (!(LW == 0 || LW == 2 || LW == 4)) $fatal(1, "qick2_player: LW must be 0, 2 or 4");
@@ -420,8 +423,12 @@ always_ff @(posedge clk) if (SLIM) begin
 end
 // SLIM: a start whose time's high part is below tvl_r is 2^(RW-3) cycles or more late, and every
 // start 2 x 2^(RW-3) late or more is (xvl; the head's x is then not read from its low bits). None just before time 0 (all ones)
-logic [TW-RW+2:0] tvl_r;
-always_ff @(posedge clk) tvl_r <= (!SLIM || t_now[TW-1:RW-3] == 0 || &t_now[TW-1:RW-3]) ? '0 : t_now[TW-1:RW-3] - 1'b1;
+// (from tm_r, a cycle behind t_now, with the two tests registered: tvl_r may step a cycle late, "2 x" is then one cycle more)
+logic [TW-RW+2:0] tvl_r;  logic tvz_r;
+always_ff @(posedge clk) begin
+   tvz_r <= !SLIM || t_now[TW-1:RW-3] == 0 || &t_now[TW-1:RW-3];
+   tvl_r <= tvz_r ? '0 : tm_r[TW-1:RW-3] - 1'b1;
+end
 
 typedef struct packed {
    logic             v;                // a model cycle (not reset)
@@ -537,7 +544,7 @@ always_ff @(posedge clk) cvA_r <= {CMDQ{!rst && cmd_valid}};   // (= i1.v && i1.
 (* keep = "true", dont_touch = "true" *) logic [QIW-1:0] chT_r, chT1_r;
 // the head's valid, time and block for this cycle (= cq_v/cq_T/cq_b at ch_r), registered a
 // cycle ahead with the arrival bypassed in: the horizon reads them without the 8-way select
-logic                  hdV_r;  logic [TW-1:0] hdT_r;  logic [BAW-1:0] hdB_r;
+logic                  hdV_r, hdH_r;  logic [TW-1:0] hdT_r;  logic [BAW-1:0] hdB_r;
 logic [3:0]            cq_age [CMDQ];
 block_t                wst    [CMDQ];
 logic signed [RW-1:0]  cs_r   [CMDQ];   // satx(x) a cycle ago
@@ -662,23 +669,32 @@ logic [SW-1:0]    sbase_r [NS];
 logic [NS-1:0]    th_v, th_z;
 logic [SW-1:0]    th_d [NS];
 logic [TW-1:0]    th_c [NS];
+// SLIM: th_c == tk[2] in two cycles: th_c == tk[3] a cycle earlier in THS parts, registered, then joined. In the cycle after
+// an arrival th_c is new: the parts of its time itself (th_a) count then (th_n)
+localparam int THS = 8, THW = (TW + THS - 1) / THS;
+logic [THS-1:0]   th_e [NS], th_a;  logic [NS-1:0] th_n;
+logic [NS-1:0]    th_f;                  // the held write applies in this cycle
+assign th_f = SLIM ? th_z : th_v & th_z;
 logic             tl_arr;                // a timed write late at arrival (model cycle of i1)
 logic             sl_r;  logic [SIW-1:0] sl_j;  logic sll_r;
 assign tl_arr = i1.v && i1.tv && ((SLIM ? i1.xslt : i1.xs < 0) || th_v[i1.ti]);
 always_ff @(posedge clk) begin
+   for (int j = 0; j < THS; j++) th_a[j] <= THW'(i1.tT >> (j*THW)) == THW'(tk[3] >> (j*THW));
+   th_n <= i1.tio;
    for (int i = 0; i < NS; i++) begin
+      for (int j = 0; j < THS; j++) th_e[i][j] <= THW'(th_c[i] >> (j*THW)) == THW'(tk[3] >> (j*THW));
       if (i1.tio[i]) begin                       // (i1.tv && i1.ti == i)
          th_v[i] <= !i1.xsle;  th_d[i] <= i1.td;
          th_c[i] <= SLIM ? i1.tT : TW'(i1.xs);  th_z[i] <= SLIM ? i1.xs1 : i1.xs == 1;
-      end else if (SLIM) begin                   // th_c holds the write's time
-         if (th_v[i] && th_z[i]) th_v[i] <= 1'b0;
-         th_z[i] <= th_c[i] == tk[2];
+      end else if (SLIM) begin                   // th_c holds the write's time; th_z only with th_v
+         if (th_z[i]) th_v[i] <= 1'b0;
+         th_z[i] <= th_v[i] && (th_n[i] ? &th_a : &th_e[i]);     // (= th_v && th_c == tk[2])
       end else if (th_v[i] && th_z[i]) th_v[i] <= 1'b0;
       else if (th_v[i]) begin th_c[i] <= th_c[i] - 1'b1;  th_z[i] <= th_c[i] == TW'(2); end
    end
    sl_r <= tl_arr;  sl_j <= i1.ti;
    if (sl_r) sll_r <= 1'b1;
-   if (rst_i) begin th_v <= '0; sl_r <= 1'b0; sll_r <= 1'b0; end
+   if (rst_i) begin th_v <= '0; th_z <= '0; sl_r <= 1'b0; sll_r <= 1'b0; end
 end
 logic [NL-1:0]    rs_r, lb_r, lbs_r, lc_r;
 // lookup decision (handled a cycle later, in cycle t + 2)
@@ -787,7 +803,8 @@ always_comb begin
    // The head's readiness: vHn && dueHn && rdHn is hdH: an arrival into the head slot (arrH)
    // is never ready (its word is read CR >= 4 cycles later), and when the queue holds a
    // command (hdV_r) the arrival does not go to the head slot.
-   hdH = hdV_r && cq_dr[chB_r];
+   // hdH_r = hdV_r && cq_dr[chB_r], selected a cycle ahead as hdV_r is.
+   hdH = hdH_r;
    // a stream block is entered only with its header (hrdy_r). Sstr_r keeps the last successor fetched: a
    // block that ends in a stop has none (without this term one entered from a stream's own fetch waited for a header)
    hblk = STREAM && !hrdy_r && (last_r ? Sstr_r && cd_r.next != NX_STOP : cx_r.st);
@@ -904,9 +921,11 @@ always_ff @(posedge clk) begin
    // writes (a pop clears ch_r, not ch_r + 1; an arrival into it is bypassed)
    // (slot ch_r + bF: both candidates read with registered indexes, bF selects last)
    begin
-      logic an;
+      logic an;  logic [CMDQ-1:0] rn;
       an = i1.v && i1.cv && cq_roomH_r && (bF ? ctl_r == chT1_r : ctl_r == chT_r);   // (arr_ok && ...)
       hdV_r <= an || (bF ? cq_v[chT1_r] : cq_v[chT_r]);
+      for (int i = 0; i < CMDQ; i++) rn[i] = cq_v[i] && cq_due3[i] && ((cq_age[i] == 4'hf) ? 5'd16 : 5'(cq_age[i]) + 5'd2) >= CR;
+      hdH_r <= !an && (bF ? rn[chT1_r] : rn[chT_r]);
       hdT_r <= an ? i1.ct : (bF ? Thd1 : Thd);
       hdB_r <= an ? i1.cb : (bF ? cq_b[chT1_r] : cq_b[chT_r]);
    end
@@ -986,7 +1005,7 @@ always_ff @(posedge clk) begin
    c_cmd_r <= ((SLIM && xv_r[pop_r]) ? $signed({3'b101, xs_r[pop_r][RW-4:0]}) : xs_r[pop_r]) + hm4_r[pop_r];   // (= xs - 4 + len)
    D_cmd_r <= hT2_r[pop_r] + TW'(hl_r[pop_r]);
    if (rst_i) begin cq_v <= '0; ch_r <= '0; chB_r <= '0; chW_r <= '0; chX_r <= '0; chT_r <= '0; chT1_r <= QIW'(1); roomA_r <= '1;
-                    hdV_r <= 1'b0; ctl_oh_r <= CMDQ'(1); cq_room_r <= 1'b1; cq_roomH_r <= 1'b1; ctl_r <= '0; cqn_r <= '0; lost_r <= 1'b0; cw_v <= 1'b0; cwe_v <= 1'b0; cw2_v <= 1'b0; cw3_v <= 1'b0;
+                    hdV_r <= 1'b0; hdH_r <= 1'b0; ctl_oh_r <= CMDQ'(1); cq_room_r <= 1'b1; cq_roomH_r <= 1'b1; ctl_r <= '0; cqn_r <= '0; lost_r <= 1'b0; cw_v <= 1'b0; cwe_v <= 1'b0; cw2_v <= 1'b0; cw3_v <= 1'b0;
                     vH_r <= 1'b0; pop_r <= 1'b0; aF_r <= 1'b0; bF_r <= 1'b0; bFa_r <= '0; end
 end
 
@@ -1109,7 +1128,7 @@ always_ff @(posedge clk) begin
       // held (replacing a held one); a held one applies when its count runs out
       if (i1.tio[i]) begin
          if (i1.xsle) sbase_r[i] <= i1.td;       // (i1.xs <= 0)
-      end else if (th_v[i] && th_z[i]) sbase_r[i] <= th_d[i];
+      end else if (th_f[i]) sbase_r[i] <= th_d[i];
    end
    // iterations outstanding (handed, minus finished two cycles or more ago)
    nseen_r <= nseen_r + hand - fin1_r;
@@ -1362,7 +1381,7 @@ always_ff @(posedge clk) begin
       r.inc   = p.inc_s   ? PW'(rrow_r[p.inc[SIW-1:0] % NS])     : p.inc;
       r.frate = !CHIRP ? '0 : p.frate_s ? EPW'(rrow_r[p.frate[SIW-1:0] % NS])  : p.frate;
       r.grate = !CHIRP ? '0 : p.grate_s ? GRW'(rrow_r[p.grate[SIW-1:0] % NS])  : p.grate;
-      r.env   = p.env;  r.fi = FXW'(p.frame % NF);  r.ld = FRM && p.frame[FIW-1];  r.when_ = p.when_;
+      r.env   = p.env;  r.fi = FRM ? FXW'(p.frame) : FXW'(p.frame % NF);  r.ld = FRM && p.frame[FIW-1];  r.when_ = p.when_;
       r.ramp_end = CHIRP ? p.ramp_end : 2'd0;
       ep[7+EX] <= '{v: e5.v && !rst_i, good: good, w: e5.w, t: e5.t, le: 1'b0, le1: 1'b0, le2: 1'b0, r: r};
       if (good) begin lstS_r <= e5.S; lstSv_r <= 1'b1; end
@@ -1442,6 +1461,8 @@ logic           fmnz_r;                    // RAM not empty
 logic [FQW:0]   fmn_r;
 rec_t           fm [FIFO];
 logic [FQW-1:0] fwp_r, frp_r;
+logic           Av_r;                      // ep[PIPE].v && ep[PIPE].good
+always_ff @(posedge clk) Av_r <= ep[PIPE-1].v && ep[PIPE-1].good && !rst_i;
 tok_t           A;
 logic           Av, gap, popR, Ast, toM, toR, fromM;
 rec_t           hr, fmo;
@@ -1449,11 +1470,11 @@ logic [3:0]     cmp2R;
 logic           cmpM;
 logic           pw_we;  rec_t pw_r;
 localparam int EPW_ = STREAM ? 8 + EX : 7 + EX;     // (STREAM: with the override)
-assign pw_we = SLIM ? ep[EPW_].v && ep[EPW_].good && !rst_i : Av;
+assign pw_we = SLIM ? ep[EPW_].v && ep[EPW_].good : Av;     // (in reset: a write that nothing reads)
 assign pw_r  = SLIM ? ep[EPW_].r : A.r;
 always_comb begin
    A = ep[PIPE];
-   Av = A.v && A.good;
+   Av = Av_r;
    drop_p = A.v && !A.good;
    popR = Rv[0] && le_r[0];
    start_p = Rv[0] ? le0p_r : (Av && A.le);
@@ -1473,9 +1494,10 @@ always_ff @(posedge clk) begin
    logic [4:0] nn; logic at [4];
    for (int k = 0; k < 4; k++) at[k] = toR && (popR ? nr_r[k+1] : nr_r[k]);   // the arrival's slot
    for (int k = 0; k < 4; k++) begin
-      if (at[k]) R[k] <= A.r;
-      else if (fmnzR_r && popR && k == 3) R[k] <= fmo;    // (fromM)
-      else if (popR && k < 3) R[k] <= R[k+1];
+      // the slot behind the last record always takes A.r, a record or not (then Rv stays 0): the arrival's
+      // flags do not reach these enables and selects
+      if (popR) R[k] <= Rv[(k+1)%4] && k < 3 ? R[(k+1)%4] : (fmnzR_r && k == 3) ? fmo : A.r;
+      else if (!Rv[k]) R[k] <= A.r;
       if (k < 3) le_r[k] <= at[k] ? A.le1 : (popR ? le1_r[k+1] : le1_r[k]);
       if (k == 0) le0p_r <= at[0] ? A.le1 : (popR ? le1_r[1] : le1_r[0]);
       le1_r[k] <= at[k] ? A.le2 : (fromM && k == 3) ? cmpM : ((popR && k < 3) ? cmp2R[k+1] : cmp2R[k]);
@@ -1637,6 +1659,14 @@ logic [PW-1:0] fpp_r [NF], fpp_q [NF], fpw_r [NF];   // prepared frames (_q: a s
 logic [PW-1:0] rt_r [NF], dl_r [NF], ig_r [NF];
 logic [1:0]    fs_r [NF];                     // the choice: 0 B, 1 data, 2 P, 3 zero
 logic [PW-1:0] frm_r [NF];
+// the same for every index a pulse can name: 0 for a frame that is not there
+logic [NFX-1:0] fwe_x;  logic [PW-1:0] fwd_x [NFX], fpp_x [NFX], frm_x [NFX];
+always_comb for (int i = 0; i < NFX; i++) begin
+   fwe_x[i] = 1'b0;  fwd_x[i] = '0;  fpp_x[i] = '0;  frm_x[i] = '0;
+   for (int k = 0; k < NF; k++) if (k == i) begin
+      fwe_x[i] = fwe_d[FPD-1][k];  fwd_x[i] = fwd_d[FPD-1][k*PW +: PW];  fpp_x[i] = fpp_r[k];  frm_x[i] = frm_r[k];
+   end
+end
 
 // stage FSD - 1: sums
 typedef struct packed {
@@ -1665,9 +1695,9 @@ always_ff @(posedge clk) begin
    pr.endp <= r.endp;                      // (= BUW'(r.tabs) + BUW'(r.dur))
    pr.late <= r.S != r.t;
    // (no reset term: f0 is used only with pr.v, and pr.v is 0 after a reset cycle)
-   pr.fwv <= fwe_d[FPD-1][r.fi];  pr.fwd <= fwd_d[FPD-1][r.fi*PW +: PW];
+   pr.fwv <= fwe_x[r.fi];  pr.fwd <= fwd_x[r.fi];
    pr.upd <= FRM && r.dur == '0;
-   if (FRM && r.ld) begin pr.fwv <= 1'b1;  pr.fwd <= fpp_r[r.fi]; end
+   if (FRM && r.ld) begin pr.fwv <= 1'b1;  pr.fwd <= fpp_x[r.fi]; end
 end
 
 generate if (FRM) begin : G_frm
@@ -1679,7 +1709,7 @@ generate if (FRM) begin : G_frm
       for (int k = 2; k <= FPD - 2; k++) begin pw_i[k] <= pw_i[k-1];  pw_d[k] <= pw_d[k-1]; end
       for (int i = 0; i < NF; i++) begin
          if (pw_v[FPD-2] && pw_i[FPD-2] == 4'(i))      fpp_r[i] <= pw_d[FPD-2];
-         if (pw_v[FPD-2] && pw_i[FPD-2] == 4'(NF + i)) fpw_r[i] <= pw_d[FPD-2];
+         if (pw_v[FPD-2] && pw_i[FPD-2] == 4'(8 + i)) fpw_r[i] <= pw_d[FPD-2];
       end
       // from stage rs: the increment at its own frame only
       for (int i = 0; i < NF; i++) begin
@@ -1717,7 +1747,7 @@ always_ff @(posedge clk) begin
    flt_t s, d, c, g;
    s = fs_q[FSD];  d = fd_q[FSD];  c = fc_q[FSD];  g = fg_q[FSD];
    for (int i = 0; i < NF; i++) fw[i] = fwe_d[FPD][i] ? fwd_d[FPD][i*PW +: PW] : frm_r[i];
-   f0 = pr.fwv ? pr.fwd : frm_r[pr.fi];     // (= fw[pr.fi])
+   f0 = pr.fwv ? pr.fwd : frm_x[pr.fi];     // (= fw[pr.fi])
    ovl = pr.v && !OVERLAP_OK && !pr.upd && (BUW'(pr.tabs) < busy_r);
    pl  = pr.v && pr.late;
    if (rst_i) begin
@@ -1736,7 +1766,7 @@ always_ff @(posedge clk) begin
    end
    ps_t <= pr.t;  ps_sub <= pr.sub;  ps_tabs <= pr.tabs;  ps_freq <= pr.freq;
    ps_phase <= f0 + pr.pre;
-   ps_upd <= pr.upd;
+   ps_upd <= pr.upd;  ps_nofr <= FRM && 4'(pr.fi) >= 4'(NF);
    ps_frame <= f0 + pr.incb;  ps_ph0 <= pr.ph0;  ps_gain <= pr.gain;  ps_env <= pr.env;  ps_dur <= pr.dur;
    ps_frate <= pr.frate;  ps_grate <= pr.grate;  ps_q <= pr.q;  ps_sched <= pr.S;  ps_blk <= pr.blk;
    ps_addr <= (SAW+2)'(pr.a);  ps_pulse <= pr.pulse;  ps_prev_end <= busy_r;

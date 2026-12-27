@@ -39,7 +39,7 @@ logic tslot_valid = 0; logic [2:0] tslot_idx; logic [SW-1:0] tslot_data; logic [
 wire tr_l_valid; wire [2:0] tr_l_slot;
 logic [NF-1:0] frame_we = '0; logic [NF*PW-1:0] frame_wdata;
 logic [NBUS-1:0] bus_we = '0, bus_wdata;
-logic fp_we = 0;  logic [3:0] fp_idx;  logic [PW-1:0] fp_data;  wire [NF*PW-1:0] frm_q;
+logic fp_we = 0;  logic [3:0] fp_idx;  logic [PW-1:0] fp_data;  wire [NF*PW-1:0] frm_q;  wire ps_nofr;  bit nofr;   // nofr: a pulse named a frame that is not there
 
 wire ps_valid; wire [TW-1:0] ps_t, ps_sched; wire [SUBW-1:0] ps_sub;
 wire [XW-1:0] ps_tabs; wire [PHVW-1:0] ps_ph0; wire [GVW-1:0] ps_gain; wire [DVW-1:0] ps_dur;
@@ -59,7 +59,7 @@ wire [1:0] tr_am_kind, tr_c_kind; wire [QNW-1:0] tr_q_n; wire [SAW+1:0] tr_c_idx
 qick2_player #(.SPC(SPC), .PW(PW), .RF(RF), .GW(GW), .SW(SW), .NF(NF), .NS(NS), .NL(NL),
                .OVERLAP_OK(OVERLAP_OK), .LW(LW), .KE(KE), .D_LEAD(D_LEAD), .CNOTICE(CNOTICE), .FIFO(FIFO), .CMDQ(CMDQ), .SLIM(SLIM), .CHIRP(CHIRP),
                .FRM(FRM), .FIW(FRM ? 4 : 2), .TW(TW), .PAW(PAW), .SAW(SAW), .BAW(BAW), .TAW(TAW), .BIW(BIW)) dut (
-   .fp_we(fp_we), .fp_idx(fp_idx), .fp_data(fp_data), .frm_q(frm_q),
+   .fp_we(fp_we), .fp_idx(fp_idx), .fp_data(fp_data), .frm_q(frm_q), .ps_nofr(ps_nofr),
    .clk(clk), .rst(rst), .t_now(t_now),
    .pt_we(pt_we), .pt_addr(pt_addr), .pt_data(wdata),
    .st_we(st_we), .st_addr(st_addr), .st_data(wdata),
@@ -235,6 +235,7 @@ task automatic put(longint t, int ph, string l);
 endtask
 
 task automatic collect();
+   if (ps_valid && ps_nofr === 1'b1 && ps_t < ncyc) nofr = 1'b1;
    if (tr_s_valid) put(tr_seq_t, 0, $sformatf("[\"short\", %0d, %0d, %0d]", tr_s_blk, tr_s_sched, tr_seq_t));
    if (tr_l_valid) put(tr_seq_t, 0, $sformatf("[\"slotLate\", %0d, %0d]", tr_l_slot, tr_seq_t));
    if (tr_a_valid) put(tr_seq_t, 1, $sformatf("[\"bound\", %0d, %0d, %0d]", tr_a_blk, tr_a_sched, tr_seq_t));
@@ -262,7 +263,7 @@ task automatic run_case();
 `ifdef GEN_ANY
    dump = 1'b1;
 `endif
-   c = 0;
+   c = 0;  nofr = 1'b0;
    forever begin
       // inputs of model cycle c (none after the case's last cycle)
       rst = 1'b0; t_now = TW'(T0) + c;
@@ -311,6 +312,7 @@ task automatic run_case();
    if (buck.first(k)) do begin
       if (k / 8 < ncyc) $fdisplay(fo, "%s", buck[k]);
    end while (buck.next(k));
+   if (FRM) $fdisplay(fo, "[\"nofr\", %s]", b2s(nofr));
    if (fl_cmd_lost) $fdisplay(fo, "[\"CMD_LOST\"]");
    $fdisplay(fo, "[\"flags\", %s, %s, %s, %s]", b2s(fl_late), b2s(fl_overlap), b2s(fl_stale), b2s(fl_underrun));
    if (ff_valid) begin

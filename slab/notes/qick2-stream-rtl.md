@@ -162,7 +162,145 @@ the fault. There, end a streamed sequence with a short block from the tables, as
 ## 7. Not done
 
 - Interpolation is a separate item. Eight frames: `qick2-frames.md`. Readout bits to the players: `qick2-bits.md`.
-- 16 channels with streaming have not been built as an image.
+- 16 channels with streaming (`x16-stream`) have no image that meets timing; see section 8.
 - The memory benchmark measured a reader wired straight to the controller. The image has a SmartConnect in
   between, shared with the PS. It adds latency that has not been measured.
 - The PS memory has not been measured.
+
+## 8. 16 channels: one failed build, two trial placements, one routed
+
+All with streaming, frames, readout bits, slim players and four readouts. LUT, CLB and timing are measured by the tool;
+build 1 and trial 2 have been routed.
+
+| | `x16-slim` (no streaming, frames, bits) | build 1 | trial 1 | trial 2 |
+|---|---|---|---|---|
+| LUT | 190k (44.7 %) | 253k (59.6 %) | 243k (57.2 %) | 239k (56.2 %) |
+| Flip-flops | 410k (48 %) | 612k (72 %) | 462k (54 %) | 499k (59 %) |
+| CLBs occupied | 87.7 % | 99.3 % | 97.7 % | 98.2 % |
+| Setup after placement, ns | -0.055 | -0.442 | -0.468 | -0.166 |
+| Setup after physical optimisation, ns | +0.012 | -0.171 | -0.144 | **-0.036** (11 endpoints) |
+| Setup routed, ns | +0.000 | -3.2 at worst, stopped | - | **-0.068**, 494 endpoints |
+
+- Build 1 had three optional generator pipeline stages switched on (`pipe_in`, `pipe_ph`, `pipe_dsp`), about 110k flip-flops
+  in all. They are off now.
+- Trial 1 also moved the generator's delay lines to shift registers: 40k fewer flip-flops, 8k more LUTs. Trial 2 has them as
+  flip-flops again, and registers the stream reader's outputs once more on the way to the tones, one copy of the ring data per
+  four tones, and no reset in the player's queue write enable. The two trials differ in all of these, so the gain is not
+  attributed to one of them.
+- **Occupied CLBs do not follow flip-flops or control sets** (7.3k, 6.9 % of the limit): 150k fewer flip-flops moved the
+  figure by 1.6 points. The placer spreads the logic out. Between `x16-slim` and the trials it rises with LUTs.
+- Not in the trials: a separate enable register for the ring RAMs (`ren`), for the worst path of trial 1.
+
+**Trial 2 routed** (a test of routability: its RTL lacks `ren`). All 648,708 nets routed, no overlaps left. Setup -0.068 ns
+(TNS -12.1), hold +0.003 ns, all 97 bus-skew bounds met (smallest margin 0.594 ns). A further post-route optimisation changed
+nothing. The router took about 7 h on a loaded machine. So 98 % occupied CLBs do not stop the design from routing.
+
+- The failing paths are thin and everywhere: every player has some, player 13 most (85). Largest families: player time to its
+  offset copies (`t_now` to `tk`, `tvl_r`, `tA_r`), start-time compares (`tk` to `cq_*`, `th_z`), and the boundary decision
+  (`aF_r`). The worst ones are 72 to 91 % wiring.
+- Congestion, level 5 (32x32) southward on long wires, before and after routing, in the middle of the device
+  (X32-55, Y221-276): player 1 (45 %), top-level nets and registers (15 %), stream block (13 %), player 3 beside it. Smaller
+  regions, level 3 to 4: players 15, 10, 11, 13, and player 7 against the memory controller.
+
+### What could be removed
+
+LUTs, 16 channels, against trial 2 (239k). *Image*: counted in the placed trial 2. *Synthesis*: difference of two
+synthesis-only runs of the player at 537.6 MHz, one tone, times 16; no such variant was simulated. *Estimate*: as said.
+
+| Change | Per tone | Saves | Source |
+|---|---|---|---|
+| 12 channels with everything | 11,488 | **46.0k** | image (average generator 4448, player 6707, stream channel 333; shared splitter not counted) |
+| No streaming | 440 in the player | **29.7k** | 7.0k synthesis + 6.6k stream block, 10.4k memory controller, 5.7k SmartConnect, all image |
+| No frames ledger (back to two frame registers) | 1003 | **16.0k** | synthesis; 966 per tone, 15.5k, by routed runs of one tone |
+| No frames and no streaming | 1452 in the player | 45.9k | as above |
+| 4 frames per tone | 592 | 9.5k | synthesis |
+| 2 frames per tone, with ledger | 821 | 13.1k | synthesis |
+| 3 frames per tone (now the default, `frame_count`) | 696 | 11.1k | synthesis; 190 of it from the rewritten frame logic, which eight frames get too |
+| 8 frames without rates | 464 | 7.4k | synthesis |
+| 4 frames without rates | 742 | 11.9k | synthesis |
+| 8 frames on 8 of the 16 tones, none on the others | - | 8.0k | half of the 16.0k; not an option today (`frame_count` sets a number of 1 to 8) |
+| 2 parameter slots, not 4 | 865 | 13.8k | synthesis; U1, U2, U12, U24 use slots, so sweeps of more than two parameters per tone would go |
+| 3 slots | 457 | 7.3k | synthesis |
+| 4 frames and 2 slots | 1209 | 19.3k | synthesis |
+| 2 loop levels, not 3 | 399 | 6.4k | synthesis |
+| No lookups | 85 | 1.4k | synthesis; feedback needs them |
+| No readout bits to the players | 31 | 1.4k | 0.5k synthesis + 0.9k `q2_bits`, image |
+| Record queue of 16, not 32 | 77 | 1.2k | synthesis |
+| Two readouts, not four | - | 10.3k | image (5137 each) |
+
+- An earlier figure for streaming, 29k, was routed runs of one tone (786 LUT) times 16, the reader, and the measured memory path; the one for
+  frames, 15k, was the routed 966 times 16. The products are not image measurements. Check: the player grew from 5126 LUT in `x16-slim` to
+  6707 here, 1581 for frames, streaming and bits together; the synthesis differences give 1483.
+- Nothing was found in the generator that no kept use case needs: `SLIM` removed it. Its size is the 16 lanes of phase, sine and
+  envelope arithmetic.
+- 90 % occupied CLBs would need about 201k LUT (estimate: a line through `x16-slim` and trial 1). Only 12 channels, or
+  no streaming with a second item, gets there.
+
+### Full builds, 2026-12-25 and 26
+
+**b4 meets timing** after further polish rounds: setup 0.000 ns (no failing endpoint, no margin), hold +0.006 ns, bus skew +0.525 ns at worst, no
+routing error. The others miss setup only. *b3 and b4 differ only in the
+player's RTL (below)*; both use the place directive `EarlyBlockPlacement`.
+
+| Build | Frames | Setup WNS / TNS, routed | Failing endpoints | Hold | Remark |
+|---|---|---|---|---|---|
+| b2 | 8 | -0.059 ns; **-0.036** after the second polish round | - | +0.003 ns | stopped after 22 h, in the third round; bus skew of the polished design not reported |
+| b3 | 3 | -0.305 / -281 ns | 4116 | +0.003 ns | stopped in post-route optimisation |
+| b4 | 3 | -0.058 / -6.3 ns; polished -0.038, -0.010, -0.019; from the -0.010 state again -0.019, **0.000** | 475; **0** | +0.006 ns | **met**: commit 44e8b4630, `x16-frames3` |
+| p1 | 3 | -0.090 / -22 ns | 712 | +0.006 ns | b3's netlist, `ExtraNetDelay_high` |
+| p4 | 3 | -0.080 / -3.1 ns | 160 | +0.002 ns | b4's netlist, `ExtraNetDelay_high`; stopped in its first polish round |
+
+**What failed in b3** (after physical optimisation, before routing: 2089 endpoints, -107 ns; b2: 823, -21.6 ns):
+
+- Clock skew, a matter of placement: median -0.11 ns (b2: -0.15), up to -0.39 ns in a player spread over six clock regions. 1691
+  of the 2089 (b2: 789 of 823) would pass without it.
+- The record FIFO's times `R[S]`: 437 endpoints, -24.8 ns (b2: 34, -1.1 ns). Synthesis gave them 5 logic levels, in b2 2 or 3, from the same
+  source. Whether the per-channel frame count or the smaller number of frames tipped synthesis was not separated.
+- The compare of held timed slot writes (`th_z`): the worst path (-0.219 ns, skew -0.385), but only 9 endpoints.
+
+**Changes to the player** (outputs in every cycle as before): the FIFO registers take the arriving record whenever they are free, without
+its flags; held writes are compared in eight parts, a register, then joined; the queue head's readiness has a register; the limit
+for very late starts takes two stages. About 1.8k LUT for the image. All suites and mutants pass.
+
+**Place directives**, b3's netlist, after physical optimisation, not routed:
+
+| Directive | WNS | TNS | CLB |
+|---|---|---|---|
+| `EarlyBlockPlacement` (b3) | -0.219 | -107 | 96.8 % |
+| `ExtraNetDelay_high` | **-0.160** | **-4.8** | 98.1 % |
+| `ExtraTimingOpt` | -0.222 | -136 | 97.6 % |
+| `AltSpreadLogic_high` | -0.258 | -43 | 97.5 % |
+
+One run each; other seeds would scatter. Before routing `ExtraNetDelay_high` with the new RTL looked best of all (-0.044, -0.5 ns), and still
+routed worse than b4: timing before routing did not predict the result.
+
+**The last 10 ps.** 31 endpoints failed in ten families, mostly wire. From that state post-route `phys_opt_design` changed nothing (five directives
+and explicit options), rerouting only the failing nets gave -0.012 ns with 24 endpoints, wider rerouting broke hold, placing only the
+failing cells anew gave -0.175 ns. Full rounds (`place_design -post_place_opt`, optimise, route) scatter by some 10 ps, and the fifth closed. The
+checkpoint was reopened in a new session: same constraints, all reports repeated. The image occupies 97.9 % of the CLBs (54 % of the
+LUTs, 57 % of the registers). Not run on a board.
+
+## 9. First 16-channel image on a board: the interconnect was three times too slow
+
+`x16-bfg1` (`x16-frames3` with 20 mA DACs), 2026-12-27. Identity, chosen sequences (q2t18) and combined readout bits
+(q2t20: feedback after 100 and 112 ns, as in the emulator) pass on 16 channels. Streaming at full rate failed: 16 channels at one
+byte per 3.7 ns need 4.3 GB/s and ran dry after 7 to 11 KB each. No pulse was lost; they came late and were flagged.
+
+**Cause.** The SmartConnect between reader, PS and DDR4 controller switches 32 bytes per cycle of its `aclk` pin. The generator had put
+the PS clock there: 100 MHz x 32 B = 3.2 GB/s for all channels together. The benchmark's generator sat directly on the
+controller, so it did not show this, and two channels at 0.27 GB/s each never needed more.
+
+| Check on the board | Predicted at 3.2 GB/s | Seen |
+|---|---|---|
+| 1 byte per 5.6 ns on 16 channels (2.9 GB/s), 1e5 gates | clean | clean |
+| 1 byte per 3.7 ns, rings filled first, 45000 gates | clean | clean |
+| The same, 90000 gates | dry after about 62600 | dry after 60392 |
+
+Measured directly (q2t17 `rate`, all 16 channels asking for more than there is): 3.199 GB/s.
+
+**Fix.** `aclk` is the memory's clock (333 MHz: 10.7 GB/s, above what the memory gives), `aclk1` the PS clock. The build stops if the generated
+interconnect switches on another clock. q2t17 has a part `rate` that measures the path on a board. **Every streaming image built before
+this fix has the limit**; with up to 11 channels at one byte per 3.7 ns, or all 16 at one per 5.6 ns, it does not matter.
+
+**After the fix, on the board** (`x16-bfg1b`, 669a4f43b): 16 channels at 1 byte per 3.7 ns (4.3 GB/s), 100000 gates each, clean; q2t17 `rate` 6.815 GB/s,
+the same as the benchmark without an interconnect (6.9). Setup 0.000 ns, hold +0.001 ns, all bus-skew checks met.

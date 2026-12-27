@@ -8,6 +8,7 @@
 # (firmware/qick2/sim/run_core.py: chirps and gain ramps on every tone, DAC latency + 2).
 name = "s3-bf1-chip-chirp"
 description = "step 3 with chirps ([player] chirp = true): DAC 00 drive + readout tone, DAC 10 bias, readout and raw capture on ADC 20, conductor"
+dac_power = "VOP"   # as built (the default until 12-27): the library raises DAC_AVTT to 3.0 V on load
 
 # Placement left to Vivado: the control build after the tone-row build (the rows were half
 # full and their tone paths failed at -0.41 ns, against -0.11 ns without them in step 1).

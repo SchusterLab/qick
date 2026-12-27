@@ -2870,3 +2870,48 @@ Two board tests for `g1-bfg1-branch`, dry runs only. Checks: `slab/tests/test_qi
 - After a 1, pi ge then pi ef: e goes to g in one round, f in two.
 - The first version of q2t22 kept only the last readout of a row, so such questions could not be answered from its shots. With
   `--ef-freq` every readout is stored.
+
+## 2026-12-24: 16 channels with streaming, trial placements
+
+Build 1 of `x16-stream` stopped: routing congestion. Two trial placements, no second build. Setup after physical
+optimisation went from -0.171 to -0.036 ns, but 98 % of the CLBs are still occupied (`x16-slim`, which met timing: 88 %).
+Numbers and what was changed: `slab/notes/qick2-stream-rtl.md`, section 8. The stream benches (short), the conductor-port
+bench and 647 Python tests pass with the changes; two new mutants for the ring enable are caught.
+
+## 2026-12-25: 16 channels with streaming, a routed trial
+
+Trial 2 of `x16-stream` routes completely: setup -0.068 ns (494 endpoints, all over the players, mostly wiring), hold and bus skew
+met. Not a delivery: it misses setup and lacks the ring RAMs' own enable. Full build from the current RTL started. The
+conductor-port bench passes with the ring enable (14 runs, 0 problems). What frames, streaming, slots and fewer
+channels would save, measured: `slab/notes/qick2-stream-rtl.md`, section 8.
+
+## 2026-12-25: the number of phase frames is a setting per channel
+
+`frame_count`, 1 to 8, default 3, for the image and per channel. Frame k and its rate keep their numbers at every count. A
+frame a channel lacks is refused by name in the library, the compiler and the emulator; the player does not alias it onto another one
+but reads 0, updates nothing and sets `unsupported`. Three frames save 506 LUT per tone against eight (synthesis, same RTL).
+Rules, checks and costs: `slab/notes/qick2-frames.md`. A 16-channel image with three frames everywhere (`x16-frames3`) is being built.
+
+## 2026-12-26: 16 channels, three frames: 0.06 ns short after shortening player paths
+
+The first build with three frames missed setup by 0.305 ns. Shorter paths in the player (same timing at the outputs) brought the same flow to
+-0.058 ns, 475 endpoints; hold and bus skew met. Place directive `ExtraNetDelay_high` looks best. Diagnosis, table and builds:
+`slab/notes/qick2-stream-rtl.md`, section 8.
+
+## 2026-12-26, evening: a 16-channel image with streaming and three frames meets timing
+
+`x16-frames3` (4 slots, streaming, readout bits, 4 readouts) from commit 44e8b4630: setup 0.000 ns, hold +0.006 ns, bus skew met, routing clean, no
+constraint changed. There is no margin, and it took five polish rounds; the build with fewer LUTs (`lab/qick2-lean`) is running to get some. Not on a board
+yet. `slab/notes/qick2-stream-rtl.md`, section 8.
+
+## 2026-12-27: 16 channels on a board; the memory path was limited to 3.2 GB/s
+
+`x16-bfg1` (20 mA DACs) meets timing and runs on a board: identity, chosen sequences and combined readout bits pass. 16 channels streaming at one gate
+per 3.7 ns ran dry: the interconnect in front of the DDR4 controller switched on the PS clock (100 MHz). Fixed in the generator, with a check in the
+build and a rate measurement in q2t17; the image is being built again. `slab/notes/qick2-stream-rtl.md`, section 9.
+
+## 2026-12-27, afternoon: 16 channels stream at the full rate on a board
+
+The image with the interconnect on the memory clock (`x16-bfg1b`, commit 669a4f43b) meets setup (0.000 ns), hold (+0.001 ns) and bus skew, and passes on
+the board: identity, 100000 gates on each of 16 channels at one byte per 3.7 ns, underrun flags, chosen sequences, phase frames at the default rate and
+combined readout bits. Memory path measured at 6.8 GB/s (3.2 before).

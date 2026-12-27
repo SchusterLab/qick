@@ -34,7 +34,9 @@ def body(board, args, res):
         from qick import rfbox_detect
         inv = board.soc['rfbox']
         res.measure('RF board inventory', rfbox_detect.plain(inv))
-        res.check('QICK box detected', bool(inv.get('present')), inv.get('present'), True)
+        want = bool((d.get('rf_board') or {}).get('present', True))      # a bare board's image says so
+        res.check('QICK box detected' if want else 'no QICK box, as the image expects', bool(inv.get('present')) == want,
+                  inv.get('present'), want)
         for side, items, key in (('dac', d['channels'], 'channel'), ('adc', d['captures'], 'capture')):
             for it in items:
                 rb = it['rf_board']

@@ -48,6 +48,7 @@ def to_case(name, tb, inputs, ncyc):
         for k in range(ncyc):
             frames.append([pl.frames.get(i, 0) for i in range(c.nFrames)])
             pl.step(inputs.get(k))
+        nofr = any(r[0] == "pulse" and tb.pulses[r[1].pulse].frame >= c.nFrames for r in pl.log)
         res = Result(pl.log, pl.flags, pl.first, c)
     else:
         res = pl.run(ncyc, inputs)
@@ -71,7 +72,7 @@ def to_case(name, tb, inputs, ncyc):
         "nP": tb._depth(tb.nP, tb.pulses), "nS": tb._depth(tb.nS, tb.sched),
         "nB": tb._depth(tb.nB, tb.blocks),
         "ncycles": ncyc, "inputs": ins, **({"prepared": tb.fpre + tb.frate} if c.ledger else {}),
-        "expect": {**({"frames": frames} if c.ledger else {}), "log": [_rec(r) for r in res.log], "flags": vars(res.flags),
+        "expect": {**({"frames": frames, "no_frame": nofr} if c.ledger else {}), "log": [_rec(r) for r in res.log], "flags": vars(res.flags),
                    "first": None if res.first is None else vars(res.first)},
     }
 

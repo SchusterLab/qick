@@ -109,6 +109,22 @@ def schema_has_multi(c):
     return any(tn.get("kind") == "multi" for ch in c.get("channels", []) for tn in ch.get("tones", []))
 
 
+# LUT and FF per tone to take from the routed run (eight frames, RTL before frame_count) for k frames: synthesis differences of
+# one player (qick2-frames.md), with what the RTL change itself saved; in between, straight lines
+FRAMES_SAVE = {8: (190, -23), 4: (600, 1038), 3: (696, 1302), 2: (807, 1568), 1: (924, 1832)}
+
+
+def frames_res(k):
+    """The ledger with k frames, per tone: the routed run with eight less the measured saving."""
+    ks = sorted(FRAMES_SAVE)
+    lo = max([x for x in ks[:-1] if x <= k] or ks[:1])
+    hi = ks[ks.index(lo) + 1]
+    f = (k - lo) / (hi - lo)
+    d = [round(a + (b - a) * f) for a, b in zip(FRAMES_SAVE[lo], FRAMES_SAVE[hi])]
+    l, r, *z = BLOCKS["frames_tone"]["res"]
+    return (l - d[0], r - d[1], *z)
+
+
 def estimate(c):
     """Return dict(rows=[(name, count, res)], total, percent, risks=[...])."""
     rows = []
@@ -128,7 +144,9 @@ def estimate(c):
             rows.append(("streaming, shared burst reader", 1, BLOCKS["stream_reader"]["res"]))
             rows.append(("PL DDR4 controller and SmartConnect", 1, BLOCKS["stream_memory"]["res"]))
         if _s.player_frames(c):
-            rows.append(("phase frames, per tone", ntone, BLOCKS["frames_tone"]["res"]))
+            for ch in range(len(c["channels"])):
+                k = _s.frame_count(c, ch)
+                rows.append((f"phase frames, {k} per tone, channel {c['channels'][ch]['name']}", len(c["channels"][ch]["tones"]), frames_res(k)))
         if _s.player_bits(c):
             rows.append(("result bits to the players", 1, BLOCKS["bits"]["res"]))
             rows.append(("second threshold, per readout", len(c["readouts"]), BLOCKS["bits_readout"]["res"]))

@@ -18,6 +18,8 @@ def available() -> dict:
 def engine(tables: Tables, backend: str = "auto", macro: bool = True):
     """An engine for ``tables``: backend 'auto', 'c' or 'py'; ``macro`` adds closed-form
     loops (``qick.qick2.emu.macro``)."""
+    if tables.cfg.ledger:
+        raise ValueError("the fast engines have no phase frames with rates (Cfg.ledger): backend='ref'")
     want = os.environ.get("QICK_EMU_BACKEND", backend) if backend == "auto" else backend
     if want in ("auto", "c"):
         from . import engine_c

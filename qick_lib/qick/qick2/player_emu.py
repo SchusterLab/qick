@@ -44,7 +44,7 @@ class Cfg:
     """Build parameters. Field widths that do not change behaviour are not here."""
     spc: int = 16          # DAC samples per clock cycle
     pw: int = 32           # frequency / phase / frame word width (bits)
-    nFrames: int = 2       # frame registers per tone; frame index taken mod this
+    nFrames: int = 2       # frame registers per tone; frame index taken mod this (ledger: 1 to 8, and not taken mod: checked)
     nSlots: int = 4        # parameter slots per tone; slot index taken mod this
     overlapOK: bool = False  # kept for old traces; must be False: an overlap is an error (the
                              # lab head, 2026-11-30), the newer pulse wins, nothing is summed
@@ -64,6 +64,9 @@ class Cfg:
     lw: int = 4            # lookup width: result bits a lookup reads (0..4)
     ledger: bool = False   # frames with rates, preload and updates without a pulse (Tables.frame_load, Pulse.load; the
                            # RTL's FRM = 1, slab/notes/qick2-frames.md)
+    frame_check: bool = True     # (ledger) a frame index at or above nFrames is an error here. False: do what the hardware
+                                 # does: it reads 0, changes nothing and sets a flag (Player.no_frame; 'unsupported' in an image)
+    channel: str = field(default="", compare=False)      # whose tables these are, for error messages
     lmin: int = 6          # minimum block length: a fixed or loop link is taken no earlier
                            # than lmin cycles after the last iteration was entered
     cnotice: int = 24      # a start command must arrive at least cnotice cycles before its
@@ -81,6 +84,16 @@ class Cfg:
     @property
     def smask(self) -> int:
         return 1 << self.sw
+
+
+RATE = 8                   # prepared value RATE + k is the rate of frame k, whatever the number of frames
+
+
+def check_frame(n: int, k: int, channel: str = "", what: str = "frame") -> None:
+    """ValueError unless a channel with ``n`` phase frames (frame ledger) has frame ``k``."""
+    if not 0 <= k < n:
+        raise ValueError(f"{what} {k}: {'channel ' + channel if channel else 'this channel'} has {n} phase frame{'s' * (n > 1)} "
+                         f"(0{'..%d' % (n - 1) if n > 1 else ''}); the image's frame_count sets the number (up to 8)")
 
 
 def tri(n: int) -> int:
@@ -199,13 +212,17 @@ class Tables:
         c = self.cfg
         if not c.ledger:
             raise ValueError("prepared frames need Cfg(ledger=True)")
+        check_frame(c.nFrames, max(len(preload), len(rates), 1) - 1, c.channel, "prepared frame")
         self.fpre = [int(x) % c.mask for x in preload] + [0] * (c.nFrames - len(preload))
         self.frate = [int(x) % c.mask for x in rates] + [0] * (c.nFrames - len(rates))
 
     # builder
     def pulse(self, **kw) -> int:
         """Add a pulse-table entry; returns its index."""
-        self.pulses.append(Pulse(**kw))
+        p = Pulse(**kw)
+        if self.cfg.ledger and self.cfg.frame_check:
+            check_frame(self.cfg.nFrames, p.frame, self.cfg.channel, "pulse in frame")
+        self.pulses.append(p)
         return len(self.pulses) - 1
 
     def block(self, entries: Sequence[Tuple], length: int, reps: int = 1,
@@ -294,8 +311,8 @@ class Cmd:
 
     @staticmethod
     def prepare(k: int, v: int) -> "Cmd":
-        """(``Cfg.ledger``) Prepared value for the next load: frame k, or for k >= nFrames the rate of
-        frame k - nFrames."""
+        """(``Cfg.ledger``) Prepared value for the next load: frame k, or for k >= 8 the rate of frame
+        k - 8 (for every nFrames)."""
         return Cmd("prepare", k, v)
 
 
@@ -477,6 +494,7 @@ class Player:
         self.acc: Dict[Tuple[int, int], int] = {}
         self.snap = [0] * c.nSlots
         self.frames: Dict[int, int] = {}
+        self.no_frame = False                         # (Cfg.frame_check = False) a frame that is not there was named
         self.rate = [0] * c.nFrames                   # active rates; prepared frames and rates
         self.fpre, self.fprw = list(self.tb.fpre), list(self.tb.frate)
         self.bus: Dict[int, Tuple[bool, int]] = {}
@@ -531,11 +549,23 @@ class Player:
                 else:
                     self.spend[j] = (cm.b % c.smask, cm.c)
             elif cm.kind == "frame":
-                self.frames[cm.a % c.nFrames] = cm.b % c.mask
-            elif cm.kind == "prepare" and c.ledger:       # a = frame, or nFrames + frame for its rate
-                (self.fpre if cm.a < c.nFrames else self.fprw)[cm.a % c.nFrames] = cm.b % c.mask
+                if not c.ledger:
+                    self.frames[cm.a % c.nFrames] = cm.b % c.mask
+                elif self._has_frame(cm.a, "command for frame"):
+                    self.frames[cm.a] = cm.b % c.mask
+            elif cm.kind == "prepare" and c.ledger:       # a = frame, or RATE + frame for its rate
+                r = cm.a >= RATE
+                if self._has_frame(cm.a - RATE * r, "command for the rate of frame" if r else "command for prepared frame"):
+                    (self.fprw if r else self.fpre)[cm.a - RATE * r] = cm.b % c.mask
             else:
                 raise ValueError(cm.kind)
+
+    def _has_frame(self, k: int, what: str) -> bool:
+        c = self.cfg
+        if c.frame_check:
+            check_frame(c.nFrames, k, c.channel, what)
+        self.no_frame |= not 0 <= k < c.nFrames
+        return 0 <= k < c.nFrames
 
     def _apply_slots(self):
         c = self.cfg
@@ -736,7 +766,8 @@ class Player:
         c = self.cfg
         e, p = tk.ep
         snap, nS = tk.snap, c.nSlots
-        fi = p.frame % c.nFrames
+        fi = p.frame if c.ledger else p.frame % c.nFrames
+        there = not c.ledger or self._has_frame(fi, "pulse in frame")
         inc = _get(snap, nS, p.inc)
         if c.ledger and p.load:
             self.frames, self.rate = dict(enumerate(self.fpre)), list(self.fprw)
@@ -760,7 +791,8 @@ class Player:
         ev = Ev(self.t, tk.S, sub, tk.blk, tk.addr, e.pulse, fr, (fr * tAbs + fb + ph0) % c.mask,
                 _get(snap, nS, p.gain), p.env, dur, frate,
                 to_signed(c.gw + c.rf, _get(snap, nS, p.grate)), q, fb, ph0, tAbs, self.busy)
-        self.frames[fi] = (fa + q) % c.mask
+        if there:
+            self.frames[fi] = (fa + q) % c.mask
         self.busy = max(self.busy, tAbs + dur)
         return ("pulse", ev)
 

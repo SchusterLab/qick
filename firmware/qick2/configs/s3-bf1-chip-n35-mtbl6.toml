@@ -7,6 +7,7 @@
 # conductor. N = 35, the step-3 generator pipeline options. Floorplan none.
 name = "s3-bf1-chip-n35-mtbl6"
 description = "one BF1 chip: DAC 00 drive tone + six readout tones (band-limited multi-tone block), DAC 10 bias, six readouts and a capture on ADC 20, conductor; N = 35"
+dac_power = "VOP"   # as built (the default until 12-27): the library raises DAC_AVTT to 3.0 V on load
 floorplan = "none"
 place_directive = "ExtraTimingOpt"
 

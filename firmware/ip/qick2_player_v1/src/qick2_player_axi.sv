@@ -26,8 +26,9 @@
 //                   3 slot (base of slot idx = data, now), 4 slotAt (slot idx = data for the
 //                   iterations starting at or after T), 5 frame (register idx = data),
 //                   6 result bits (write enable data[15:0], values data[31:16]),
-//                   7 (FRAMES = 1) prepared value idx[3:0] = data: 0..7 a frame, 8..15 a rate; used by the next
-//                   pulse with the load flag
+//                   7 (FRAMES = 1) prepared value idx = data: k a frame, 8 + k its rate (for every NFRAMES); used
+//                   by the next pulse with the load flag
+//                   FRAMES = 1: ops 5 and 7 for a frame k >= NFRAMES change nothing and set "unsupported"
 //   conf[11:0]  idx (block, slot or frame register); for startAt and slotAt, idx[11] = 1 says
 //               T is tProc time (cycles of t_clk since time zero), converted to player time
 //               ceil(TP_NUM T / TP_DEN) (qick2_tconv below); the index is idx[10:0]
@@ -55,7 +56,7 @@
 //   0x00 CTRL    rw  [0] hold the player in reset (1 after aresetn)
 //   0x04 SEL     rw  [2:0] table: 0 pulse, 1 schedule, 2 block, 3 lookup target,
 //                    4 slot step (ADDR = slot*4 + level, DATA0), 5 depths (DATA0 nP, DATA1 nS, DATA2 nB),
-//                    6 (FRAMES = 1) prepared value ADDR (as command op 7), DATA0
+//                    6 (FRAMES = 1) prepared value ADDR (as command op 7; ignored for k >= NFRAMES), DATA0
 //   0x08 ADDR    rw
 //   0x0C COMMIT  w   write the staged word (DATA0..7, least significant first) to SEL/ADDR
 //   0x10 SNAP    w   take a snapshot of the status registers 0x40..
@@ -82,7 +83,8 @@
 //   0x78/0x7C    r   its cycle, low / high
 //
 //   With FRAMES = 1 (0 otherwise), also of the snapshot:
-//   0x80..0x9C   r   frames 0..7 as they were 5 cycles before the player time in 0x5C (before that cycle's changes)
+//   0x80..0x9C   r   frames 0..7 as they were 5 cycles before the player time in 0x5C (before that cycle's changes);
+//                    0 for k >= NFRAMES
 //
 //   0x18 INFO    r   [7:0] T_OFF [15:8] CNOTICE [23:16] KE [31:24] CMD_LAT
 //   0x1C TPRATIO r   [15:0] TP_NUM [31:16] TP_DEN (player cycles per tProc cycles)
@@ -113,8 +115,10 @@ module qick2_player_axi #(
    parameter bit PASS    = 1'b1,  // 0: today's wave words (conf[15] = 0) are not passed to the generator: they are
                                   // dropped and set "unsupported". Needed with axis_sg_b_v1 SLIM = 1
    parameter bit STREAM  = 1'b0,  // 1: stream blocks (qick2_player STREAM; needs SLIM): block words of 151 bits, ports s?_*
-   parameter bit FRAMES  = 1'b0,  // 1: eight frames with rates, preload and readback (qick2_player FRM; needs SLIM, CHIRP = 0);
+   parameter bit FRAMES  = 1'b0,  // 1: NFRAMES frames with rates, preload and readback (qick2_player FRM; needs SLIM, CHIRP = 0);
                                   // pulse words two bits longer; a pulse of duration 0 only updates its frame
+   parameter int NFRAMES = 8,     // FRAMES = 1: frames of this tone, 1..8. A pulse in a frame k >= NFRAMES reads 0, changes no
+                                  // frame and sets "unsupported"
    parameter bit BITS    = 1'b0,  // 1: result bits also from ports ro_we, ro_wd (aclk; q2_bits), beside command op 6; a
                                   // bit written by both in one cycle takes the port's value
    parameter int WW      = RAMP_WORD ? 240 : 160   // wave word width (derived; do not set)
@@ -169,7 +173,7 @@ module qick2_player_axi #(
    input  wire          st_ferr,
    input  wire [12:0]   st_lvl
 );
-localparam int SPC = 16, PW = 32, RF = 16, GW = 16, SW = 32, NF = FRAMES ? 8 : 2, NS = 4, NL = 3;
+localparam int SPC = 16, PW = 32, RF = 16, GW = 16, SW = 32, NF = FRAMES ? NFRAMES : 2, NS = 4, NL = 3;
 localparam int TW = 48, PAW = 8, SAW = 12, BAW = 8, TAW = 8, BIW = 4, SIW = 3;
 localparam int NBUS = 1 << BIW;
 function automatic int tconv_ctz(input int x);
@@ -317,9 +321,11 @@ logic            tslot_valid; logic [SIW-1:0] tslot_idx;  logic [TW-1:0] tslot_t
 logic [31:0]     dat;
 logic [NBUS-1:0] bus_we, bus_wdata;
 // prepared frames and rates: from a command, or (a cycle without one) from the registers
+logic            nofr = 1'b0;                      // a command for a frame that is not there
 logic            fp_we = 1'b0, fpx = 1'b0;  logic [3:0] fp_idx, fpx_i;  logic [31:0] fp_data, fpx_d;
 always_ff @(posedge aclk) if (FRAMES) begin
-   fp_we <= (c1.v && c1.op == 3'd7) || fpx;
+   fp_we <= (c1.v && c1.op == 3'd7) ? c1.idx < 11'd16 : fpx;
+   nofr  <= c1.v && ((c1.op == 3'd5 && c1.idx >= 11'(NF)) || (c1.op == 3'd7 && (c1.idx >= 11'd16 || 4'(c1.idx[2:0]) >= 4'(NF))));
    if (c1.v && c1.op == 3'd7) begin fp_idx <= c1.idx[3:0];  fp_data <= c1.dat; end
    else begin fp_idx <= fpx_i;  fp_data <= fpx_d;  fpx <= 1'b0; end
    if (commit && sel_r[2:0] == 3'd6) begin fpx <= 1'b1;  fpx_i <= addr_r[3:0];  fpx_d <= data_r[0]; end
@@ -332,14 +338,14 @@ always_ff @(posedge aclk) begin
    tslot_valid <= c1.v && c1.op == 3'd4;
    tslot_idx   <= c1.idx[SIW-1:0];
    tslot_time  <= c1.tp ? tC1 : tT1;
-   frame_we    <= (c1.v && c1.op == 3'd5) ? NF'(1) << (c1.idx % NF) : '0;
+   frame_we    <= (c1.v && c1.op == 3'd5) ? (FRAMES ? (c1.idx < 11'(NF) ? NF'(1) << c1.idx[2:0] : '0) : NF'(1) << (c1.idx % NF)) : '0;
    bus_we      <= ((c1.v && c1.op == 3'd6) ? c1.dat[NBUS-1:0] : '0) | (BITS ? NBUS'(ro_we) : '0);
    for (int j = 0; j < NBUS; j++) bus_wdata[j] <= (BITS && ro_we[j]) ? ro_wd[j] : c1.dat[16 + j];
    dat         <= c1.dat;
 end
 
 // ===================================================================== the player
-wire          ps_valid, ps_upd;  wire [NF*PW-1:0] frm_q;  wire [TW-1:0] ps_t;  wire [3:0] ps_sub;
+wire          ps_valid, ps_upd, ps_nofr;  wire [NF*PW-1:0] frm_q;  wire [TW-1:0] ps_t;  wire [3:0] ps_sub;
 wire [PW-1:0] ps_freq, ps_phase, ps_frame, ps_q;  wire [SW-1:0] ps_ph0, ps_gain, ps_dur;
 wire [15:0]   ps_env;    wire [PW+RF-1:0] ps_frate;  wire [GW+RF-1:0] ps_grate;
 wire          fl_valid, fl_late, fl_overlap, fl_stale, fl_underrun, fl_cmd_lost, fl_slot_late;
@@ -367,7 +373,7 @@ qick2_player #(.SPC(SPC), .PW(PW), .RF(RF), .GW(GW), .SW(SW), .NF(NF), .NS(NS), 
    .slot_we(slot_we), .slot_wdata({NS{dat}}),
    .tslot_valid(tslot_valid), .tslot_idx(tslot_idx), .tslot_data(dat), .tslot_time(tslot_time),
    .frame_we(frame_we), .frame_wdata({NF{dat}}),
-   .fp_we(fp_we), .fp_idx(fp_idx), .fp_data(fp_data), .frm_q(frm_q), .ps_upd(ps_upd),
+   .fp_we(fp_we), .fp_idx(fp_idx), .fp_data(fp_data), .frm_q(frm_q), .ps_upd(ps_upd), .ps_nofr(ps_nofr),
    .bus_we(bus_we), .bus_wdata(bus_wdata),
    .ps_valid(ps_valid), .ps_t(ps_t), .ps_sub(ps_sub), .ps_tabs(), .ps_freq(ps_freq),
    .ps_phase(ps_phase), .ps_frame(ps_frame), .ps_ph0(ps_ph0), .ps_gain(ps_gain), .ps_env(ps_env),
@@ -418,6 +424,7 @@ always @(posedge aclk) begin : WAVE
       if (ps_valid && pass) wave_lost <= 1'b1;        // a passed word in a pulse's cycle: dropped
       if (ps_valid && (ps_sub != 0 || (!RAMP_WORD && (ps_frate != 0 || ps_grate != 0)))) unsup <= 1'b1;
       if (!PASS && cv && !pc) unsup <= 1'b1;
+      if (FRAMES && ((ps_valid && ps_nofr) || nofr)) unsup <= 1'b1;
       // counts: the valid bit as the enable, not as the adder's carry-in (cv -> ncmd ran
       // through the whole carry chain)
       if (m_wave_axis_tvalid) npulse <= npulse + 1'b1;
@@ -441,7 +448,7 @@ always @(posedge aclk) begin
          snap_r[28] <= 32'(su_lo);   snap_r[29] <= su_rec;
          snap_r[30] <= su_t[31:0];   snap_r[31] <= 32'(su_t[TW-1:32]);
       end
-      if (FRAMES) for (int k = 0; k < NF; k++) snap_r[32 + k % 8] <= frm_q[PW*k +: PW];
+      if (FRAMES) for (int k = 0; k < 8; k++) snap_r[32 + k] <= 32'({32'd0, frm_q} >> (PW*k));
       s_ack_t <= ~s_ack_t;
    end
 end

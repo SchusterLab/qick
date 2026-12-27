@@ -1,6 +1,9 @@
 """Random cases for the frame ledger (Cfg.ledger, the player's FRM = 1), for replay.py.
 
-    python frames_cases.py OUT.json [SEED [CASES]]
+    python frames_cases.py OUT.json [SEED [CASES [COUNTS]]]
+
+COUNTS: frames of the tone, e.g. 8 (default) or 1,2,3,4,8 (CASES of each). With an x (3x) the tables, and the writes of
+prepared values, also name frames that are not there: the hardware must read 0, change nothing and report it.
 
 Dense on purpose: entries down to one cycle apart, updates without a pulse under a running one, 'set', 'before'
 and 'after' on the same frame in successive cycles, loads next to and together with frame writes, prepared
@@ -13,12 +16,12 @@ import sys
 from examples import to_case, Cfg, Tables, Slot, Fixed, Lookup, Loop, Inp, Cmd
 
 
-def case(i, r):
+def case(i, r, nf=8, bad=False):
     w = lambda: r.getrandbits(32) if r.random() < 0.8 else r.choice([0, 1, 0xFFFFFFFF, 1 << 31])     # noqa: E731
-    tb = Tables(Cfg(nFrames=8, ledger=True))
+    tb = Tables(Cfg(nFrames=nf, ledger=True, frame_check=not bad))
     if r.random() < 0.8:
-        tb.frame_load([w() for _ in range(8)], [w() if r.random() < 0.7 else 0 for _ in range(8)])
-    few = r.randrange(1, 9)                                     # frames in use
+        tb.frame_load([w() for _ in range(nf)], [w() if r.random() < 0.7 else 0 for _ in range(nf)])
+    few = r.randrange(nf + 1, 9) if bad else r.randrange(1, nf + 1)                                     # frames in use
     for _ in range(24):
         tb.pulse(freq=w(), phase=w(), gain=r.randrange(1 << 15), env=r.randrange(64), dur=r.choice([0, 0, 0, 1, 16, 16, 40]),
                  frame=r.randrange(few), inc=Slot(r.randrange(4)) if r.random() < 0.2 else w(),
@@ -40,15 +43,17 @@ def case(i, r):
     for t in range(1, n):
         c = []
         if r.random() < pw:
-            c.append(Cmd.frame(r.randrange(few), w()))
+            c.append(Cmd.frame(r.randrange(min(few, nf)), w()))
         if r.random() < pp:
-            c.append(Cmd.prepare(r.randrange(16), w()))
+            c.append(Cmd.prepare(r.randrange(16) if bad or nf == 8 else r.randrange(nf) + 8 * r.randrange(2), w()))
         if r.random() < 0.02:
             c.append(Cmd.slot(r.randrange(4), w()))
         ins[t] = Inp(c, [(k, r.random() < 0.5) for k in range(4)] if t % 6 == 0 else [])
-    return to_case("frm%d" % i, tb, ins, n)
+    return to_case("frm%d%s_%d" % (nf, "x" * bad, i), tb, ins, n)
 
 
 if __name__ == "__main__":
     rng = random.Random(int(sys.argv[2]) if len(sys.argv) > 2 else 1)
-    json.dump([case(i, rng) for i in range(int(sys.argv[3]) if len(sys.argv) > 3 else 60)], open(sys.argv[1], "w"))
+    counts = sys.argv[4].split(",") if len(sys.argv) > 4 else ["8"]
+    json.dump([case(i, rng, int(k.strip("x")), "x" in k) for k in counts for i in range(int(sys.argv[3]) if len(sys.argv) > 3 else 60)],
+              open(sys.argv[1], "w"))
