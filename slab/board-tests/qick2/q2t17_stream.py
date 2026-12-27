@@ -17,6 +17,9 @@ For images with [player] stream = true (g1-bfg1-stream; slab/notes/qick2-stream-
             best delay). Shows that the right record plays at the right time after a long stream.
   underrun  the play stream with a wait of only --short-wait cycles in front of it: the data cannot be
             there. Pass: the player raises underrun, with a time and record number. (A fault here is the wanted result.)
+  rate      how fast the memory path delivers: all tones play records of 8 bytes every 2 G cycles, more than the
+            memory can give, and the reader's burst counter is read against the system time. The players run dry and
+            play late: only the rate counts. Pass (4 tones or more): at least --min-rate GB/s. Boards only.
 
 Amplitudes: play uses --play-amp (default 0.001: only counts and flags matter), pattern --amp. Limits and
 cards as q2t01. Dry run: the parts run on the emulator (qick.qick2.stream) with the tables and the streams
@@ -30,7 +33,7 @@ import numpy as np
 import q2_harness as Q
 import q2t01_tone as T1
 
-PARTS = ('play', 'pattern', 'underrun')
+PARTS = ('play', 'pattern', 'underrun', 'rate')
 CTL = 200                                     # shuffled sequences for the pattern's noise level
 
 
@@ -46,6 +49,8 @@ def add_args(p):
     p.add_argument('--amp', type=float, default=Q.DEFAULT_AMP, help='pattern: amplitude, fraction of full scale')
     p.add_argument('--channel', type=int, default=None, help='pattern: channel (default: the last one, the readout)')
     p.add_argument('--capture', type=int, default=0)
+    p.add_argument('--min-rate', type=float, default=5.7, help='rate: GB/s of all tones together')
+    p.add_argument('--rate-records', type=int, default=40000)
     p.add_argument('--pattern-gates', type=int, default=20000)
     p.add_argument('--pattern-step', type=int, default=64)
     p.add_argument('--pattern-reps', type=int, default=200, help='pattern: captures averaged (0.1 s of play per 40)')
@@ -154,6 +159,62 @@ def play(board, args, res, st, short=False):
     if not board.fake:
         res.check('play: the reader read exactly the streams', (s['bursts'] - b0) % (1 << 32) == nb, (s['bursts'] - b0) % (1 << 32), nb)
         res.check('play: no read error', not s['read_error'], s, 'none')
+
+
+def rate(board, args, res, st):
+    if board.fake:
+        res.note('rate: measured on a board only')
+        return
+    from qick.qick2 import stream as S
+    from qick.qick2.player_emu import Fixed, Tables
+    q2, d = board.q2, board.desc
+    n, per = args.rate_records, 8000
+    segs = [min(per, n - k) for k in range(0, n, per)]
+    data = b''.join(S.segment(S.FULL64, 2 * m + 8, [(1, 2 * k, 0, 1, 0) for k in range(m)]) for m in segs)
+    tones = [t['index'] for t in d['tones']]
+    for i in tones:
+        setup_env(board, i)
+        tb = Tables(q2.player_cfg(i))
+        fw = Q.pulse_freq_word(board, i, args.freq)
+        tb.pulse(gain=0, dur=0, load=True)
+        tb.pulse(freq=fw, phase=0, gain=board.gain_word(args.play_amp), env=0, dur=32)
+        tb.block([], length=2000, next=Fixed(1))
+        tb.block([], length=8, reps=len(segs), next=Fixed(2))
+        tb.block([], length=16)
+        st.put(i, 0, data)
+        q2.load_tables(i, tb, stream=[1], opens={0: 0})
+    total = len(tones) * -(-len(data) // 1024)
+    b0 = st.status()['bursts']
+    t = board.ahead(12 * len(tones), 'rate start')
+    for i in tones:
+        q2.start_at(i, 0, t)
+    board.check_ahead(t, 'the rate start')
+    while q2.time() < t:
+        pass
+    pts, end = [], t + int(0.5 * d['clocks']['G_MHz'] * 1e6)
+    while q2.time() < end:
+        a = q2.time()
+        b = (st.r.read(stream_reg('BURSTS')) - b0) % (1 << 32)
+        pts.append(((a + q2.time()) / 2 - t, b))
+        if b >= total:
+            break
+    for i in tones:
+        q2.player(i).hold(True)
+    s = st.status()
+    x = np.array([p for p in pts if 0.1 * total < p[1] < 0.9 * total], float).reshape(-1, 2)
+    res.check('rate: every stream was read to its end', pts[-1][1] == total, pts[-1][1], total)
+    res.check('rate: no read error', not s['read_error'], s, 'none')
+    if len(x) < 5:
+        raise Q.Abort('rate: only %d readings while the memory was busy; use more --rate-records' % len(x))
+    slope = np.polyfit(x[:, 0], x[:, 1], 1)[0] * 1024 * d['clocks']['G_MHz'] / 1000          # bytes per ns
+    res.measure('rate: read from the memory by %d tones together' % len(tones), round(float(slope), 3), 'GB/s')
+    if len(tones) >= 4:
+        res.check('rate: at least %.1f GB/s' % args.min_rate, slope >= args.min_rate, round(float(slope), 3), args.min_rate)
+
+
+def stream_reg(name):
+    from qick.qick2 import stream_drv
+    return stream_drv.REGS[name]
 
 
 def pattern_score(z, seq):
@@ -274,6 +335,8 @@ def body(board, args, res):
         st.next = 0
         if part == 'pattern':
             pattern(board, args, res, st)
+        elif part == 'rate':
+            rate(board, args, res, st)
         else:
             play(board, args, res, st, short=part == 'underrun')
 
