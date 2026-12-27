@@ -296,6 +296,8 @@ controller, so it did not show this, and two channels at 0.27 GB/s each never ne
 | 1 byte per 3.7 ns, rings filled first, 45000 gates | clean | clean |
 | The same, 90000 gates | dry after about 62600 | dry after 60392 |
 
+Measured directly (q2t17 `rate`, all 16 channels asking for more than there is): 3.199 GB/s.
+
 **Fix.** `aclk` is the memory's clock (333 MHz: 10.7 GB/s, above what the memory gives), `aclk1` the PS clock. The build stops if the generated
 interconnect switches on another clock. q2t17 has a part `rate` that measures the path on a board. **Every streaming image built before
 this fix has the limit**; with up to 11 channels at one byte per 3.7 ns, or all 16 at one per 5.6 ns, it does not matter.
