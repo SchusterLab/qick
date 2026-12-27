@@ -59,6 +59,7 @@ def add_args(p):
 
 
 HEAD, LEAD = 5000, 2300                         # LEAD: G cycles per tone for its commands (17 with eight frames)
+HEAD_TONE = 900                                 # G cycles of head per tone: each one's 800 records (6.4 kB) come from one memory
 
 
 def tables(board, i, rng, gain, dur, marks=0):
@@ -67,6 +68,7 @@ def tables(board, i, rng, gain, dur, marks=0):
     from qick.qick2 import stream as S
     from qick.qick2.player_emu import Fixed, Tables
     tb = Tables(board.q2.player_cfg(i))
+    head = max(HEAD, HEAD_TONE * len(board.desc['tones']))
     nf = tb.cfg.nFrames
     fw = Q.pulse_freq_word(board, i, board.args.freq)
     tb.pulse(gain=0, dur=0, load=True)
@@ -77,12 +79,12 @@ def tables(board, i, rng, gain, dur, marks=0):
         tb.pulse(gain=0, dur=0, frame=k, when=['before', 'set'][k % 2])
     for k in range(nf):
         tb.pulse(freq=fw, phase=0, gain=gain, env=0, dur=dur, frame=k)
-    tb.block([(0, 8)] + [(1 + k, 12 + 3 * k) for k in range(nf)], length=HEAD, next=Fixed(1))
+    tb.block([(0, 8)] + [(1 + k, 12 + 3 * k) for k in range(nf)], length=head, next=Fixed(1))
     tb.block([], length=8, reps=4, next=Fixed(2))
     n = marks or nf
     order = [k % nf for k in ORDER[:n]] if marks else range(nf)
     tb.block([(1 + 2 * nf + k, 8 + j * (dur // 16)) for j, k in enumerate(order)], length=16 + n * (dur // 16))
-    data, total = b'', HEAD + 16 + n * (dur // 16)
+    data, total = b'', head + 16 + n * (dur // 16)
     for _ in range(4):
         rec, at = [], 2
         for _ in range(200):
