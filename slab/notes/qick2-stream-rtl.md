@@ -238,14 +238,17 @@ synthesis-only runs of the player at 537.6 MHz, one tone, times 16; no such vari
 
 ### Full builds, 2026-12-25 and 26
 
-None meets timing yet. Setup is the only miss of the routed ones; hold and bus skew are met. *b3 and b4 differ only in the
+**b4 meets timing** after further polish rounds: setup 0.000 ns (no failing endpoint, no margin), hold +0.006 ns, bus skew +0.525 ns at worst, no
+routing error. The others miss setup only. *b3 and b4 differ only in the
 player's RTL (below)*; both use the place directive `EarlyBlockPlacement`.
 
 | Build | Frames | Setup WNS / TNS, routed | Failing endpoints | Hold | Remark |
 |---|---|---|---|---|---|
 | b2 | 8 | -0.059 ns; **-0.036** after the second polish round | - | +0.003 ns | stopped after 22 h, in the third round; bus skew of the polished design not reported |
 | b3 | 3 | -0.305 / -281 ns | 4116 | +0.003 ns | stopped in post-route optimisation |
-| b4 | 3 | **-0.058 / -6.3 ns** | 475 | +0.002 ns | polish rounds running |
+| b4 | 3 | -0.058 / -6.3 ns; polished -0.038, -0.010, -0.019; from the -0.010 state again -0.019, **0.000** | 475; **0** | +0.006 ns | **met**: commit 44e8b4630, `x16-frames3` |
+| p1 | 3 | -0.090 / -22 ns | 712 | +0.006 ns | b3's netlist, `ExtraNetDelay_high` |
+| p4 | 3 | -0.080 / -3.1 ns | 160 | +0.002 ns | b4's netlist, `ExtraNetDelay_high`; stopped in its first polish round |
 
 **What failed in b3** (after physical optimisation, before routing: 2089 endpoints, -107 ns; b2: 823, -21.6 ns):
 
@@ -268,4 +271,11 @@ for very late starts takes two stages. About 1.8k LUT for the image. All suites 
 | `ExtraTimingOpt` | -0.222 | -136 | 97.6 % |
 | `AltSpreadLogic_high` | -0.258 | -43 | 97.5 % |
 
-One run each; other seeds would scatter. `ExtraNetDelay_high` with the new RTL is being placed.
+One run each; other seeds would scatter. Before routing `ExtraNetDelay_high` with the new RTL looked best of all (-0.044, -0.5 ns), and still
+routed worse than b4: timing before routing did not predict the result.
+
+**The last 10 ps.** 31 endpoints failed in ten families, mostly wire. From that state post-route `phys_opt_design` changed nothing (five directives
+and explicit options), rerouting only the failing nets gave -0.012 ns with 24 endpoints, wider rerouting broke hold, placing only the
+failing cells anew gave -0.175 ns. Full rounds (`place_design -post_place_opt`, optimise, route) scatter by some 10 ps, and the fifth closed. The
+checkpoint was reopened in a new session: same constraints, all reports repeated. The image occupies 97.9 % of the CLBs (54 % of the
+LUTs, 57 % of the registers). Not run on a board.

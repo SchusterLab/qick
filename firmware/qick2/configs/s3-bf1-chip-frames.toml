@@ -2,6 +2,7 @@
 # g1-bfg1-stream with both tones on one DAC, as the bench's readout cases need. Not built.
 name = "s3-bf1-chip-frames"
 description = "core bench of streaming from the conductor: s3-bf1-chip-stream2 with three phase frames per channel, eight on a second channel"
+dac_power = "VOP"   # as built (the default until 12-27): the library raises DAC_AVTT to 3.0 V on load
 
 [player]
 slim = true

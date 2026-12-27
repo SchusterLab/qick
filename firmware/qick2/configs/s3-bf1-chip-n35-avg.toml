@@ -4,6 +4,7 @@
 # place of the block-RAM capture; floorplan pairs and ExtraTimingOpt as build N.
 name = "s3-bf1-chip-n35-avg"
 description = "step 3 at N = 35 with the averager on ro0 and the UltraRAM raw burst (build P): DAC 00 drive + readout tone, DAC 10 bias, readout, averager and raw burst on ADC 20, conductor"
+dac_power = "VOP"   # as built (the default until 12-27): the library raises DAC_AVTT to 3.0 V on load
 floorplan = "pairs"
 place_directive = "ExtraTimingOpt"
 

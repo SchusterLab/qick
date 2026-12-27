@@ -3,6 +3,7 @@
 # (RF In card, slot 2, channel 0) has a raw capture to see the readout tone come back.
 name = "s1-bf1ch"
 description = "step 1: DAC 00 with drive and readout tones summed, raw capture on ADC 20"
+dac_power = "VOP"   # as built (the default until 12-27): the library raises DAC_AVTT to 3.0 V on load
 
 [clocks]
 plan = "integer"
