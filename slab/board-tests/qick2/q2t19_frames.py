@@ -41,6 +41,8 @@ def add_args(p):
     p.add_argument('--shots', type=int, default=20000)
     p.add_argument('--runs', type=int, default=3)
     p.add_argument('--play-amp', type=float, default=0.001)
+    p.add_argument('--head-tone', type=int, default=900, help='G cycles of head per tone (at least %d in all): '
+                   'each tone needs 6.4 kB per shot from the one memory' % HEAD)
     p.add_argument('--rate-shift', type=int, default=16, help='rates are 32-bit draws >> this')
     p.add_argument('--freq', type=float, default=None, help='tone frequency, MHz (required on a board)')
     p.add_argument('--amp', type=float, default=Q.DEFAULT_AMP, help='phase: amplitude, fraction of full scale')
@@ -59,7 +61,6 @@ def add_args(p):
 
 
 HEAD, LEAD = 5000, 2300                         # LEAD: G cycles per tone for its commands (17 with eight frames)
-HEAD_TONE = 900                                 # G cycles of head per tone: each one's 800 records (6.4 kB) come from one memory
 
 
 def tables(board, i, rng, gain, dur, marks=0):
@@ -68,7 +69,7 @@ def tables(board, i, rng, gain, dur, marks=0):
     from qick.qick2 import stream as S
     from qick.qick2.player_emu import Fixed, Tables
     tb = Tables(board.q2.player_cfg(i))
-    head = max(HEAD, HEAD_TONE * len(board.desc['tones']))
+    head = max(HEAD, board.args.head_tone * len(board.desc['tones']))
     nf = tb.cfg.nFrames
     fw = Q.pulse_freq_word(board, i, board.args.freq)
     tb.pulse(gain=0, dur=0, load=True)

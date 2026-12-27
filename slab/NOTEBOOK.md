@@ -2866,3 +2866,9 @@ The first build with three frames missed setup by 0.305 ns. Shorter paths in the
 `x16-frames3` (4 slots, streaming, readout bits, 4 readouts) from commit 44e8b4630: setup 0.000 ns, hold +0.006 ns, bus skew met, routing clean, no
 constraint changed. There is no margin, and it took five polish rounds; the build with fewer LUTs (`lab/qick2-lean`) is running to get some. Not on a board
 yet. `slab/notes/qick2-stream-rtl.md`, section 8.
+
+## 2026-12-27: 16 channels on a board; the memory path was limited to 3.2 GB/s
+
+`x16-bfg1` (20 mA DACs) meets timing and runs on a board: identity, chosen sequences and combined readout bits pass. 16 channels streaming at one gate
+per 3.7 ns ran dry: the interconnect in front of the DDR4 controller switched on the PS clock (100 MHz). Fixed in the generator, with a check in the
+build and a rate measurement in q2t17; the image is being built again. `slab/notes/qick2-stream-rtl.md`, section 9.

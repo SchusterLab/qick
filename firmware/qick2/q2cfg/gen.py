@@ -944,13 +944,15 @@ def gen_shell(c, P):
   set ck300 [create_bd_intf_port -mode Slave -vlnv xilinx.com:interface:diff_clock_rtl:1.0 default_sysclk_c0_300mhz]
   set_property CONFIG.FREQ_HZ {300000000} $ck300
   create_bd_cell -type ip -vlnv xilinx.com:ip:proc_sys_reset:5.0 rst_ddr4
+  # the interconnect's switch runs on aclk, at 32 bytes per cycle: it has to be the memory's clock
+  # (on the PS clock, 100 MHz, all streams together get 3.2 GB/s)
   create_bd_cell -type ip -vlnv xilinx.com:ip:smartconnect:1.0 ddr_sc
   set_property -dict [list CONFIG.NUM_SI {2} CONFIG.NUM_MI {1} CONFIG.NUM_CLKS {2}] [get_bd_cells ddr_sc]
   create_bd_port -dir O -type clk ddr_ui_clk
   create_bd_port -dir O -type rst ddr_aresetn
   create_bd_port -dir O ddr_calib
   set S_AXI_STR [create_bd_intf_port -mode Slave -vlnv xilinx.com:interface:aximm_rtl:1.0 S_AXI_STR]
-  connect_bd_net [get_bd_pins ddr4_0/c0_ddr4_ui_clk] [get_bd_ports ddr_ui_clk] [get_bd_pins rst_ddr4/slowest_sync_clk] [get_bd_pins ddr_sc/aclk1]
+  connect_bd_net [get_bd_pins ddr4_0/c0_ddr4_ui_clk] [get_bd_ports ddr_ui_clk] [get_bd_pins rst_ddr4/slowest_sync_clk] [get_bd_pins ddr_sc/aclk]
   set uif [get_property CONFIG.FREQ_HZ [get_bd_pins ddr4_0/c0_ddr4_ui_clk]]
   puts "SHELL ddr4 user clock $uif Hz"
   set_property -dict [list CONFIG.ADDR_WIDTH {32} CONFIG.DATA_WIDTH {256} CONFIG.PROTOCOL {AXI4} CONFIG.READ_WRITE_MODE {READ_ONLY} \\
@@ -962,7 +964,7 @@ def gen_shell(c, P):
   connect_bd_intf_net [get_bd_intf_pins zynq_ultra_ps_e_0/M_AXI_HPM1_FPD] [get_bd_intf_pins ddr_sc/S00_AXI]
   connect_bd_intf_net [get_bd_intf_ports S_AXI_STR] [get_bd_intf_pins ddr_sc/S01_AXI]
   connect_bd_intf_net [get_bd_intf_pins ddr_sc/M00_AXI] [get_bd_intf_pins ddr4_0/C0_DDR4_S_AXI]
-  connect_bd_net [get_bd_pins zynq_ultra_ps_e_0/pl_clk0] [get_bd_pins ddr_sc/aclk] [get_bd_pins zynq_ultra_ps_e_0/maxihpm1_fpd_aclk]
+  connect_bd_net [get_bd_pins zynq_ultra_ps_e_0/pl_clk0] [get_bd_pins ddr_sc/aclk1] [get_bd_pins zynq_ultra_ps_e_0/maxihpm1_fpd_aclk]
   connect_bd_net [get_bd_pins rst_ps8_0_99M/interconnect_aresetn] [get_bd_pins ddr_sc/aresetn]
   connect_bd_net [get_bd_pins rst_ps8_0_99M/bus_struct_reset] [get_bd_pins ddr4_0/sys_rst]
   connect_bd_net [get_bd_pins ddr4_0/c0_ddr4_ui_clk_sync_rst] [get_bd_pins rst_ddr4/ext_reset_in]
@@ -1265,6 +1267,13 @@ set_property ip_repo_paths [list $here/ip] [current_project]
 update_ip_catalog
 source $here/shell_{n}.tcl
 generate_target all [get_files q2_shell.bd]
+# streaming: the interconnect's switch must run on its aclk pin, the memory's clock
+foreach v [glob -nocomplain $here/proj/q2.gen/sources_1/bd/q2_shell/ip/q2_shell_ddr_sc_0/bd_0/synth/bd_*.v] {{
+  set t [read [set fh [open $v]]];  close $fh
+  if {{ ![regexp {{assign swbd_aclk = clk_map_aclk_net;}} $t] || ![regexp {{assign clk_map_aclk_net = aclk;}} $t] }} {{
+    puts "BUILD_RESULT the DDR interconnect's switch is not on the memory clock ($v)"; exit 1 }}
+  puts "SHELL ddr interconnect switch on aclk (memory clock)"
+}}
 set_property synth_checkpoint_mode Hierarchical [get_files q2_shell.bd]
 make_wrapper -files [get_files q2_shell.bd] -top -force
 stamp shell

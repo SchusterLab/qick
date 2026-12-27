@@ -2386,3 +2386,12 @@ def test_branch_image_board_tests(script, faults, tmp_path):
                             "--dry-run", "--out", str(tmp_path / "out")] + (["--dry-fault", fault] if fault else []),
                            capture_output=True, text=True, env=env, timeout=600)
         assert r.returncode == (1 if fault else 0), (fault, r.stdout[-3000:] + r.stderr[-2000:])
+
+
+def test_stream_interconnect_clock():
+    """The interconnect between the stream reader and the DDR4 controller switches 32 bytes per cycle of its aclk pin:
+    that has to be the memory's clock (333 MHz), not the PS clock (100 MHz: 3.2 GB/s for all channels)."""
+    from q2cfg import gen
+    src = open(gen.__file__).read()
+    assert re.search(r"get_bd_pins ddr4_0/c0_ddr4_ui_clk\][^\n]*get_bd_pins ddr_sc/aclk\]", src)
+    assert re.search(r"get_bd_pins zynq_ultra_ps_e_0/pl_clk0\] \[get_bd_pins ddr_sc/aclk1\]", src)

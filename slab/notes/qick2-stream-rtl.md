@@ -279,3 +279,23 @@ and explicit options), rerouting only the failing nets gave -0.012 ns with 24 en
 failing cells anew gave -0.175 ns. Full rounds (`place_design -post_place_opt`, optimise, route) scatter by some 10 ps, and the fifth closed. The
 checkpoint was reopened in a new session: same constraints, all reports repeated. The image occupies 97.9 % of the CLBs (54 % of the
 LUTs, 57 % of the registers). Not run on a board.
+
+## 9. First 16-channel image on a board: the interconnect was three times too slow
+
+`x16-bfg1` (`x16-frames3` with 20 mA DACs), 2026-12-27. Identity, chosen sequences (q2t18) and combined readout bits
+(q2t20: feedback after 100 and 112 ns, as in the emulator) pass on 16 channels. Streaming at full rate failed: 16 channels at one
+byte per 3.7 ns need 4.3 GB/s and ran dry after 7 to 11 KB each. No pulse was lost; they came late and were flagged.
+
+**Cause.** The SmartConnect between reader, PS and DDR4 controller switches 32 bytes per cycle of its `aclk` pin. The generator had put
+the PS clock there: 100 MHz x 32 B = 3.2 GB/s for all channels together. The benchmark's generator sat directly on the
+controller, so it did not show this, and two channels at 0.27 GB/s each never needed more.
+
+| Check on the board | Predicted at 3.2 GB/s | Seen |
+|---|---|---|
+| 1 byte per 5.6 ns on 16 channels (2.9 GB/s), 1e5 gates | clean | clean |
+| 1 byte per 3.7 ns, rings filled first, 45000 gates | clean | clean |
+| The same, 90000 gates | dry after about 62600 | dry after 60392 |
+
+**Fix.** `aclk` is the memory's clock (333 MHz: 10.7 GB/s, above what the memory gives), `aclk1` the PS clock. The build stops if the generated
+interconnect switches on another clock. q2t17 has a part `rate` that measures the path on a board. **Every streaming image built before
+this fix has the limit**; with up to 11 channels at one byte per 3.7 ns, or all 16 at one per 5.6 ns, it does not matter.
