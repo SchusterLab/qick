@@ -100,10 +100,11 @@ def step(rate, t):
 class Rounds:
     """Probabilities of every pattern of bits of a row: prepare, n times (readout, decision, wait), last readout. Rates in 1/us;
     times in us: dead (readout start to window), win, tail (window end to readout end), ring (from there to the decision),
-    after (the conditional pulses). mu, sd: centres and widths of the clouds."""
+    after (the conditional pulses). mu, sd: centres and widths of the clouds; mu_f: centre of f on the same axis (default: that of e)."""
 
-    def __init__(self, mu, sd, t1, tf, dead, win, tail, ring, after):
+    def __init__(self, mu, sd, t1, tf, dead, win, tail, ring, after, mu_f=None):
         self.mu, self.sd, self.t1, self.tf, self.t = mu, sd, t1, tf, (dead, win, tail, ring, after)
+        self.at = np.array([0.0, 1.0, 1.0 if mu_f is None else (mu_f - mu[0]) / (mu[1] - mu[0])])
 
     def rest(self, p):
         return np.array([1 - p['e'] - p['f'], p['e'], p['f']])
@@ -139,7 +140,7 @@ class Rounds:
                 for c in range(3):
                     v, q = ((a > 0) + 2 * (b > 0) + (c > 0)) / 4, W2[b, a] * W2[c, b]
                     u = p['misread'] if a == 0 else 0.0
-                    h = u * above(1) + (1 - u) * above(v)
+                    h = u * above(1) + (1 - u) * above((self.at[a] + 2 * self.at[b] + self.at[c]) / 4)
                     H[c, a] += q * h
                     L[c, a] += q * (1 - h)
                     W[a] += q * (u + (1 - u) * v)
@@ -208,3 +209,51 @@ class Rounds:
         out['T1 and heating'] = all_ - left(p, still)
         out['errors of the conditional pulses'] = all_ - left(dict(p, pi_error_reset=0.0, ef_error=0.0))
         return all_, out
+
+
+# ------------------------------------------------------------------------------------------------ three clouds
+def tail_matrices(tails, ef_error=0.0):
+    """For each row's pulses: state at rest (column) -> state at the readout (row of the matrix)."""
+    x = ef_error
+    m = dict(ge=np.array([[0, 1, 0], [1, 0, 0], [0, 0, 1.0]]), ef=np.array([[1, 0, 0], [0, x, 1 - x], [0, 1 - x, x]]))
+    out = []
+    for t in tails:
+        M = np.eye(3)
+        for n in t:
+            M = m[n] @ M
+        out.append(M)
+    return np.array(out)
+
+
+def three_clouds(z1, z2, row, R, pop, free, iters=300, tol=1e-3):
+    """g, e and f as three round clouds of one width in the I-Q plane, from shots with two readouts. z1, z2: I + jQ; row: index into R
+    (tail_matrices). The first readout's weights are R[row] @ pop, the second's follow from the first state by a free 3 x 3 matrix T
+    (from, to). Maximum likelihood by EM. ``free``: the populations at rest too. dict mu (3 centres), s, T, dT, pop, weight (shots
+    per state in the first readout)."""
+    unit = np.std(z1)
+    z1, z2, n = z1 / unit, z2 / unit, len(z1)
+    mu = np.linalg.lstsq(R @ pop, np.array([z1[row == k].mean() for k in range(len(R))]), rcond=None)[0]
+    s, T, old = 0.5, np.full((3, 3), 0.03) + 0.91 * np.eye(3), -np.inf
+    pop = np.asarray(pop, float)
+    dens = lambda z: np.exp(-((z.real[:, None] - mu.real) ** 2 + (z.imag[:, None] - mu.imag) ** 2) / (2 * s * s)) / (s * s)      # noqa: E731
+    for _ in range(iters):
+        a, b = (R @ pop)[row] * dens(z1), dens(z2)
+        q = a @ T
+        tot = np.maximum((q * b).sum(axis=1), 1e-300)
+        w1, w2 = a * (b @ T.T) / tot[:, None], q * b / tot[:, None]
+        J = T * (a.T @ (b / tot[:, None]))                     # expected number of (from, to)
+        ll = float(np.log(tot).sum())
+        T = J / np.maximum(J.sum(axis=1, keepdims=True), 1e-9)
+        mu = (w1.T @ z1 + w2.T @ z2) / np.maximum((w1 + w2).sum(axis=0), 1e-9)
+        s = float(np.sqrt(((w1 * abs(z1[:, None] - mu) ** 2).sum() + (w2 * abs(z2[:, None] - mu) ** 2).sum()) / (4 * n)))
+        if free:                                               # every row's states carried back through its pulses
+            c = np.zeros(3)
+            for k, M in enumerate(R):
+                v = M * pop
+                c += w1[row == k].sum(axis=0) @ (v / np.maximum(v.sum(axis=1, keepdims=True), 1e-12))
+            pop = c / c.sum()
+        if ll - old < tol:
+            break
+        old = ll
+    weight = J.sum(axis=1)
+    return dict(mu=mu * unit, s=s * unit, T=T, dT=np.sqrt(np.maximum(T * (1 - T), 1 / weight[:, None]) / weight[:, None]), pop=pop, weight=weight)

@@ -2923,3 +2923,6 @@ The branch has `lab/qick2-stream` merged, so the qubit tests run on the 16-chann
   transitions driven by the readout, and what a reset with that readout would leave. The first estimator (second readout after a clear first one)
   missed part of the decays, because a shot that changes inside the first window is not chosen; the likelihood of all bit patterns does not.
 - **q2t24_ef** fits frequency and amplitude of the e-f pulse from 1 and 5 pulses in a row.
+- First board run of both: q2t24 found the e-f amplitude 14 % below pi amplitude / sqrt 2, the default of `--ef-amp`: calibrate it. q2t23 took f to lie in the
+  e cloud; on that sample f moves towards g at other readout frequencies, and the ranking was wrong. With `--ef-freq` g, e and f are now three clouds of
+  their own (`q2_levels.three_clouds`), also in what a reset would leave; dry runs plant an f cloud near g.

@@ -316,11 +316,30 @@ SCAN = ["--ef-freq", "4400", "--fake-thermal", "0.2", "--fake-shelf", "0.08", "-
 def test_readout_scan(image, tmp_path):
     """Separation, driven transitions and populations come back at every point; the printed best is the table's first."""
     rc, ok, meas, out = dry(image, tmp_path, "q2t23_readout", *SCAN, "--amps-r", "0.05", "0.1", "--shots", "2000", "--cycles", "10")
-    assert rc == 0 and sum(k.startswith("planted:") for k in ok) == 5, out[-4000:]
+    assert rc == 0 and sum(k.startswith("planted:") for k in ok) == 6, out[-4000:]
     assert ok["emulator: one shot of each of 4 rows plays the pulses that the bits ask for, at their times"]
     t = meas["points, best first"]
     assert len(t) == 4 and [r["left"] for r in t] == sorted(r["left"] for r in t) and t[0]["amp"] == 0.1
     assert meas["best point"]["leftover"] == t[0]["left"] and meas["best point"]["window_ns"] == t[0]["window"]
+
+
+@needs_gcc
+def test_readout_scan_f_near_g(image, tmp_path):
+    """A readout that shows f near g: the f cloud is found there, and the reset is predicted to leave more than one with f at e."""
+    left = []
+    for i, shift in enumerate((("0", "0"), ("-3.5", "1"))):
+        rc, ok, meas, out = dry(image, tmp_path / str(i), "q2t23_readout", *SCAN[:-3], "--windows-ns", "3500", "--amps-r", "0.1", "--fake-separation", "4.5",
+                                "--fake-f-shift", *shift, "--shots", "2000", "--cycles", "10")
+        assert rc == 0 and ok["planted: the f cloud lies where it was put"], out[-4000:]
+        left.append(meas["best point"]["leftover"])
+    assert left[1] > left[0] + 0.03
+
+
+@needs_gcc
+def test_readout_scan_two_levels(image, tmp_path):
+    rc, ok, _, out = dry(image, tmp_path, "q2t23_readout", "--fake-thermal", "0.2", "--fake-up", "0.012", "--amps-r", "0.1", "--windows-ns", "3500", "--shots", "2000",
+                         "--cycles", "10")
+    assert rc == 0 and ok["planted: transitions g to e come back at every point"], out[-4000:]
 
 
 @needs_gcc

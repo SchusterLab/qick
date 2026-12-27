@@ -73,6 +73,7 @@ def add_args(p):
     p.add_argument('--thr-sigma', type=float, nargs='+', default=[0.0, 0.5], help='with --ef-freq: thresholds, moved towards e by this many standard deviations')
     p.add_argument('--t1-us', type=float, default=250.0, help='T1, for the fit of --ef-freq')
     p.add_argument('--tf-us', type=float, default=None, help='lifetime of f (default T1 / 2)')
+    p.add_argument('--fake-f-shift', type=float, nargs=2, default=[0.0, 0.0], help='dry run: the f cloud lies this far from the e cloud (along g to e, across), standard deviations')
     p.add_argument('--fake-shelf', type=float, default=0.0, help='f population at rest')
     p.add_argument('--fake-misread', type=float, default=0.0, help='g read as e without a change of state')
     p.add_argument('--fake-up', type=float, default=0.0, help='g -> e in one readout pulse')
@@ -155,6 +156,7 @@ class FakeQubit:
         fd = 2 / (a.fake_t1_us * us)
         # per G cycle, in each state: (to the next lower, to the next higher); the second pair during a readout pulse
         self.rate = np.array([(0, down * a.fake_thermal / g), (down, fd * a.fake_shelf / max(a.fake_thermal, 1e-9)), (fd, 0)])
+        self.at = (0.0, 1.0, 1.0 + complex(*a.fake_f_shift) / a.fake_separation if any(a.fake_f_shift) else 1.0)        # the clouds of g, e, f
         self.extra = np.array([(0, a.fake_up), (a.fake_down, 0), (0, 0)]) / self.read_g
 
     def relax(self, s, t0, t1, reads=()):
@@ -186,9 +188,9 @@ class FakeQubit:
                     s = self.pulse(s, x, False)
                 elif what == 'read':
                     true, end = s, self.relax(s, te, te + self.win, reads)
-                    v = float(s > 0)
-                    if (end > 0) != (s > 0):                                  # it changed inside the window
-                        v = abs(v - rng.random())
+                    v = self.at[s]
+                    if self.at[end] != self.at[s]:                            # it changed inside the window
+                        v += (self.at[end] - v) * rng.random()
                     if s == 0 and rng.random() < self.a.fake_misread:
                         v = 1.0
                     s, t = end, te + self.win

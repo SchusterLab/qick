@@ -13,7 +13,8 @@ with --ef-freq also after pi ef and pi (what was f reads as g) and after pi and 
   driven      the likelihood of every pattern of the two bits (q2_levels.py: T1 --t1-us, heating to the populations at rest, changes inside a
               window) gives the populations at rest and the error of the pi pulse (common to all points) and the transitions g to e and e to g per readout
               pulse, on top of T1 and heating. A g read as e without a change of state counts as g to e.
-  f           where the f cloud lies, in standard deviations from the g and the e cloud.
+  f           with --ef-freq f is a cloud of its own: at some readout frequencies it lies near g, and a reset does not see it. Then all of the
+              above comes from three clouds in the I-Q plane and the transitions between them from the first to the second readout.
   leftover    what a reset with this readout would leave (q2_levels.py: --rounds rounds of a pi pulse and a pi ef pulse after a 1, the best
               threshold of 0 .. 1.5 standard deviations towards e), with the pulse errors --pulse-error: to rank the points, not a
               measurement (q2t22_reset measures it).
@@ -105,6 +106,23 @@ def analyse(args, st, z1, z2, row):
     return out
 
 
+def analyse3(args, st, z1, z2, row, pop, free):
+    """The same with f as a cloud of its own (rows with ef pulses); ``free``: the populations at rest are fitted too."""
+    R = LV.tail_matrices([LV.TAILS[RS.TAILS[k]] for k in ROWS], args.pulse_error)
+    c = LV.three_clouds(z1, z2, row, R, pop, free)
+    x = (c['mu'] - c['mu'][0]) * np.exp(-1j * np.angle(c['mu'][1] - c['mu'][0])) / c['s']          # g at 0, e on the real axis
+    T, dT, pop = c['T'], c['dT'], c['pop']
+    down = 1 / args.t1_us / (1 + pop[1] / pop[0])
+    far = [abs(x[1]), abs(x[2])]
+    out = dict(ok=far[0] >= 1.5 and c['weight'].min() > 5, sep=float(far[0]), sep_f=float(far[1]), overlap=0.5 * (1 - LV.erf(far[0] / 2 / np.sqrt(2))),
+               mu=(0.0, float(x[1].real)), sd=(1.0, 1.0), mu_f=float(x[2].real), f_from_e=[float((x[2] - x[1]).real), float(x[2].imag)], pop=pop,
+               T=T.tolist(), dT=dT.tolist(), why='the clouds are not resolved', e=(pop[1], 0.0), f=(pop[2], 0.0))
+    more = np.hypot(0.1 * out['overlap'], 0.005)   # changes inside a window lie between the clouds: up to 0.005 goes to the wrong one
+    out.update(up=float(T[0, 1] + T[0, 2] - down * pop[1] / pop[0] * st['rspace_us']), dup=float(np.sqrt(dT[0, 1] ** 2 + dT[0, 2] ** 2 + more ** 2)),
+               down=float(T[1, 0] - down * st['rspace_us']), ddown=float(np.hypot(dT[1, 0], more)))
+    return out
+
+
 def refit(args, st, out, shared=None):
     """The likelihood fit of one point; ``shared``: values of SHARED, held."""
     m, data = levels(args, st, out['mu'], out['sd']), out['data']
@@ -118,14 +136,14 @@ def refit(args, st, out, shared=None):
                e=fit['e'], f=fit['f'], pi_error=fit['pi_error'])
 
 
-def levels(args, st, mu, sd):
-    return LV.Rounds(mu, sd, args.t1_us, args.tf_us or args.t1_us / 2, st['dead'], st['win'], st['tail'], st['ring'], st['after'])
+def levels(args, st, mu, sd, mu_f=None):
+    return LV.Rounds(mu, sd, args.t1_us, args.tf_us or args.t1_us / 2, st['dead'], st['win'], st['tail'], st['ring'], st['after'], mu_f)
 
 
 def leftover(args, st, r):
     """1 - (weight of g) after --rounds rounds with this readout, at the best threshold (standard deviations towards e)."""
-    m = levels(args, st, r['mu'], r['sd'])
-    p = dict(e=r['e'][0], f=r['f'][0], misread=0.0, g_to_e=r['up'], e_to_g=r['down'], pi_error=0.0, pi_error_reset=args.pulse_error, ef_error=args.pulse_error)
+    m = levels(args, st, r['mu'], r['sd'], r.get('mu_f'))
+    p = dict(e=r['e'][0], f=r['f'][0], misread=0.0, g_to_e=max(r['up'], 0.0), e_to_g=max(r['down'], 0.0), pi_error=0.0, pi_error_reset=args.pulse_error, ef_error=args.pulse_error)
     X, v = m.pulses(('ge', 'ef') if args.ef_freq else ('ge',), p, True), []
     for x in np.arange(0, 1.51, 0.25):
         H, L, _, wait = m.kernels(p, sum(r['mu']) / 2 + x * np.mean(r['sd']))
@@ -198,32 +216,51 @@ def body(board, args, res):
         z = np.concatenate(got[i], axis=1)
         for k, v in (('z1', z[0]), ('z2', z[1]), ('row', z[2].real.astype(int))):
             res.store('point%d_%s' % (i, k), v if k == 'row' else np.stack([v.real, v.imag]))
-        r = dict(pt, point=i, shots=z.shape[1] // len(rows), **analyse(args, geo[i], z[0], z[1], z[2].real.astype(int)))
+        r = dict(pt, point=i, shots=z.shape[1] // len(rows))
+        if not args.ef_freq:
+            r.update(analyse(args, geo[i], z[0], z[1], z[2].real.astype(int)))
         out.append(r)
+    if args.ef_freq:                              # three clouds; the populations at rest from the points that resolve all of them from g
+        raw = lambda i: (lambda z: (z[0], z[1], z[2].real.astype(int)))(np.concatenate(got[i], axis=1))                  # noqa: E731
+        first = [(r, analyse3(args, geo[r['point']], *raw(r['point']), np.array([0.7, 0.2, 0.1]), True)) for r in out]
+        rank = sorted((a for _, a in first if a['ok']), key=lambda a: -min(a['sep'], a['sep_f']))
+        if rank:
+            use = [a for a in rank if min(a['sep'], a['sep_f']) > 3] or rank[:1]
+            pop = np.mean([a['pop'] for a in use], axis=0)
+            shared = dict(g=float(pop[0]), e=float(pop[1]), f=float(pop[2]), points=len(use))
+            print('  RESULT at rest: g %.4f, e %.4f, f %.4f (from %d points that resolve them)' % (*pop, len(use)))
+            res.measure('populations at rest', shared)
+            for r, _ in first:
+                r.update(analyse3(args, geo[r['point']], *raw(r['point']), pop, False))
+        else:
+            for r, a in first:
+                r.update(a)
     good = [r for r in out if r['ok']]
-    if good:                                      # the populations at rest and the pi error do not depend on the readout
+    if good and not args.ef_freq:                 # the populations at rest and the pi error do not depend on the readout
         shared = {}
         for k in SHARED:
             v, d = np.array([r[k] for r in good]).T
             w = 1 / np.maximum(d, 1e-3) ** 2
             shared[k] = float((v * w).sum() / w.sum())
-        print('  RESULT from all points: at rest e %.4f, f %.4f; error of the pi pulse %.4f' % tuple(shared[k] for k in SHARED))
+        print('  RESULT from all points: at rest e %.4f; error of the pi pulse %.4f' % (shared['e'], shared['pi_error']))
         res.measure('from all points', shared)
     for r in good:
-        refit(args, geo[r['point']], r, shared)
+        if not args.ef_freq:
+            refit(args, geo[r['point']], r, shared)
         r['left'], r['thr'] = leftover(args, geo[r['point']], r)
     for r in out:
         r.pop('data', None)
+        r['pop'] = [float(x) for x in r['pop']] if 'pop' in r else None
     out.sort(key=lambda r: (not r['ok'], r.get('left', 1)))
     good = [r for r in out if r['ok']]
-    print('  freq MHz    amp   window ns | separation  overlap | g to e per readout  e to g per readout | chi2/dof | f from e (I, Q) | reset would leave (threshold)')
+    print('  freq MHz    amp   window ns | g-e, g-f (sigma) | lost from g per readout  e to g per readout | f from e (I, Q) | reset would leave (threshold)')
     for r in out:
         head = '  %9.3f  %.4f  %6.0f   ' % (r['freq'], r['amp'], r['window'])
         if not r['ok']:
             print(head + '| %.2f sigma: %s' % (r.get('sep', 0), r['why']))
             continue
-        print(head + '| %.2f sigma  %.4f  | %.4f+-%.4f      %.4f+-%.4f      | %8.1f | %-15s | %.4f (%+.2f)' % (
-            r['sep'], r['overlap'], r['up'], r['dup'], r['down'], r['ddown'], r['chi2'] / max(r['dof'], 1), '%+.2f, %+.2f' % tuple(r['f_from_e']) if 'f_from_e' in r else '-', r['left'], r['thr']))
+        print(head + '| %5.2f  %-5s     | %+.4f+-%.4f         %+.4f+-%.4f     | %-15s | %.4f (%+.2f)' % (
+            r['sep'], '%.2f' % r['sep_f'] if 'sep_f' in r else '-', r['up'], r['dup'], r['down'], r['ddown'], '%+.2f, %+.2f' % tuple(r['f_from_e']) if 'f_from_e' in r else '-', r['left'], r['thr']))
     res.measure('points, best first', F.jsonable(out) if out else [])
     if not res.check('at least one point resolves the states', bool(good), len(good), '>= 1'):
         return
@@ -234,9 +271,12 @@ def body(board, args, res):
         for k, v in (('e', args.fake_thermal), ('f', args.fake_shelf if args.ef_freq else None)):
             if v is not None:
                 res.check('planted: population of %s at rest comes back' % k, abs(shared[k] - v) < 0.02 or not args.ef_freq, round(shared[k], 4), v)
+        if args.ef_freq:
+            far = [np.hypot(r['f_from_e'][0] - args.fake_f_shift[0], r['f_from_e'][1] - args.fake_f_shift[1]) for r in good if r['sep'] > 3]
+            res.check('planted: the f cloud lies where it was put', max(far) < 0.5, [round(float(x), 2) for x in far], 'within 0.5 sigma')
         far = [(r['sep'] / planted(args, r, mid)[0] - 1) for r in good if planted(args, r, mid)[0] > 2]
         res.check('planted: the separation comes back at every point', max(map(abs, far)) < 0.15, [round(float(x), 3) for x in far], 'within 0.15')
-        for k, j in (('up', 1), ('down', 2)):
+        for k, j in (('up', 1), ('down', 2)) if max(map(abs, args.fake_f_shift)) < 1 else ():      # f near g hides transitions
             far = [(r[k] - planted(args, r, mid)[j]) / np.hypot(r['d' + k], 0.002) for r in good if r['sep'] > 2.5]
             res.check('planted: transitions %s come back at every point' % ('g to e' if k == 'up' else 'e to g'), max(map(abs, far)) < 4.5,
                       [round(float(x), 1) for x in far], 'within 4.5 errors')
