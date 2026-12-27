@@ -24,7 +24,7 @@ from .drivers.readout import *
 from .drivers.tproc import *
 from .drivers.peripherals import *
 from .drivers.xcom import *
-from .board_utils import read_dac_avtt, set_dac_avtt
+from .board_utils import read_dac_avtt, set_dac_avtt, tca6416_gpiochip
 from .helpers import ADCInterruptError, nco_driver_freq, nco_driver_word, nco_folds
 
 logger = logging.getLogger(__name__)
@@ -842,6 +842,43 @@ class RFDC(SocIP, xrfdc.RFdc):
         adc.DSA['Attenuation'] = attenuation
         return attenuation
 
+    # XRFDC_DAC_MC_CFG0/CFG2/CFG3 and VOP_CTRL in xrfdc_hw.h: everything XRFdc_SetDACCompMode and XRFdc_SetDACVOP write
+    DAC_POWER_REGS = {'cfg0': 0x1C4, 'cfg2': 0x1CC, 'cfg3': 0x1D0, 'vop_ctrl': 0x198}
+    DAC_COMP_MASK = 0x0020     # XRFDC_DAC_MC_CFG2_GEN1_COMP_MASK: 1 in the 20/32 mA mode, 0 in VOP
+    DAC_UPDATE_MASK = 0x0020   # XRFDC_DAC_MC_CFG3_UPDATE_MASK
+
+    def _dac_reg(self, blockname, reg):
+        iTile, iBlock = self['dacs'][blockname]['index']
+        return 0x6000 + 0x4000*iTile + 0x400*iBlock + self.DAC_POWER_REGS[reg]
+
+    def dac_in_vop(self, blockname):
+        """True if this RF-DAC is in variable output power mode now, read from its registers (Gen 3)."""
+        return not int(self.mmio.read(self._dac_reg(blockname, 'cfg2'))) & self.DAC_COMP_MASK
+
+    def _dac_enter_vop(self, blockname, output_curr):
+        """20 mA mode -> VOP at output_curr (mA). Keeps the registers of the 20 mA mode for _dac_leave_vop."""
+        saved = {r: int(self.mmio.read(self._dac_reg(blockname, r))) & 0xffff for r in self.DAC_POWER_REGS}
+        iTile, iBlock = self['dacs'][blockname]['index']
+        if xrfdc._lib.XRFdc_SetDACCompMode(self._instance, iTile, iBlock, 0) or not self.dac_in_vop(blockname):
+            raise RuntimeError('DAC %s did not leave the 20 mA mode' % (blockname))
+        self.settings_cache['dac'][blockname]['regs_20mA'] = saved
+        rounded = int(self._round_dac_curr(output_curr*1000))
+        if xrfdc._lib.XRFdc_SetDACVOP(self._instance, iTile, iBlock, rounded):
+            raise RuntimeError('DAC %s did not take the output current %.3f mA' % (blockname, output_curr))
+        self.settings_cache['dac'][blockname]['output_curr'] = rounded / 1000.0
+
+    def _dac_leave_vop(self, blockname):
+        """VOP -> the 20 mA mode, by writing back the registers _dac_enter_vop kept. DAC_AVTT must be 2.5 V already."""
+        saved = self.settings_cache['dac'][blockname]['regs_20mA']
+        for r in ('cfg0', 'cfg3', 'cfg2', 'vop_ctrl'):
+            self.mmio.write(self._dac_reg(blockname, r), saved[r])
+        self.mmio.write(self._dac_reg(blockname, 'cfg3'), saved['cfg3'] | self.DAC_UPDATE_MASK)
+        bad = [r for r in ('cfg0', 'cfg2') if int(self.mmio.read(self._dac_reg(blockname, r))) & 0xffff != saved[r]]
+        if bad or self.dac_in_vop(blockname):
+            raise RuntimeError('DAC %s: registers %s did not go back to the 20 mA mode; reload the bitstream' % (blockname, bad))
+        del self.settings_cache['dac'][blockname]['regs_20mA']
+        self.settings_cache['dac'][blockname].pop('output_curr', None)
+
     def _round_dac_curr(self, curr):
         """Given an output current value in uA for a Gen3 RFSoC, round it to an even multiple of the step size (43.75 uA).
         """
@@ -1180,6 +1217,73 @@ class QickSoc(Overlay, QickConfig):
             #self.tnet = self.qick_net_0
             self._streamer = DataStreamer(self)
             self.autoproxy.extend([self.streamer, self.tproc])
+
+    def set_dac_power(self, mode, output_curr=20.0):
+        """Switch every RF-DAC between the 20 mA mode (DAC_AVTT 2.5 V) and variable output power (VOP, 3.0 V) without
+        another bitstream. Only for firmware built in the 20 mA mode, on a ZCU216 or ZCU208.
+
+        The 20 mA mode at 3.0 V risks exceeding the device's ratings (PG269), so the order is fixed: the DACs leave the
+        20 mA mode before the rail goes up, and return to it only after the rail has been read back at 2.5 V. If a step
+        fails, the DACs stay in VOP, which is safe at either voltage. Output levels change; so do
+        calibrations made in the other mode. Play nothing while it switches.
+        The registers of the 20 mA mode are kept in this process: another process cannot switch back, and has to
+        load the bitstream again (which also restores 2.5 V).
+
+        Parameters
+        ----------
+        mode : str
+            '20mA' or 'VOP'
+        output_curr : float
+            VOP: output current of every DAC, mA (then set_dac_curr per DAC)
+
+        Returns
+        -------
+        float
+            DAC_AVTT as read back (V)
+        """
+        rf = self.rf
+        if mode not in ('20mA', 'VOP'):
+            raise ValueError("mode %r: '20mA' or 'VOP'" % (mode,))
+        if rf['ip_type'] != rf.XRFDC_GEN3 or self['board'] not in ('ZCU216', 'ZCU208'):
+            raise RuntimeError('switching the DAC power mode needs a Gen 3 RFSoC with a switchable DAC_AVTT (ZCU216, ZCU208)')
+        dacs = list(rf['dacs'])
+        vop = [d for d in dacs if rf.dac_in_vop(d)]
+        if mode == 'VOP':
+            if vop and len(vop) != len(dacs):
+                raise RuntimeError('some DACs are already in VOP mode (%s) and some are not; reload the bitstream' % (', '.join(vop)))
+            if not 6.425 <= output_curr <= 32.0:
+                raise ValueError('output current %.3f mA: 6.425 to 32 mA' % (output_curr))
+            tca6416_gpiochip()    # raises if the rail cannot be switched
+            if not vop:
+                for d in dacs:
+                    rf._dac_enter_vop(d, output_curr)
+            rf['dac_power'] = 'VOP'
+            return self._set_avtt_checked(3.0)
+        if not vop:
+            return read_dac_avtt()
+        lost = [d for d in vop if 'regs_20mA' not in rf.settings_cache['dac'][d]]
+        if lost:
+            raise RuntimeError('DACs %s were not switched to VOP by this process (or the firmware was built in VOP mode), so '
+                    'their 20 mA settings are not known; load a 20 mA bitstream instead' % (', '.join(lost)))
+        tca6416_gpiochip()    # raises if the rail cannot be switched
+        avtt = self._set_avtt_checked(2.5)
+        for d in vop:
+            rf._dac_leave_vop(d)
+        rf['dac_power'] = '20mA'
+        return avtt
+
+    @staticmethod
+    def _set_avtt_checked(val, timeout=2.0):
+        """Set DAC_AVTT and wait until it reads within 0.1 V of val; RuntimeError if it does not."""
+        set_dac_avtt(val)
+        t0 = time.time()
+        while True:
+            now = read_dac_avtt()
+            if abs(now - val) <= 0.1:
+                return now
+            if time.time() - t0 > timeout:
+                raise RuntimeError('DAC_AVTT was set to %.1f V but reads %.3f V' % (val, now))
+            time.sleep(0.05)
 
     @property
     def tproc(self):
