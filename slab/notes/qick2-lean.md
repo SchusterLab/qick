@@ -122,6 +122,63 @@ After the first report (no RTL change):
 
 The generator's own time counter in `sg_b_top` was not run through its wrap; the wrap was driven at the core's time input.
 
+## Second version: timing of the 16-channel image
+
+Branch `lab/qick2-lean2`. **Not in a 16-channel image yet.** Read from the phys-opt checkpoints of the first version's two
+16-channel builds (l1: place directive EarlyBlockPlacement, worst -0.093 ns, 96 endpoints failing; l2: ExtraNetDelay_high, -0.059 ns,
+15 failing). Families of paths under +0.05 ns, requirement 1.860 ns:
+
+| Family | l1 worst (failing) | l2 worst (failing) | Levels | Wire | Skew (ns) | Origin | Fix |
+|---|---|---|---|---|---|---|---|
+| Player: block word RAM to the successor's length | -0.045 (17) | **-0.059 (14)** | 1 | 45 % | -0.32 | before | no logic behind the RAM |
+| Stream: ring read enable to the ring's RAMs | **-0.093 (3)** | +0.039 | 0 | 94 % | -0.29 | before | a copy per RAM |
+| Player: block RAM to the stream index's enable | -0.058 (1) | none | 2 | 70 % | -0.40 | before | enable removed |
+| Player reset to the stream channel | -0.056 (1) | none | 1 | 92 % | -0.27 | before | own copies |
+| Reset synchroniser to the blocks' reset copies | -0.052 (3) | -0.001 (1) | 0 | 95 % | 0 | before | a copy per six blocks |
+| Player: command words into LUT RAM | -0.033 (~7) | none | 0 | 84 % | -0.40 | before | none: skew |
+| Generator: pulse word into an SRL | -0.027 (3) | none | 0 | 95 % | -0.35 | before | flip-flop in front |
+| Player: descriptor index to schedule address | -0.023 | none | 4 | | | before, fan-out raised by the first version | own copy |
+| Player: schedule address to its RAM | -0.019 (7) | +0.001 | 0 | 94 % | -0.22 | before | none: wire and skew |
+| Player: slot write due to the slot base's enable | -0.019 (12) | none | 1 | 92 % | -0.27 | before | enable from a flip-flop |
+| Player: command time to its compare flags | -0.006 (2) | +0.037 | 4-5 | 70 % | -0.19 | **first version** | none |
+| Player: loop flag to the accumulator DSP's operation input | -0.003 (1) | none | 1 | 90 % | -0.37 | **first version** | none: skew |
+| Player: accumulator DSPs to their sum | none listed | +0.006 | 6 | 57 % | -0.20 | **first version** | none |
+| Generator: envelope RAM output to its register | -0.006 (7) | +0.039 | 0 | 95 % | -0.35 | before | none: skew |
+
+So the first version's DSPs and block RAMs account for about three failing paths of 111; the rest are older paths, most of them wire plus 0.2 to 0.4 ns of skew.
+
+**What sets the CLB count: flip-flops.** In l1, 48,703 CLBs hold 440k flip-flops (9.0 each) and 210k LUT cells (4.3 each); 15,000 CLBs hold flip-flops only.
+The generators take 20,900 CLBs at 10.0 flip-flops and 2.9 LUTs each. The largest groups were the two delay lines beside the fold's DSPs
+(3264 flip-flops a generator), which the first version had put in flip-flops to save LUTs.
+
+Changes, all without a change of cycle, register or default:
+
+1. Delay lines of four stages or more are SRLs between two flip-flops: generator and readout fold delays, the player's emitter tokens, horizon,
+   faults and frame writes. The fault words' data fields lose their reset (they count only with their flag, which keeps it).
+2. The slot steps live in the accumulator DSPs' own input registers, not in a table in front of them.
+3. Slot bases are written a cycle later from registered enables and selects. They were copied into a second register for the snapshot before; that copy is gone.
+4. The successor's length is two registers, one of them zero, joined in the adder's own LUTs.
+5. Copies of the ring enable, the player's reset, the descriptor index and the reset synchroniser's last stage.
+
+Routed out of context, 1.860 ns, same script:
+
+| Block | LUT | FF | setup slack (ns) |
+|---|---|---|---|
+| Player | 5093 to 5197 | 12524 to 11212 | +0.156 to +0.179 |
+| Generator | 1932 to 2441 | 9546 to 6839 | +0.405 to +0.375 |
+| Readout | 1539 to 1792 | 5169 to 3929 | +0.616 to +0.604 |
+
+Block RAM and DSP unchanged, hold met. The generator's worst path (address to a multiplier, two flags into one LUT) and the next ones are in logic
+that did not change. For the image (estimate, saving x count): about 69k flip-flops less (440k to about 370k), about 11k LUT more, all of it LUT memory.
+Routed slack of the changed families, before and after: length +0.288 to +0.307 (one level to none), slot base +0.285 to +0.404, schedule
+address +0.279 to +0.299, accumulators' sum +0.161 to +0.179; the stream index has no such path any more. The length path keeps the block
+RAM's 0.8 ns and its skew, so it gains only what the LUT and its wire cost.
+The stream channel, the reset copies and the CLB count can only be judged in the image.
+
+If the image still fails in the accumulators' sum: add two of the three in one register and the third with the slot base (about 130 LUT a player, not done).
+
+Checks of the second version: CHECKS
+
 ## Open
 
 - The 16-channel build. DSP and block RAM columns add wire, which an OOC run does not show.

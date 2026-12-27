@@ -1339,7 +1339,7 @@ def test_cmd_slice(tmp_path):
     for r in P1["readouts"]:
         assert f".s_tdata(pc_tdata[168*{r['target']} +: 168])" in core
     # away from the merge, the slices and the resets, the core is the one without the option
-    keep = lambda ln: not any(x in ln for x in ("u_cslice", ".m_tdata(pc_tdata", "mg_t", "gr_", "cmd_slice",
+    keep = lambda ln: not any(x in ln for x in ("u_cslice", ".m_tdata(pc_tdata", "mg_t", "gr_", "g_rsc", "cmd_slice",
                                                 "CFG_HASH", "Every output of a slice", "route from the conductor",
                                                 "reset copy. Commands"))
     ren = core0

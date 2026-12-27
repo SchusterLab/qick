@@ -201,6 +201,11 @@ def main():
                            + sys.argv[2:], env=env, capture_output=True, text=True)
         last = [l for l in r.stdout.splitlines() if l.startswith(("total", "lockstep"))]
         failed = r.returncode != 0
+        if slim and not failed:              # code that both players share shows no difference in lockstep: against the model's traces
+            r = subprocess.run([sys.executable, os.path.join(HERE, "replay.py"), os.path.join(work, f"n{k}")] + sys.argv[2:],
+                               env=dict(env, QICK2_PLAYER_SLIM="1"), capture_output=True, text=True)
+            last = [l for l in r.stdout.splitlines() if l.startswith("total")]
+            failed = r.returncode != 0
         same = name in EQUIVALENT and not failed
         caught += failed or same
         print(f"mutant {k} ({name}): {'caught' if failed else 'equivalent, as known' if same else 'NOT CAUGHT'}; {last[-1] if last else r.stderr[-300:]}")
