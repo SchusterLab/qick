@@ -213,7 +213,7 @@ end
 localparam PW = 1 + 4 + (DURW + 1) + 32 + 48 + 32 + 16 + 16 + NE + 2 + 1;
 wire [DURW:0] p1_end = {1'b0, p1_dur} + p1_s;
 wire [PW-1:0] p1_pack = {p1_v, p1_s, p1_end, p1_pinc, p1_fr, p1_gr, p1_g, p1_dc, p1_w, p1_os, p1_hold};
-reg  [PW-1:0] pk [2:PD];
+(* srl_style = "reg_srl_reg" *) reg  [PW-1:0] pk [2:PD];   // (an SRL's data input has a long setup)
 integer k;
 always @(posedge clk) begin
    pk[2] <= p1_pack;
@@ -778,7 +778,7 @@ generate for (j = 0; j < L; j = j + 1) begin : G_lane
       integer it;
       initial for (it = 0; it < 1024; it = it + 1) tabl[it] = sintab(it);
       reg [16:0] u3, v3, u4, v4;
-      (* shreg_extract = SRX *) reg [16:0] ud [TH+5:TH+9], vd [TH+5:CA-1];
+      (* shreg_extract = "yes", srl_style = "reg_srl_reg" *) reg [16:0] ud [TH+5:TH+9], vd [TH+5:CA-1];     // long enough for SRLs
       wire signed [9:0] dk4;                               // stage TH+4 (G_dkr)
       assign kaddr[9*j +: 9] = kad;  assign dk4 = kdata[10*j +: 10];
       reg signed [9:0] dkd, dkb;

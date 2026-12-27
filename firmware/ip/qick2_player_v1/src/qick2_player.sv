@@ -350,10 +350,10 @@ initial begin
    if (STREAM && (!SLIM || PAW != 8 || DTW != 16 || SUBW != 4)) $fatal(1, "qick2_player: STREAM needs SLIM = 1 and the default record widths");
 end
 
-// SLIM: the short delay lines of the record path stay flip-flops (an SRL costs a LUT per bit
-// whatever its depth, and the device runs out of LUTs first)
+// SLIM: delay lines of three stages or fewer stay flip-flops (SRX). The longer ones are SRLs between two
+// flip-flops (SRE): half a LUT per bit for two flip-flops or more, and the flip-flops fill the device first
 localparam SRX = SLIM ? "no" : "yes";
-localparam SRE = SLIM ? "register" : "reg_srl_reg";
+localparam SRE = "reg_srl_reg";
 localparam logic [1:0] NX_STOP = 2'd0, NX_FIXED = 2'd1, NX_LOOKUP = 2'd2, NX_LOOP = 2'd3;
 localparam logic [1:0] W_BEFORE = 2'd1, W_AFTER = 2'd2;
 localparam logic [1:0] LK_IDLE = 2'd0, LK_ENTER = 2'd1, LK_MISSB = 2'd2, LK_MISST = 2'd3;
@@ -634,12 +634,19 @@ logic             push_r;               // ... and handed to the emitter
 block_t           S_r;
 // the successor's length in fabric (S_r may become the block RAM's output register; the
 // 48-bit adds that use the length then start at the RAM: routing)
-(* dont_touch = "true" *) logic [LENW-1:0] Slen_r;
+// The successor's length: from the block word, or a stream block's from its next header. Two registers of
+// which one is zero, joined by an OR in the adders' own LUTs: the block RAM's output, late in its cycle,
+// ends in a flip-flop (its reset selects) with no logic in front
+(* dont_touch = "true", extract_reset = "yes" *) logic [LENW-1:0] SlenB_r;
+(* dont_touch = "true" *) logic [LENW-1:0] SlenH_r;
+wire [LENW-1:0] Slen_r = STREAM ? SlenB_r | SlenH_r : SlenB_r;
 // D_succ = D_r + Slen in two parts: LENW low bits, and the high part plus the carry, chosen
 // from D_r's high part and its increment formed a cycle ahead (D_r is fixed from the cycle
 // after an entry; D_succ_r is used at a successor entry, at least L_MIN cycles later).
 // SlenD_r: a copy of Slen_r for this add (Slen_r's other add is c_succ_r's)
-(* keep = "true", dont_touch = "true" *) logic [LENW-1:0] SlenD_r;
+(* keep = "true", dont_touch = "true", extract_reset = "yes" *) logic [LENW-1:0] SlenDB_r;
+(* keep = "true", dont_touch = "true" *) logic [LENW-1:0] SlenDH_r;
+wire [LENW-1:0] SlenD_r = STREAM ? SlenDB_r | SlenDH_r : SlenDB_r;
 logic [TW-LENW-1:0] DhP_r;
 logic [BAW-1:0]   Si_r;
 logic             Sm_r, Sstop_r, Stm_r;
@@ -668,9 +675,15 @@ logic [SW-1:0]    acc_r [NS][NL], accS_r [NS][NL];
 // SLIM: the accumulators are DSP blocks, a cycle later than acc_r (the snapshot below has the cycle to spare)
 logic [SW-1:0]    acd   [NS][NL];
 logic [NL-1:0]    acz_r, acl_r, ace_r;    // per level: clear, load the step, change at all
+logic [SW-1:0]    spd_r;                  // a step being written
+always_ff @(posedge clk) spd_r <= sp_data;
 generate if (SLIM) begin : G_acd
-   for (genvar i = 0; i < NS; i++) for (genvar j = 0; j < NL; j++)
-      qick2_acc #(.W(SW)) u (.clk(clk), .z(acz_r[j]), .l(acl_r[j]), .e(ace_r[j]), .c(step_r[i][j]), .p(acd[i][j]));
+   for (genvar i = 0; i < NS; i++) for (genvar j = 0; j < NL; j++) begin : z
+      // the step's value is held in the DSP itself (its C register), written two cycles after sp_we
+      logic w_r;
+      always_ff @(posedge clk) w_r <= sp_we && sp_slot % NS == i && sp_lvl % NL == j;
+      qick2_acc #(.W(SW)) u (.clk(clk), .z(acz_r[j]), .l(acl_r[j]), .e(ace_r[j]), .w(w_r), .c(spd_r), .p(acd[i][j]));
+   end
 end endgenerate
 // pragma translate_off
 // Simulation only: the accumulators have no reset (see the reset below). +ACC_POISON=1 sets
@@ -682,7 +695,7 @@ initial begin
    void'($value$plusargs("ACC_SEED=%d", acc_seed));
 end
 // pragma translate_on
-logic [SW-1:0]    sbase_r [NS];
+logic [SW-1:0]    sbase_r [NS];  logic [NS-1:0] sbE_r, sbT_r, sbH_r;
 // timed slot writes held per slot (rule 20): value, cycles left + 1 (no subtract after the
 // arrival's xs: routing), last cycle flag
 logic [NS-1:0]    th_v, th_z;
@@ -740,7 +753,7 @@ logic [DQ-1:0]    dst_r;                // ... from the stream
 logic             hv_r;                 // the head descriptor is valid
 logic [SIDW-1:0]  dsid_r [DQ];
 logic [1:0]       dhp_r, dtp_r;
-(* keep = "true", dont_touch = "true" *) logic [1:0] dhpE_r, dhpH_r;   // copies of dhp_r: emit reads, horizon (fanout)
+(* keep = "true", dont_touch = "true" *) logic [1:0] dhpE_r, dhpH_r, dhpA_r;   // copies of dhp_r: emit reads, horizon (fanout), schedule address
 logic [KW-1:0]    k_r;
 logic             kl_r;                 // k is the head's last entry
 logic [DQ-1:0]    dn1_r;                // the descriptor has one entry
@@ -1149,7 +1162,13 @@ always_ff @(posedge clk) begin
          else if (aLast && lc_r[j]) acc_r[i][j] <= '0;
       end
    end
-   for (int i = 0; i < NS; i++) begin
+   // SLIM: the same writes a cycle later (the accumulators are a cycle later too), chosen in flip-flops: the
+   // enables reach the bases without logic (th_d is still the applied value: nothing arrived in between)
+   for (int i = 0; i < NS; i++) if (SLIM) begin
+      sbT_r[i] <= i1.tio[i] && i1.xsle;  sbH_r[i] <= !i1.tio[i] && th_f[i];
+      sbE_r[i] <= i1.swe[i] || (i1.tio[i] ? i1.xsle : th_f[i]);
+      if (sbE_r[i]) sbase_r[i] <= sbT_r[i] ? i2.td : sbH_r[i] ? th_d[i] : i2.swd[i*SW +: SW];
+   end else begin
       if (i1.swe[i]) sbase_r[i] <= i1.swd[i*SW +: SW];
       // timed writes (after the untimed ones): a new one applies now if due or late, or is
       // held (replacing a held one); a held one applies when its count runs out
@@ -1163,8 +1182,10 @@ always_ff @(posedge clk) begin
    // successor / target word
    b_q <= bmem[baddr];  bsrc_r <= bsrc_n;  bix_r <= baddr;  bstop_r <= bstop_n;  btm_r <= btm_n;
    if (STREAM ? (bsrc_r != 2'd0 || Sstr_r) : bsrc_r != 2'd0) begin
-      Slen_r  <= (STREAM && slS_r) ? hh_len : bq_w.len;     // a stream block's length: its next header's
-      SlenD_r <= (STREAM && slD_r) ? hh_len : bq_w.len;
+      if (STREAM && slS_r) SlenB_r  <= '0; else SlenB_r  <= bq_w.len;
+      if (STREAM && slD_r) SlenDB_r <= '0; else SlenDB_r <= bq_w.len;
+      SlenH_r  <= (STREAM && slS_r) ? hh_len : '0;           // a stream block's length: its next header's
+      SlenDH_r <= (STREAM && slD_r) ? hh_len : '0;
    end
    slS_r <= STREAM && !(bsrc_n != 2'd0 && !strm_n);  slD_r <= STREAM && !(bsrc_n != 2'd0 && !strm_n);
    if (bsrc_r != 2'd0) begin
@@ -1180,6 +1201,7 @@ always_ff @(posedge clk) begin
       // or aLast; sa_r/sb_r into the ring at a hand-over), and a run starts only with a block
       // entry (bF), which clears every accumulator (bFa_r). Before that their value is unused.
       for (int i = 0; i < NS; i++) sbase_r[i] <= '0;
+      sbE_r <= '0;  sbT_r <= '0;  sbH_r <= '0;
       // pragma translate_off
       for (int i = 0; i < NS; i++) for (int j = 0; j < NL; j++)
          if (acc_poison == 1) acc_r[i][j] <= 'x;
@@ -1249,7 +1271,7 @@ end
 // ---- slot snapshot of the iteration handed over in the previous cycle: base after the
 // writes of its entry cycle + every level's accumulated steps
 logic sp1_v, sp2_v, sp3_v, spw_v; logic [SIDW-1:0] sp1_id, sp2_id, sp3_id, spw_id;
-logic [SW-1:0] sa_r [NS], sb_r [NS], ss_r [NS], saD_r [NS];
+logic [SW-1:0] sa_r [NS], sb_r [NS], ss_r [NS];
 // SLIM: one cycle more (the accumulators are a cycle later): the ring is written in the last cycle before
 // the first read of the iteration's row can be
 logic sp3d_v;  logic [SIDW-1:0] sp3d_id;
@@ -1260,9 +1282,8 @@ always_ff @(posedge clk) begin
       logic [SW-1:0] b;
       b = '0;
       for (int j = 1; j < NL; j++) b = b + (SLIM ? acd[i][j] : acc_r[i][j]);
-      saD_r[i] <= sbase_r[i];
-      if (SLIM && NL <= 3) begin sa_r[i] <= saD_r[i];  sb_r[i] <= b + acd[i][0]; end   // one three-input adder
-      else if (SLIM) begin sa_r[i] <= saD_r[i] + acd[i][0];  sb_r[i] <= b; end
+      if (SLIM && NL <= 3) begin sa_r[i] <= sbase_r[i];  sb_r[i] <= b + acd[i][0]; end   // one three-input adder
+      else if (SLIM) begin sa_r[i] <= sbase_r[i] + acd[i][0];  sb_r[i] <= b; end
       else begin sa_r[i] <= sbase_r[i] + acc_r[i][0];  sb_r[i] <= b; end
    end
    sp2_v <= sp1_v;  sp2_id <= sp1_id;
@@ -1281,7 +1302,7 @@ logic start_p, drop_p;
 always_comb begin
    emit = i1.v && cred_r && (STREAM ? hvT_r || (hvS_r && rec_v) : hv_r);
    popR_s = STREAM && emit && hvS_r;
-   ea   = (STREAM && hvS_r) ? er_r[SAW:0] : {1'b0, dstart_r[dhpE_r]} + k_r[SAW:0];
+   ea   = (STREAM && hvS_r) ? er_r[SAW:0] : {1'b0, dstart_r[dhpA_r]} + k_r[SAW:0];
    efin = emit && kl_r;
 end
 
@@ -1289,7 +1310,7 @@ typedef struct packed {
    logic v; logic mE; logic st, w; logic [TW-1:0] t; logic [BAW-1:0] b; logic [SAW:0] a;   // st: a stream record; w: waited for
    logic [TW-1:0] base, dend; logic [SIDW-1:0] sid;
 } e1_t;
-(* shreg_extract = SRX *) e1_t e1, e2, e3, e3b;
+(* srl_style = SRE *) e1_t e1, e2, e3, e3b;
 always_ff @(posedge clk) begin
    logic [1:0] h1; logic [KW-1:0] pn;  logic hvn, hsn;
    pn = (STREAM && cx_r.st) ? KW'(hn_r) : KW'(cd_r.n);
@@ -1298,7 +1319,7 @@ always_ff @(posedge clk) begin
       dstart_r[dtp_r] <= cd_r.start;  dn_r[dtp_r] <= pn;  dn1_r[dtp_r] <= pn == 1;  dst_r[dtp_r] <= cx_r.st;  dsid_r[dtp_r] <= sq_r - 1'b1;
    end
    dtp_r <= dtp_r + push_r;
-   if (efin) begin dv_r[dhp_r] <= 1'b0; dhp_r <= dhp_r + 1'b1; dhpE_r <= dhpE_r + 1'b1; dhpH_r <= dhpH_r + 1'b1; k_r <= '0; end
+   if (efin) begin dv_r[dhp_r] <= 1'b0; dhp_r <= dhp_r + 1'b1; dhpE_r <= dhpE_r + 1'b1; dhpA_r <= dhpA_r + 1'b1; dhpH_r <= dhpH_r + 1'b1; k_r <= '0; end
    else if (emit) k_r <= k_r + 1'b1;
    // is the next cycle's k the last of its descriptor (a descriptor being queued now counts with
    // its own n; when it is queued as the head, the queue was empty and k is 0: n = 1 in both cases)
@@ -1322,7 +1343,7 @@ always_ff @(posedge clk) begin
       cnt_f_r <= (FQW+1)'(n);
       cred_r <= lt[d];
    end
-   if (rst_i) begin dv_r <= '0; dhp_r <= '0; dhpE_r <= '0; dhpH_r <= '0; dtp_r <= '0; k_r <= '0; kl_r <= 1'b0; hv_r <= 1'b0; hvT_r <= 1'b0; hvS_r <= 1'b0; fin1_r <= 1'b0; e1.v <= 1'b0;
+   if (rst_i) begin dv_r <= '0; dhp_r <= '0; dhpE_r <= '0; dhpA_r <= '0; dhpH_r <= '0; dtp_r <= '0; k_r <= '0; kl_r <= 1'b0; hv_r <= 1'b0; hvT_r <= 1'b0; hvS_r <= 1'b0; fin1_r <= 1'b0; e1.v <= 1'b0;
                     cnt_f_r <= '0; cred_r <= 1'b1; end
 end
 
@@ -1454,7 +1475,7 @@ end
 // After cycle e (registers in cycle e + 2): the earliest start the expander could still
 // emit; compared with e + PIPE in cycle e + 3; at the dispatcher in cycle e + PIPE + 1.
 typedef struct packed { logic v; logic [TW-1:0] H; logic [BAW-1:0] b; logic le; } hz_t;
-(* shreg_extract = SRX *) hz_t hz [0:PIPE-2];
+(* srl_style = SRE *) hz_t hz [0:PIPE-2];
 // H <= tHz_r in two cycles: the two halves compared, then joined (a register in the middle of what was
 // the worst path of the 16-channel image; le is used only at the end of the delay)
 localparam int HZL = TW / 2;
@@ -1625,7 +1646,7 @@ typedef struct packed {
    logic fsl;                                       // ... is a timed slot write (fb: the slot)
    logic fst;                                       // a stream header or record too late (fa: its number)
 } flt_t;
-(* shreg_extract = SRX *) flt_t fs_q [3:FSD], fd_q [4:FSD], fc_q [9+EX:FSD], fg_q [2:FSD];
+(* srl_style = SRE *) flt_t fs_q [3:FSD], fd_q [4:FSD], fc_q [9+EX:FSD], fg_q [2:FSD];
 logic [TW-1:0] ft_q [2:FSD];
 logic fr_dr;  logic [BAW-1:0] fr_nx;  logic [SAW:0] fr_nr;
 logic fr_v, fr_la, fr_lb, fr_mb, fr_mt, fr_bm;  logic [BAW-1:0] fr_cb, fr_si, fr_hb;
@@ -1682,17 +1703,18 @@ always_ff @(posedge clk) begin
       fc_q[10+EX].under <= 1'b1;  fc_q[10+EX].fv <= 1'b1;  fc_q[10+EX].fk <= 2'd3;  fc_q[10+EX].fst <= 1'b1;
    end
    if (rst_i) begin
-      for (int k = 3; k <= FSD; k++) fs_q[k] <= '0;
-      for (int k = 2; k <= FSD; k++) fg_q[k] <= '0;
+      // (the flags alone: the other fields count only with fv, and can so be SRLs)
+      for (int k = 3; k <= FSD; k++) begin fs_q[k].v <= 1'b0;  fs_q[k].late <= 1'b0;  fs_q[k].stale <= 1'b0;  fs_q[k].under <= 1'b0;  fs_q[k].fv <= 1'b0; end
+      for (int k = 2; k <= FSD; k++) begin fg_q[k].v <= 1'b0;  fg_q[k].late <= 1'b0;  fg_q[k].stale <= 1'b0;  fg_q[k].under <= 1'b0;  fg_q[k].fv <= 1'b0; end
       fr_dr <= 1'b0;  fr_v <= 1'b0;  fr_la <= 1'b0;  fr_lb <= 1'b0;  fr_mb <= 1'b0;  fr_mt <= 1'b0;  fr_bm <= 1'b0;
-      for (int k = 4; k <= FSD; k++) fd_q[k] <= '0;
+      for (int k = 4; k <= FSD; k++) begin fd_q[k].v <= 1'b0;  fd_q[k].late <= 1'b0;  fd_q[k].stale <= 1'b0;  fd_q[k].under <= 1'b0;  fd_q[k].fv <= 1'b0; end
       for (int k = 9 + EX; k <= FSD; k++) fc_q[k] <= '0;
    end
 end
 
 // frame writes, delayed to meet their cycle's pulses at stage FSD
 (* shreg_extract = SRX *) logic [NF-1:0]    fwe_d [1:FPD];
-(* shreg_extract = SRX *) logic [NF*PW-1:0] fwd_d [1:FPD];
+(* srl_style = SRE *) logic [NF*PW-1:0] fwd_d [1:FPD];
 always_ff @(posedge clk) begin
    fwe_d[1] <= rst ? '0 : frame_we;  fwd_d[1] <= frame_wdata;
    for (int i = 2; i <= FPD; i++) begin fwe_d[i] <= rst_i ? '0 : fwe_d[i-1]; fwd_d[i] <= fwd_d[i-1]; end
@@ -1782,7 +1804,7 @@ logic [BUW-1:0] busy_r;
 flt_t           lt_s, lt_d, lt_c, lt_g;
 logic           lt_v, lt_pl, lt_ovl;
 typedef struct packed { logic pl, ovl; logic [BAW-1:0] blk; logic [SAW+1:0] a; } pdl_t;
-(* shreg_extract = SRX *) pdl_t pd [0:FSD-FPD];
+(* srl_style = SRE *) pdl_t pd [0:FSD-FPD];
 (* keep = "true", dont_touch = "true" *) logic ltf_v;      // copy of lt_v for the first-fault registers (fanout)
 logic [TW-1:0]  lt_t;  logic [BAW-1:0] lt_blk;  logic [SAW+1:0] lt_a;
 assign {lt_pl, lt_ovl, lt_blk, lt_a} = pd[FSD-FPD];
@@ -1908,7 +1930,8 @@ generate if (STREAM) begin : G_str
       so_valid <= 1'b0;
       nsd_r <= nsd_r + (hand && popH) - (efin && hvS_r);
       if (opset) begin opn_r <= 1'b1;  opi_r <= opsi; end
-      else if (opn_r && nsd_r == 0) begin opn_r <= 1'b0;  so_valid <= 1'b1;  so_idx <= opi_r; end
+      else if (opn_r && nsd_r == 0) begin opn_r <= 1'b0;  so_valid <= 1'b1; end
+      so_idx <= opi_r;                              // (read only with so_valid)
       if (rst_i) begin opn_r <= 1'b0;  so_valid <= 1'b0;  nsd_r <= '0; end
    end
 
@@ -2108,7 +2131,7 @@ always @(posedge clk)
       if (chW_r != ch_r || chX_r != ch_r || lkD_r != lk_r || lkA_r != lk_r || runH_r != run_r
           || qzb_r != qz_r || qzT_r != qz_r || bFa_r != {NS{bF_r}} || le0p_r != le_r[0] || ltf_v != lt_v)
          $fatal(1, "qick2_player: a replicated register differs from its original (t=%0d)", tm_r);
-      if (hmD_r != hm_r || hmC_r != hm_r || hmA_r != hm_r || dhpE_r != dhp_r || dhpH_r != dhp_r
+      if (hmD_r != hm_r || hmC_r != hm_r || hmA_r != hm_r || dhpE_r != dhp_r || dhpA_r != dhp_r || dhpH_r != dhp_r
           || fmnzR_r != fmnz_r || prpL_r != prp_r || prpH_r != prp_r)
          $fatal(1, "qick2_player: a control-register copy differs from its original (t=%0d)", tm_r);
       if (cvA_r != {CMDQ{i1.v && i1.cv}} || roomA_r != {CMDQ{cq_room_r}} || chT_r != ch_r || chT1_r != ch_r + 1'b1)
@@ -2134,10 +2157,10 @@ always @(posedge clk)
 endmodule
 
 // An accumulator in a DSP block (its step in the C register): 0 on z, else on e the step (l) or itself plus the step.
-module qick2_acc #(parameter W = 32)(input wire clk, input wire z, l, e, input wire [W-1:0] c, output wire [W-1:0] p);
+module qick2_acc #(parameter W = 32)(input wire clk, input wire z, l, e, w, input wire [W-1:0] c, output wire [W-1:0] p);
 (* use_dsp = "yes" *) logic [W-1:0] p_r;  logic [W-1:0] c_r;
 always_ff @(posedge clk) begin
-   c_r <= c;
+   if (w) c_r <= c;
    if (z) p_r <= '0;
    else if (e) p_r <= l ? c_r : p_r + c_r;
 end

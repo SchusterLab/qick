@@ -305,8 +305,14 @@ def gen_core(c, P):
     SL = schema.cmd_slice_clocks(c)     # conductor.cmd_slice: a register slice per command target
     if SL:
         grs += [f"k{k}" for k in range(len(P["tones"]) + len(P.get("readouts", [])))]
+    # ... each fed by one of a few copies of the synchroniser's last stage (same cycle), one per
+    # GRF blocks: that stage alone, held at the synchroniser, was 1.6 ns of wire from the far blocks
+    GRF = 6
+    ng = (len(grs) + GRF - 1) // GRF
+    a(f"(* dont_touch = \"true\" *) reg [{ng - 1}:0] g_rsc = {ng}'d0;")
+    a(f"always @(posedge gclk or negedge aresetn) if (!aresetn) g_rsc <= {ng}'d0; else g_rsc <= {{{ng}{{g_rs[2]}}}};")
     a("(* dont_touch = \"true\" *) reg " + ", ".join(f"gr_{x} = 1'b0" for x in grs) + ";")
-    a("always @(posedge gclk) begin " + " ".join(f"gr_{x} <= g_rs[3];" for x in grs) + " end")
+    a("always @(posedge gclk) begin " + " ".join(f"gr_{x} <= g_rsc[{i // GRF}];" for i, x in enumerate(grs)) + " end")
     a("wire rresetn = r_rs[3];")
     a("// R phase in G without a per-cycle R-to-G path: gph toggles every G; R samples it at every R")
     a("// edge (G to R, a plain register path) and always sees the same value, which reaches G through a")

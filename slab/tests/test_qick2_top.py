@@ -1330,7 +1330,7 @@ def test_cmd_slice(tmp_path):
         assert (f"u_cslice{k} (.clk(gclk), .rstn(gr_k{k}), .s_tdata(mg_tdata[168*{k} +: 168]), "
                 f".s_tvalid(mg_tvalid[{k}]), .s_tready(mg_tready[{k}])") in core
         assert f".m_tdata(pc_tdata[168*{k} +: 168]), .m_tvalid(pc_tvalid[{k}]), .m_tready(pc_tready[{k}]));" in core
-        assert f"gr_k{k} <= g_rs[3];" in core
+        assert f"gr_k{k} <= g_rsc[" in core
     # the merge feeds the slices only; every target still takes pc_*
     assert "assign mg_tdata[168*gi +: 168] = c_sel[gi] ? c_tdata : cmd_tdata[168*gi +: 168];" in core
     assert "assign pc_tdata[168*gi" not in core and "c_tready = |(c_sel & mg_tready)" in core

@@ -277,10 +277,12 @@ wire tzero = (TIME_ZERO != 0) && (tz_s2 != tz_s3);
 reg  [TW-1:0] t_now = TW'(T_OFF);
 reg  [1:0]    tz_hold = 2'd0;
 reg           prst;
+(* keep = "true", dont_touch = "true" *) reg prstP, prstS;     // copies: the player's, the stream channel's (it can be far away)
 always @(posedge aclk) begin
    t_now <= (tzero || !aresetn) ? TW'(T_OFF) : t_now + 1'b1;
    tz_hold <= tzero ? 2'd3 : (tz_hold != 0 ? tz_hold - 1'b1 : 2'd0);
    prst <= !aresetn || rs2 || tzero || tz_hold != 0;
+   prstP <= !aresetn || rs2 || tzero || tz_hold != 0;  prstS <= !aresetn || rs2 || tzero || tz_hold != 0;
 end
 
 // table writes from the staged word
@@ -353,7 +355,7 @@ wire [TW-1:0] fl_t, ff_t;
 wire          ff_valid, ff_addr_valid, ff_slot;  wire [1:0] ff_kind;  wire [BAW-1:0] ff_blk;
 wire [SAW+1:0] ff_addr;
 wire          su_valid, su_hdr;  wire [TW-1:0] su_t;  wire [SAW:0] su_lo;  wire [31:0] su_rec;
-assign st_rst = prst;
+assign st_rst = prstS;
 wire          st_run;  wire [BAW-1:0] st_blk;  wire [$clog2(CMDQ + 1)-1:0] st_pending;
 qick2_player #(.TS_CMD(SLIM), .SPC(SPC), .PW(PW), .RF(RF), .GW(GW), .SW(SW), .NF(NF), .NS(NS), .NL(NL),
                .CHIRP(CHIRP), .LW(LW), .KE(KE), .D_LEAD(D_LEAD), .CNOTICE(CNOTICE), .FIFO(FIFO),
@@ -362,7 +364,7 @@ qick2_player #(.TS_CMD(SLIM), .SPC(SPC), .PW(PW), .RF(RF), .GW(GW), .SW(SW), .NF
    .sr_we(sr_we), .sr_dat(sr_dat), .sr_room(sr_room),
    .su_valid(su_valid), .su_hdr(su_hdr), .su_t(su_t), .su_lo(su_lo), .su_rec(su_rec),
    .tr_y_valid(), .tr_y_blk(), .tr_u_valid(), .tr_u_t(), .tr_u_blk(), .tr_u_a(),
-   .clk(aclk), .rst(prst), .t_now(t_now),
+   .clk(aclk), .rst(prstP), .t_now(t_now),
    .pt_we(pt_we), .pt_addr(waP[PAW-1:0]), .pt_data(wd),
    .st_we(st_we), .st_addr(waS[SAW-1:0]), .st_data(wd),
    .bt_we(bt_we), .bt_addr(waB[BAW-1:0]), .bt_data(wd),

@@ -272,7 +272,7 @@ generate for (j = 0; j < L; j = j + 1) begin : G_lane
    integer it;
    initial for (it = 0; it < 1024; it = it + 1) tabl[it] = sintab(it);
    reg [16:0] u3, v3, u4, v4;
-   (* shreg_extract = "no" *) reg [16:0] ud [11:15], vd [11:16];
+   (* shreg_extract = "yes", srl_style = "reg_srl_reg" *) reg [16:0] ud [11:15], vd [11:16];
    wire signed [9:0] dk4 = kdata[10*j +: 10];           // D10
    assign kaddr[9*j +: 9] = kad;
    reg signed [9:0] dkd, dkb;
