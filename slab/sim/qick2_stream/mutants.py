@@ -62,7 +62,7 @@ M = [
     ("ring_enable_one", C, "ren <= {4{bn < 6'd26 && sh_room}};", "ren <= {1'b1, {3{bn < 6'd26 && sh_room}}};", [MX, RB]),
     ("len_header", P, "SlenH_r  <= (STREAM && slS_r) ? hh_len : '0;", "SlenH_r  <= '0;", [MX]),
     ("len_header_d", P, "SlenDH_r <= (STREAM && slD_r) ? hh_len : '0;", "SlenDH_r <= '0;", [MX]),
-    ("open_index", P, "so_idx <= opi_r;  ", "so_idx <= opsi;  ", [BR, MX]),
+    ("open_index", P, "so_idx <= opi_r;  ", "so_idx <= '0;  ", [BR, MX]),
     ("start_zero", C, "rp <= {g_start, 7'd0};  rp1 <= {g_start, 7'd1};", "rp <= {g_start[5:4], 11'd0};  rp1 <= {g_start[5:4], 11'd1};", [MX, BR]),
     ("full_time", C, "(wf == 2'd2) ? w[23:8]", "(wf == 2'd2) ? {1'b0, w[22:8]}", [MX]),
     # reader

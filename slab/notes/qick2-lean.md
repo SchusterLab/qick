@@ -177,9 +177,18 @@ The stream channel, the reset copies and the CLB count can only be judged in the
 
 If the image still fails in the accumulators' sum: add two of the three in one register and the third with the slot base (about 130 LUT a player, not done).
 
-Checks of the second version: CHECKS
+Checks of the second version (simulated), all passing:
+
+- Player: 358 cases on the default build and four slim ones, slim against default in lockstep, 400 cases with one to four and eight frames;
+  33 slim, 23 frame, 3 shared-compare and 37 first-list mutants (one of these known to be equivalent, the rest caught). Seven slim mutants are new.
+  `mutants.py` now also replays a slim mutant against the model when lockstep shows nothing: five change code that both players share, which
+  lockstep cannot show. That holds for the first version's list too, so "all caught" there was not shown by lockstep alone.
+- Player with generator against the emulator, default and slim: DAC words and latencies as before.
+- Generator, ten runs, 22 mutants; readout, five configurations, 25 mutants; corner values of both.
+- Streaming bench, nine runs, 44 mutants (four new).
+- Core bench in full length: `s3-bf1-chip-frames`, `-stream2`, `-n35-avg`. Python tests: 653.
 
 ## Open
 
-- The 16-channel build. DSP and block RAM columns add wire, which an OOC run does not show.
+- The 16-channel build of the second version. DSP and block RAM columns add wire, which an OOC run does not show.
 - Block RAM is now the fuller resource; interpolated envelopes and the result DMA should be planned against it.
