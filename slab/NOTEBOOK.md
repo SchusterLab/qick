@@ -2872,3 +2872,9 @@ yet. `slab/notes/qick2-stream-rtl.md`, section 8.
 `x16-bfg1` (20 mA DACs) meets timing and runs on a board: identity, chosen sequences and combined readout bits pass. 16 channels streaming at one gate
 per 3.7 ns ran dry: the interconnect in front of the DDR4 controller switched on the PS clock (100 MHz). Fixed in the generator, with a check in the
 build and a rate measurement in q2t17; the image is being built again. `slab/notes/qick2-stream-rtl.md`, section 9.
+
+## 2026-12-27, afternoon: 16 channels stream at the full rate on a board
+
+The image with the interconnect on the memory clock (`x16-bfg1b`, commit 669a4f43b) meets setup (0.000 ns), hold (+0.001 ns) and bus skew, and passes on
+the board: identity, 100000 gates on each of 16 channels at one byte per 3.7 ns, underrun flags, chosen sequences, phase frames at the default rate and
+combined readout bits. Memory path measured at 6.8 GB/s (3.2 before).

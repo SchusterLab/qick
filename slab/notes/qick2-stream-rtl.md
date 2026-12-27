@@ -301,3 +301,6 @@ Measured directly (q2t17 `rate`, all 16 channels asking for more than there is):
 **Fix.** `aclk` is the memory's clock (333 MHz: 10.7 GB/s, above what the memory gives), `aclk1` the PS clock. The build stops if the generated
 interconnect switches on another clock. q2t17 has a part `rate` that measures the path on a board. **Every streaming image built before
 this fix has the limit**; with up to 11 channels at one byte per 3.7 ns, or all 16 at one per 5.6 ns, it does not matter.
+
+**After the fix, on the board** (`x16-bfg1b`, 669a4f43b): 16 channels at 1 byte per 3.7 ns (4.3 GB/s), 100000 gates each, clean; q2t17 `rate` 6.815 GB/s,
+the same as the benchmark without an interconnect (6.9). Setup 0.000 ns, hold +0.001 ns, all bus-skew checks met.
