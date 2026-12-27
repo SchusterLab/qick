@@ -2915,3 +2915,11 @@ build and a rate measurement in q2t17; the image is being built again. `slab/not
 The image with the interconnect on the memory clock (`x16-bfg1b`, commit 669a4f43b) meets setup (0.000 ns), hold (+0.001 ns) and bus skew, and passes on
 the board: identity, 100000 gates on each of 16 channels at one byte per 3.7 ns, underrun flags, chosen sequences, phase frames at the default rate and
 combined readout bits. Memory path measured at 6.8 GB/s (3.2 before).
+
+## 2026-12-27: scans for a better reset by readout (branch `lab/qick2-qubit-tests`)
+
+The branch has `lab/qick2-stream` merged, so the qubit tests run on the 16-channel image. Two new board tests, dry runs only so far:
+- **q2t23_readout** takes two readouts per shot at every combination of readout frequency, amplitude and window. It gives the separation, the
+  transitions driven by the readout, and what a reset with that readout would leave. The first estimator (second readout after a clear first one)
+  missed part of the decays, because a shot that changes inside the first window is not chosen; the likelihood of all bit patterns does not.
+- **q2t24_ef** fits frequency and amplitude of the e-f pulse from 1 and 5 pulses in a row.

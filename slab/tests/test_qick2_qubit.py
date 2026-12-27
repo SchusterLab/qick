@@ -329,3 +329,24 @@ def test_readout_scan(image, tmp_path):
 def test_readout_scan_refuses(image, tmp_path, args, what):
     rc, _, _, out = dry(image, tmp_path, "q2t23_readout", *args)
     assert rc == 3 and what in out, out[-3000:]
+
+
+# ------------------------------------------------------------------------------------------------ e-f pulse
+def test_ef_pulse_equation():
+    """On the line: sin^2 of half the angle, for one pulse and for five; off the line: the formula of a square pulse."""
+    import q2t24_ef as EF
+    env = np.exp(-0.5 * ((np.arange(640) - 319.5) / 160) ** 2)
+    for n in (1, 5):
+        for x in (0.3, 0.8, 1.0, 1.1):
+            assert abs(EF.p_flip(env, 672, n, x, 0.0, 1.0) - np.sin(n * np.pi * x / 2) ** 2) < 1e-9
+    d = 0.7 / 640                                              # cycles per sample
+    w, dd = np.pi, 2 * np.pi * 0.7
+    assert abs(EF.p_flip(np.ones(640), 640, 1, 1.0, d, 1.0) - w ** 2 / (w ** 2 + dd ** 2) * np.sin(np.hypot(w, dd) / 2) ** 2) < 1e-9
+
+
+@needs_gcc
+@pytest.mark.parametrize("plant", [["--fake-ef-scale", "1.2", "--fake-ef-df", "0.4"], ["--fake-ef-scale", "0.85", "--fake-ef-df", "-0.7"]])
+def test_ef_calibration(image, tmp_path, plant):
+    rc, ok, meas, out = dry(image, tmp_path, "q2t24_ef", "--ef-freq", "4400", "--fake-thermal", "0.2", "--fake-shelf", "0.08", *plant)
+    assert rc == 0 and ok["planted: amplitude comes back"] and ok["planted: frequency comes back"], out[-4000:]
+    assert ok["emulator: one shot of each of 27 rows plays the pulses that the bits ask for, at their times"]

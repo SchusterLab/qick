@@ -344,6 +344,8 @@ class Test:
         self.res.check('emulator: every window at its time, with its tag', [(x.T - r.marks[0], x.tag) for x in r.windows] == [(x[4], x[3]) for x in w]
                        and r.marks[-1] == S1.END | n, len(r.windows), len(w))
         self.res.check('emulator: no late, stale, underrun or overlap flag', not any(any(f.values()) for f in r.flags.values()), r.flags, 'none')
+        if not any(r['on'] for r in rows):                              # no decision in these rows
+            return
         one = [dict(prep=0, on=1, rounds=1)]
         for lat in range(40, 100, 2):                                   # the earliest decision that is not stale
             tb = drive_tables(self.board, st, 1, self.wend + lat, self.rspace + 100, 0.0)
