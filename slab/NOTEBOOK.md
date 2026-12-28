@@ -2936,3 +2936,11 @@ The branch has `lab/qick2-stream` merged, so the qubit tests run on the 16-chann
   only the ge pulse, any other 1 all pulses. `q2t22_reset --history` has it: the player remembers the last bit by the block it is in (two chains of
   decisions), no conductor code and no added latency. Up to 10 rounds now (`--rounds`; the final readout's result bit moved from 4 to 15). Dry runs with
   planted misreads: the new rule leaves less; a player that forgets the last bit is caught by the pulse count.
+- **Correction: those were not misreads.** On a board the rule above brings nothing. In rows without pulses an e that follows two g readings is followed by
+  e again in about nine of ten cases, and a ge pulse clears only about half of them: the readout lifts g for real, often by more than one level. The
+  model with single steps had put these jumps into its misread parameter.
+- **Read until it is clearly g (`q2t25_until`, the lab head's idea).** A strict threshold accepts only a clear g and the rounds end there; a clear e gets
+  pulses, in turn ge / ef ge / fh ef ge, or drawn; between the two (the second threshold) the qubit is only read again, since a pulse would excite a g. The
+  conductor decides (`sw/s3_until.c`), so every shot has its own number of rounds and the experiment starts when the qubit is ready. The host rebuilds the
+  whole plan (windows, tags, times, pulses) from the results and refuses a run that differs. Checks after the reset separate what it left from what the
+  checks themselves excite. Dry runs, emulator and two planted faults pass.

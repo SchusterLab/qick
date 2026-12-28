@@ -408,3 +408,34 @@ def test_reset_history_forgotten(image, tmp_path):
     """A player that forgets the last bit plays other pulses: caught."""
     rc, ok, meas, out = dry(image, tmp_path, "q2t22_reset", *HIST, "--dry-fault", "forget")
     assert rc == 1, out[-3000:]
+
+
+UNTIL = ("--ef-freq", "4400", "--fh-freq", "4290", "--fake-thermal", "0.2", "--fake-shelf", "0.08", "--fake-h", "0.03", "--read-us", "5", "--window-ns", "4000", "--shots", "1000",
+         "--period-us", "1500")
+
+
+@needs_gcc
+@pytest.mark.parametrize("args", [(), ("--random",), ("--g-sigma", "0.5", "--checks", "1", "--e-sigma", "3")])
+def test_until_clearly_g(image, tmp_path, args):
+    """The conductor stops at a clear g, pulses after a clear e and only reads again in between, as the emulator shows; little is left from any start."""
+    rc, ok, meas, out = dry(image, tmp_path, "q2t25_until", *UNTIL, *args)
+    assert rc == 0 and sum(k.startswith("emulator: ") for k in ok) == 3, out[-4000:]
+    v = meas["per threshold and row"]
+    for k, r in v.items():
+        assert r["gave_up"] < 0.02 and (r["rounds"] == 0) == ("no reset" in k), (k, r)
+    assert ("left" in r) == ("--checks" not in args)
+
+
+@needs_gcc
+def test_until_two_levels(image, tmp_path):
+    rc, ok, meas, out = dry(image, tmp_path, "q2t25_until", "--read-us", "5", "--window-ns", "4000", "--shots", "600", "--g-sigma", "0", "--fake-shelf", "0", "--fake-jump", "0",
+                            "--period-us", "1500")
+    assert rc == 0, out[-3000:]
+    assert max(r["checks"][0][0] for k, r in meas["per threshold and row"].items() if "reset from" in k) < 0.03
+
+
+@needs_gcc
+@pytest.mark.parametrize("fault,what", [("early", "emulator: no late"), ("order", "play the pulses")])
+def test_until_faults(image, tmp_path, fault, what):
+    rc, ok, _, out = dry(image, tmp_path, "q2t25_until", *UNTIL, "--shots", "200", "--dry-fault", fault)
+    assert rc == 1 and any(what in k and not v for k, v in ok.items()), out[-3000:]
