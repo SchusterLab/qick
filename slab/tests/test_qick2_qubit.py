@@ -450,6 +450,15 @@ def test_until_faults(image, tmp_path, fault, what):
 
 
 @needs_gcc
+@pytest.mark.parametrize("use", [("check",), ("confirm", "check")])
+def test_until_checked_by_a_gentler_readout(image, tmp_path, use):
+    """The readouts after the reset are the gentler ones: they add less, and what the reset left comes out all the same."""
+    rc, ok, meas, out = dry(image, tmp_path, "q2t25_until", *UNTIL, "--confirm-freq", "5494", "--confirm-amp", "0.15", "--gentle-for", *use, "--g-sigma", "0", "--freq-q", "1500",
+                            "--freq-r", "5494", "--shots", "1500")
+    assert rc == 0 and ok["emulator: the gentle readout where it belongs"] and ok["g+0.00: the planted leftover comes back"], out[-4000:]
+
+
+@needs_gcc
 def test_until_confirmed_by_a_gentler_readout(image, tmp_path):
     """A clear g counts only when one readout at another frequency, its axis turned towards f, confirms it."""
     rc, ok, meas, out = dry(image, tmp_path, "q2t25_until", *UNTIL, "--confirm-freq", "5486", "--confirm-turn", "33", "--fake-f-shift", "-3.1", "-1.35", "--g-sigma", "0", "--freq-q", "1500", "--freq-r", "5494",

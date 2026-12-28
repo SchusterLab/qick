@@ -11,6 +11,7 @@
      with CONFIRM: a clear g is followed by a round with the readout block CBLOCK and the template CTPL (a gentler readout): bit 0 = 0 there
        ends the rounds; else the rounds go on as before, without a pulse. The next readout then depends on the decision, so its start is
        sent after it: RSPACE - WOFF - window must be 700 G or more;
+     CONFIRM bit 1: the readouts after the rounds are the gentle ones; bit 0: a clear g needs one, as above;
      then NVERIFY readouts, RSPACE apart, that no decision follows.
    The next shot starts RELAX after the last readout's start. The first readout is sent LEAD before it,
    the next one's start during the round before (without CONFIRM only its window's tag depends on the decision).
@@ -30,7 +31,7 @@ int main(void) {
   uint32_t ro = (uint32_t)P[6], rblock = (uint32_t)P[7], maxr = (uint32_t)P[8], nv = (uint32_t)P[9];
   uint32_t tpre = (uint32_t)P[10], rspace = (uint32_t)P[11], nrows = (uint32_t)P[12], tpl = (uint32_t)P[13];
   uint32_t decide = (uint32_t)P[14], npulse = (uint32_t)P[15], pulse0 = (uint32_t)P[16], x = (uint32_t)P[17], p = 0;
-  uint32_t confirm = (uint32_t)P[18], cblock = (uint32_t)P[19], ctpl = (uint32_t)P[20];
+  uint32_t gentle = (uint32_t)P[18], confirm = gentle & 1, soft = gentle >> 1, cblock = (uint32_t)P[19], ctpl = (uint32_t)P[20];
   uint64_t relax = (uint32_t)P[1], lead = (uint32_t)P[2];
   uint64_t T = (q2_time() + lead + 1000) & ~1ull;
   q2_mark((uint32_t)T);
@@ -42,11 +43,11 @@ int main(void) {
     uint64_t R = T + tpre;
     while (q2_time() + lead < R) {
     }
-    q2_start_at(read, rblock, R + Q2_PLAYER_OFFSET);
+    q2_start_at(read, soft && !(row & 2) ? cblock : rblock, R + Q2_PLAYER_OFFSET);
     if (row & 2)
       for (uint32_t j = 0, now = 0; j < maxr; j++) {        /* now: this round is the gentle one */
         q2_window(ro, now ? ctpl : tpl, R + woff, 0, Q2_TAG_LAST | Q2_TAG_BIT2(1) | p << 4);
-        if (!confirm) q2_start_at(read, rblock, R + rspace + Q2_PLAYER_OFFSET);     /* a readout follows whatever this one shows: sent before the decision */
+        if (!gentle) q2_start_at(read, rblock, R + rspace + Q2_PLAYER_OFFSET);     /* a readout follows whatever this one shows: sent before the decision */
         uint32_t r = q2_wait_result();
         q2_ack();
         if (!now && (r & 3u) == 3u) {
@@ -61,18 +62,19 @@ int main(void) {
           }
         }
         uint32_t clear = !(r & 1u), next = confirm && !now && clear && j + 1 < maxr;
-        if (confirm) q2_start_at(read, next ? cblock : rblock, R + rspace + Q2_PLAYER_OFFSET);     /* after the pulse, which is in a hurry */
+        uint32_t end = (clear && (now || !confirm)) || j + 1 == maxr;
+        if (gentle) q2_start_at(read, next || (end && soft) ? cblock : rblock, R + rspace + Q2_PLAYER_OFFSET);     /* after the pulse, which is in a hurry */
         R += rspace;
-        if (clear && (now || !confirm)) break;
+        if (end) break;
         now = next;
       }
     for (uint32_t c = 0; c < nv; c++, R += rspace) {
       if (c) {
         while (q2_time() + lead < R) {
         }
-        q2_start_at(read, rblock, R + Q2_PLAYER_OFFSET);
+        q2_start_at(read, soft ? cblock : rblock, R + Q2_PLAYER_OFFSET);
       }
-      q2_window(ro, tpl, R + woff, 0, Q2_TAG_BIT | c << 9 | p << 4 | 4u);
+      q2_window(ro, soft ? ctpl : tpl, R + woff, 0, Q2_TAG_BIT | c << 9 | p << 4 | 4u);
     }
     T = R - rspace + relax;
     if (++p == nrows) p = 0;
