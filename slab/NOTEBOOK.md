@@ -2944,3 +2944,7 @@ The branch has `lab/qick2-stream` merged, so the qubit tests run on the 16-chann
   conductor decides (`sw/s3_until.c`), so every shot has its own number of rounds and the experiment starts when the qubit is ready. The host rebuilds the
   whole plan (windows, tags, times, pulses) from the results and refuses a run that differs. Checks after the reset separate what it left from what the
   checks themselves excite. Dry runs, emulator and two planted faults pass.
+- First board run: the reset works from rest, e, f and h with every window and pulse as the results ask for. With a shorter round every run was refused:
+  the readout tone started late. The program sent the next readout's start after the decision, 414 G after the window's end; that is too short on a board
+  (629 G was enough) and the emulator had not shown it: its conductor is faster than the real one (as in q2t04). Now the start goes out before the
+  decision, because a readout follows in any case; only the tag of its window depends on the result.

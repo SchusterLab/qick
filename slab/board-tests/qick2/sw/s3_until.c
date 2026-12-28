@@ -9,7 +9,8 @@
        both 1: excited: one of the NPULSE pulse blocks from PULSE0 on at R + DECIDE, in turn, or drawn when SEED is not 0;
        after MAXR rounds the shot goes on in any case;
      then NVERIFY readouts, RSPACE apart, that no decision follows.
-   The next shot starts RELAX after the last readout's start. A round is sent LEAD before it, or as soon as the decision is known.
+   The next shot starts RELAX after the last readout's start. The first readout is sent LEAD before it,
+   the next one's start during the round before (only its window's tag depends on the decision).
    MARK: T0; at the end 0x80000000 | the number of shots.
    Tag of a round: LAST | second bit to bit 1 | p << 4; of a check: 0x4000 | k << 9 | p << 4 | 4.
    Parameter block (Q2_PARAMS, int32):
@@ -34,12 +35,13 @@ int main(void) {
     }
     if (row & 1) q2_start_at(drive, row >> 8 & 255, T + Q2_PLAYER_OFFSET);
     uint64_t R = T + tpre;
+    while (q2_time() + lead < R) {
+    }
+    q2_start_at(read, rblock, R + Q2_PLAYER_OFFSET);
     if (row & 2)
       for (uint32_t j = 0; j < maxr; j++) {
-        while (q2_time() + lead < R) {
-        }
-        q2_start_at(read, rblock, R + Q2_PLAYER_OFFSET);
         q2_window(ro, tpl, R + woff, 0, Q2_TAG_LAST | Q2_TAG_BIT2(1) | p << 4);
+        q2_start_at(read, rblock, R + rspace + Q2_PLAYER_OFFSET);     /* a readout follows whatever this one shows: sent before the decision */
         uint32_t r = q2_wait_result();
         q2_ack();
         if ((r & 3u) == 3u) {
@@ -56,11 +58,13 @@ int main(void) {
         R += rspace;
         if (!(r & 1u)) break;
       }
-    for (uint32_t k2 = 0; k2 < nv; k2++, R += rspace) {
-      while (q2_time() + lead < R) {
+    for (uint32_t c = 0; c < nv; c++, R += rspace) {
+      if (c) {
+        while (q2_time() + lead < R) {
+        }
+        q2_start_at(read, rblock, R + Q2_PLAYER_OFFSET);
       }
-      q2_start_at(read, rblock, R + Q2_PLAYER_OFFSET);
-      q2_window(ro, tpl, R + woff, 0, Q2_TAG_BIT | k2 << 9 | p << 4 | 4u);
+      q2_window(ro, tpl, R + woff, 0, Q2_TAG_BIT | c << 9 | p << 4 | 4u);
     }
     T = R - rspace + relax;
     if (++p == nrows) p = 0;

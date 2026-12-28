@@ -12,7 +12,8 @@ A shot gives up after --max-rounds. No pulse follows an accepted g: its error is
 Rows, in random order in every pass: at rest without any reset; the reset from rest, after pi ge, after pi ge + ef (f), and after pi ge
 + ef + fh (h). Every shot ends with --checks readouts that decide nothing. For every --g-sigma:
   rounds       mean, 95 % of the shots, and how many gave up.
-  e cloud      in each check, from a fit with the calibrated clouds. The checks themselves excite the qubit:
+  e cloud      in each check, from a fit with the calibrated clouds; the first one also without the shots that gave up (an experiment can
+               mark and drop them). The checks themselves excite the qubit:
   left         what the reset left at the start of the first check: the first check less the lift within itself, which comes from the step
                to the second check (assumed even over the readout pulse).
 The run is not used unless every window is at the time and with the tag that the results so far ask for, every pulse is counted, every bit is
@@ -327,15 +328,17 @@ def measure(u, t):
             b = a[a[:, 0] == i]
             e = [LV.excited_weight(b[:, 3 + k], *t.clouds) for k in range(args.checks)]
             r = dict(shots=len(b), rounds=float(b[:, 1].mean()), rounds95=float(np.quantile(b[:, 1], 0.95)), gave_up=float((b[:, 2] == 0).mean()) if rows[i]['on'] else 0.0, checks=e)
+            if rows[i]['on']:
+                r['accepted'] = LV.excited_weight(b[b[:, 2] == 1][:, 3], *t.clouds)
             if args.checks > 1:
                 f = u.a_frac
                 r['left'] = (e[0][0] - f * (e[1][0] - e[0][0]), float(np.hypot((1 + f) * e[0][1], f * e[1][1])))
             if board.fake:
                 r['true'] = float(b[:, -1].mean())
             out[key, nm] = r
-            print('    %-16s rounds %.2f, 95 %% within %.0f, gave up %.4f; e cloud in the checks %s%s%s' % (
+            print('    %-16s rounds %.2f, 95 %% within %.0f, gave up %.4f; e cloud in the checks %s%s%s%s' % (
                 nm, r['rounds'], r['rounds95'], r['gave_up'], '  '.join('%.4f+-%.4f' % v for v in e),
-                '; left %.4f+-%.4f' % r['left'] if 'left' in r else '', '; planted %.4f' % r['true'] if board.fake else ''))
+                '; first check without those that gave up %.4f+-%.4f' % r['accepted'] if 'accepted' in r else '', '; left %.4f+-%.4f' % r['left'] if 'left' in r else '', '; planted %.4f' % r['true'] if board.fake else ''))
     u.run.finish()
     if not out:
         return
