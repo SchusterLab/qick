@@ -96,7 +96,7 @@ q2_pp #(.AW(11), .BW(21)) pp (
    .bclk(mclk), .b_in({m_seq, m_start, m_vis, m_eos}), .b_out({m_oseq, m_oidx, m_rdb}));
 
 logic ne, stall, issue, dead;
-(* keep = "true", dont_touch = "true" *) logic ren = 1'b1;     // !stall again, for the ring's RAMs alone: they can be far away
+(* keep = "true", dont_touch = "true" *) logic [3:0] ren = '1;     // !stall again, one for each of the ring's RAMs: they can be far away
 logic flush;
 assign flush = so_valid || grst;
 assign issue = ne && !stall;
@@ -130,17 +130,19 @@ end
 
 // ---- ring: write 32 B, read 8 B (each RAM gives 16 bits of every word)
 logic [63:0] q;
+generate for (genvar r = 0; r < 4; r++) begin : G_ring
 xpm_memory_sdpram #(
-   .MEMORY_SIZE(1 << (RBW + 13)), .MEMORY_PRIMITIVE("block"), .CLOCKING_MODE("independent_clock"),
-   .WRITE_DATA_WIDTH_A(256), .BYTE_WRITE_WIDTH_A(256), .ADDR_WIDTH_A(RBW + 5),
-   .READ_DATA_WIDTH_B(64), .ADDR_WIDTH_B(RBW + 7), .READ_LATENCY_B(2), .WRITE_MODE_B("no_change"),
+   .MEMORY_SIZE(1 << (RBW + 11)), .MEMORY_PRIMITIVE("block"), .CLOCKING_MODE("independent_clock"),
+   .WRITE_DATA_WIDTH_A(64), .BYTE_WRITE_WIDTH_A(64), .ADDR_WIDTH_A(RBW + 5),
+   .READ_DATA_WIDTH_B(16), .ADDR_WIDTH_B(RBW + 7), .READ_LATENCY_B(2), .WRITE_MODE_B("no_change"),
    .MEMORY_INIT_FILE("none"), .MEMORY_INIT_PARAM("0"), .USE_MEM_INIT(0), .MESSAGE_CONTROL(0),
    .ECC_MODE("no_ecc"), .AUTO_SLEEP_TIME(0), .WAKEUP_TIME("disable_sleep"), .USE_EMBEDDED_CONSTRAINT(0),
    .MEMORY_OPTIMIZATION("true")
 ) ring (
-   .clka(mclk), .ena(1'b1), .wea(m_we), .addra(m_waddr), .dina(m_wdata),
-   .clkb(gclk), .enb(ren), .regceb(ren), .rstb(1'b0), .addrb(rp[RBW+6:0]), .doutb(q),
+   .clka(mclk), .ena(1'b1), .wea(m_we), .addra(m_waddr), .dina({m_wdata[192+16*r +: 16], m_wdata[128+16*r +: 16], m_wdata[64+16*r +: 16], m_wdata[16*r +: 16]}),
+   .clkb(gclk), .enb(ren[r]), .regceb(ren[r]), .rstb(1'b0), .addrb(rp[RBW+6:0]), .doutb(q[16*r +: 16]),
    .sleep(1'b0), .injectsbiterra(1'b0), .injectdbiterra(1'b0), .sbiterrb(), .dbiterrb());
+end endgenerate
 logic v1, v2;
 always_ff @(posedge gclk) begin
    if (!stall) begin v1 <= issue;  v2 <= v1; end
@@ -155,9 +157,9 @@ generate if (RAW) begin : G_raw
    always_ff @(posedge gclk) begin
       if (push) m[wp] <= q;
       wp <= wp + push;  rq <= rq + pop;  n <= n + push - pop;
-      stall <= n >= 6'd27;  ren <= n < 6'd27;
+      stall <= n >= 6'd27;  ren <= {4{n < 6'd27}};
       w_valid <= push || (n > 6'(pop));
-      if (flush) begin wp <= '0;  rq <= '0;  n <= '0;  w_valid <= 1'b0;  stall <= 1'b0;  ren <= 1'b1; end
+      if (flush) begin wp <= '0;  rq <= '0;  n <= '0;  w_valid <= 1'b0;  stall <= 1'b0;  ren <= '1; end
    end
    assign w_data = m[rq];
    assign sh_we = 1'b0;  assign sh_dat = '0;  assign sr_we = 1'b0;  assign sr_dat = '0;
@@ -216,8 +218,8 @@ end else begin : G_unp
       if (bwe) bm[bwp] <= bd;
       bwp <= bwp + bwe;  brp <= brp + bpop;  bn <= bn + bwe - bpop;
       bne <= bwe || (bn > 6'(bpop));
-      stall <= bn >= 6'd26 || !sh_room;  ren <= bn < 6'd26 && sh_room;
-      if (flush) begin bwp <= '0;  brp <= '0;  bn <= '0;  bne <= 1'b0;  stall <= 1'b0;  ren <= 1'b1; end
+      stall <= bn >= 6'd26 || !sh_room;  ren <= {4{bn < 6'd26 && sh_room}};
+      if (flush) begin bwp <= '0;  brp <= '0;  bn <= '0;  bne <= 1'b0;  stall <= 1'b0;  ren <= '1; end
    end
 
    // ---- B: one record per cycle

@@ -1338,7 +1338,7 @@ def test_cmd_slice(tmp_path):
         assert (f"u_cslice{k} (.clk(gclk), .rstn(gr_k{k}), .s_tdata(mg_tdata[168*{k} +: 168]), "
                 f".s_tvalid(mg_tvalid[{k}]), .s_tready(mg_tready[{k}])") in core
         assert f".m_tdata(pc_tdata[168*{k} +: 168]), .m_tvalid(pc_tvalid[{k}]), .m_tready(pc_tready[{k}]));" in core
-        assert f"gr_k{k} <= g_rs[3];" in core
+        assert f"gr_k{k} <= g_rsc[" in core
     # the merge feeds the slices only; every target still takes pc_*
     assert "assign mg_tdata[168*gi +: 168] = c_sel[gi] ? c_tdata : cmd_tdata[168*gi +: 168];" in core
     assert "assign pc_tdata[168*gi" not in core and "c_tready = |(c_sel & mg_tready)" in core
@@ -1347,7 +1347,7 @@ def test_cmd_slice(tmp_path):
     for r in P1["readouts"]:
         assert f".s_tdata(pc_tdata[168*{r['target']} +: 168])" in core
     # away from the merge, the slices and the resets, the core is the one without the option
-    keep = lambda ln: not any(x in ln for x in ("u_cslice", ".m_tdata(pc_tdata", "mg_t", "gr_", "cmd_slice",
+    keep = lambda ln: not any(x in ln for x in ("u_cslice", ".m_tdata(pc_tdata", "mg_t", "gr_", "g_rsc", "cmd_slice",
                                                 "CFG_HASH", "Every output of a slice", "route from the conductor",
                                                 "reset copy. Commands"))
     ren = core0
@@ -1367,7 +1367,7 @@ def test_cmd_slice(tmp_path):
     for f in sorted(os.listdir(os.path.join(Q2, "configs"))):
         cx, _ = schema.normalize(schema.load(os.path.join(Q2, "configs", f)))
         assert bool((cx["conductor"] or {}).get("cmd_slice")) == (f in ("x16-ref.toml", "x16-slim.toml", "x16-stream.toml", "x16-frames3.toml",
-                                                                         "x16-bfg1.toml")), f
+                                                                         "x16-bfg1.toml", "x16-slim-bfg1.toml")), f
 
 
 def test_emulator_cmd_slice(tmp_path):

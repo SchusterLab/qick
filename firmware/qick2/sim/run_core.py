@@ -393,7 +393,8 @@ def main():
     strm = None
     if schema.player_stream(c):
         strm = stream_phase(P, v, reg, push)
-        RO_BASE += 40000                               # the readout phase's fixed times come after it
+        # the readout phase's fixed times come after it, and after its own loads (about 14000 more per tone beyond two)
+        RO_BASE += 40000 + 35000 * max(0, len(P["tones"]) - 2)
     short = bool(os.environ.get("Q2_SHORT"))              # only the streaming, frames and bits cases after the players' own
     ro = None
     if P["readouts"] and not short:

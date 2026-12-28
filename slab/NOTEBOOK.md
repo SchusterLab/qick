@@ -2861,6 +2861,19 @@ The first build with three frames missed setup by 0.305 ns. Shorter paths in the
 -0.058 ns, 475 endpoints; hold and bus skew met. Place directive `ExtraNetDelay_high` looks best. Diagnosis, table and builds:
 `slab/notes/qick2-stream-rtl.md`, section 8.
 
+## 2026-12-26: about 30 % fewer LUTs for the 16-channel image, measured per block
+
+Sine arithmetic of the generator and readout, and the player's slot accumulators, moved into DSP blocks. Routed out of context:
+generator 4581 to 1932 LUT, readout 5348 to 1539, player 5840 to 5093, slack about the same or better except the readout (+0.74 to
++0.62 ns). About 70k LUT less for the image (estimate). Outputs and cycle counts unchanged. No 16-channel build yet. `slab/notes/qick2-lean.md`.
+
+## 2026-12-26: second version of the lean blocks, for the timing of the 16-channel image
+
+The failing paths of the first version's 16-channel builds after phys-opt (0.06 to 0.09 ns short) are nearly all older paths of the player and stream channel,
+mostly wire and clock skew. The CLB count is set by flip-flops. Changed: long delays as SRLs, slot steps in the DSPs, no logic behind the
+block word RAM, copies for far wires. Routed out of context: player 12524 to 11212 flip-flops, generator 9546 to 6839, readout 5169 to
+3929; slack within 0.03 ns or better. Not in an image yet. `slab/notes/qick2-lean.md`.
+
 ## 2026-12-26, evening: a 16-channel image with streaming and three frames meets timing
 
 `x16-frames3` (4 slots, streaming, readout bits, 4 readouts) from commit 44e8b4630: setup 0.000 ns, hold +0.006 ns, bus skew met, routing clean, no

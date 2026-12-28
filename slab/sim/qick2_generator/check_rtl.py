@@ -18,6 +18,8 @@ Sections (cycles of the schedule):
   quad      order-2 chains (Gaussian, cosine, flat-top edges from qick.drivers.gain_segments)
             on outsel 1 and 0, and single segments with random curvature landing on targets
 Random entries with ramps also carry a random gacc (any exponent: wrap and saturation).
+GEN_CORNERS=<seed> in the environment: corner values instead (extreme gains, I and Q at full scale together,
+boundary and negative frequencies, the time counter wrapping).
 Needs Vivado's xsim (through /opt/xilinx/vivado-shell).
 """
 import os, subprocess, sys
@@ -37,16 +39,38 @@ CONFIGS = {   # name: (SR, RAMPS, BB, COMPAT_HALF, GORD, MOD)   MOD 2: input tie
 }
 ZREF = {"fullz": "full", "basez": "base"}      # MOD on, input zero: output must equal these
 L, NE, NT, NC = 16, 12, 9, 1500
-rng = np.random.default_rng(11)
+# GEN_CORNERS=<seed>: the same sections with corner values (corner() below), 280 starts on consecutive clocks,
+# and the sample time starting T_WRAP clocks before it wraps 2^32
+CORNERS = int(os.environ.get("GEN_CORNERS", 0))
+T_WRAP = 700 if CORNERS else 0
+if CORNERS: NC = 1700
+rng = np.random.default_rng(CORNERS or 11)
+FS = [32767, -32768]
+
+def corner(p):
+    """Extreme values: gain, frequency (0, half the rate, one step either side, small negative), phase one step
+    around every octant and every step of the sine table, dc, ramp rates."""
+    m = (1 << 32) - 1
+    p["gain"] = int(rng.choice(FS + FS + [-32767, 0, 1, -1, 16384]))
+    k = int(rng.integers(0, 8))
+    p["pinc"] = [0, 1, m, 1 << 31, (1 << 31) - 1, (1 << 31) + 1, int(rng.integers(0, 8)) << 29,
+                 m - int(rng.integers(0, 1 << 24))][k] & m
+    if rng.random() < 0.3: p["pinc"] = int(rng.integers(1 << 31, 1 << 32))
+    b = int(rng.integers(0, 8)) << 29 if rng.random() < 0.6 else int(rng.integers(0, 1 << 11)) << 21
+    p["phase"] = (b + int(rng.integers(-2, 3))) & m
+    p["dc"] = int(rng.choice([0, 0, 0, 0, 0, 0, 32767, -32768]))
+    if p["frate"]: p["frate"] = int(rng.choice([1, (1 << 48) - 1, 1 << 47, (1 << 47) - 1, int(rng.integers(0, 1 << 48))]))
+    if p["grate"]: p["grate"] = int(rng.choice([(1 << 31) - 1, -(1 << 31), 1, -1, int(rng.integers(-(1 << 22), 1 << 22))]))
+    return p
 work = os.path.abspath(sys.argv[1])
 names = sys.argv[2:] or list(CONFIGS)
 # pipeline options (cand_gen_core.sv PIPE_*), from the environment, e.g. GEN_PIPE="PIPE_IN=1 PIPE_DSP=3";
 # the expected latencies follow them (gen_model.latency)
 PIPE = dict(kv.split("=") for kv in os.environ.get("GEN_PIPE", "").split())
 PIPE = {k: int(v) for k, v in PIPE.items()}
-assert set(PIPE) <= {"PIPE_IN", "PIPE_PH", "PIPE_DSP", "PIPE_OUT", "FOLD_NEG", "TAY_DSP", "OS_ENV", "HOLD"}, PIPE   # last four: area only
-# OS_ENV=0 (no outsel 2, 3) and HOLD=0 (no hold of the last sample): the schedule keeps to what those builds play
-OS_ENV, HOLD = PIPE.get("OS_ENV", 1), PIPE.get("HOLD", 1)
+assert set(PIPE) <= {"PIPE_IN", "PIPE_PH", "PIPE_DSP", "PIPE_OUT", "FOLD_NEG", "TAY_DSP", "FOLD_DSP", "TH_DSP", "OS_ENV", "OS_DDS", "HOLD"}, PIPE   # from FOLD_NEG on: area only
+# OS_ENV=0 (no outsel 2, 3), OS_DDS=0 (no outsel 1) and HOLD=0 (no hold of the last sample): the schedule keeps to what those builds play
+OS_ENV, OS_DDS, HOLD = PIPE.get("OS_ENV", 1), PIPE.get("OS_DDS", 1), PIPE.get("HOLD", 1)
 if PIPE: print(f"pipeline options {PIPE}: +{gm.pipe_clocks(PIPE)} clocks")
 os.makedirs(work, exist_ok=True)
 
@@ -68,12 +92,14 @@ def entry(**kw):
         p["toframe"] = int(rng.random() < 0.5)
         if rng.random() < 0.5:  # gain curvature (order-2 builds), any exponent
             p["gacc"] = int(rng.integers(0, 1 << 28))
+    if CORNERS: p = corner(p)
     p.update(kw)
     return p
 
 def put(c, sub, p):
     assert c not in cmds, c
     if not OS_ENV: p["outsel"] &= 1
+    if not OS_DDS: p["outsel"] &= 2
     if not HOLD: p["hold"] = 0
     cmds[c] = (sub, p)
 
@@ -106,7 +132,7 @@ for _ in range(6):                                     # end at lane a, next sta
     put(c + 2, b, entry(dur=25))
     c += 6
 sections.append(("shared", s0, c)); s0 = c
-for _ in range(100):                                   # dense
+for _ in range(280 if CORNERS else 100):               # dense
     put(c, int(rng.integers(0, 16)), entry(dur=int(rng.integers(1, 41)))); c += 1
 c += 4
 sections.append(("dense", s0, c)); s0 = c
@@ -115,6 +141,7 @@ for _ in range(8):                                     # chirps
     p["frate"] = int(rng.integers(0, 1 << 48)) if rng.random() < 0.5 else int(rng.integers(0, 1 << 32))
     p["grate"] = int(rng.integers(-(1 << 18), 1 << 18)); p["toframe"] = 1
     p["gain"] = int(rng.integers(-20000, 20000))
+    if CORNERS: p = corner(p)
     put(c, int(rng.integers(0, 16)), p); c += p["dur"] // 16 + 2
 sections.append(("chirp", s0, c)); s0 = c
 landing = []
@@ -194,6 +221,7 @@ with open(f"{work}/tab.hex", "w") as f:
         f.write(f"{w:064x}\n")
 env = rng.integers(-23170, 23171, (1 << NE, L, 2), dtype=np.int64)
 env[:, :, :][rng.random((1 << NE, L)) < 0.02] = 32767          # some full-scale samples
+if CORNERS: env = rng.choice([32767, 32767, -32768, -32768, -32767, 0, 1, -1, 23170], (1 << NE, L, 2)).astype(np.int64)
 with open(f"{work}/env.hex", "w") as f:
     for a in range(1 << NE):
         w = 0
@@ -215,7 +243,7 @@ with open(f"{work}/sched.hex", "w") as f:
             f.write("0000\n")
 
 ip = os.path.normpath(f"{here}/../../../firmware/ip/axis_sg_b_v1/src")
-for name in [f"{here}/cand_gen.sv", f"{ip}/cand_gen_core.sv", f"{ip}/cand_gen_pkg.sv", f"{here}/tb_cand_gen.sv"]:
+for name in [f"{here}/cand_gen.sv", os.environ.get("GEN_CORE", f"{ip}/cand_gen_core.sv"), f"{ip}/cand_gen_pkg.sv", f"{here}/tb_cand_gen.sv"]:
     subprocess.run(["cp", name, work], check=True)
 
 def run(cfgname):
@@ -225,9 +253,9 @@ def run(cfgname):
         subprocess.run(["cp", f"{work}/{fn}", d], check=True)
     subprocess.run(["cp", f"{work}/{'modz' if MOD == 2 else 'mod'}.hex", f"{d}/mod.hex"], check=True)
     gen = " ".join(f"-generic_top {k}={v}" for k, v in
-                   dict(SR=SR, RAMPS=RAMPS, BB=BB, COMPAT_HALF=HALF, GORD=GORD, MOD=int(MOD > 0), NC=NC, **PIPE).items())
-    script = (f"set -e; cd {d}; xvlog -sv cand_gen_pkg.sv cand_gen_core.sv cand_gen.sv tb_cand_gen.sv > xvlog.log; "
-              f"xelab -debug off {gen} tb_cand_gen -s tb > xelab.log; xsim tb -R > xsim.log")
+                   dict(SR=SR, RAMPS=RAMPS, BB=BB, COMPAT_HALF=HALF, GORD=GORD, MOD=int(MOD > 0), NC=NC, T_START=((1 << 32) - 16 * T_WRAP) & 0xFFFFFFFF, **PIPE).items())
+    script = (f"set -e; cd {d}; xvlog -sv cand_gen_pkg.sv cand_gen_core.sv cand_gen.sv tb_cand_gen.sv $XILINX_VIVADO/data/verilog/src/glbl.v > xvlog.log; "
+              f"xelab -debug off {gen} tb_cand_gen glbl -L unisims_ver -s tb > xelab.log; xsim tb -R > xsim.log")
     for attempt in range(2):
         r = subprocess.run(["/opt/xilinx/vivado-shell", "bash", "-c", script])
         if r.returncode == 0: break
@@ -256,7 +284,7 @@ def run(cfgname):
             return (a[:, 0], a[:, 1], a[:, 2])
         for T0 in ([3] if not BB else [0]):
             for LM in range(5, 60):
-                y, q = gm.expected(pulses, K, env, NE, cfg, T0, mod=modarr(LM))
+                y, q = gm.expected(pulses, K, env, NE, cfg, T0 - T_WRAP, mod=modarr(LM))
                 n = min(K - D, len(got) - D)
                 ok = int((y[:n] == got[D:D + n]).all(axis=1).sum())
                 if best is None or ok > best[0]: best = (ok, T0, D, y, q, LM)
@@ -269,7 +297,7 @@ def run(cfgname):
         stepok = stepcheck(y, D, LM, T0, cfg, modarr, BB)
     else:
         for T0 in range(-6, 7):
-            y, q = gm.expected(pulses, K, env, NE, cfg, T0)
+            y, q = gm.expected(pulses, K, env, NE, cfg, T0 - T_WRAP)
             for D in range(15, 60):
                 n = min(K - D, len(got) - D)
                 ok = int((y[:n] == got[D:D + n]).all(axis=1).sum())
@@ -285,6 +313,7 @@ def run(cfgname):
         nb = int((y[sl] != got[D + a:D + min(b + 3, n)]).any(axis=1).sum())
         active = int((y[sl] != 0).any(axis=1).sum())
         print(f"    {name:9s} clocks {a}-{b}: {'all match' if nb == 0 else f'{nb} differ'} ({active} non-zero words)")
+    print(f"    samples at +/- full scale: {int((y == 32767).sum())} / {int((y == -32768).sum())}")
     if len(bad):
         print("    first mismatching clocks:", bad[:10].tolist())
     # landing check on the model output (and so on the RTL when it matches)
