@@ -2948,3 +2948,5 @@ The branch has `lab/qick2-stream` merged, so the qubit tests run on the 16-chann
   the readout tone started late. The program sent the next readout's start after the decision, 414 G after the window's end; that is too short on a board
   (629 G was enough) and the emulator had not shown it: its conductor is faster than the real one (as in q2t04). Now the start goes out before the
   decision, because a readout follows in any case; only the tag of its window depends on the result.
+- With that change the shorter rounds run clean on the board: no late start, every window and pulse as the results ask for. Drawn pulses need more rounds
+  than pulses in turn from the higher levels, and are not better in what is left, so in turn stays the default.
