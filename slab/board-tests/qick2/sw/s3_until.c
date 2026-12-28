@@ -49,8 +49,6 @@ int main(void) {
         if (!confirm) q2_start_at(read, rblock, R + rspace + Q2_PLAYER_OFFSET);     /* a readout follows whatever this one shows: sent before the decision */
         uint32_t r = q2_wait_result();
         q2_ack();
-        uint32_t clear = !(r & 1u), next = confirm && !now && clear && j + 1 < maxr;
-        if (confirm) q2_start_at(read, next ? cblock : rblock, R + rspace + Q2_PLAYER_OFFSET);
         if (!now && (r & 3u) == 3u) {
           q2_start_at(drive, pulse0 + k, R + decide + Q2_PLAYER_OFFSET);
           if (x) {                                        /* the next one is drawn: xorshift32 */
@@ -62,6 +60,8 @@ int main(void) {
             k = 0;
           }
         }
+        uint32_t clear = !(r & 1u), next = confirm && !now && clear && j + 1 < maxr;
+        if (confirm) q2_start_at(read, next ? cblock : rblock, R + rspace + Q2_PLAYER_OFFSET);     /* after the pulse, which is in a hurry */
         R += rspace;
         if (clear && (now || !confirm)) break;
         now = next;
