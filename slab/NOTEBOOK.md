@@ -2969,3 +2969,12 @@ The branch has `lab/qick2-stream` merged, so the qubit tests run on the 16-chann
 - **The readout pulse may end before the window (`--read-early-ns`, `q2t23_readout --woffs-ns --read-extra-ns`).** What is played later than the signal's travel time
   before the window's end is never seen but still excites. A window that starts as soon as the signal arrives and a pulse that ends 0.3 us before it kept the
   separation, took 1 us off a 4.6 us pulse, and the reset left less in fewer microseconds.
+
+## 2026-12-28 Qutrit benchmarking (`lab/qick2-qubit-tests`)
+
+- `q2t27_qutrit`: every qutrit Clifford is at most six half pulses on g-e and e-f (5.25 on average) and a diagonal gate that costs no time. Each pulse is one stream record
+  whose frame increment holds the diagonal gates and the light shifts; two phase frames of the drive keep the two transitions' phases. This uses streams, frames and the conductor
+  in one experiment. Dry run: the emulator plays the pulses and phases that are in the memory, and with only decoherence planted the result is the calculated limit.
+- **Tuning with the benchmark needs the couplings.** One value scanned alone gives a biased result: the four light-shift phases and two amplitudes act together (equal shifts on both
+  transitions cost nine times what opposite ones do). The curvature follows from the group, so it is computed and only the position of the maximum is fitted. A curvature fitted
+  to the data was too uncertain to be of use.
