@@ -2957,3 +2957,7 @@ The branch has `lab/qick2-stream` merged, so the qubit tests run on the 16-chann
 - **A gentler readout confirms (`--confirm-freq`).** The last readout before the experiment is the one whose own excitation nobody corrects. After a clear
   g one readout at a frequency that excites less must agree. f lies nearer to g there, so its axis is turned from e towards f (`--confirm-turn`). The block
   after a decision is then not known in advance: its start is sent after the decision, 800 G after the window's end.
+- **Result of the read-until-g reset on a board.** With four pulses in turn it ends in the same place from rest, e, f and h. What the next readout then
+  shows is mostly what that readout excites itself: with a weaker one (`--gentle-for check`) it shows less, while the estimate of what the reset left stays
+  the same within the uncertainty of the fit. That uncertainty now comes from the clouds' centres and widths, not from the number of shots. A confirming
+  readout brought no consistent gain and doubles the time: off by default.
