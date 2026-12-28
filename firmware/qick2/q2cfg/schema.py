@@ -43,6 +43,7 @@ SCHEMA = {
     "player.stream": dict(type="bool", default=False, doc="blocks whose pulses come from the PL DDR4 memory (sequence streaming, slab/notes/qick2-stream-rtl.md): players with STREAM = 1, a 16 KB ring and an unpacker per tone, one shared reader (q2_stream, region 3), and the PL DDR4 controller in the shell, which the PS writes through its second port at 0x5_0000_0000. Needs slim = true. Left out of the normalized configuration when false, so existing configurations keep their hash"),
     "player.frame_count": dict(type="int", default=3, doc="with player.frames: phase frames of every channel that does not set its own (channels[].frame_count), 1 to 8. A pulse, table or command that names a frame at or above the count is refused by the library, naming the channel; the player itself reads 0, changes no frame and sets the 'unsupported' flag"),
     "player.frames": dict(type="bool", default=False, doc="player.frame_count phase frames per tone instead of two, each with a rate, set as well as add, and a value prepared for the next load (qick2_player_axi FRAMES = 1, slab/notes/qick2-frames.md). Needs slim = true. Left out of the normalized configuration when false, so existing configurations keep their hash"),
+    "follow.loops": dict(type="int", default=0, doc="feedback during a measurement (q2_follow, region 5, slab/notes/qick2-follow.md): 1 or 2 loops that filter a readout's trace and steer a player's slot or write result bits; needs player.bits"),
     "player.bits": dict(type="bool", default=False, doc="the readouts' result bits go straight to every tone player (q2_bits, region 4, slab/notes/qick2-bits.md), with derived bits (parity, at least n of m) and a second threshold per readout, so a branch needs no conductor. Off after a load until its CTRL is written. Needs a readout, at most 16. Left out of the normalized configuration when false, so existing configurations keep their hash"),
     "player.start_queue": dict(type="int", default=8, doc="startAt commands each tone player holds before their times (8, 16, 32; power of two; 64 needs a redesign of the queue). One more is dropped and sets the player's cmd_lost flag. Each slot has its own time comparators: see the cost in slab/notes/qick2-top.md, \"Queue depths\". Left out of the normalized configuration at 8"),
     "dac_power": dict(type="str", default="20mA", doc="RF-DAC output current mode: \"20mA\" (default, as the stock and lab tProc designs: DAC_AVTT stays 2.5 V) or \"VOP\" (variable output power; the library raises DAC_AVTT to 3.0 V on load). The normalized configuration names 20mA and leaves VOP out, so the images built before 12-27, when VOP was the default, keep their hash"),
@@ -223,6 +224,11 @@ def _frame_count(v, where, on, p):
 BITS_DERIVED = 4      # derived entries of q2_bits
 
 
+def follow_loops(c):
+    """[follow] loops: feedback loops from a readout's trace to a player (q2_follow); 0: none."""
+    return int((c.get("follow") or {}).get("loops", 0))
+
+
 def player_bits(c):
     """[player] bits: readout result bits wired to every player (q2_bits)."""
     return bool((c.get("player") or {}).get("bits", False))
@@ -285,7 +291,7 @@ def normalize(raw):
         raise ConfigErrors(["the configuration must be a table of fields (see `q2cfg.py schema`)"])
     c = copy.deepcopy(raw)
     known_top = {"name", "description", "board", "clocks", "rf_board", "channels", "captures", "readouts",
-                 "conductor", "schema", "floorplan", "place_directive", "dac_power", "zone_guard_MHz", "generator", "player"}
+                 "conductor", "schema", "floorplan", "place_directive", "dac_power", "zone_guard_MHz", "generator", "player", "follow"}
     for k in c:
         if k not in known_top:
             p.append(f"'{k}': not a field of the configuration. Known fields: {', '.join(sorted(known_top))}.")
@@ -303,6 +309,20 @@ def normalize(raw):
         p.append(f"floorplan = {c['floorplan']!r}: one of tone-rows (each tone's player and generator in one "
                  "clock-region row by its UltraRAM), pairs (each tone's player and generator in two rows near its "
                  "DAC tile; readouts, captures and summing stages beside the converters) or none (Vivado places freely).")
+    if "follow" in c:
+        fo = c["follow"]
+        if not isinstance(fo, dict):
+            p.append("follow: a table, e.g. [follow] loops = 1.")
+        else:
+            _unknown(fo, {"loops"}, "follow", p)
+            if fo.get("loops", 0) not in (0, 1, 2) or isinstance(fo.get("loops"), bool):
+                p.append(f"follow.loops = {fo.get('loops')!r}: 0, 1 or 2.")
+            elif not fo.get("loops"):
+                c.pop("follow")
+            elif not isinstance(c.get("player"), dict) or c["player"].get("bits") is not True:
+                p.append("follow: needs [player] bits = true (the loops' bits go the same way).")
+            elif len(c.get("readouts") or []) + fo["loops"] > 16:
+                p.append("follow: at most 16 readouts and loops together.")
     if "player" in c:
         pl = c["player"]
         if not isinstance(pl, dict):

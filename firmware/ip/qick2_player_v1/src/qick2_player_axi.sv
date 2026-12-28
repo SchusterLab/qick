@@ -119,6 +119,7 @@ module qick2_player_axi #(
                                   // pulse words two bits longer; a pulse of duration 0 only updates its frame
    parameter int NFRAMES = 8,     // FRAMES = 1: frames of this tone, 1..8. A pulse in a frame k >= NFRAMES reads 0, changes no
                                   // frame and sets "unsupported"
+   parameter bit FOLLOW  = 1'b0,  // 1: slot writes also from the ports fo_*
    parameter bit BITS    = 1'b0,  // 1: result bits also from ports ro_we, ro_wd (aclk; q2_bits), beside command op 6; a
                                   // bit written by both in one cycle takes the port's value
    parameter int WW      = RAMP_WORD ? 240 : 160   // wave word width (derived; do not set)
@@ -156,6 +157,9 @@ module qick2_player_axi #(
 
    input  wire          t_clk,
    input  wire [47:0]   t_time_abs,
+   input  wire          fo_v,              // FOLLOW = 1: a slot write from q2_follow (aclk): slot, value. Taken in the first cycle without a
+   input  wire [2:0]    fo_i,              // command; a second one that comes before replaces it
+   input  wire [31:0]   fo_d,
    input  wire [15:0]   ro_we,             // BITS = 1: result-bit writes from the readouts, one per bit
    input  wire [15:0]   ro_wd,
 
@@ -332,18 +336,23 @@ always_ff @(posedge aclk) if (FRAMES) begin
    else begin fp_idx <= fpx_i;  fp_data <= fpx_d;  fpx <= 1'b0; end
    if (commit && sel_r[2:0] == 3'd6) begin fpx <= 1'b1;  fpx_i <= addr_r[3:0];  fpx_d <= data_r[0]; end
 end
+logic fp = 1'b0;  logic [2:0] fir;  logic [31:0] fdr;                   // q2_follow's slot write, waiting for a cycle without a command
+always_ff @(posedge aclk) if (FOLLOW) begin
+   fp <= (fo_v || (fp && c1.v)) && !prstS;
+   if (fo_v) begin fir <= fo_i;  fdr <= fo_d; end
+end
 always_ff @(posedge aclk) begin
    cmd_valid   <= c1.v && (c1.op == 3'd1 || c1.op == 3'd2);
    cmd_blk     <= c1.idx[BAW-1:0];
    cmd_time    <= (c1.op == 3'd1) ? tcn_r : (c1.tp ? tC1 : tT1);
-   slot_we     <= (c1.v && c1.op == 3'd3) ? NS'(1) << (c1.idx % NS) : '0;
+   slot_we     <= (c1.v && c1.op == 3'd3) ? NS'(1) << (c1.idx % NS) : (FOLLOW && fp && !c1.v) ? NS'(1) << (fir % NS) : '0;
    tslot_valid <= c1.v && c1.op == 3'd4;
    tslot_idx   <= c1.idx[SIW-1:0];
    tslot_time  <= c1.tp ? tC1 : tT1;             // (= cmd_time when tslot_valid: TS_CMD, SLIM)
    frame_we    <= (c1.v && c1.op == 3'd5) ? (FRAMES ? (c1.idx < 11'(NF) ? NF'(1) << c1.idx[2:0] : '0) : NF'(1) << (c1.idx % NF)) : '0;
    bus_we      <= ((c1.v && c1.op == 3'd6) ? c1.dat[NBUS-1:0] : '0) | (BITS ? NBUS'(ro_we) : '0);
    for (int j = 0; j < NBUS; j++) bus_wdata[j] <= (BITS && ro_we[j]) ? ro_wd[j] : c1.dat[16 + j];
-   dat         <= c1.dat;
+   dat         <= (FOLLOW && !c1.v) ? 32'(fdr) : c1.dat;
 end
 
 // ===================================================================== the player

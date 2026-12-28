@@ -16,7 +16,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 HDL = os.path.normpath(os.path.join(HERE, "..", "..", "..", "firmware", "qick2", "hdl"))
 VSH = os.environ.get("VIVADO_SHELL", "/opt/xilinx/vivado-shell")
 KEYS1, KEYS2 = ("mix", "useq", "low", "k", "sh", "d", "hold"), ("pinc", "p0", "y0", "sp", "thh", "thl", "kp", "ki", "u0", "lo", "hi")
-M = [("cos_phase", "rom[ph[31:22]]", "rom[phn[31:22]]"), ("mix_off", "mix ? c2 : 18'sd65536", "c2"), ("quadrature", "useq ? tq : ti", "ti"),
+M = [("cos_phase", "ph <= phn;", "ph <= tf ? p0 + pinc : phn;"), ("mix_off", "!mix ? 18'sd65536 : n2", "n2"), ("cos_sign", "ph[31] ^ ph[30];", "ph[31];"), ("cos_mirror", "ph[30] ? ~ph[29:22]", "ph[30] ? -ph[29:22]"), ("quadrature", "useq ? tq : ti", "ti"),
      ("round", "28'(pr4 >>> 16)", "28'((pr4 + 32768) >>> 16)"), ("leak", "a + 44'(m5) - ak", "a + 44'(m5) - (ak >>> 1)"),
      ("preset", "begin a <= a0k;  y6 <= y0;  hc <= hold;", "begin a <= a0k;  hc <= hold;"), ("no_hold", "hc <= hold;", "hc <= '0;"),
      ("hold_1", "hc <= hc - 1;", "hc <= hc == 1 ? 1 : hc - 1;"), ("polarity", "low ? y6 <= thl : y6 >= thh", "y6 >= thh"), ("edge", "low ? y6 <= thl", "low ? y6 < thl"),
@@ -66,7 +66,6 @@ def run(work, name, src, wins):
     os.makedirs(d, exist_ok=True)
     open(os.path.join(d, "dut.sv"), "w").write(src)
     shutil.copy(os.path.join(HERE, "tb_follow_loop.sv"), d)
-    shutil.copy(os.path.join(HDL, "q2_follow_cos.mem"), d)
     with open(os.path.join(d, "stim.txt"), "w") as f:
         for c, gap, i, q in wins:
             f.write(" ".join(str(x) for x in [len(i), gap] + [c.get(k, 0) for k in KEYS1] + [c[k] for k in KEYS2]) + "\n")
