@@ -1367,7 +1367,7 @@ def test_cmd_slice(tmp_path):
     for f in sorted(os.listdir(os.path.join(Q2, "configs"))):
         cx, _ = schema.normalize(schema.load(os.path.join(Q2, "configs", f)))
         assert bool((cx["conductor"] or {}).get("cmd_slice")) == (f in ("x16-ref.toml", "x16-slim.toml", "x16-stream.toml", "x16-frames3.toml",
-                                                                         "x16-bfg1.toml", "x16-slim-bfg1.toml")), f
+                                                                         "x16-bfg1.toml", "x16-slim-bfg1.toml", "x16-slim-bfg1-follow.toml")), f
 
 
 def test_emulator_cmd_slice(tmp_path):

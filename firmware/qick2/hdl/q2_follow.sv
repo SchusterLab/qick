@@ -5,10 +5,10 @@
 //            hysteresis (y >= TH_H: 1, y <= TH_L: 0). The bits enter q2_bits like those of one more readout.
 // The window is the gate: the loop starts at its first sample and ends with its last.
 //
-// All arithmetic is in R (G / 2) and equals slab/sim/qick2_follow/follow_model.py bit for bit. Per sample of the trace:
+// All arithmetic is in R (G / 2) and equals qick_lib/qick/qick2/follow.py bit for bit. Per sample of the trace:
 //   x = I or Q (27 bits);  m = x cos(2 pi p) (MIX: the phase p starts at P0 and steps by PINC per sample) or x
 //   a <- a + m - (a >> K);  y = a >> K                    one pole, time constant 2^K R clocks; a starts at Y0 << K
-// After a fire a restarts at Y0 << K and stands still for HOLD samples: the answer needs that long to reach the record.
+// A fire happens only with the fired bit on (CTRL [2]): the state alone tracks a level. After one a restarts at Y0 << K and stands still for HOLD samples: the answer needs that long to reach the record.
 //
 // Registers (AXI clock), loop k at 0x80 k. Write them while the loop's window is closed. Signed unless noted.
 //   0x00 ID    r  0x51324657          0x04 INFO  r  [7:0] loops, [15:8] readouts, [23:16] log2 of the log's depth   (loop 0 only)
@@ -31,7 +31,7 @@ module q2_follow_loop #(
 )(
    input  wire               rclk,
    input  wire               rresetn,
-   input  wire               on, mix, useq, low,
+   input  wire               on, mix, useq, low, fe,        // fe: crossings count (and restart the filter)
    input  wire [3:0]         k,
    input  wire [4:0]         sh,
    input  wire [15:0]        d,
@@ -53,7 +53,7 @@ module q2_follow_loop #(
 reg v1 = 1'b0, f1, v2 = 1'b0, f2, v3 = 1'b0, f3, v4 = 1'b0, f4, v5 = 1'b0, f5;
 reg signed [26:0] x1, x2, x3;  reg [31:0] ph;
 wire [31:0] phn = tf ? p0 : ph + pinc;
-// round(65536 cos(2 pi (i + 1/2) / 1024)), the first quarter; the rest by symmetry (follow_model.cosine)
+// round(65536 cos(2 pi (i + 1/2) / 1024)), the first quarter; the rest by symmetry (follow.cosine)
 localparam logic [16:0] QW [0:255] = '{
    17'h10000, 17'h0FFFD, 17'h0FFF8, 17'h0FFF1, 17'h0FFE7, 17'h0FFDB, 17'h0FFCC, 17'h0FFBB,
    17'h0FFA7, 17'h0FF91, 17'h0FF78, 17'h0FF5D, 17'h0FF3F, 17'h0FF1F, 17'h0FEFD, 17'h0FED8,
@@ -105,7 +105,7 @@ reg signed [27:0] y6;
 wire signed [43:0] ak = a >>> k;
 reg v6 = 1'b0;                                        // y6 comes from a filter step of this window
 reg [23:0] hc = '0;                                   // samples left to stand still
-wire fire = v6 && hc == 0 && (low ? y6 <= thl : y6 >= thh);
+wire fire = fe && v6 && hc == 0 && (low ? y6 <= thl : y6 >= thh);
 // y6 >= threshold is seen one sample after the filter step that made it; that sample's step is replaced
 reg [15:0] n = '0;  reg [3:0] st = '0;  reg state = 1'b0, pend = 1'b0;
 reg upd = 1'b0;  reg signed [27:0] yu;  reg fu, su;
@@ -249,7 +249,7 @@ for (genvar k = 0; k < NK; k++) begin : G_loop
       tv <= v && (t & rg[k][4][31:16]) == rg[k][4][15:0];  tf <= f;  ti <= i;  tq <= q;
    end
    wire bv, bf, bs, uv, uf, us;  wire signed [31:0] uu;  wire signed [27:0] uy;  wire [31:0] fires;
-   q2_follow_loop #(.LL(LL)) u (.rclk(rclk), .rresetn(rresetn), .on(ons[1]), .mix(ct[4]), .useq(ct[5]), .low(ct[6]), .k(ct[11:8]), .sh(ct[28:24]),
+   q2_follow_loop #(.LL(LL)) u (.rclk(rclk), .rresetn(rresetn), .on(ons[1]), .mix(ct[4]), .useq(ct[5]), .low(ct[6]), .fe(ct[2]), .k(ct[11:8]), .sh(ct[28:24]),
       .d(rg[k][5][15:0]), .pinc(rg[k][6]), .p0(rg[k][7]), .y0(rg[k][8][27:0]), .sp(rg[k][9][27:0]), .thh(rg[k][10][27:0]), .thl(rg[k][11][27:0]),
       .kp(rg[k][12][17:0]), .ki(rg[k][13][17:0]), .u0(rg[k][14]), .lo(rg[k][15]), .hi(rg[k][16]), .hold(rg[k][17][23:0]),
       .tv(tv), .tf(tf), .ti(ti), .tq(tq), .bv(bv), .bf(bf), .bs(bs), .uv(uv), .uu(uu), .uf(uf), .us(us), .uy(uy), .fires(fires));

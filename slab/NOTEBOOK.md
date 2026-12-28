@@ -2999,3 +2999,9 @@ The branch has `lab/qick2-stream` merged, so the qubit tests run on the 16-chann
   update. `q2_follow_loop` filters it and gives a slot value (steer a drive) and two bits (answer a jump). Design and delays:
   `notes/qick2-follow.md`. RTL equals its exact model; not in an image yet.
 - After a fire the filter must be preset and stand still until the answer shows in the record; otherwise one jump is answered several times.
+- **In the core, the library and the emulator.** `[follow] loops`; registers, log, slot writes into the players, bits through `q2_bits`. The whole core equals the
+  models to the DAC words. A sample reaches the players as bits after 36 G and as a slot value after 54 G.
+- The dry run of the board test found a design mistake that neither the loop's bench nor its model could: with only the state bit in use a crossing still restarted
+  the filter, so the state never stayed up. Bench and model agreed because both did it. Now a crossing restarts the filter only when the "fired" bit is on.
+- `run_core.py` treats a tone as the readout only when it is the second on its channel: use the `s3-bf1-chip` configurations there, not the BFG1 ones. `Q2_FOLLOW=1` runs the
+  feedback case alone, which is much shorter.

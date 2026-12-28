@@ -1,7 +1,7 @@
 # QICK II: feedback during a measurement
 
-Status: 2026-12-28. The loop's arithmetic is written and checked in simulation (`q2_follow_loop`). Not done: registers and log, the way
-into the players, the generator (`[follow]`), library, emulator, image. Nothing here has run on a board. Labels: **simulated**, **est**.
+Status: 2026-12-28. Written and simulated from the registers to the DAC words: `[follow] loops = 1` or `2` in a configuration, library
+(`Qick2Core.follow_config`, `follow_log`), emulator (`Q2Emu.follow`), board test `q2t26_follow` (dry run). Not run on a board yet. Labels: **simulated**, **est**.
 
 ## What it is for
 
@@ -20,17 +20,20 @@ oscillation), one-pole filter with time constant 2^K R clocks. Every D samples (
 - a value U0 + (KP e + KI sum e) >> SH, held between two limits, goes into one slot of one player. The player plays short pulses back to back
   with that slot as gain, phase or frequency; the phase stays continuous because it follows from absolute time.
 - two bits, "fired since the last update" and the state with hysteresis, enter `q2_bits` as those of one more readout. A block that ends in a
-  decision plays the pulse or does not. Updates and blocks have one common period, so every block finds a fresh bit.
+  decision plays the pulse or does not. A player takes a bit only if it was written since its block began (else its `stale` flag), so a block
+  must contain an update: use blocks of the update's length with a fixed phase to it, or, for the state bit, of two updates. In a block of two
+  updates the second overwrites the first: "fired" can be lost that way, the state cannot.
 
-After a fire the filter restarts at a value of choice and stands still for HOLD samples, until the answer shows in the record. Without this one jump is
+After a fire (only with the "fired" bit on; the state alone tracks a level) the filter restarts at a value of choice and stands still for HOLD samples, until the answer shows in the record. Without this one jump is
 answered several times.
 
 ## Delay
 
 | Part | G cycles | |
 |---|---|---|
-| Loop, sample to bits / to value | 14 / 34 | simulated |
-| Readout up to the trace, crossing to G, player, generator | about 100 | est from the bits path (`qick2-bits.md`) |
+| Sample at the ADC port of the fabric to the bits at the players | 36 | simulated, whole core |
+| The same to a new slot value (loop 1: one more) | 54 | simulated, whole core |
+| Player and generator, to the DAC port of the fabric | about 60 (bits: `qick2-bits.md`) | est |
 | Converters, cables, and half an update period | setup | est 0.2 to 0.3 us |
 
 So about 0.3 to 0.5 us around the loop, est. What that allows (`slab/sim/qick2_follow/sim_*.py`, simplified qubit):
@@ -40,7 +43,32 @@ So about 0.3 to 0.5 us around the loop, est. What that allows (`slab/sim/qick2_f
 - With a readout that separates the states at 3 (d')^2 per us and T1 = 221 us, jumps answered at once keep the qubit in e 97.5 % of the time;
   at 10 per us 99 %. The simulation has no excitation by the readout itself.
 
+## Use
+
+```python
+q2.bits_config(direct=[1])
+q2.ro_template(ro, 0, word, phase, nsamp, trace=True)
+q2.follow_config(0, ro, every=32, k=6, tag=0x8000, tag_mask=0x8000, steer=dict(player="drive", slot=0, u0=.., lo=.., hi=.., sp=.., ki=.., sh=..))
+q2.follow_config(0, ro, every=32, k=6, tag=0x8000, tag_mask=0x8000, answer=dict(high=.., low=.., state_bit=1))
+q2.follow_log(0)            # y, value, fired, state of the last window's first 512 updates; fires
+```
+
+The two loops write their slots one G cycle apart. If a command for the player arrives in exactly that cycle the first value waits, and the second
+replaces it: with two loops on one player, one update of the first can be lost (the next one comes D samples later).
+
 ## Checks (simulated)
 
-`python slab/sim/qick2_follow/follow_bench.py WORKDIR`: the RTL against the exact model `follow_model.py`, random settings, 92 windows per
-run, three runs: 6.9k updates and 34k fires equal; 24 of 24 mutants caught.
+- One loop: `python slab/sim/qick2_follow/follow_bench.py WORKDIR`: the RTL against the exact model `qick_lib/qick/qick2/follow.py`, random settings, three
+  runs of 92 windows, every update and fire equal; every planted mistake in the RTL caught.
+- Whole core: `Q2_FOLLOW=1 python firmware/qick2/sim/run_core.py ../configs/s3-bf1-chip-follow.toml WORKDIR`: one window over a readout tone that jumps between
+  levels. One loop steers the drive's gain, the other's state bit decides what every block of the drive plays. Slot values, bits and their times, counters, log,
+  flags and every DAC word equal the models'.
+- `slab/tests/test_qick2_follow.py`: without the option the hash and the HDL are unchanged; wrong settings are refused; registers; the board test's dry run and
+  its planted faults.
+
+Alone the loop needs 886 LUT, 695 FF, 3 DSP and half a block RAM and has 1.2 ns to spare in R (routed out of context, before the cosine table moved into LUTs).
+
+## Board test
+
+`q2t26_follow` needs only the readout tone coming back (a cable, or a device's readout line). The loop holds the received amplitude at a chosen level by
+steering the readout tone itself, then follows jumps of the level and gates the drive's pulses.

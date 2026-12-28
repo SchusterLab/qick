@@ -41,6 +41,7 @@ BLOCKS = {
     "frames_tone": dict(res=(966, 2175, 0, 0, 0), src="measured, routed OOC at 537.6 MHz: player_slim with streaming, frames less without "
                         "(slab/notes/qick2-frames.md)", clock="G", slack=0.104),
     "bits": dict(res=(536, 500, 0, 0, 0), src="LUT measured, routed in g1-bfg1-branch (two players, one readout); FF est", clock="G", slack=None),
+    "follow": dict(res=(1200, 1900, 1, 0, 3), src="the loop measured alone out of context (886 LUT, 695 FF, 3 DSP, 0.5 BRAM); registers and crossing est", clock="R", slack=1.22),
     "bits_readout": dict(res=(60, 90, 0, 0, 0), src="est (second threshold and its bit index)", clock="R", slack=None),
     # the generator with SLIM = 1, N = 12
     "generator_slim": dict(res=(1932, 9546, 12, 8, 82), src="measured, routed OOC at 537.6 MHz (slab/notes/qick2-lean.md)",
@@ -150,6 +151,8 @@ def estimate(c):
         if _s.player_bits(c):
             rows.append(("result bits to the players", 1, BLOCKS["bits"]["res"]))
             rows.append(("second threshold, per readout", len(c["readouts"]), BLOCKS["bits_readout"]["res"]))
+        if _s.follow_loops(c):
+            rows.append(("feedback loops from a readout's trace", _s.follow_loops(c), BLOCKS["follow"]["res"]))
         g = BLOCKS["generator_slim" if _s.player_slim(c) else "generator"]["res"]
         mf, mp = BLOCKS["multitone_fixed"]["res"], BLOCKS["multitone_per_tone"]["res"]
         for ch in c["channels"]:

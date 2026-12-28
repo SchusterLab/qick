@@ -537,6 +537,48 @@ class Qick2Core:
         s = self.regions['bits'].read(BITS_REGS['STATUS'])
         return [k for k in range(self.desc['bits']['derived']) if s >> k & 1]
 
+    def follow_config(self, loop, ro, every, k, tag, **kw):
+        """Feedback during a measurement ([follow] loops; slab/notes/qick2-follow.md): loop 0 or 1 follows the trace of the
+        windows of readout ``ro`` that carry ``tag`` (their template must have trace on) and steers a player's slot, or answers
+        with result bits. The other settings: qick.qick2.follow.settings; steer=dict(player=...) takes a tone's name or index.
+        The bits reach the players as those of a window do: name them in bits_config(direct=...).
+        Call it while no such window is open. Returns the settings, for the emulator (Q2Emu.follow)."""
+        from . import follow as fo
+        d = self.desc.get('follow')
+        if not d:
+            raise RuntimeError('this image has no feedback loops ([follow] loops)')
+        if not 0 <= loop < d['loops']:
+            raise ValueError('loop %r: the image has %d' % (loop, d['loops']))
+        rr = self.readout(ro)
+        if kw.get('steer') is not None:
+            kw['steer'] = dict(kw['steer'], player=self.tone(kw['steer']['player'])['index'])
+        c = fo.settings(every, k, tag, **kw)
+        c['readout'] = rr['name']
+        r, b = self.regions['follow'], fo.STEP * loop
+        r.write(b + fo.REGS['CTRL'], 0)
+        for off, v in fo.registers(c, rr['index']):
+            r.write(b + off, v)
+        return c
+
+    def follow_off(self):
+        """Turn every feedback loop off."""
+        from . import follow as fo
+        for k in range(self.desc['follow']['loops']):
+            self.regions['follow'].write(fo.STEP * k + fo.REGS['CTRL'], 0)
+
+    def follow_log(self, loop):
+        """After a window: dict(y, value, fired, state (arrays, the window's first updates, up to desc['follow']['log']), fires
+        (crossings of the whole window))."""
+        from . import follow as fo
+        r, b = self.regions['follow'], fo.STEP * loop
+        n, fires = r.read(b + fo.REGS['LOGN']), r.read(b + fo.REGS['FIRES'])
+        y, u = np.zeros(n, dtype=np.int64), np.zeros(n, dtype=np.int64)
+        for j in range(n):
+            r.write(b + fo.REGS['LADDR'], j)
+            y[j], u[j] = r.read(b + fo.REGS['LOGY']), r.read(b + fo.REGS['LOGU'])
+        v = y & 0xFFFFFFF
+        return dict(y=v - ((v >> 27) << 28), value=u - ((u >> 31) << 32), fired=y >> 31 & 1, state=y >> 30 & 1, fires=fires)
+
     @staticmethod
     def _ro_wait(r, timeout):
         t0 = time.time()

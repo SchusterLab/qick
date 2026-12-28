@@ -2,7 +2,7 @@
 `timescale 1ps/1ps
 module tb_follow_loop;
 logic clk = 0;  always #1860 clk = ~clk;
-logic rst = 0, on = 1, mix, useq, low, tv = 0, tf = 0;
+logic rst = 0, on = 1, mix, useq, low, fe, tv = 0, tf = 0;
 logic [3:0] k;  logic [4:0] sh;  logic [15:0] d;  logic [31:0] pinc, p0;  logic [23:0] hold;
 logic signed [27:0] y0, sp, thh, thl;  logic signed [17:0] kp, ki;  logic signed [31:0] u0, lo, hi;  logic signed [26:0] ti = 0, tq = 0;
 wire uv, uf, us, bv, bf, bs;  wire signed [31:0] uu;  wire signed [27:0] uy;  wire [31:0] fires;
@@ -13,7 +13,7 @@ initial begin
    int f, r, n, x, y, gap;
    f = $fopen("stim.txt", "r");  fo = $fopen("out.txt", "w");
    repeat (4) @(posedge clk);  #1 rst = 1;
-   while ($fscanf(f, "%d %d %d %d %d %d %d %d %d", n, gap, mix, useq, low, k, sh, d, hold) == 9) begin
+   while ($fscanf(f, "%d %d %d %d %d %d %d %d %d %d", n, gap, mix, useq, low, fe, k, sh, d, hold) == 10) begin
       r = $fscanf(f, "%d %d %d %d %d %d %d %d %d %d %d", pinc, p0, y0, sp, thh, thl, kp, ki, u0, lo, hi);
       repeat (4) @(posedge clk);
       $fdisplay(fo, "w %0d", t);
