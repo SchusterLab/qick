@@ -33,6 +33,7 @@ OUTPUTS = ["*.json", "*.npz", "*.png"]
 
 
 def main(delivery, out):
+    delivery = os.path.realpath(delivery)                  # an archived delivery is a link; the board refuses links in a bundle
     info = json.load(open(os.path.join(delivery, "build.json")))
     os.makedirs(out, exist_ok=True)
     shutil.copy2(os.path.join(delivery, info["files"]["bit"]), os.path.join(out, "image.bit"))
