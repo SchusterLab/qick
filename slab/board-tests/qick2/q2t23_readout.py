@@ -47,31 +47,32 @@ def add_args(p):
     p.add_argument('--freqs-r', type=float, nargs='+', default=None, help='readout frequencies, MHz')
     p.add_argument('--amps-r', type=float, nargs='+', default=None, help='readout amplitudes')
     p.add_argument('--windows-ns', type=float, nargs='+', default=None, help='window lengths, ns')
-    p.add_argument('--read-extra-ns', type=float, default=100.0, help='readout pulse goes on this long after the window')
+    p.add_argument('--woffs-ns', type=float, nargs='+', default=None, help='window starts after the start of the readout pulse, ns')
+    p.add_argument('--read-extra-ns', type=float, nargs='+', default=[100.0], help='readout pulse goes on this long after the window (negative: ends before it)')
     p.add_argument('--cycles', type=int, default=2, help='the points are taken this many times over, each time in another order')
     p.add_argument('--pulse-error', type=float, default=0.01, help='for the leftover: error of the pi and of the pi ef pulse')
 
 
 def points(args):
-    fs, am, wi = (args.freqs_r or [args.freq_r], args.amps_r or [args.amp_r], args.windows_ns or [args.window_ns])
+    fs, am, wi, wo = args.freqs_r or [args.freq_r], args.amps_r or [args.amp_r], args.windows_ns or [args.window_ns], args.woffs_ns or [args.woff_ns]
     if max(am) > args.max_amp_r:
         raise Q.Abort('an amplitude of --amps-r is above the readout limit --max-amp-r %.3f' % args.max_amp_r)
-    return [dict(freq=f, amp=a, window=w) for f, a, w in itertools.product(fs, am, wi)]
+    return [dict(freq=f, amp=a, window=w, woff=o, extra=x) for f, a, w, o, x in itertools.product(fs, am, wi, wo, args.read_extra_ns)]
 
 
 def planted(args, pt, mid):
     """Dry run: separation and transitions per readout pulse at a point. mid: the point at which --fake-separation, -up, -down hold."""
     line = lambda f: 1 / np.sqrt(1 + ((f - mid['freq']) / 1.5) ** 2)                 # noqa: E731
     n = (pt['amp'] / mid['amp']) ** 2 * line(pt['freq']) ** 2
-    read = lambda q: args.woff_ns + q['window'] + args.read_extra_ns                 # noqa: E731
+    read = lambda q: q['woff'] + q['window'] + q['extra']                            # noqa: E731
     k = n * read(pt) / read(mid)
     return args.fake_separation * np.sqrt(n * pt['window'] / mid['window']), args.fake_up * k, args.fake_down * k
 
 
 def at_point(args, pt, mid):
     a = copy.copy(args)
-    a.freq_r, a.amp_r, a.window_ns = pt['freq'], pt['amp'], pt['window']
-    a.read_us = (args.woff_ns + pt['window'] + args.read_extra_ns) / 1000
+    a.freq_r, a.amp_r, a.window_ns, a.woff_ns = pt['freq'], pt['amp'], pt['window'], pt['woff']
+    a.read_us, a.read_early_ns = (pt['woff'] + pt['window'] + pt['extra']) / 1000, max(args.read_early_ns, 50 - pt['extra'])
     a.rounds = 1
     if mid:
         a.fake_separation, a.fake_up, a.fake_down = planted(args, pt, mid)
@@ -182,9 +183,9 @@ def body(board, args, res):
                 S1.readout_limit(board, a)
                 quiet = Quiet(res)
                 t = RS.Test(board, a, quiet)
-                if abs(a.window_ns - pts[i]['window']) > 10 or abs(a.woff_ns - args.woff_ns) > 10:
+                if abs(a.window_ns - pts[i]['window']) > 10 or abs(a.woff_ns - pts[i]['woff']) > 10:
                     raise Q.Abort('window %.0f ns, start %.0f ns do not fit the readout tone: at most %.0f, %.0f here' % (
-                        pts[i]['window'], args.woff_ns, a.window_ns, a.woff_ns))
+                        pts[i]['window'], pts[i]['woff'], a.window_ns, a.woff_ns))
                 if board.fake and not nrun:                                          # one point through the emulator
                     t.emulate(rows, [dict(I=0, Q=0, bit=0)] * (2 * len(rows)))
                 left = passes
@@ -253,9 +254,9 @@ def body(board, args, res):
         r['pop'] = [float(x) for x in r['pop']] if 'pop' in r else None
     out.sort(key=lambda r: (not r['ok'], r.get('left', 1)))
     good = [r for r in out if r['ok']]
-    print('  freq MHz    amp   window ns | g-e, g-f (sigma) | lost from g per readout  e to g per readout | f from e (I, Q) | reset would leave (threshold)')
+    print('  freq MHz    amp   window ns  start  extra | g-e, g-f (sigma) | lost from g per readout  e to g per readout | f from e (I, Q) | reset would leave (threshold)')
     for r in out:
-        head = '  %9.3f  %.4f  %6.0f   ' % (r['freq'], r['amp'], r['window'])
+        head = '  %9.3f  %.4f  %6.0f   %5.0f  %+5.0f ' % (r['freq'], r['amp'], r['window'], r['woff'], r['extra'])
         if not r['ok']:
             print(head + '| %.2f sigma: %s' % (r.get('sep', 0), r['why']))
             continue
@@ -302,6 +303,9 @@ class Quiet:
         pass
 
     def note(self, *a, **k):
+        pass
+
+    def say(self, *a):
         pass
 
     def check(self, name, ok, *a, **k):

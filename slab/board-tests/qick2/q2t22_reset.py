@@ -267,7 +267,7 @@ class Test:
         res.measure('window end to conditional pulse, used', [self.latency, round(self.latency / g, 1)], 'G, ns')
         res.measure('readout pulse end to conditional pulse', round((self.decide - read_g) / g, 1), 'ns')
         res.measure('one round', round(self.rspace / g, 1), 'ns')
-        print('  the conditional pulse starts %d G = %.0f ns after the end of the window, %.0f ns after the readout pulse; a round takes %.0f ns' % (
+        getattr(res, 'say', print)('  the conditional pulse starts %d G = %.0f ns after the end of the window, %.0f ns after the readout pulse; a round takes %.0f ns' % (
             self.latency, self.latency / g, (self.decide - read_g) / g, self.rspace / g))
         self.fault = args.dry_fault if board.fake else None
         self.drv = drive_tables(board, st, args.rounds, self.decide, self.rspace, args.drag_ns, self.fault, self.ef, self.fh, args.history)

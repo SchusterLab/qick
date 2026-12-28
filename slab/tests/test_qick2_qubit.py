@@ -324,6 +324,15 @@ def test_readout_scan(image, tmp_path):
 
 
 @needs_gcc
+def test_readout_scan_pulse_ends_early(image, tmp_path):
+    """Window start and pulse end are scanned too: a pulse that ends before its window is played at that length, the window stays."""
+    rc, ok, meas, out = dry(image, tmp_path, "q2t23_readout", *SCAN[:-3], "--windows-ns", "3500", "--amps-r", "0.1", "--woffs-ns", "600", "1000",
+                            "--read-extra-ns", "-250", "100", "--shots", "1000", "--cycles", "5")
+    assert rc == 0 and "moved inside" not in out, out[-4000:]
+    assert {(r["woff"], r["extra"], r["window"]) for r in meas["points, best first"]} == {(w, x, 3500.0) for w in (600.0, 1000.0) for x in (-250.0, 100.0)}
+
+
+@needs_gcc
 def test_readout_scan_f_near_g(image, tmp_path):
     """A readout that shows f near g: the f cloud is found there, and the reset is predicted to leave more than one with f at e."""
     left = []

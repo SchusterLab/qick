@@ -47,6 +47,8 @@ def add_common(p, reps=500, period_us=4500.0):
     p.add_argument('--amp-r', type=float, default=Q.DEFAULT_AMP, help='readout amplitude (default %(default)s)')
     p.add_argument('--read-us', type=float, default=2.0, help='readout pulse length')
     p.add_argument('--woff-ns', type=float, default=600.0, help='window start after the readout pulse start')
+    p.add_argument('--read-early-ns', type=float, default=0.0, help='the readout pulse may end this long before the window does: what it plays later than the '
+                   'signal\'s travel time before the end of the window is never seen (default: the window lies inside the pulse)')
     p.add_argument('--window-ns', type=float, default=1000.0, help='window length')
     p.add_argument('--period-us', type=float, default=period_us, help='shot period (relaxation; default %(default)s)')
     p.add_argument('--pi-amp', type=float, default=None,
@@ -239,7 +241,7 @@ class Setup:
             board.dac_zone(c_read, [args.freq_r], args.zone)
             board.dac_zone(c_drv, fq, None)
         self.nr, args.woff_ns, args.window_ns = Q.fit_readout(board, self.t_read['index'], args.read_us * 1000,
-                                                              args.woff_ns, args.window_ns, res)
+                                                              args.woff_ns, args.window_ns, res, args.read_early_ns)
         self.f_r_gen, self.pinc, _ = q2.matched_freq_words(args.freq_r)
         self.fw_q = q2.freq_word(args.freq_q)
         nclk = int(round(args.window_ns * self.fs_adc / 1000.0)) // 8
