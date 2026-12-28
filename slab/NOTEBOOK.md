@@ -2891,3 +2891,13 @@ build and a rate measurement in q2t17; the image is being built again. `slab/not
 The image with the interconnect on the memory clock (`x16-bfg1b`, commit 669a4f43b) meets setup (0.000 ns), hold (+0.001 ns) and bus skew, and passes on
 the board: identity, 100000 gates on each of 16 channels at one byte per 3.7 ns, underrun flags, chosen sequences, phase frames at the default rate and
 combined readout bits. Memory path measured at 6.8 GB/s (3.2 before).
+
+## 2026-12-28: the slim 16-channel image meets timing and runs on a board
+
+`x16-slim-bfg1` (lean player, generator and readout, same features and programs as `x16-bfg1b`; commit d902159af) meets setup (+0.001 ns), hold (+0.008 ns)
+and bus skew. 85 % of the CLBs instead of 98 %, 42 % of the LUTs instead of 54 %, 41 % of the DSPs instead of 27 %. On a board it passes the same tests as
+`x16-bfg1b` (identity, 16 channels at the full rate, 6.85 GB/s, chosen sequences, frames, readout bits) and the reset that reads until g.
+
+What closed it: a fresh placement (`ExtraNetDelay_high`) with 80 ps more setup uncertainty on the fast clocks, taken off again before physical
+optimisation and routing (`set_clock_uncertainty -setup 0.080`, then 0). Two placements without it stopped at -0.040 and -0.057 ns, and further rounds of
+physical optimisation and rerouting on them did not move: a placement that is short by that much is better thrown away than repaired.
