@@ -2834,6 +2834,43 @@ Image `g1-bfg1-branch` on a ZCU216, two tones.
 
 With the conductor in the loop the same feedback took 374 to 435 ns.
 
+## 2026-12-24: qubit tests for streaming and direct feedback (branch `lab/qick2-qubit-tests`)
+
+Two board tests for `g1-bfg1-branch`, dry runs only. Checks: `slab/tests/test_qick2_qubit.py`.
+
+- **q2t21_rb**: randomized benchmarking with all sequences in the PL memory. The conductor only takes the next one from a
+  list, so its speed no longer limits the gate rate, which is what made q2t15 late. The memory is read back and every
+  sequence multiplied out before anything plays. Planted 1.0e-3 per gate plus T1 and T2: comes back within its error.
+- **q2t22_reset**: reset decided in the drive player on a direct bit, 1 to 4 rounds. The planted fractions come back in all 18 rows.
+- Every planted fault fails its test: swapped gates, wrong recovery, missing pulse, inverted threshold, the two ways swapped.
+- The readout's "lost" flag that `clear_flags` leaves set (seen after q2t16) has a clear bit of its own: bit 1 of the
+  readout's CTRL register. The new tests use it and stop if a flag stays set.
+- `g1-bfg1-branch` has the fix for a stream block followed by Stop (fda359483 is in its source commit). The RB blocks still end
+  with a short table block, so they would also run on the older image.
+- First faults of the tests themselves: the fit with a free end value gave a tiny error bar when the sequences were too short
+  (now "not resolved"), and the excited fraction of a row without a single e shot came out at the search limit (now 0 with
+  a one-sided error).
+- DRAG sign: the dry-run transmon of `q2_qubit.py` drives with eps a^+, but a generator that plays Re[env exp(+j theta)] drives
+  with conj(eps) a^+. The best beta of the simulation therefore has the opposite sign from a real qubit's. Found by
+  calculation, not measured; the crossing that q2t11 measures on a qubit is right either way. Not changed here.
+
+## 2026-12-24: three levels in the RB and reset tests (`--ef-freq`, branch `lab/qick2-qubit-tests`)
+
+- Why: two readout clouds do not mean two levels. If f lies in the e cloud, an f population looks like e, a ge pi pulse does not move it,
+  a reset cannot remove it, and an RB curve ends below 1/2.
+- Pi pulses before the readout (none; ge; ef ge) move g, e or f into the g cloud: three rows give three populations. A
+  readout that shows g as e without changing the state lowers their sum below 1, so it cannot be taken for f. A fourth row (ge ef ge)
+  gives the error of the ef pulse.
+- An f population at rest is itself enough for an RB curve to end low: with a fixed rate e -> f from heating, driving the qubit keeps
+  e near 1/2 instead of its small value at rest, and f rises with it. The end is then the same for every gate spacing; leakage in the
+  pulses gives an end that falls with the spacing. The second set (`--idle-ns`) tells them apart. In RB, g - e ends at 0 in either case.
+- Reset: the likelihood of every pattern of bits in up to five readouts separates the causes because they repeat differently: f stays,
+  a misread does not, a transition changes all later readouts. Dry runs with each cause planted alone: it comes back, the others stay
+  at zero (`test_reset_mechanisms`, `test_rb_three_levels`).
+- After a 1, pi ge then pi ef: e goes to g in one round, f in two.
+- The first version of q2t22 kept only the last readout of a row, so such questions could not be answered from its shots. With
+  `--ef-freq` every readout is stored.
+
 ## 2026-12-24: 16 channels with streaming, trial placements
 
 Build 1 of `x16-stream` stopped: routing congestion. Two trial placements, no second build. Setup after physical
@@ -2901,3 +2938,57 @@ and bus skew. 85 % of the CLBs instead of 98 %, 42 % of the LUTs instead of 54 %
 What closed it: a fresh placement (`ExtraNetDelay_high`) with 80 ps more setup uncertainty on the fast clocks, taken off again before physical
 optimisation and routing (`set_clock_uncertainty -setup 0.080`, then 0). Two placements without it stopped at -0.040 and -0.057 ns, and further rounds of
 physical optimisation and rerouting on them did not move: a placement that is short by that much is better thrown away than repaired.
+
+## 2026-12-27: scans for a better reset by readout (branch `lab/qick2-qubit-tests`)
+
+The branch has `lab/qick2-stream` merged, so the qubit tests run on the 16-channel image. Two new board tests, dry runs only so far:
+- **q2t23_readout** takes two readouts per shot at every combination of readout frequency, amplitude and window. It gives the separation, the
+  transitions driven by the readout, and what a reset with that readout would leave. The first estimator (second readout after a clear first one)
+  missed part of the decays, because a shot that changes inside the first window is not chosen; the likelihood of all bit patterns does not.
+- **q2t24_ef** fits frequency and amplitude of the e-f pulse from 1 and 5 pulses in a row.
+- First board run of both: q2t24 found the e-f amplitude 14 % below pi amplitude / sqrt 2, the default of `--ef-amp`: calibrate it. q2t23 took f to lie in the
+  e cloud; on that sample f moves towards g at other readout frequencies, and the ranking was wrong. With `--ef-freq` g, e and f are now three clouds of
+  their own (`q2_levels.three_clouds`), also in what a reset would leave; dry runs plant an f cloud near g.
+- **A fourth level.** On a warm qubit the reset with ge and ef pulses kept leaving more than the three-level model says. In late rounds a clear e reading,
+  followed by both pulses, was mostly followed by e again: a state that no pulse moves. With h (third excited state) in the model the misfit of all bit
+  patterns halves and an odd "error of the ge pulse after a decision" goes away. `q2t24_ef --fh-freq` calibrates the f-h pulse, `q2t22_reset --fh-freq` adds it to
+  the reset and h to the analysis.
+- **Order matters after a misread.** On a board the f-h pulse calibrates cleanly, but the reset with all three pulses gains little: ge, ef, fh in a row
+  take a g that was read as e to h, and it needs three rounds to come back; levels above h stay too (a thermal ladder at one temperature describes the
+  populations). An exact search over all rules based on the bits so far (offline, with the fitted model) gives a simple one: a 1 that follows a 0 gets
+  only the ge pulse, any other 1 all pulses. `q2t22_reset --history` has it: the player remembers the last bit by the block it is in (two chains of
+  decisions), no conductor code and no added latency. Up to 10 rounds now (`--rounds`; the final readout's result bit moved from 4 to 15). Dry runs with
+  planted misreads: the new rule leaves less; a player that forgets the last bit is caught by the pulse count.
+- **Correction: those were not misreads.** On a board the rule above brings nothing. In rows without pulses an e that follows two g readings is followed by
+  e again in about nine of ten cases, and a ge pulse clears only about half of them: the readout lifts g for real, often by more than one level. The
+  model with single steps had put these jumps into its misread parameter.
+- **Read until it is clearly g (`q2t25_until`, the lab head's idea).** A strict threshold accepts only a clear g and the rounds end there; a clear e gets
+  pulses, in turn ge / ef ge / fh ef ge, or drawn; between the two (the second threshold) the qubit is only read again, since a pulse would excite a g. The
+  conductor decides (`sw/s3_until.c`), so every shot has its own number of rounds and the experiment starts when the qubit is ready. The host rebuilds the
+  whole plan (windows, tags, times, pulses) from the results and refuses a run that differs. Checks after the reset separate what it left from what the
+  checks themselves excite. Dry runs, emulator and two planted faults pass.
+- First board run: the reset works from rest, e, f and h with every window and pulse as the results ask for. With a shorter round every run was refused:
+  the readout tone started late. The program sent the next readout's start after the decision, 414 G after the window's end; that is too short on a board
+  (629 G was enough) and the emulator had not shown it: its conductor is faster than the real one (as in q2t04). Now the start goes out before the
+  decision, because a readout follows in any case; only the tag of its window depends on the result.
+- With that change the shorter rounds run clean on the board: no late start, every window and pulse as the results ask for. Drawn pulses need more rounds
+  than pulses in turn from the higher levels, and are not better in what is left, so in turn stays the default.
+- **Shots that never read g.** About one in a hundred gives up after 25 rounds and still reads excited in the readouts after it: probably above h, where no
+  pulse acted. `q2t24_ef --hi-freq` calibrates h to the next level; `q2t25_until --hi-freq` adds it as a fourth pulse in the turn. A transmon model through
+  the three measured lines predicts the line and that it moves with charge by a few MHz, so the calibration fits two lines and their split. The step after
+  that moves by tens of MHz: no single pulse covers it.
+- **A gentler readout confirms (`--confirm-freq`).** The last readout before the experiment is the one whose own excitation nobody corrects. After a clear
+  g one readout at a frequency that excites less must agree. f lies nearer to g there, so its axis is turned from e towards f (`--confirm-turn`). The block
+  after a decision is then not known in advance: its start is sent after the decision, 800 G after the window's end.
+- **Result of the read-until-g reset on a board.** With four pulses in turn it ends in the same place from rest, e, f and h. What the next readout then
+  shows is mostly what that readout excites itself: with a weaker one (`--gentle-for check`) it shows less, while the estimate of what the reset left stays
+  the same within the uncertainty of the fit. That uncertainty now comes from the clouds' centres and widths, not from the number of shots. A confirming
+  readout brought no consistent gain and doubles the time: off by default.
+- **Read g where the resonator stays empty.** Two readout settings can separate g from e equally well and still excite the qubit very differently. On the line that
+  the resonator has with the qubit in e, a qubit in g keeps few photons, and what is lost from g per readout is then ordinary heating within the errors. The price: f
+  lies near g there, and e itself is moved more often. So the reset reads where e and f both stand clear of g, and the readout after it, which only
+  asks "is it still g", uses the e line (`--confirm-freq F --gentle-for check`). `q2t23_readout`'s ranking is for the reset alone and does not show this;
+  compare the "lost from g" column. The raw loss contains the heating between the two readouts: subtract it before comparing.
+- **The readout pulse may end before the window (`--read-early-ns`, `q2t23_readout --woffs-ns --read-extra-ns`).** What is played later than the signal's travel time
+  before the window's end is never seen but still excites. A window that starts as soon as the signal arrives and a pulse that ends 0.3 us before it kept the
+  separation, took 1 us off a 4.6 us pulse, and the reset left less in fewer microseconds.

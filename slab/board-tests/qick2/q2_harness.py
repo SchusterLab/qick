@@ -655,12 +655,13 @@ def run_limited(fn, timeout_s):
 
 
 # ---- tones
-def fit_readout(board, tone, read_ns, woff_ns, window_ns, res):
+def fit_readout(board, tone, read_ns, woff_ns, window_ns, res, early_ns=0.0):
     """Readout pulse (ns) within the envelope memory of `tone`, and the window inside the pulse.
     Returns (pulse samples, woff_ns, window_ns). A pulse longer than the memory (a band-limited
     block has 512 words in images S and T: 0.95 us at N = 35) is shortened to it; then a window
     that would leave the pulse is moved to start at 1/4 of the pulse and shortened to end 40 ns
-    before the pulse end. Each change is written to the result as a note."""
+    before the pulse end. Each change is written to the result as a note.
+    early_ns: the window may end this much later (the signal arrives later than the pulse is played)."""
     t = board.q2.tone(tone)
     g = board.desc['clocks']['G_MHz'] / 1000.0
     mem = t['generator']['env_words'] * 16
@@ -670,10 +671,10 @@ def fit_readout(board, tone, read_ns, woff_ns, window_ns, res):
         res.note('readout pulse %.0f ns does not fit the envelope memory of tone %s (%d samples): %.0f ns'
                  % (read_ns, t['name'], mem, nr / 16 / g))
     pulse_ns = nr / 16 / g
-    if woff_ns + window_ns > pulse_ns - 40:
+    if woff_ns + window_ns > pulse_ns - 40 + early_ns + 1e-6:
         w0, l0 = woff_ns, window_ns
         woff_ns = min(woff_ns, pulse_ns / 4)
-        window_ns = min(window_ns, pulse_ns - 40 - woff_ns)
+        window_ns = min(window_ns, pulse_ns - 40 + early_ns - woff_ns)
         if window_ns <= 0:
             raise Abort('readout pulse %.0f ns has no room for a window' % pulse_ns)
         res.note('window %.0f ns from %.0f ns moved inside the %.0f ns pulse: %.0f ns from %.0f ns'
