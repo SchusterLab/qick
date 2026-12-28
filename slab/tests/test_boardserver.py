@@ -2354,3 +2354,43 @@ def test_cli_restart(tmp_path):
         proc.terminate()
         out, err = proc.communicate(timeout=10)
     assert proc.returncode == 0 and 'Traceback' not in err, err
+
+
+@pytest.mark.skipif(not sys.platform.startswith('linux'), reason='needs prlimit')
+def test_cli_restart_without_file_handles(tmp_path):
+    """A server with no file handle left still lets a client in, twice, and restarts when asked."""
+    import resource
+    tf = str(tmp_path / 'token')
+    assert _run_cli(['new-token', tf]).returncode == 0
+    with socket.socket() as s:
+        s.bind(('127.0.0.1', 0))
+        port = s.getsockname()[1]
+    proc = subprocess.Popen([sys.executable, '-m', 'qick.boardserver', '--fake', '--token-file', tf,
+                             '--image-dir', str(tmp_path / 'img'), '--port', str(port), '--host', '127.0.0.1',
+                             '--lock-file', str(tmp_path / 'lock')],
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        assert 'ready on port' in proc.stdout.readline()
+        old = resource.prlimit(proc.pid, resource.RLIMIT_NOFILE)
+        used = [int(f) for f in os.listdir('/proc/%d/fd' % proc.pid)]
+        assert sorted(used) == list(range(len(used)))                   # no gap: the limit below leaves none free
+        resource.prlimit(proc.pid, resource.RLIMIT_NOFILE, (len(used), old[1]))
+        for _ in range(2):
+            c = BoardClient('127.0.0.1', port, token_file=tf, label='last')
+            with pytest.raises(BoardError) as e:
+                c.load_image('fake-b')
+            assert 'Too many open files' in str(e.value)
+            last = c
+            if _ == 0:
+                c.close()
+        assert last.restart_server(reason='no handles')['cancelled_jobs'] == []
+        resource.prlimit(proc.pid, resource.RLIMIT_NOFILE, old)
+        assert 'ready on port %d' % port in proc.stdout.readline()
+        c = BoardClient('127.0.0.1', port, token_file=tf, label='after')
+        c.load_image('fake-b')
+        assert c.current_image()['name'] == 'fake-b'
+        c.close()
+    finally:
+        proc.terminate()
+        out, err = proc.communicate(timeout=10)
+    assert 'using the spare one' in err

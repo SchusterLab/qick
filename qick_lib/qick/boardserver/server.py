@@ -357,6 +357,7 @@ class BoardServer:
         self.t0 = time.monotonic()
         self.wall0 = time.time()
         self.code_hash = server_code_hash()
+        self.version = get_version()       # read once: a sign-in must work with no file handle left
         if not hasattr(backend, 'generation'):
             backend.generation = 0
         backend.image_hash = None
@@ -373,6 +374,7 @@ class BoardServer:
         self.jobs = JobManager(backend, self.clock, max_queue_bytes=self.cfg['max_queue_bytes'],
                                prepare_image=self._prepare_job_image, log=log)
         self.listener = None
+        self._spare = None                  # a file handle kept for the last connection (_accept_loop)
         self.lockf = None
         self._accept_thread = None
         self._stopping = threading.Event()
@@ -414,6 +416,7 @@ class BoardServer:
         s.listen(16)
         s.settimeout(0.5)
         self.listener = s
+        self._keep_spare()
         self._accept_thread = threading.Thread(target=self._accept_loop, name='bs-accept', daemon=True)
         self._accept_thread.start()
         log.info('board server listening on %s:%d (protocol %d, fake=%s)', self.cfg['host'], self.address[1],
@@ -446,9 +449,18 @@ class BoardServer:
             conns = list(self.conns.values())
         for c in conns:
             c.close()
+        if self._spare is not None:
+            self._spare.close()
+            self._spare = None
         if self.lockf is not None:
             self.lockf.close()
             self.lockf = None
+
+    def _keep_spare(self):
+        try:
+            self._spare = open(os.devnull, 'rb')
+        except OSError:
+            self._spare = None
 
     def _accept_loop(self):
         while not self._stopping.is_set():
@@ -456,8 +468,19 @@ class BoardServer:
                 sock, peer = self.listener.accept()
             except socket.timeout:
                 continue
-            except OSError:
-                return
+            except OSError as e:
+                if self._stopping.is_set() or e.errno not in (errno.EMFILE, errno.ENFILE):
+                    return
+                # out of file handles: give up the spare one, so that a client can still get in and ask for a restart
+                if self._spare is None:
+                    self._stopping.wait(0.2)
+                else:
+                    log.error('out of file handles (%s): using the spare one for the next connection; restart this server', e)
+                    self._spare.close()
+                    self._spare = None
+                continue
+            if self._spare is None:
+                self._keep_spare()
             P.prepare_socket(sock)
             with self.conn_lock:
                 if len(self.conns) >= self.cfg['max_connections']:
@@ -591,7 +614,7 @@ class BoardServer:
         cfg = self.backend.soccfg
         tp = cfg['tprocs'][0] if cfg else {}
         conn.reply(req, 'welcome',
-                   protocol=P.PROTOCOL_VERSION, qick_version=get_version(), server_code_hash=self.code_hash,
+                   protocol=P.PROTOCOL_VERSION, qick_version=self.version, server_code_hash=self.code_hash,
                    session=conn.id, role=conn.role, insecure=bool(self.cfg['insecure_fake']),
                    fake=bool(getattr(self.backend, 'is_fake', False)),
                    firmware={'image': self._image_summary(),
