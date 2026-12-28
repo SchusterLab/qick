@@ -2992,3 +2992,10 @@ The branch has `lab/qick2-stream` merged, so the qubit tests run on the 16-chann
 - **The readout pulse may end before the window (`--read-early-ns`, `q2t23_readout --woffs-ns --read-extra-ns`).** What is played later than the signal's travel time
   before the window's end is never seen but still excites. A window that starts as soon as the signal arrives and a pulse that ends 0.3 us before it kept the
   separation, took 1 us off a 4.6 us pulse, and the reset left less in fewer microseconds.
+
+## 2026-12-28 Feedback during a measurement: the loop (`lab/qick2-follow`)
+
+- The readout's trace (one demodulated point per R clock while a window is open) is all that a feedback loop needs: no new stream and no command per
+  update. `q2_follow_loop` filters it and gives a slot value (steer a drive) and two bits (answer a jump). Design and delays:
+  `notes/qick2-follow.md`. RTL equals its exact model; not in an image yet.
+- After a fire the filter must be preset and stand still until the answer shows in the record; otherwise one jump is answered several times.
