@@ -11,6 +11,9 @@ q2t22_reset and q2t23_readout take them as --ef-amp and --ef-freq.
 
 --fh-freq F [--fh-amp A]: the same for f-h, with the ef pulse of --ef-freq and --ef-amp: pi ge, pi ef, N times fh, pi ef, pi ge.
 
+--hi-freq F [--hi-amp A]: the same one level higher (h to i), with the pulses of --ef-freq and --fh-freq before and after. This line moves with
+the charge on the island and has two values at any time (even and odd): the fit takes two lines, --hi-freq +- a split that it finds too.
+
 Start from --ef-freq (within about --span-mhz) and --ef-amp (default --pi-amp / sqrt 2, within 30 %). The frequency comes out sharp (below
 0.1 MHz) when the start amplitude is within 10 %: else run it again with the result; the test says so. Dry run: a simulated e-f line at
 --fake-ef-df MHz and --fake-ef-scale x the start amplitude; both must come back.
@@ -34,6 +37,7 @@ def add_args(p):
     p.add_argument('--span-mhz', type=float, default=1.5, help='frequencies within this of --ef-freq')
     p.add_argument('--fake-ef-df', type=float, default=0.3)
     p.add_argument('--fake-ef-scale', type=float, default=1.08)
+    p.add_argument('--fake-split', type=float, default=1.5, help='with --hi-freq: planted half distance of the two lines, MHz')
 
 
 def rows_of(args, f, a):
@@ -62,15 +66,16 @@ class Test(RS.Test):
     """q2t22's shots with one preparation block per row."""
 
     def rows24(self, todo):
-        pre = (0, 1) if self.fh else (0,)                                       # table entries of the pulses before; after: the same, backwards
+        known = [x for x in (self.ef, self.fh, self.hi) if x][:-1]
+        pre = tuple(range(1 + len(known)))                                      # table entries of the pulses before; after: the same, backwards
         from qick.qick2.player_emu import Stop, Tables
         st, board, a = self.st, self.board, self.args
         env = QQ.drag_env(a.sigma_ns, st.fs, 0.0)
         n, slot = len(env) // 16, len(env) // 16 + 2
         tb = Tables(board.q2.player_cfg())
         tb.pulse(freq=st.fw_q, gain=board.gain_word(st.pi_amp), env=0, dur=len(env))
-        if self.fh:
-            tb.pulse(freq=self.ef[0], gain=board.gain_word(self.ef[1]), env=0, dur=len(env))
+        for x in known:
+            tb.pulse(freq=x[0], gain=board.gain_word(x[1]), env=0, dur=len(env))
         total = (max(k for k, _, _ in todo) + 2 * len(pre)) * slot
         tb.first, tb.prep, idx = {}, {}, {}
         for i, (k, amp, f) in enumerate(todo):
@@ -88,14 +93,23 @@ class Test(RS.Test):
         return [dict(prep=i + 1, on=0, rounds=0) for i in range(len(todo))]
 
 
+def target(t):
+    """The pulse under test: (name, frequency in MHz, amplitude) given on the command line."""
+    a = t.args
+    return ('hi', a.hi_freq, t.hi[1]) if t.hi else ('fh', a.fh_freq, t.fh[1]) if t.fh else ('ef', a.ef_freq, t.ef[1])
+
+
 class Fake:
     def __init__(self, t, todo):
         a, self.a = t.args, t.args
         self.rng = np.random.default_rng(a.seed + 9)
-        self.p = [p_flip(t.env, t.slot, k, amp, (f - (a.fh_freq or a.ef_freq) - a.fake_ef_df) / (1000 * t.st.fs), (t.fh or t.ef)[1] * a.fake_ef_scale) for k, amp, f in todo]
+        f0, a0 = target(t)[1:]
+        self.p = [np.mean([p_flip(t.env, t.slot, k, amp, (f - f0 - a.fake_ef_df - x) / (1000 * t.st.fs), a0 * a.fake_ef_scale)
+                           for x in ((-a.fake_split, a.fake_split) if t.hi else (0,))]) for k, amp, f in todo]
+        self.pre = tuple((i, i + 1) for i in range(1 + bool(t.fh) + bool(t.hi)))
 
     def shot(self, r, bit_of):
-        a, p, pre = self.a, self.p[r['prep'] - 1], ((0, 1), (1, 2)) if self.a.fh_freq else ((0, 1),)
+        a, p, pre = self.a, self.p[r['prep'] - 1], self.pre
         s = int(np.searchsorted(np.cumsum([1 - a.fake_thermal - a.fake_shelf - a.fake_h, a.fake_thermal, a.fake_shelf]), self.rng.random()))
         swap = lambda s, x: x[1] if s == x[0] else x[0] if s == x[1] else s                      # noqa: E731
         for x in pre:
@@ -114,13 +128,15 @@ def body(board, args, res):
         raise Q.Skip('this image has no readout bits to the players ([player] bits)')
     if args.ef_freq is None:
         raise Q.Abort('--ef-freq is required (MHz)')
+    if args.hi_freq and not args.fh_freq or args.fh_freq and not args.ef_freq:
+        raise Q.Abort('--hi-freq needs --fh-freq')
     if args.many < 3 or args.many % 2 == 0:
         raise Q.Abort('--many: odd, at least 3')
     S1.readout_limit(board, args)
     try:
         t = Test(board, args, res)
         gauss = RS.calibrate(t)
-        a0, args.f0 = (t.fh or t.ef)[1], args.fh_freq or args.ef_freq
+        nm, args.f0, a0 = target(t)
         todo = rows_of(args, args.f0, a0)
         rows = t.rows24(todo)
         passes = min(1000, t.st.ro.get('results', 1024) - 24) // len(rows)
@@ -154,20 +170,26 @@ def fit(t, res, args, todo, wd, a0):
     w, dw = np.array(wd).T
     dw = np.maximum(dw, 0.003)
     fs = 1000 * t.st.fs
-    P = lambda s, d: np.array([p_flip(t.env, t.slot, k, a, (f - args.f0 - d) / fs, a0 * s) for k, a, f in todo])     # noqa: E731
 
-    def linear(s, d):
+    def P(s, d, x=None):
+        return np.array([np.mean([p_flip(t.env, t.slot, k, a, (f - args.f0 - d - y) / fs, a0 * s) for y in ((0,) if x is None else (-x, x))]) for k, a, f in todo])
+
+    def linear(*v):
         """Offset and contrast by weighted least squares; residuals."""
-        A = np.stack([np.ones(len(w)), P(s, d)], axis=1) / dw[:, None]
+        A = np.stack([np.ones(len(w)), P(*v)], axis=1) / dw[:, None]
         c = np.linalg.lstsq(A, w / dw, rcond=None)[0]
         return c, A @ c - w / dw
-    grid = [(float((linear(s, d)[1] ** 2).sum()) if linear(s, d)[0][1] > 0 else np.inf, s, d) for s in np.linspace(0.65, 1.5, 18)
-            for d in np.linspace(-args.span_mhz, args.span_mhz, 13)]
+    more, grid = [(0.4,), (1.2,), (2.2,)] if t.hi else [()], []
+    for s in np.linspace(0.65, 1.5, 18):
+        for d in np.linspace(-args.span_mhz, args.span_mhz, 13):
+            for m in more:
+                c, r = linear(s, d, *m)
+                grid.append((float((r ** 2).sum()) if c[1] > 0 else np.inf, s, d) + m)
     v = np.array(min(grid)[1:])
-    h = np.array([1e-3, 1e-3])
+    h = np.full(len(v), 1e-3)
     for _ in range(12):
         r = linear(*v)[1]
-        J = np.stack([(linear(*(v + h * e))[1] - linear(*(v - h * e))[1]) / 2e-3 for e in np.eye(2)], axis=1)
+        J = np.stack([(linear(*(v + h * e))[1] - linear(*(v - h * e))[1]) / 2e-3 for e in np.eye(len(v))], axis=1)
         step = np.linalg.lstsq(J, -r, rcond=None)[0]
         while (linear(*(v + step))[1] ** 2).sum() > (r ** 2).sum() + 1e-9 and np.abs(step).max() > 1e-7:
             step = step / 2
@@ -175,16 +197,19 @@ def fit(t, res, args, todo, wd, a0):
         if np.abs(step).max() < 1e-6:
             break
     c, r = linear(*v)
-    chi2, dof = float((r ** 2).sum()), len(w) - 4
-    err = np.sqrt(np.diag(np.linalg.inv(J.T @ J)) * max(chi2 / dof, 1))
+    chi2, dof = float((r ** 2).sum()), len(w) - 2 - len(v)
+    err = np.sqrt(np.diag(np.linalg.pinv(J.T @ J)) * max(chi2 / dof, 1))
     amp, damp, f, df = a0 * v[0], a0 * err[0], args.f0 + v[1], err[1]
-    one = 1 - p_flip(t.env, t.slot, 1, a0, -v[1] / fs, amp)
+    one = 1 - np.mean([p_flip(t.env, t.slot, 1, a0, -(v[1] + x) / fs, amp) for x in ((-v[2], v[2]) if t.hi else (0,))])
     print('  pulses  amplitude  frequency   e cloud          fit')
     for (k, a, fr), x, d, y in zip(todo, w, dw, c[0] + c[1] * P(*v)):
         print('  %4d    %.5f  %10.3f   %.4f+-%.4f   %.4f' % (k, a, fr, x, d, y))
-    nm = 'fh' if t.fh else 'ef'
+    nm = target(t)[0]
     print('  RESULT %s pi pulse: frequency %.4f +- %.4f MHz, amplitude %.5f +- %.5f; contrast %.3f; chi2 %.0f / %d' % (nm, f, df, amp, damp, c[1], chi2, dof))
     print('  RESULT with the values given (%.4f MHz, %.5f) one pulse misses %.4f' % (args.f0, a0, one))
+    if t.hi:
+        print('  RESULT two lines, %.2f +- %.2f MHz to either side' % (abs(v[2]), err[2]))
+        res.measure('split of the two lines, half', [abs(float(v[2])), float(err[2])], 'MHz')
     if abs(v[0] - 1) > 0.1 or df > 0.15:
         res.note('the start amplitude was %.0f %% off: run again with these values for a sharper frequency' % (100 * (1 / v[0] - 1)))
     res.measure(nm + ' pi pulse', dict(freq=[float(f), float(df)], amp=[float(amp), float(damp)], contrast=float(c[1]), offset=float(c[0]), chi2=chi2, dof=dof,
@@ -195,7 +220,8 @@ def fit(t, res, args, todo, wd, a0):
     res.check('amplitude and frequency lie inside the ranges scanned', 0.7 < v[0] < 1.45 and abs(v[1]) < args.span_mhz, [round(float(x), 3) for x in v],
               'amplitude 0.7 .. 1.45 x the start, frequency within %.1f MHz' % args.span_mhz)
     if t.board.fake:
-        for nm, got, e, want, most in (('amplitude', v[0], err[0], args.fake_ef_scale, 0.01), ('frequency', v[1], err[1], args.fake_ef_df, 0.5)):
+        for nm, got, e, want, most in (('amplitude', v[0], err[0], args.fake_ef_scale, 0.02 if t.hi else 0.01), ('frequency', v[1], err[1], args.fake_ef_df, 0.5)) + (
+                (('split', abs(v[2]), err[2], args.fake_split, 0.5),) if t.hi else ()):
             res.check('planted: %s comes back' % nm, abs(got - want) < 4 * e and e < most, '%.4f +- %.4f' % (got, e), want)
 
     def draw(ax):

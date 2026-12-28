@@ -6,7 +6,7 @@ For images with [player] bits (the second threshold; slab/notes/qick2-bits.md). 
   I above --e-sigma: excited. Pulses, then the next round.
   between: not clear. A pulse would excite a g, so only the next round.
 The pulses take turns, because one readout does not say which excited state it was, and a readout can lift g by several levels at once:
-  ge;  ef ge (with --ef-freq);  fh ef ge (with --fh-freq).  --random: drawn instead of in turn (the first one is always ge).
+  ge;  ef ge (with --ef-freq);  fh ef ge (with --fh-freq);  hi fh ef ge (with --hi-freq, h to the next level).  --random: drawn instead of in turn (the first one is always ge).
 A shot gives up after --max-rounds. No pulse follows an accepted g: its error is what the readout still does after (and late in) the window.
 
 Rows, in random order in every pass: at rest without any reset; the reset from rest, after pi ge, after pi ge + ef (f), and after pi ge
@@ -33,7 +33,7 @@ import q2_qubit as QQ
 import q2_shots as S1
 import q2t22_reset as RS
 
-PULSES = (('ge',), ('ef', 'ge'), ('fh', 'ef', 'ge'))
+PULSES = (('ge',), ('ef', 'ge'), ('fh', 'ef', 'ge'), ('hi', 'fh', 'ef', 'ge'))
 PREPS = ((), ('ge',), ('ge', 'ef'), ('ge', 'ef', 'fh'))
 
 
@@ -80,8 +80,8 @@ class Until:
         self.gauss = gauss
         env = QQ.drag_env(a.sigma_ns, st.fs, a.drag_ns)                          # loaded by q2t22's tables, for all three pulses
         n = len(env) // 16
-        lines = dict(ge=(st.fw_q, st.pi_amp), ef=t.ef, fh=t.fh)
-        self.names = [x for x in ('ge', 'ef', 'fh') if lines[x]]
+        lines = dict(ge=(st.fw_q, st.pi_amp), ef=t.ef, fh=t.fh, hi=t.hi)
+        self.names = [x for x in ('ge', 'ef', 'fh', 'hi') if lines[x]]
         tb = self.drv = Tables(board.q2.player_cfg())
         for x in self.names:
             tb.pulse(freq=lines[x][0], gain=board.gain_word(lines[x][1]), env=0, dur=len(env))
@@ -198,7 +198,7 @@ class Until:
         a, rng, f = self.args, self.rng, self.a_frac
         (mg, me), (sg, _) = self.gauss
         rest = np.cumsum([1 - a.fake_thermal - a.fake_shelf - a.fake_h, a.fake_thermal, a.fake_shelf, a.fake_h])
-        pair = dict(ge=(0, 1), ef=(1, 2), fh=(2, 3))
+        pair = dict(ge=(0, 1), ef=(1, 2), fh=(2, 3), hi=(3, 4))
 
         def pulse(s, names):
             for x in names:
@@ -278,6 +278,8 @@ def body(board, args, res):
         raise Q.Skip('this image has no second threshold ([player] bits)')
     if args.fh_freq and not args.ef_freq:
         raise Q.Abort('--fh-freq needs --ef-freq')
+    if args.hi_freq and not args.fh_freq:
+        raise Q.Abort('--hi-freq needs --fh-freq')
     if not 1 <= args.checks <= 15 or not 1 <= args.max_rounds <= 200:
         raise Q.Abort('--checks 1 .. 15, --max-rounds 1 .. 200')
     S1.readout_limit(board, args)

@@ -78,6 +78,8 @@ def add_args(p):
     p.add_argument('--ef-amp', type=float, default=None, help='amplitude of the ef pi pulse (default --pi-amp / sqrt 2)')
     p.add_argument('--fh-freq', type=float, default=None, help='with --ef-freq: f-h frequency, MHz: a third pulse, and a fourth level in the analysis')
     p.add_argument('--fh-amp', type=float, default=None, help='amplitude of the fh pi pulse (default --ef-amp); q2t24_ef measures it')
+    p.add_argument('--hi-freq', type=float, default=None, help='with --fh-freq: frequency from h to the next level (i), MHz; q2t24_ef measures it, q2t25_until uses it')
+    p.add_argument('--hi-amp', type=float, default=None, help='amplitude of that pi pulse (default --fh-amp x 0.9)')
     p.add_argument('--thr-sigma', type=float, nargs='+', default=[0.0, 0.5], help='with --ef-freq: thresholds, moved towards e by this many standard deviations')
     p.add_argument('--t1-us', type=float, default=250.0, help='T1, for the fit of --ef-freq')
     p.add_argument('--tf-us', type=float, default=None, help='lifetime of f (default T1 / 2)')
@@ -253,6 +255,7 @@ class Test:
         pi_g = len(QQ.gauss_env(args.sigma_ns, st.fs)) // 16
         self.ef = (board.q2.freq_word(args.ef_freq), args.ef_amp or args.pi_amp / np.sqrt(2)) if args.ef_freq else None
         self.fh = (board.q2.freq_word(args.fh_freq), args.fh_amp or self.ef[1]) if args.fh_freq else None
+        self.hi = (board.q2.freq_word(args.hi_freq), args.hi_amp or 0.9 * self.fh[1]) if args.hi_freq else None
         self.tpre = even((3 * (pi_g + 2) if self.ef else pi_g) + st.gap)
         self.rspace = even(self.decide + ((3 if self.fh else 2) * (pi_g + 2) if self.ef else pi_g) + st.gap)
         self.lead, self.relax = 2500, 2 * int(round(args.period_us * 1000 * g / 2))

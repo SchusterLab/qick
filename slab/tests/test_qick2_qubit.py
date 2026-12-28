@@ -379,6 +379,14 @@ def test_fh_calibration(image, tmp_path):
 
 
 @needs_gcc
+def test_hi_calibration(image, tmp_path):
+    """One level higher: a line with two values comes back with its split."""
+    rc, ok, meas, out = dry(image, tmp_path, "q2t24_ef", "--ef-freq", "4400", "--fh-freq", "4290", "--hi-freq", "4160", "--hi-amp", "0.2", "--fake-thermal", "0.2", "--fake-shelf",
+                            "0.08", "--fake-h", "0.03", "--fake-ef-df", "0.5", "--span-mhz", "6", "--many", "3")
+    assert rc == 0 and ok["planted: amplitude comes back"] and ok["planted: split comes back"] and meas["hi pi pulse"], out[-4000:]
+
+
+@needs_gcc
 def test_reset_four_levels(image, tmp_path):
     """A planted h population comes back; the pulse on f-h takes it out of what the reset leaves."""
     rc, ok, meas, out = dry(image, tmp_path, "q2t22_reset", "--ef-freq", "4400", "--fh-freq", "4290", "--fake-thermal", "0.2", "--fake-shelf", "0.09", "--fake-h",
@@ -415,7 +423,7 @@ UNTIL = ("--ef-freq", "4400", "--fh-freq", "4290", "--fake-thermal", "0.2", "--f
 
 
 @needs_gcc
-@pytest.mark.parametrize("args", [(), ("--random",), ("--g-sigma", "0.5", "--checks", "1", "--e-sigma", "3")])
+@pytest.mark.parametrize("args", [(), ("--random",), ("--hi-freq", "4160"), ("--g-sigma", "0.5", "--checks", "1", "--e-sigma", "3")])
 def test_until_clearly_g(image, tmp_path, args):
     """The conductor stops at a clear g, pulses after a clear e and only reads again in between, as the emulator shows; little is left from any start."""
     rc, ok, meas, out = dry(image, tmp_path, "q2t25_until", *UNTIL, *args)
