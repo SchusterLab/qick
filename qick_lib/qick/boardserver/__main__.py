@@ -145,6 +145,7 @@ def _serve(argv):
         log.info('DAC_AVTT pinned at %.2f V: images that need another rail are refused', cfg['dac_avtt_V'])
     server_cfg = {k: v for k, v in cfg.items() if k not in ('token_file', 'image_dir', 'soc_kwargs', 'soc_class')}
     srv = BoardServer(backend, images, server_cfg, tokens=tokens)
+    srv.can_restart = True
     srv.start()
     try:
         if a.load:
@@ -160,10 +161,23 @@ def _serve(argv):
     stop = threading.Event()
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, lambda *x: stop.set())
-    while not stop.wait(1.0):
+    while not stop.wait(0.2) and not srv.restart_requested.is_set():
         pass
-    log.info('shutting down')
+    if stop.is_set():
+        log.info('shutting down')
+        srv.stop()
+        return
+    stop.wait(0.5)                  # the reply goes out
+    try:
+        backend.idle()
+    except Exception:
+        log.exception('restart: could not make the outputs idle first')
     srv.stop()
+    # the same process number and command line, so a systemd unit does not notice; Python's files are closed by exec
+    log.warning('restarting')
+    logging.shutdown()
+    sys.stdout.flush()
+    os.execv(sys.executable, [sys.executable, '-m', 'qick.boardserver'] + argv)
 
 
 def _import_image(argv):

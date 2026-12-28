@@ -218,6 +218,7 @@ Client to board:
 | `rf_clear_flags` | read and clear the ADC flags only (`run` role, logged) | `settle_s` (default 0) | `rf_flags_cleared` {`flags_before`, `flags_after`, `settle_s`, `by`} |
 | `run` | run one of the loaded image's entries (`run` role) | `entry`, `args`, `image`, `timeout_s` | `run_started`, then pushed `run_output`..., `run_done` |
 | `call` | call an allow-listed method on the board object (`run` role) | `target`, `method`, `args`, `kwargs`, `arrays` + body | `result` {`value`, `arrays`} + body |
+| `restart` | start the server program again, same command line (`run` role, logged); outputs idle first; refused while anything runs (`force` cancels queued jobs); the connection ends | `force`, `reason` | `restarting` {`cancelled_jobs`, `open_files`, `image`} |
 | `bye` | close | | `bye` |
 
 Board to client:

@@ -2299,3 +2299,58 @@ def test_streamer_close_and_restart():
     assert s.close() and not s.readout_worker.is_alive()
     s.start_worker()
     assert s.readout_worker.is_alive() and s.close()
+
+
+# --- restart request ----------------------------------------------------------
+
+def test_restart_only_from_the_command_line_and_the_run_role(board):
+    with pytest.raises(BoardError) as e:
+        board.client().restart_server()
+    assert e.value.code == 'unsupported'
+    with pytest.raises(BoardError) as e:
+        board.client(token=READ_TOKEN, role='read').restart_server()
+    assert e.value.code == 'forbidden'
+    assert set(board.client().status()['open_files'] or {'open', 'limit'}) == {'open', 'limit'}
+
+
+def test_restart_refused_while_running(board):
+    board.srv.can_restart = True
+    c = board.client()
+    job = c.submit(make_prog(c.get_config(), reps=1000, loop=10), fake={'shot_rate': 2000})
+    wait_for(lambda: board.srv.jobs.running is not None)
+    with pytest.raises(BoardError) as e:
+        c.restart_server(force=True)
+    assert e.value.code == 'job_running' and not board.srv.restart_requested.is_set()
+    c.cancel(job)
+    job.wait(10)
+
+
+def test_cli_restart(tmp_path):
+    """The program starts again under the same process number, takes the port and the lock again, and works."""
+    tf = str(tmp_path / 'token')
+    assert _run_cli(['new-token', tf]).returncode == 0
+    with socket.socket() as s:
+        s.bind(('127.0.0.1', 0))
+        port = s.getsockname()[1]
+    proc = subprocess.Popen([sys.executable, '-m', 'qick.boardserver', '--fake', '--token-file', tf,
+                             '--image-dir', str(tmp_path / 'img'), '--port', str(port), '--host', '127.0.0.1',
+                             '--lock-file', str(tmp_path / 'lock')],
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        assert 'ready on port' in proc.stdout.readline()
+        files = []
+        for _ in range(2):
+            c = BoardClient('127.0.0.1', port, token_file=tf, label='restart-test')
+            files.append(c.status()['open_files']['open'])
+            c.load_image('fake-b')
+            assert c.restart_server(reason='test')['image']['name'] == 'fake-b'
+            assert 'ready on port %d' % port in proc.stdout.readline()      # the second start
+        c = BoardClient('127.0.0.1', port, token_file=tf, label='restart-test')
+        assert c.current_image()['name'] == 'fake-a'                        # as its command line says
+        assert c.submit(make_prog(c.get_config(), reps=10, loop=2)).wait(10)['outcome'] == 'complete'
+        assert abs(c.status()['open_files']['open'] - files[0]) <= 1 and proc.poll() is None
+        c.close()
+    finally:
+        proc.terminate()
+        out, err = proc.communicate(timeout=10)
+    assert proc.returncode == 0 and 'Traceback' not in err, err

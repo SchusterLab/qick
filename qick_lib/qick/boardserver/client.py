@@ -405,6 +405,13 @@ class BoardClient:
         h = self.request('status', job=job.id if isinstance(job, Job) else job)
         return {k: v for k, v in h.items() if k not in ('type', 'reply_to')}
 
+    def restart_server(self, force=False, reason=None, timeout=60.0):
+        """Restart the server program on the board, for example when status()['open_files'] nears its limit. Outputs go idle; the
+        server then does what its command line says (--load programs the start image again). Refused while anything runs;
+        force cancels queued jobs. Connect again afterwards: this client's connection ends."""
+        h = self.request('restart', force=force, reason=reason, timeout=timeout)
+        return {k: v for k, v in h.items() if k not in ('type', 'reply_to')}
+
     # --- programs and jobs ---
     @staticmethod
     def pack_program(prog):

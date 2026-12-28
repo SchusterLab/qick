@@ -81,6 +81,15 @@ def load_allow_list(path=None):
     return out
 
 
+def open_files():
+    """{'open', 'limit'} of this process; None where it cannot be read (also when no handle is left to look with)."""
+    try:
+        import resource
+        return {'open': len(os.listdir('/proc/self/fd')), 'limit': resource.getrlimit(resource.RLIMIT_NOFILE)[0]}
+    except (OSError, ImportError, ValueError):
+        return None
+
+
 def server_code_hash():
     h = hashlib.sha256()
     for fn in sorted(os.listdir(_HERE)):
@@ -367,6 +376,8 @@ class BoardServer:
         self.lockf = None
         self._accept_thread = None
         self._stopping = threading.Event()
+        self.can_restart = False            # set by __main__, which watches restart_requested
+        self.restart_requested = threading.Event()
         # personality: QICK (the default, and the only one unless riscq mode is on) or RISC-Q
         self.riscq_cfg = RQ.riscq_config(self.cfg['riscq'], self.cfg['name'])
         reg, self.ns_cfg = RQ.make_registry(self.cfg['ns'])
@@ -680,7 +691,8 @@ class BoardServer:
                    last_error=self.jobs.last_error, outputs_idle_at=self.jobs.outputs_idle_at,
                    image=self._image_summary(), loading=self.loading_info, personality=self._personality(),
                    load_history=list(self.load_history)[-20:], run=self._run_summary(self.active_run),
-                   recent_runs=list(self.run_history), busy=self.jobs.exclusive, calls=dict(self.call_counts))
+                   recent_runs=list(self.run_history), busy=self.jobs.exclusive, calls=dict(self.call_counts),
+                   open_files=open_files())
 
     # --- programs and jobs ---
 
@@ -895,6 +907,21 @@ class BoardServer:
         was = self.jobs.cancel(jid)
         log.info('job %s cancelled by %s (was %s)', jid, conn.label, was)
         conn.reply(req, 'cancelling', job=jid, was=was)
+
+    def h_restart(self, conn, req, body):
+        """Start the server program again (python -m qick.boardserver does it once this reply is out). Refused like a load
+        while anything runs; the server takes no more work until it is back."""
+        if not self.can_restart:
+            raise RequestError('unsupported', 'this server was not started by python -m qick.boardserver: it cannot restart itself')
+        if not self.rf_lock.acquire(blocking=False):
+            raise RequestError('board_loading', 'an RF change or image load is in progress')
+        try:
+            cancelled = self.jobs.begin_exclusive(bool(req.get('force')))        # stays: no new work before the restart
+        finally:
+            self.rf_lock.release()
+        log.warning('restart asked for by %s (%s)', conn.label, req.get('reason') or 'no reason given')
+        conn.reply(req, 'restarting', cancelled_jobs=cancelled, open_files=open_files(), image=self._image_summary())
+        self.restart_requested.set()
 
     # --- RF cards ---
 
