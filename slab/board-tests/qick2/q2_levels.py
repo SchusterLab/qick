@@ -163,13 +163,17 @@ class Rounds:
         return T @ H @ D, T @ L @ D, W @ D, step(A, after)
 
     def patterns(self, p, row, thr, ker=None):
-        """row: dict(tail, policy (pulses after a 1; None: no decision), rounds). (probability of each pattern, first round = highest
+        """row: dict(tail, policy (pulses after a 1; None: no decision), rounds[, after0: pulses after a 1 that follows a 0]). (probability of each pattern, first round = highest
         bit; e weight that the clouds of the last readout show)"""
         H, L, W, wait = ker or self.kernels(p, thr)
         q = (self.pulses(row['tail'], p) @ self.rest(p))[None]
         X = wait @ (self.pulses(row['policy'], p, True) if row['policy'] else np.eye(len(H)))
-        for _ in range(row['rounds']):
-            q = np.stack([q @ (wait @ L).T, q @ (X @ H).T], axis=1).reshape(-1, len(H))
+        Y = wait @ self.pulses(row['after0'], p, True) if row['policy'] and row.get('after0') else X
+        for _ in range(row['rounds']):                         # histories: the last bit is the lowest of the index
+            one = q @ (X @ H).T
+            if len(q) > 1:
+                one[::2] = q[::2] @ (Y @ H).T
+            q = np.stack([q @ (wait @ L).T, one], axis=1).reshape(-1, len(H))
         return np.stack([(q @ L.T).sum(axis=1), (q @ H.T).sum(axis=1)], axis=1).ravel(), float((q @ W).sum())
 
     def fit(self, data, start, fixed=()):

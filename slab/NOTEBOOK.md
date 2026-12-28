@@ -2929,4 +2929,10 @@ The branch has `lab/qick2-stream` merged, so the qubit tests run on the 16-chann
 - **A fourth level.** On a warm qubit the reset with ge and ef pulses kept leaving more than the three-level model says. In late rounds a clear e reading,
   followed by both pulses, was mostly followed by e again: a state that no pulse moves. With h (third excited state) in the model the misfit of all bit
   patterns halves and an odd "error of the ge pulse after a decision" goes away. `q2t24_ef --fh-freq` calibrates the f-h pulse, `q2t22_reset --fh-freq` adds it to
-  the reset and h to the analysis. Dry runs only so far.
+  the reset and h to the analysis.
+- **Order matters after a misread.** On a board the f-h pulse calibrates cleanly, but the reset with all three pulses gains little: ge, ef, fh in a row
+  take a g that was read as e to h, and it needs three rounds to come back; levels above h stay too (a thermal ladder at one temperature describes the
+  populations). An exact search over all rules based on the bits so far (offline, with the fitted model) gives a simple one: a 1 that follows a 0 gets
+  only the ge pulse, any other 1 all pulses. `q2t22_reset --history` has it: the player remembers the last bit by the block it is in (two chains of
+  decisions), no conductor code and no added latency. Up to 10 rounds now (`--rounds`; the final readout's result bit moved from 4 to 15). Dry runs with
+  planted misreads: the new rule leaves less; a player that forgets the last bit is caught by the pulse count.

@@ -6,7 +6,7 @@
      active: the drive's decision block at T + TPRE: it ends in a decision on result bit rounds - 1, plays the pi
        pulse or not, and goes on by itself to the block of the next round (bit rounds - 2, ..., 0);
      round j = 0 .. rounds (the last one is the final readout) at R = T + TPRE + j RSPACE: the readout block, and a window
-       WOFF later that writes result bit rounds - 1 - j (bit 4 for the final one).
+       WOFF later that writes result bit rounds - 1 - j (bit 15 for the final one).
    The next shot starts RELAX after the final readout's start. Everything of a round is sent LEAD before it.
    MARK: T0; at the end 0x80000000 | the number of shots.
    Tag: 0x4000 (0x8000 for the final one) | j << 9 | p << 4 | bit.
@@ -36,7 +36,7 @@ int main(void) {
       while (q2_time() + lead < R) {
       }
       q2_start_at(read, rblock, R + Q2_PLAYER_OFFSET);
-      q2_window(ro, tpl, R + woff, 0, (j == nr ? Q2_TAG_LAST | 4u : Q2_TAG_BIT | (nr - 1 - j)) | j << 9 | p << 4);
+      q2_window(ro, tpl, R + woff, 0, (j == nr ? Q2_TAG_LAST | 15u : Q2_TAG_BIT | (nr - 1 - j)) | j << 9 | p << 4);
     }
     T = R - rspace + relax;
     if (++p == nrows) p = 0;

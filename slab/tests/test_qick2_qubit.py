@@ -387,3 +387,24 @@ def test_reset_four_levels(image, tmp_path):
     t = meas["e cloud at each readout"]
     a, b = (t["reset %s, prepared rest, threshold +0.50 sigma" % k][4][0] for k in ("ge+ef", "ge+ef+fh"))
     assert b < a - 0.02, (a, b)
+
+
+HIST = ("--ef-freq", "4400", "--fh-freq", "4290", "--fake-thermal", "0.2", "--fake-shelf", "0.08", "--fake-h", "0.03", "--fake-up", "0.01", "--fake-misread",
+        "0.04", "--read-us", "5", "--window-ns", "4000", "--rounds", "6", "--history", "--shots", "1000")
+
+
+@needs_gcc
+def test_reset_history(image, tmp_path):
+    """Six rounds; after a 0 only the ge pulse: misreads no longer lift g to h, and the reset leaves less."""
+    rc, ok, meas, out = dry(image, tmp_path, "q2t22_reset", *HIST)
+    assert rc == 0 and sum(k.startswith("planted:") for k in ok) == 10, out[-4000:]
+    t = meas["e cloud at each readout"]
+    a, b = (np.mean([t["%s, prepared %s, threshold +0.50 sigma" % (k, p)][6][0] for p in ("rest", "ge", "ge ef")]) for k in ("reset ge+ef+fh", "reset ge after 0, else all"))
+    assert b < a - 0.02, (a, b)
+
+
+@needs_gcc
+def test_reset_history_forgotten(image, tmp_path):
+    """A player that forgets the last bit plays other pulses: caught."""
+    rc, ok, meas, out = dry(image, tmp_path, "q2t22_reset", *HIST, "--dry-fault", "forget")
+    assert rc == 1, out[-3000:]
