@@ -2961,3 +2961,11 @@ The branch has `lab/qick2-stream` merged, so the qubit tests run on the 16-chann
   shows is mostly what that readout excites itself: with a weaker one (`--gentle-for check`) it shows less, while the estimate of what the reset left stays
   the same within the uncertainty of the fit. That uncertainty now comes from the clouds' centres and widths, not from the number of shots. A confirming
   readout brought no consistent gain and doubles the time: off by default.
+- **Read g where the resonator stays empty.** Two readout settings can separate g from e equally well and still excite the qubit very differently. On the line that
+  the resonator has with the qubit in e, a qubit in g keeps few photons, and what is lost from g per readout is then ordinary heating within the errors. The price: f
+  lies near g there, and e itself is moved more often. So the reset reads where e and f both stand clear of g, and the readout after it, which only
+  asks "is it still g", uses the e line (`--confirm-freq F --gentle-for check`). `q2t23_readout`'s ranking is for the reset alone and does not show this;
+  compare the "lost from g" column. The raw loss contains the heating between the two readouts: subtract it before comparing.
+- **The readout pulse may end before the window (`--read-early-ns`, `q2t23_readout --woffs-ns --read-extra-ns`).** What is played later than the signal's travel time
+  before the window's end is never seen but still excites. A window that starts as soon as the signal arrives and a pulse that ends 0.3 us before it kept the
+  separation, took 1 us off a 4.6 us pulse, and the reset left less in fewer microseconds.
