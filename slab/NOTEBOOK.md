@@ -2950,3 +2950,10 @@ The branch has `lab/qick2-stream` merged, so the qubit tests run on the 16-chann
   decision, because a readout follows in any case; only the tag of its window depends on the result.
 - With that change the shorter rounds run clean on the board: no late start, every window and pulse as the results ask for. Drawn pulses need more rounds
   than pulses in turn from the higher levels, and are not better in what is left, so in turn stays the default.
+- **Shots that never read g.** About one in a hundred gives up after 25 rounds and still reads excited in the readouts after it: probably above h, where no
+  pulse acted. `q2t24_ef --hi-freq` calibrates h to the next level; `q2t25_until --hi-freq` adds it as a fourth pulse in the turn. A transmon model through
+  the three measured lines predicts the line and that it moves with charge by a few MHz, so the calibration fits two lines and their split. The step after
+  that moves by tens of MHz: no single pulse covers it.
+- **A gentler readout confirms (`--confirm-freq`).** The last readout before the experiment is the one whose own excitation nobody corrects. After a clear
+  g one readout at a frequency that excites less must agree. f lies nearer to g there, so its axis is turned from e towards f (`--confirm-turn`). The block
+  after a decision is then not known in advance: its start is sent after the decision, 800 G after the window's end.

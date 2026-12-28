@@ -447,3 +447,11 @@ def test_until_two_levels(image, tmp_path):
 def test_until_faults(image, tmp_path, fault, what):
     rc, ok, _, out = dry(image, tmp_path, "q2t25_until", *UNTIL, "--shots", "200", "--dry-fault", fault)
     assert rc == 1 and any(what in k and not v for k, v in ok.items()), out[-3000:]
+
+
+@needs_gcc
+def test_until_confirmed_by_a_gentler_readout(image, tmp_path):
+    """A clear g counts only when one readout at another frequency, its axis turned towards f, confirms it."""
+    rc, ok, meas, out = dry(image, tmp_path, "q2t25_until", *UNTIL, "--confirm-freq", "5486", "--confirm-turn", "33", "--fake-f-shift", "-3.1", "-1.35", "--g-sigma", "0", "--freq-q", "1500", "--freq-r", "5494")
+    assert rc == 0 and ok["emulator: the gentle readout where it belongs"], out[-4000:]
+    assert ok["the axis that confirms is turned as asked"] and meas["the readout that confirms"]["freq"] == 5486

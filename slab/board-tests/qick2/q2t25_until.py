@@ -5,6 +5,9 @@ For images with [player] bits (the second threshold; slab/notes/qick2-bits.md). 
   I below --g-sigma (standard deviations above the centre of g): clearly g. The rounds end, the experiment can start.
   I above --e-sigma: excited. Pulses, then the next round.
   between: not clear. A pulse would excite a g, so only the next round.
+--confirm-freq F [--confirm-amp A]: a clear g must be confirmed by one readout at another frequency that excites the qubit less; that one ends
+the rounds (I below --confirm-sigma there), or the rounds go on. Its axis is turned from e towards f by --confirm-turn degrees, because f may lie nearer
+to g than e does (q2t23_readout shows where). The readouts after the reset are the usual ones, which see f.
 The pulses take turns, because one readout does not say which excited state it was, and a readout can lift g by several levels at once:
   ge;  ef ge (with --ef-freq);  fh ef ge (with --fh-freq);  hi fh ef ge (with --hi-freq, h to the next level).  --random: drawn instead of in turn (the first one is always ge).
 A shot gives up after --max-rounds. No pulse follows an accepted g: its error is what the readout still does after (and late in) the window.
@@ -22,11 +25,13 @@ Dry run: a ladder of five levels; --fake-jump: chance per readout pulse that g g
 conductor program on some of those results and must do the same. The planted leftover must come back. --dry-fault early (pulses before the
 decision can be known) | order (the conductor takes turns where the plan draws).
 """
+import copy
 import sys
 import time
 
 import numpy as np
 
+import q2_fit as F
 import q2_harness as Q
 import q2_levels as LV
 import q2_qubit as QQ
@@ -47,6 +52,10 @@ def add_args(p):
     p.add_argument('--e-sigma', type=float, default=None, help='excited: I above this many (default: 0.5 beyond the middle between the clouds)')
     p.add_argument('--max-rounds', type=int, default=25)
     p.add_argument('--checks', type=int, default=3, help='readouts after the reset')
+    p.add_argument('--confirm-freq', type=float, default=None, help='frequency of a gentler readout that must confirm a clear g, MHz')
+    p.add_argument('--confirm-amp', type=float, default=None, help='its amplitude (default --amp-r)')
+    p.add_argument('--confirm-sigma', type=float, default=0.5, help='confirmed: below this many standard deviations above the centre of g there')
+    p.add_argument('--confirm-turn', type=float, default=0.0, help='its axis turned from e towards f, degrees')
     p.add_argument('--random', action='store_true', help='draw the pulses')
     p.add_argument('--fake-jump', type=float, default=0.02)
 
@@ -72,8 +81,63 @@ class Judge(S1.Runner):
         return super().judge(params, dict(plan, **plan['of'](rr)), name, mark, rr, snaps, faults)
 
 
+def gentle(board, args, res):
+    """Calibration of the readout that confirms: (tone's frequency word, gain word, template's pinc, phase, threshold)."""
+    b = copy.copy(args)
+    b.freq_r, b.amp_r = args.confirm_freq, args.confirm_amp or args.amp_r
+    S1.readout_limit(board, b)
+    print('  the readout that confirms: %.3f MHz, amplitude %.4f' % (b.freq_r, b.amp_r))
+    t = RS.Test(board, b, Mute(res))
+    t.fault = None
+    RS.calibrate(t)
+    if args.confirm_turn:                                                        # which way f lies, then the axis towards it
+        rows, z = [dict(prep=0, on=0, rounds=0), dict(prep=1, on=0, rounds=0), dict(prep=RS.TAILS.index('ge ef'), on=0, rounds=0)], []
+
+        def take(shots):
+            o = [t.play(rows, 300, 'the readout that confirms') for _ in range(-(-shots // 300))]
+            if any(x is None for x in o):
+                raise Q.Abort('the calibration run had a fault')
+            return [np.concatenate([x['z'][x['row'] == k] for x in o]) for k in range(3)]
+        z, p0 = take(args.shots_cal), t.phase
+        side = 1 if (z[2].mean() - z[0].mean()).imag >= 0 else -1
+        want = np.degrees(np.angle(z[1].mean() - z[0].mean())) - side * args.confirm_turn
+        for sign in (1, -1):
+            t.phase = p0 + QQ.turns(sign * side * args.confirm_turn) & 0xFFFFFFFF
+            t.template()
+            z = take(args.shots_cal)
+            left = np.degrees(np.angle(z[1].mean() - z[0].mean()))
+            if abs((left - want + 180) % 360 - 180) <= 12:
+                break
+        res.check('the axis that confirms is turned as asked', abs((left - want + 180) % 360 - 180) <= 12, round(float(left), 1), 'within 12 deg of %.1f' % want)
+        res.store('confirm_cal', np.concatenate([np.stack([v.real, v.imag, np.full(len(v), k)]) for k, v in enumerate(z)], axis=1))
+    else:
+        o = t.play([dict(prep=0, on=0, rounds=0), dict(prep=1, on=0, rounds=0)], 480, 'the readout that confirms')
+        z = [o['z'][o['row'] == k] for k in (0, 1)]
+    h = F.gauss2_hist(z[0].real, z[1].real)
+    if not h['ok']:
+        raise Q.Abort('the readout that confirms: %s' % h['summary'])
+    p = {k: v[0] for k, v in h['params'].items()}
+    thr = int(round(p['mu_g'] + args.confirm_sigma * p['sigma_g']))
+    print('  RESULT the readout that confirms: %s; confirmed below %d' % (h['summary'], thr))
+    res.measure('the readout that confirms', dict(freq=b.freq_r, amp=b.amp_r, mu_g=p['mu_g'], mu_e=p['mu_e'], sigma_g=p['sigma_g'], sigma_e=p['sigma_e'], thr=thr))
+    return dict(tone=t.st.f_r_gen, gain=t.st.rgain, pinc=t.st.pinc, phase=t.phase, thr=thr, mu=(p['mu_g'], p['mu_e']), sd=p['sigma_g'])
+
+
+class Mute:
+    """Only failed checks reach the result."""
+
+    def __init__(self, res):
+        self.res = res
+
+    def check(self, name, ok, *a, **k):
+        return True if ok else self.res.check('the readout that confirms: ' + name, ok, *a, **k)
+
+    def __getattr__(self, name):
+        return lambda *a, **k: None
+
+
 class Until:
-    def __init__(self, t, gauss):
+    def __init__(self, t, gauss, conf=None):
         from qick.qick2.player_emu import Stop, Tables
         self.t, self.st, self.args, self.board, self.res = t, t.st, t.args, t.board, t.res
         st, a, board, g = t.st, t.args, t.board, t.st.g
@@ -95,9 +159,15 @@ class Until:
         self.decide = t.decide if t.fault != 'early' else RS.even(t.wend + 20)
         self.tpre = RS.even(m * (n + 2) + st.gap)
         self.rspace = RS.even(t.decide + m * (n + 2) + st.gap)
+        self.conf, self.read = conf, t.read
+        if conf:
+            self.rspace = max(self.rspace, RS.even(t.wend + 800))                # the next readout is sent after the decision
+            self.read = Tables(board.q2.player_cfg())
+            for w, x in ((st.f_r_gen, st.rgain), (conf['tone'], conf['gain'])):
+                self.read.block([(self.read.pulse(freq=w, gain=x, env=0, dur=st.nr), 0)], length=st.nr // 16, next=Stop())
         self.relax, self.lead = t.relax, t.lead
         self.words = S1.program(board, a, t.res, 's3_until')
-        self.run = Judge(board, a, t.res, st, self.words, [(st.t_drv['index'], tb, (), None), (st.t_read['index'], t.read, (), None)])
+        self.run = Judge(board, a, t.res, st, self.words, [(st.t_drv['index'], tb, (), None), (st.t_read['index'], self.read, (), None)])
         self.run.t0 = t.run.t0
         self.ctrl = board.q2.bits_config(second=True)
         self.a_frac = (st.woff + st.nsamp / 8) / read_g                          # of a readout pulse: its start to the middle of the window
@@ -115,6 +185,8 @@ class Until:
         self.lo, self.hi = int(round(mg + x * s)), int(round(mg + y * s))
         self.t.thr = self.lo
         self.t.template()
+        if self.conf:
+            self.board.q2.ro_template(self.st.ro['index'], 1, self.conf['pinc'], self.conf['phase'], self.st.nsamp, thr=self.conf['thr'])
         self.board.q2.threshold2(self.st.ro['index'], self.hi)
         return y
 
@@ -124,10 +196,10 @@ class Until:
         if self.t.fault == 'order':
             seed = 0
         return [n, relax, self.lead, st.woff, st.t_drv['index'], st.t_read['index'], st.ro['target'], 0, a.max_rounds, a.checks, self.tpre,
-                self.rspace, len(rows), 0, self.decide, len(self.pulses), self.first, seed] + [0] * 6 + w
+                self.rspace, len(rows), 0, self.decide, len(self.pulses), self.first, seed, int(bool(self.conf)), 1, 1] + [0] * 3 + w
 
     def follow(self, rows, n, seed, rr, relax):
-        """What the results ask for: windows (shot, row, k: -1 for a round, else the check, tag, time), drive pulses [time], per shot
+        """What the results ask for: windows (shot, row, k: -1 for a round, -2 for one that confirms, else the check, tag, time), drive pulses [time], per shot
         (rounds, accepted), and how many results were used."""
         win, pul, shots, t, i, a = [], [], [], 0, 0, self.args
         gen = draws(seed, len(self.pulses))
@@ -140,19 +212,20 @@ class Until:
                 names, m = self.preps[r['prep']], len(self.names)
                 pul += [t + (q + m - len(names)) * slot for q in range(len(names))]
             if r['on']:
-                ok = False
+                ok, now = False, False
                 if not seed:                                                     # in turn: every shot starts with the first
                     gen = draws(0, len(self.pulses))
                     kick = next(gen)
                 else:
                     kick = 0
                 while j < a.max_rounds and not ok:
-                    win.append((s, p, -1, 0x8000 | 0x2000 | 1 << 9 | p << 4, R + self.st.woff))
+                    win.append((s, p, -1 - now, 0x8000 | 0x2000 | 1 << 9 | p << 4, R + self.st.woff))
                     if i >= len(rr):
                         return win, pul, shots, i
                     I, bit = rr[i]['I'], rr[i]['bit']
-                    i, j, ok = i + 1, j + 1, not bit
-                    if bit and I >= self.hi:
+                    i, j, ok = i + 1, j + 1, not bit and (now or not self.conf)
+                    was, now = now, bool(self.conf) and not now and not bit
+                    if bit and not was and I >= self.hi:
                         pul += [R + self.decide + q * slot for q in range(len(self.pulses[kick]))]
                         kick = next(gen)
                     R += self.rspace
@@ -185,11 +258,11 @@ class Until:
             rr = self.run.play(par, plan, name)
         if rr is None:
             return None
-        odd = sum(x['bit'] != int(x['I'] >= self.lo) for x in rr)
+        w, _, shots, _ = self.follow(rows, n, seed, rr, self.relax)
+        odd = sum(x['bit'] != int(x['I'] >= (self.conf['thr'] if y[2] == -2 else self.lo)) for x, y in zip(rr, w))
         if odd:
             self.run.bad.append(name)
             self.res.check('%s: every bit is I >= threshold' % name, False, '%d of %d are not' % (odd, len(rr)), 0)
-        w, _, shots, _ = self.follow(rows, n, seed, rr, self.relax)
         return dict(I=np.array([x['I'] for x in rr], float), Q=np.array([x['Q'] for x in rr], float), win=np.array([x[:3] for x in w]), shots=np.array(shots, float), true=true)
 
     # ------------------------------------------------------------------------------------------------ dry run
@@ -207,27 +280,29 @@ class Until:
                     s = p[1 - p.index(s)]
             return s
 
-        def read(s):
-            z, up = s, rng.random() if s == 0 and rng.random() < a.fake_jump else 9
+        def read(s, now=False):
+            z, up = s, rng.random() if s == 0 and rng.random() < a.fake_jump * (0.33 if now else 1) else 9
             if up < 1:
                 s = 1 + int(np.searchsorted([0.45, 0.78, 0.93], rng.random()))
                 z = s if up < f else 0
-            I = int(round(mg + (me - mg) * (z > 0) + sg * rng.normal()))
-            return s, dict(I=I, Q=int(round(sg * rng.normal())), bit=int(I >= self.lo))
+            c = self.conf
+            I = int(round(c['mu'][0] + (c['mu'][1] - c['mu'][0]) * (z > 0) + c['sd'] * rng.normal() if now else mg + (me - mg) * (z > 0) + sg * rng.normal()))
+            return s, dict(I=I, Q=int(round(sg * rng.normal())), bit=int(I >= (c['thr'] if now else self.lo)))
         rr, true, gen = [], [], draws(seed, len(self.pulses))
         next(gen)
         for i in range(n):
             r = rows[i % len(rows)]
             s = pulse(int(np.searchsorted(rest, rng.random())), self.preps[r['prep']])
             if r['on']:
-                turn, kick = draws(0, len(self.pulses)), 0
+                turn, kick, now = draws(0, len(self.pulses)), 0, False
                 next(turn)
                 for _ in range(a.max_rounds):
-                    s, x = read(s)
+                    s, x = read(s, now)
                     rr.append(x)
-                    if not x['bit']:
+                    if not x['bit'] and (now or not self.conf):
                         break
-                    if x['I'] >= self.hi:
+                    was, now = now, not x['bit']
+                    if x['bit'] and not was and x['I'] >= self.hi:
                         s = pulse(s, self.pulses[kick])
                         kick = next(gen if seed else turn)
             true.append(s)
@@ -247,8 +322,10 @@ class Until:
         def run(par, model, until):
             em = top_emu.Q2Emu(d)
             em.tables(st.t_drv['index'], (self.drv.cfg, self.drv))
-            em.tables(st.t_read['index'], (self.t.read.cfg, self.t.read))
+            em.tables(st.t_read['index'], (self.read.cfg, self.read))
             em.template(st.ro['name'], 0, 0, 0, st.nsamp - 1, thr=self.lo)
+            if self.conf:
+                em.template(st.ro['name'], 1, 0, 0, st.nsamp - 1, thr=self.conf['thr'])
             em.threshold2(st.ro['name'], self.hi)
             em.result_bits(*self.ctrl)
             em.measure_with(model)
@@ -261,6 +338,10 @@ class Until:
         self.res.check('emulator: %d shots play the pulses that the results ask for, at their times' % n, got == want_p, len(got), len(want_p))
         self.res.check('emulator: every window at its time, with its tag', [(x.T - r.marks[0], x.tag) for x in r.windows] == [(x[4], x[3]) for x in want_w]
                        and r.marks[-1] == S1.END | n, len(r.windows), len(want_w))
+        if self.conf:
+            got = [e.pulse for e in r.tones[st.t_read['name']].pulses]
+            self.res.check('emulator: the gentle readout where it belongs', got == [int(x[2] == -2) for x in want_w] == [x.template['idx'] if 'idx' in x.template else int(x.template['thr'] == self.conf['thr']) for x in r.windows], sum(got),
+                           sum(x[2] == -2 for x in want_w))
         self.res.check('emulator: no late, stale, underrun or overlap flag', not any(any(f.values()) for f in r.flags.values()), r.flags, 'none')
         one, keep = [dict(prep=0, on=1)], self.decide
         for lat in range(100, 400, 4):                                   # the earliest pulse that is not late
@@ -278,6 +359,8 @@ def body(board, args, res):
         raise Q.Skip('this image has no second threshold ([player] bits)')
     if args.fh_freq and not args.ef_freq:
         raise Q.Abort('--fh-freq needs --ef-freq')
+    if args.confirm_turn and not (args.confirm_freq and args.ef_freq):
+        raise Q.Abort('--confirm-turn needs --confirm-freq and --ef-freq')
     if args.hi_freq and not args.fh_freq:
         raise Q.Abort('--hi-freq needs --fh-freq')
     if not 1 <= args.checks <= 15 or not 1 <= args.max_rounds <= 200:
@@ -286,11 +369,12 @@ def body(board, args, res):
     args.rounds = 1
     fault, args.dry_fault = args.dry_fault, None
     try:
+        conf = gentle(board, args, res) if args.confirm_freq else None
         t = RS.Test(board, args, res)
         t.fault = fault if board.fake else None
         gauss = RS.calibrate(t)
         t.clouds = gauss
-        u = Until(t, gauss)
+        u = Until(t, gauss, conf)
         measure(u, t)
     finally:
         board.q2.bits_config()
