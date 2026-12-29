@@ -277,7 +277,7 @@ class Track:
             faults += ['%s tone: %s' % (x, k) for k in S1.PLAYER_BAD if s.get(k)]
         if mark != S1.END | n:
             faults.append('end mark 0x%08X' % mark)
-        if len(rr) != min(total, FIFO):
+        if len(rr) not in (min(total, FIFO), min(total, FIFO + 1)):                # its output register holds one more
             faults.append('%d results in the FIFO, %d windows' % (len(rr), total))
         return log, rr, end, (snap[0]['pulses'], total), faults
 
