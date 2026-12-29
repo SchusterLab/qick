@@ -11,6 +11,7 @@ readout's FIFO holds. Stages (--stages, in this order):
   levels    g, e, f, h, i as the readout sees them
   slope     Ramsey from 1 to 16 us: the qubit's frequency now, without the ambiguity of a long probe (one turn: 1 / --probe-us); it is used from
             then on. Then the frequency probe with offsets of +- --slope-khz: the sign and the size of its answer
+  lock      the estimate starts --lock-khz too high, then too low: how soon the loop takes the error away
   noise     the frequency probe alone at a fixed frequency: how long a frequency error lasts (only errors that outlast a few shots can be tracked)
   freq      Ramsey (and echo) contrast against the time between the pulses: at the tracked frequency, and at a fixed one, in turn in the same run
   split     Ramsey between h and i against the time between the pulses: the splitting now
@@ -33,7 +34,7 @@ import q2_shots as S1
 import q2t22_reset as RS
 
 CHAIN = (('ge',), ('ef', 'ge'), ('fh', 'ef', 'ge'), ('hi', 'fh', 'ef', 'ge'))
-STAGES = ('levels', 'slope', 'noise', 'freq', 'split', 'parity', 'steer')
+STAGES = ('levels', 'slope', 'lock', 'noise', 'freq', 'split', 'parity', 'steer')
 PARAMS, FIFO = 2048, 1024
 
 
@@ -55,6 +56,7 @@ def add_args(p):
     p.add_argument('--split-ns', type=float, nargs='+', default=[84, 120, 170, 230, 300, 390, 500, 640, 820, 1050])
     p.add_argument('--parity-runs', type=int, default=20)
     p.add_argument('--idle-us', type=float, nargs='+', default=[0.0], help='extra wait between the shots of the parity stage: jumps per second, or per readout?')
+    p.add_argument('--lock-khz', type=float, default=9.0, help='less than a quarter turn of the probe: 250 / --probe-us')
     p.add_argument('--noise-us', type=float, nargs='+', default=[10.0, 20.0, 40.0], help='noise: times between the pulses')
     p.add_argument('--noise-runs', type=int, default=6)
     p.add_argument('--freq-idle-us', type=float, default=0.0, help='extra wait between the shots of noise and freq: do the readouts themselves disturb the qubit?')
@@ -501,6 +503,28 @@ def probe(u, k):
     return dict(kind='ge', tau=u.args.probe_us * 1e3, phi=90 + 180 * (k % 2), src='tracked', ftrk=1 if up else 2)
 
 
+def lock(u):
+    a, res, got = u.args, u.res, {}
+    for sg in (1, -1, -1, 1):
+        f = u.run([probe(u, 0), probe(u, 1)], 'lock', gain=a.gain_hz, acc=int(sg * a.lock_khz / u.lsb))
+        if f is not None:
+            got.setdefault(sg, []).append((f['T'] / (u.g * 1e6), f['acc'][:-1] * u.lsb))
+    if len(got) < 2:
+        return
+    end = float(np.mean([y[len(y) // 2:].mean() for v in got.values() for _, y in v]))
+    grid = np.linspace(0, min(x[-1] for v in got.values() for x, _ in v), 400)
+    m = {sg: np.mean([np.interp(grid, x, y) for x, y in v], axis=0) - end for sg, v in got.items()}
+    d = (m[1] - m[-1]) / 2                                                       # the planted error alone
+    k = np.nonzero(d < d[0] / np.e)[0]
+    sd = float(np.std([y[len(y) // 2:].std() for v in got.values() for _, y in v])), float(np.mean([y[len(y) // 2:].std() for v in got.values() for _, y in v]))
+    t = float(grid[k[0]]) if len(k) else float('inf')
+    print('  RESULT an error of %.1f kHz falls to 1/e in %.1f ms (%d probes) and to %.2f kHz at the end; the estimate then wanders by %.2f kHz' % (a.lock_khz, t, int(t / np.mean(np.diff(got[1][0][0]))) if len(k) else -1, d[-100:].mean(), sd[1]))
+    res.measure('lock: 1/e time (ms), left at the end (kHz), wander (kHz)', [t, float(d[-100:].mean()), sd[1]])
+    res.store('lock', np.column_stack([grid, m[1], m[-1]]))
+    res.check('the loop takes a planted frequency error away', abs(d[-100:].mean()) < 0.15 * a.lock_khz, round(float(d[-100:].mean()), 2), '< %.1f kHz' % (0.15 * a.lock_khz))
+    u.acc = int(end / u.lsb)
+
+
 def noise(u):
     a, edges = u.args, np.geomspace(1e-5, 1.0, 26)
     for us in a.noise_us:
@@ -744,7 +768,7 @@ def steer(u):
         for ns in order.permutation(a.steer_ns):
             if u.out_of_time():
                 break
-            o = split(u, quiet=True)
+            o = split(u, quiet=True) if not (a.parity_ns and u.split) else True
             pr = parity_rows(u) if o else None
             if pr is None:
                 continue
