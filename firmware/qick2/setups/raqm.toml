@@ -1,0 +1,64 @@
+# DRAFT: the roles are from the device design; THE PORTS ARE PLACEHOLDERS, the wiring is not decided.
+# The coupler pump and its cancellation tone play at the same time on two outputs; the readout needs an external mixer.
+name = "raqm"
+description = "DRAFT, ports are placeholders: qubit and buffer drives with a cancellation tone, coupler pump with 8 phase frames, one readout"
+floorplan = "none"
+place_directive = "ExtraNetDelay_high"
+
+[clocks]
+N = 35
+
+[rf_board]
+present = false
+
+[conductor]
+memory_kb = 16
+cmd_slice = true
+stream = true
+
+[player]
+slim = true
+stream = true
+frames = true
+frame_count = 3
+bits = true
+
+[generator]
+pipe_out = 1
+
+[[channels]]
+name = "drive"
+dac = "00"
+frame_count = 8
+  [[channels.tones]]
+  name = "drive.qubit"
+  envelope_words = 4096
+  [[channels.tones]]
+  name = "drive.buffer"
+  envelope_words = 4096
+  [[channels.tones]]
+  name = "drive.cancel"
+  envelope_words = 4096
+
+[[channels]]
+name = "pump"
+dac = "01"
+frame_count = 8
+  [[channels.tones]]
+  name = "pump.a"
+  envelope_words = 4096
+  [[channels.tones]]
+  name = "pump.b"
+  envelope_words = 4096
+
+[[channels]]
+name = "readout"
+dac = "02"
+  [[channels.tones]]
+  name = "readout.tone"
+  envelope_words = 512
+
+[[readouts]]
+name = "ro0"
+adc = "20"
+window_queue = 16

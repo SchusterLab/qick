@@ -1,0 +1,83 @@
+# Ports from the setup's records (2026-12-28). DAC 30, 32, 33 and 10: cabling unknown, do not drive. An external LO brings the readout to 750 MHz.
+# DAC_AVTT stays at 2.5 V on this board (20 mA mode, the default).
+name = "bf5"
+description = "qubit, manipulate modes, sidebands, coupler flux with 8 phase frames and two tones at once, direct storage drive, one readout"
+floorplan = "none"
+place_directive = "ExtraNetDelay_high"
+
+[clocks]
+N = 35
+
+[rf_board]
+present = false
+
+[conductor]
+memory_kb = 16
+cmd_slice = true
+stream = true
+
+[player]
+slim = true
+stream = true
+frames = true
+frame_count = 3
+bits = true
+
+[generator]
+pipe_out = 1
+
+[[channels]]
+name = "sideband"
+dac = "20"
+  [[channels.tones]]
+  name = "sideband.tone"
+  envelope_words = 4096
+
+[[channels]]
+name = "coupler"
+dac = "21"
+frame_count = 8
+  [[channels.tones]]
+  name = "coupler.a"
+  envelope_words = 4096
+  [[channels.tones]]
+  name = "coupler.b"
+  envelope_words = 4096
+
+[[channels]]
+name = "qubit"
+dac = "22"
+  [[channels.tones]]
+  name = "qubit.drive"
+  envelope_words = 4096
+
+[[channels]]
+name = "manipulate"
+dac = "23"
+  [[channels.tones]]
+  name = "manipulate.m1"
+  envelope_words = 4096
+  [[channels.tones]]
+  name = "manipulate.m2"
+  envelope_words = 4096
+
+[[channels]]
+name = "storage"
+dac = "00"
+frame_count = 8
+  [[channels.tones]]
+  name = "storage.drive"
+  envelope_words = 4096
+
+[[channels]]
+name = "readout"
+dac = "31"
+  [[channels.tones]]
+  name = "readout.tone"
+  envelope_words = 512
+
+[[readouts]]
+name = "ro0"
+adc = "20"
+band_MHz = [700, 800]
+window_queue = 16

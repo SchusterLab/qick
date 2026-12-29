@@ -3005,3 +3005,12 @@ The branch has `lab/qick2-stream` merged, so the qubit tests run on the 16-chann
   the filter, so the state never stayed up. Bench and model agreed because both did it. Now a crossing restarts the filter only when the "fired" bit is on.
 - `run_core.py` treats a tone as the readout only when it is the second on its channel: use the `s3-bf1-chip` configurations there, not the BFG1 ones. `Q2_FOLLOW=1` runs the
   feedback case alone, which is much shorter.
+
+## 2026-12-28 Configurator (`lab/qick2-configurator`)
+
+- **Size:** the block sums miss what routing adds, and slices fill before LUTs. The verdict scales the sums by the one 16-channel image built
+  from today's blocks and orders builds by LUT % + FF %: 86 closed (after misses), 111 closed only after repeated repairs. One point per class,
+  so it is a guide, and it says nothing about timing.
+- **Several qubits per chip:** one player per qubit that plays its gates and its readout tone, with the readout in phase frame 1. A separate multi-tone readout
+  block per chip made 4 chips x 3 qubits too big (122); without the blocks it is 78. Checked in the emulator (independent gates, common readout, readout phase unaffected by
+  the gates' virtual phases). Not checked: the DAC sum's headroom with several tones at once, and crosstalk between tones on one line.

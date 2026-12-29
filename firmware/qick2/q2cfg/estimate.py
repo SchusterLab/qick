@@ -266,6 +266,34 @@ def estimate(c):
     return dict(rows=rows, total=total, avail=avail, percent=pct, risks=risks, names=names)
 
 
+# What finished builds needed, against this estimate (LUT, FF in % of the device). The estimate leaves out what routing and
+# replication add, so it is scaled by the one 16-channel image built from today's blocks (x16-slim-bfg1: estimate 34.9 / 49.4,
+# built 41.74 / 44.38). Slices fill long before LUTs do; built LUT % + FF % orders the builds well.
+BUILT = (  # name, built LUT %, FF %, CLB %, how it went
+    ("g1-bfg1-branch", 14.28, 13.52, 29.07, "closed at the first try"),
+    ("x16-slim-bfg1", 41.74, 44.38, 84.93, "closed at +0.001 ns; earlier tries missed"),
+    ("x16-bfg1", 54.50, 56.53, 97.95, "closed only after repeated repairs"),
+)
+SCALE = (41.74 / 34.9, 44.38 / 49.4)
+
+
+def fit(c, e=None):
+    """Will it fit? dict(level, lut, ff, why): level 'ok' (no more than the largest image that closed without long repairs),
+    'tight' (up to the largest image ever closed), 'too big' (more than any image built). Based on size only, not on timing."""
+    e = e or estimate(c)
+    p = e["percent"]
+    lut, ff = p[0] * SCALE[0], p[1] * SCALE[1]
+    s, slim, full = lut + ff, sum(BUILT[1][1:3]), sum(BUILT[2][1:3])
+    hard = [f"{n} {x:.0f} %" for n, x in zip(e["names"][2:], p[2:]) if x > 90]
+    level = "too big" if s > full or hard else "tight" if s > slim + 0.5 else "ok"
+    ref = BUILT[2] if level == "too big" else BUILT[1]
+    why = (f"expected LUT {lut:.0f} %, FF {ff:.0f} % (sum {s:.0f}); {BUILT[1][0]} has sum {slim:.0f} and {BUILT[1][4]}; "
+           f"{BUILT[2][0]} has sum {full:.0f} and {BUILT[2][4]}")
+    if hard:
+        why += "; over 90 %: " + ", ".join(hard)
+    return dict(level=level, lut=round(lut, 1), ff=round(ff, 1), why=why, nearest=ref[0])
+
+
 def report(c):
     e = estimate(c)
     out = [f"Resource estimate for {c['name']} (sums of per-block numbers; see estimate.py for sources)", ""]
@@ -276,6 +304,9 @@ def report(c):
     out.append(f"{'total':52s} {'':3s} {t[0]:8.0f} {t[1]:8.0f} {t[2]:7.1f} {t[3]:5.0f} {t[4]:5.0f}")
     out.append(f"{'device':52s} {'':3s} {a[0]:8d} {a[1]:8d} {a[2]:7d} {a[3]:5d} {a[4]:5d}")
     out.append(f"{'percent':52s} {'':3s} {p[0]:7.1f}% {p[1]:7.1f}% {p[2]:6.1f}% {p[3]:4.0f}% {p[4]:4.1f}%")
+    out.append("")
+    f = fit(c, e)
+    out.append(f"Fit: {f['level'].upper()}: {f['why']}")
     out.append("")
     out.append("Timing risk (worst first):")
     for blk, clk, lvl, why in e["risks"]:

@@ -1,0 +1,145 @@
+# Ports from the setup's records (2026-12-28): drive and readout share one DAC per chip, one ADC per chip.
+# A qubit is never driven and read at once, so its player plays both: drive in phase frame 0, readout in frame 1.
+name = "bf1-two-chips"
+description = "2 chips, all 6 qubits of each at once, driven independently and read together"
+floorplan = "none"
+place_directive = "ExtraNetDelay_high"
+
+[clocks]
+N = 35
+
+[rf_board]
+present = true
+dac_slots = ["rf_out", "dc_out", "rf_out", "none"]
+adc_slots = ["rf_in", "none", "rf_in", "rf_in"]
+
+[conductor]
+memory_kb = 16
+cmd_slice = true
+stream = true
+
+[player]
+slim = true
+stream = true
+frames = true
+frame_count = 2
+bits = true
+
+[generator]
+pipe_out = 1
+
+[[channels]]
+name = "chip1"
+dac = "00"
+  [[channels.tones]]
+  name = "chip1.q0"
+  envelope_words = 512
+  [[channels.tones]]
+  name = "chip1.q1"
+  envelope_words = 512
+  [[channels.tones]]
+  name = "chip1.q2"
+  envelope_words = 512
+  [[channels.tones]]
+  name = "chip1.q3"
+  envelope_words = 512
+  [[channels.tones]]
+  name = "chip1.q4"
+  envelope_words = 512
+  [[channels.tones]]
+  name = "chip1.q5"
+  envelope_words = 512
+
+[[channels]]
+name = "chip2"
+dac = "01"
+  [[channels.tones]]
+  name = "chip2.q0"
+  envelope_words = 512
+  [[channels.tones]]
+  name = "chip2.q1"
+  envelope_words = 512
+  [[channels.tones]]
+  name = "chip2.q2"
+  envelope_words = 512
+  [[channels.tones]]
+  name = "chip2.q3"
+  envelope_words = 512
+  [[channels.tones]]
+  name = "chip2.q4"
+  envelope_words = 512
+  [[channels.tones]]
+  name = "chip2.q5"
+  envelope_words = 512
+
+[[readouts]]
+name = "chip1.r0"
+adc = "10"
+band_MHz = [6590, 7050]
+window_queue = 16
+
+[[readouts]]
+name = "chip1.r1"
+adc = "10"
+band_MHz = [6590, 7050]
+window_queue = 16
+
+[[readouts]]
+name = "chip1.r2"
+adc = "10"
+band_MHz = [6590, 7050]
+window_queue = 16
+
+[[readouts]]
+name = "chip1.r3"
+adc = "10"
+band_MHz = [6590, 7050]
+window_queue = 16
+
+[[readouts]]
+name = "chip1.r4"
+adc = "10"
+band_MHz = [6590, 7050]
+window_queue = 16
+
+[[readouts]]
+name = "chip1.r5"
+adc = "10"
+band_MHz = [6590, 7050]
+window_queue = 16
+
+[[readouts]]
+name = "chip2.r0"
+adc = "20"
+band_MHz = [6600, 7090]
+window_queue = 16
+
+[[readouts]]
+name = "chip2.r1"
+adc = "20"
+band_MHz = [6600, 7090]
+window_queue = 16
+
+[[readouts]]
+name = "chip2.r2"
+adc = "20"
+band_MHz = [6600, 7090]
+window_queue = 16
+
+[[readouts]]
+name = "chip2.r3"
+adc = "20"
+band_MHz = [6600, 7090]
+window_queue = 16
+
+[[readouts]]
+name = "chip2.r4"
+adc = "20"
+band_MHz = [6600, 7090]
+window_queue = 16
+
+[[readouts]]
+name = "chip2.r5"
+adc = "20"
+band_MHz = [6600, 7090]
+window_queue = 16

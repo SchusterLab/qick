@@ -1,0 +1,17 @@
+# Starting points for the configurator
+
+One file per experiment setup, in the ordinary configuration format (`python3 q2.py schema`). The form
+(`python3 configurator/server.py`) lists them. None has been built yet; sizes are estimates.
+
+| File | Setup | State |
+|---|---|---|
+| `bf1-four-chips` | 4 chips, 3 of the 6 qubits of each at a time; all 24 in two rounds | ports from the setup's records; fits |
+| `bf1-four-chips-4` | 4 chips, 4 qubits of each at a time | the same; tight. 16 readouts is the most with readout bits |
+| `bf1-two-chips` | 2 chips, all 6 qubits of each at once | the same; fits |
+| `bf5` | qubit, sidebands, coupler flux, manipulate modes, direct storage drive, one readout | ports from the setup's records; fits |
+| `raqm` | qubit and buffer drives, coupler pump with its cancellation tone, one readout | draft: the roles are from the device design, **the ports are placeholders** |
+
+**One player per qubit.** Simultaneous benchmarking and T1, T2 or echo tracking need sequences that do not depend on each other, so each
+qubit measured at the same time needs its own player. A qubit is never driven and read at once, so the same player also plays its readout tone.
+The readout uses phase frame 1, so the gates' virtual phases in frame 0 do not reach it (checked in the emulator:
+`slab/tests/test_qick2_configurator.py`). A multi-tone block for the readout would cost about 17k LUT and 30k registers per chip more.
