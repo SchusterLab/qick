@@ -57,6 +57,7 @@ def add_args(p):
     p.add_argument('--idle-us', type=float, nargs='+', default=[0.0], help='extra wait between the shots of the parity stage: jumps per second, or per readout?')
     p.add_argument('--noise-us', type=float, nargs='+', default=[10.0, 20.0, 40.0], help='noise: times between the pulses')
     p.add_argument('--noise-runs', type=int, default=6)
+    p.add_argument('--freq-idle-us', type=float, default=0.0, help='extra wait between the shots of noise and freq: do the readouts themselves disturb the qubit?')
     p.add_argument('--parity-ns', type=float, default=None, help='time between the pulses of the parity probe (default: a quarter turn of the splitting, measured before every run)')
     p.add_argument('--parity-gain', type=int, default=2, help='step of the parity estimate per outcome')
     p.add_argument('--parity-max', type=int, default=5, help='its limit: how soon it can turn')
@@ -281,9 +282,9 @@ class Track:
         q2.cond_run()
         t1 = time.time()
         while not q2.cond_status()['done']:                                      # the FIFO is left alone: it keeps the first 1024
-            if time.time() - t1 > 20:
+            if time.time() - t1 > 60:
                 q2.cond_stop()
-                raise Q.Abort('%s: the conductor program did not end in 20 s' % name)
+                raise Q.Abort('%s: the conductor program did not end in 60 s' % name)
             time.sleep(0.005)
         time.sleep(0.002)
         mark = q2.cond_status()['mark']
@@ -506,10 +507,10 @@ def noise(u):
         n = [0, 0, 0]
         rows = [dict(kind='ge', tau=us * 1e3, phi=90 + 180 * k, src='fixed') for k in range(2)]
         for i in range(a.noise_runs):
-            f = u.run(rows, 'noise, %.0f us, run %d' % (us, i + 1))
+            f = u.run(rows, 'noise, %.0f us, run %d' % (us, i + 1), idle_us=a.freq_idle_us)
             if f is not None:
                 s, t, _ = telegraph(f, 1)
-                n = [x + y for x, y in zip(n, correlate(s - s.mean(), t, u.g, edges))]
+                n = [x + y for x, y in zip(n, correlate(centred(s, f), t, u.g, edges))]
         if not np.ndim(n[0]):
             continue
         ok = n[2] > 300
@@ -536,7 +537,7 @@ def freq(u):
                 test = [dict(kind='ge', tau=tau * 1e3, phi=x, src=s) for x in (0, 90, 180, 270) for s in ('tracked', 'fixed')]
                 test += [dict(kind='echo', tau=tau * 1e3, phi=x, src='fixed') for x in (0, 180)]
                 rows = [r for k, x in enumerate(test) for r in (probe(u, k), x)]
-                f = u.run(rows, 'freq, %.0f us, pass %d' % (tau, i + 1), gain=a.gain_hz)
+                f = u.run(rows, 'freq, %.0f us, pass %d' % (tau, i + 1), gain=a.gain_hz, idle_us=a.freq_idle_us)
                 if f is not None:
                     out[tau].append(f)
                     trace.append((time.time() - t0, f['acc'][:-1:20] * u.lsb, f['T'][::20] / (u.g * 1e9)))
@@ -627,6 +628,12 @@ def telegraph(f, sign):
     return s[f['ok']], f['T'][f['ok']], f
 
 
+def centred(s, f):
+    """Outcomes less the mean of their row (a readout error or a phase offset is no correlation)."""
+    r = f['row'][f['ok']]
+    return s - np.array([s[r == k].mean() for k in (0, 1)])[r]
+
+
 def correlate(s, t, g, edges):
     """Sums and counts of s(t) s(t + x) per bin of x (edges, s), from all pairs of up to len/4 shots apart."""
     num, cnt, sm = np.zeros(len(edges) - 1), np.zeros(len(edges) - 1), np.zeros(len(edges) - 1)
@@ -680,7 +687,7 @@ def parity_at(u, idle, label):
         if f is None:
             continue
         s, t, f = telegraph(f, u.sign)
-        x = correlate(s, t, u.g, edges)
+        x = correlate(centred(s, f), t, u.g, edges)
         num, sm, cnt = num + x[0], sm + x[1], cnt + x[2]
         runs.append((s, t, f))
     if not runs:
