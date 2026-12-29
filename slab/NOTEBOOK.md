@@ -3054,7 +3054,7 @@ The branch has `lab/qick2-stream` merged, so the qubit tests run on the 16-chann
 
 - The one-chip simulation of the 12-qubit BF1 image (three players and three readouts on one DAC and one ADC) reported "loop decisions" as failed. The firmware was right: `s3_reset.c` reads out with the
   channel's last tone, here tone 2, and `run_core.py` looked for tone 1. The check now takes both tones as `q2_build.h` does. On the saved output of the same run the loop's pushes, results, DAC words
-  and emulator comparison agree; the third player's own registers had not been read in that run, so the loop case is simulated again.
+  and emulator comparison agree; the third player's own registers had not been read in that run, so the loop case is simulated again. That run passes, the third player's flags and pulse count included.
 - The printed split of the loop latency used results of a later case; now only the loop's own windows (ADC to bit at the conductor 28 G, bit to command 110 G, command to DAC 96 G, together 234 G).
 - `Q2_CASES=loop,ro,...` runs only these cases after the players' own. They do not depend on each other, so a long run can be split and its parts run side by side. Without it everything runs, with
   the same stimulus as before.
