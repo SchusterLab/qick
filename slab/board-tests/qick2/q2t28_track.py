@@ -9,7 +9,9 @@ readout is the probe's outcome), and after every outcome moves two estimates tha
 One 16-bit word per shot is kept in the conductor's RAM, so a run is several thousand shots without a gap (0.05 to 1 s), far more than the
 readout's FIFO holds. Stages (--stages, in this order):
   levels    g, e, f, h, i as the readout sees them
-  slope     the frequency probe with offsets of +- --slope-khz: the sign and the size of its answer
+  slope     Ramsey from 1 to 16 us: the qubit's frequency now, without the ambiguity of a long probe (one turn: 1 / --probe-us); it is used from
+            then on. Then the frequency probe with offsets of +- --slope-khz: the sign and the size of its answer
+  noise     the frequency probe alone at a fixed frequency: how long a frequency error lasts (only errors that outlast a few shots can be tracked)
   freq      Ramsey (and echo) contrast against the time between the pulses: at the tracked frequency, and at a fixed one, in turn in the same run
   split     Ramsey between h and i against the time between the pulses: the splitting now
   parity    the parity probe alone: the two values against time; how long a parity lasts
@@ -31,7 +33,7 @@ import q2_shots as S1
 import q2t22_reset as RS
 
 CHAIN = (('ge',), ('ef', 'ge'), ('fh', 'ef', 'ge'), ('hi', 'fh', 'ef', 'ge'))
-STAGES = ('levels', 'slope', 'freq', 'split', 'parity', 'steer')
+STAGES = ('levels', 'slope', 'noise', 'freq', 'split', 'parity', 'steer')
 PARAMS, FIFO = 2048, 1024
 
 
@@ -53,6 +55,9 @@ def add_args(p):
     p.add_argument('--split-ns', type=float, nargs='+', default=[84, 120, 170, 230, 300, 390, 500, 640, 820, 1050])
     p.add_argument('--parity-runs', type=int, default=20)
     p.add_argument('--idle-us', type=float, nargs='+', default=[0.0], help='extra wait between the shots of the parity stage: jumps per second, or per readout?')
+    p.add_argument('--noise-us', type=float, nargs='+', default=[10.0, 20.0, 40.0], help='noise: times between the pulses')
+    p.add_argument('--noise-runs', type=int, default=6)
+    p.add_argument('--parity-ns', type=float, default=None, help='time between the pulses of the parity probe (default: a quarter turn of the splitting, measured before every run)')
     p.add_argument('--parity-gain', type=int, default=2, help='step of the parity estimate per outcome')
     p.add_argument('--parity-max', type=int, default=5, help='its limit: how soon it can turn')
     p.add_argument('--steer-ns', type=float, nargs='+', default=[300, 600, 1000, 1600, 2500, 4000])
@@ -111,6 +116,7 @@ class Track:
         board.q2.threshold2(st.ro['index'], self.hi)
         self.lsb = st.fs * 1e6 / 2 ** 32                                         # kHz per step of a frequency word
         self.acc, self.split, self.center, self.turn, self.sign = 0, None, 0.0, 0.0, 1
+        self.raw = []
         self.rng = np.random.default_rng(a.seed + 7)
         self.fq = Qubit(a, self.rng, self.g) if board.fake else None
         self.t0, self.nrun, self.bad, self.loaded, self.emulated = time.time(), 0, [], False, set()
@@ -213,6 +219,8 @@ class Track:
         else:
             log, rr, end, played, faults = self.play(tb, par, n, name)
         f = self.follow(par, rows, log)
+        self.raw.append((dict(name=name, acc=par[17], gain=par[18], llr_gain=par[22], rest=self.rest, fbase=par[10], fplus=par[20], fminus=par[21],
+                              rows=[{k: v for k, v in r.items()} for r in rows]), log.astype(np.uint16)))
         why = [] if self.board.fake else faults
         k = [len(rows[s % len(rows)]['kind']) if isinstance(rows[s % len(rows)]['kind'], tuple) else dict(ge=2, echo=3, hi=8)[rows[s % len(rows)]['kind']] for s in range(min(n, len(rows)))]
         k = [max(1, x) for x in k]
@@ -411,6 +419,9 @@ class Track:
         self.res.check('%s: no late, stale, underrun or overlap flag' % nm, not any(any(v.values()) for v in r.flags.values()), r.flags, 'none')
 
     def finish(self):
+        self.res.measure('runs (log_<k>: the conductor\'s words)', [x[0] for x in self.raw])
+        for k, x in enumerate(self.raw):
+            self.res.store('log_%d' % k, x[1])
         self.res.check('every run: log, results, pulses, times and estimates agree, no late, stale or underrun flag', self.nrun > 0 and not self.bad, '%d of %d runs bad' % (len(self.bad), self.nrun), 0)
 
     def out_of_time(self):
@@ -444,7 +455,26 @@ def levels(u):
     u.res.check('g is told from every other level', p['g'][0] < 0.25 and min(v[0] for k, v in p.items() if k != 'g') > 0.6, p, 'g < 0.25, others > 0.6')
 
 
+def find(u):
+    """The ge frequency from Ramsey phases at 1 to 16 us; used from then on."""
+    taus = [1, 2, 4, 8, 16]
+    f = u.run([dict(kind='ge', tau=t * 1e3, phi=x, src='fixed') for t in taus for x in (0, 90, 180, 270)], 'find')
+    if f is None:
+        return
+    z = [turn_sums([f], range(4 * k, 4 * k + 4)) for k in range(len(taus))]
+    d = np.array([u.grid(t * 1e3) / u.g / 1e6 for t in taus])                    # ms
+    x = np.arange(-400, 400, 0.1)                                                # kHz
+    v = np.abs(sum(c[0] * np.exp(-2j * np.pi * x * t) for c, t in zip(z, d)))
+    k = int(v.argmax())
+    print('  RESULT ge is %+.1f kHz from --freq-q: contrast at %s us: %s' % (x[k], taus, ' '.join('%.2f' % (abs(c[0]) / 1) for c in z)))
+    u.res.measure('ge frequency from --freq-q, kHz', float(x[k]))
+    if u.res.check('the Ramsey phases agree on one frequency', v[k] > 0.8 * sum(abs(c[0]) for c in z), round(float(v[k] / sum(abs(c[0]) for c in z)), 3), '> 0.8'):
+        u.st.fw_q = u.word('ge', x[k])
+        u.lines['ge'] = (u.st.fw_q, u.lines['ge'][1])
+
+
 def slope(u):
+    find(u)
     a = u.args
     rows = [dict(kind='ge', tau=a.probe_us * 1e3, phi=x, src='tracked') for x in (90, 270)]
     s = {}
@@ -468,6 +498,24 @@ def probe(u, k):
     """The frequency probe: 90 and 270 degrees in turn, so that a readout error does not shift the estimate."""
     up = (k % 2 == 0) == (u.sign > 0)
     return dict(kind='ge', tau=u.args.probe_us * 1e3, phi=90 + 180 * (k % 2), src='tracked', ftrk=1 if up else 2)
+
+
+def noise(u):
+    a, edges = u.args, np.geomspace(1e-5, 1.0, 26)
+    for us in a.noise_us:
+        n = [0, 0, 0]
+        rows = [dict(kind='ge', tau=us * 1e3, phi=90 + 180 * k, src='fixed') for k in range(2)]
+        for i in range(a.noise_runs):
+            f = u.run(rows, 'noise, %.0f us, run %d' % (us, i + 1))
+            if f is not None:
+                s, t, _ = telegraph(f, 1)
+                n = [x + y for x, y in zip(n, correlate(s - s.mean(), t, u.g, edges))]
+        if not np.ndim(n[0]):
+            continue
+        ok = n[2] > 300
+        c, x, e = n[0][ok] / n[2][ok], n[1][ok] / n[2][ok], 1 / np.sqrt(n[2][ok])
+        print('  RESULT probe of %.0f us: correlation of its outcomes at a distance of (ms) %s' % (us, '  '.join('%.3g: %+.3f(%d)' % (1e3 * q, v, round(1e3 * w)) for q, v, w in zip(x, c, e))))
+        u.res.store('noise_%.0f' % us, np.column_stack([x, c, e]))
 
 
 def freq(u):
@@ -566,7 +614,7 @@ def split(u, quiet=False):
 
 def parity_rows(u):
     """The parity probe: the pulses a quarter turn of the split apart, 90 and 270 degrees in turn. None when the split is too small or too large."""
-    ns = 250.0 / (u.split / 1e3)
+    ns = u.args.parity_ns or 250.0 / (u.split / 1e3)
     if ns > 1500:
         return None
     ns = max(ns, u.slot / u.g)
@@ -620,7 +668,9 @@ def parity_at(u, idle, label):
     for i in range(a.parity_runs):
         if u.out_of_time():
             break
-        o = split(u, quiet=i > 0)
+        o = split(u, quiet=i > 0) if i == 0 or not a.parity_ns else o
+        if a.parity_ns and not o:                                                # the probe does not need the splitting
+            o, u.split = dict(split=np.nan, dsplit=np.nan, center=0.0), u.split or 0.0
         rows = parity_rows(u) if o else None
         if rows is None:
             res.note('parity run %d left out: %s' % (i + 1, 'no clear splitting' if not o else 'splitting too small'))
@@ -647,7 +697,7 @@ def parity_at(u, idle, label):
     per = np.mean([np.diff(t).mean() / (u.g * 1e3) for _, t, _ in runs])
     splits = np.array(splits)
     print('  RESULT parity%s: %d runs of %d shots, %.1f readouts each, one every %.1f us; contrast of one outcome %.2f; %.1f +- %.1f jumps per second (one in %.2f ms), chi2 %.0f of %d; split %.2f to %.2f MHz' % (
-        label, len(runs), len(runs[0][0]), np.mean([f['rounds'] for _, _, f in runs]), per, con, hz, dhz, 1e3 / hz, chi, len(c), splits[:, 1].min(), splits[:, 1].max()))
+        label, len(runs), len(runs[0][0]), np.mean([f['rounds'] for _, _, f in runs]), per, con, hz, dhz, 1e3 / hz, chi, len(c), np.nanmin(splits[:, 1]) if np.isfinite(splits[:, 1]).any() else np.nan, np.nanmax(splits[:, 1]) if np.isfinite(splits[:, 1]).any() else np.nan))
     p = [filtered(s, t, u.g, min(con, 0.98), hz) for s, t, _ in runs]
     sure = float(np.mean([np.maximum(q, 1 - q).mean() for q in p]))
     live = float(np.mean([((f['llr'][:-1][f['ok']] >= 0) == (q >= 0.5)).mean() for q, (_, _, f) in zip(p, runs)]))
