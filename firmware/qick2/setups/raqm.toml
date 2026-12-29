@@ -1,0 +1,67 @@
+# The PLANAR RAQM device, which has no board or wiring yet. The published 3D RAQM experiment runs on BF5: use bf5.toml for it.
+# DRAFT: the roles are from the device design; THE PORTS, THE READOUT'S MIXER AND ITS LO ARE PLACEHOLDERS, the wiring is not decided.
+# Key requirement: the coupler pump (channel pump) and its cancellation tone (drive.cancel) play at the same time, at the same selected
+# frequency, with a fixed phase between them. Both phases count from the same time zero, so start both at the same system time.
+# Not yet checked on this setup.
+name = "raqm"
+description = "DRAFT for the planar RAQM device (the 3D one is bf5), ports are placeholders: qubit and buffer drives with a cancellation tone, coupler pump with 8 phase frames, one readout"
+floorplan = "none"
+place_directive = "ExtraNetDelay_high"
+
+[clocks]
+N = 35
+
+[rf_board]
+present = false
+
+[conductor]
+memory_kb = 16
+cmd_slice = true
+stream = true
+
+[player]
+slim = true
+stream = true
+frames = true
+frame_count = 3
+bits = true
+
+[generator]
+pipe_out = 1
+
+[[channels]]
+name = "drive"
+dac = "00"
+frame_count = 8
+  [[channels.tones]]
+  name = "drive.qubit"
+  envelope_words = 4096
+  [[channels.tones]]
+  name = "drive.buffer"
+  envelope_words = 4096
+  [[channels.tones]]
+  name = "drive.cancel"
+  envelope_words = 4096
+
+[[channels]]
+name = "pump"
+dac = "01"
+frame_count = 8
+  [[channels.tones]]
+  name = "pump.a"
+  envelope_words = 4096
+  [[channels.tones]]
+  name = "pump.b"
+  envelope_words = 4096
+
+[[channels]]
+name = "readout"
+dac = "02"
+  [[channels.tones]]
+  name = "readout.tone"
+  envelope_words = 512
+
+[[readouts]]
+name = "ro0"
+adc = "20"
+window_queue = 16

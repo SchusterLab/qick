@@ -1,0 +1,96 @@
+# Ports from the setup's records (2026-12-28). DAC 30, 32, 33 and 10: cabling unknown, do not drive. An external LO brings the readout to 750 MHz.
+# This is also the published 3D RAQM experiment (from the setup's records, 2026-12-29): qubit, manipulate cavities, seven storage modes, RF coupler flux.
+# At 8847.36 MS/s: qubit 3419-3570 MHz and coupler 174-2313 MHz in zone 1; manipulate 4979-5162, storage drive 5335-6407 MHz in zone 2. The stock image runs
+# 6389.76 MS/s, so the qubit changes zone and every amplitude must be calibrated again; pulses sit on a 1.81 ns grid (stock: 2.504 ns).
+# Coupler: four tones, one per storage of a whole swap cycle. Full-swap gains are 0.12-0.29 each and the sum saturates (clip flag): keep the sum below 1.
+# N = 36 on purpose: a tone at f has images at fs - f and fs + f. At N = 35 those of the manipulate drives fall 20-46 MHz from the qubit's ge and ef (and the
+# qubit's from the manipulate modes); at N = 37 a coupler swap tone's falls on the readout resonator. At N = 36 every image is at least 50 MHz from all of them. No filters
+# on these lines are on record.
+# DAC_AVTT stays at 2.5 V on this board (20 mA mode, the default).
+name = "bf5"
+description = "BF5, the 3D RAQM experiment: qubit, manipulate modes, sidebands, coupler flux with 8 phase frames and four tones at once, direct storage drive, one readout"
+floorplan = "none"
+place_directive = "ExtraNetDelay_high"
+
+[clocks]
+N = 36
+
+[rf_board]
+present = false
+
+[conductor]
+memory_kb = 16
+cmd_slice = true
+stream = true
+
+[player]
+slim = true
+stream = true
+frames = true
+frame_count = 3
+bits = true
+
+[generator]
+pipe_out = 1
+
+[[channels]]
+name = "sideband"
+dac = "20"
+  [[channels.tones]]
+  name = "sideband.tone"
+  envelope_words = 4096
+
+[[channels]]
+name = "coupler"
+dac = "21"
+frame_count = 8
+  [[channels.tones]]
+  name = "coupler.a"
+  envelope_words = 4096
+  [[channels.tones]]
+  name = "coupler.b"
+  envelope_words = 4096
+  [[channels.tones]]
+  name = "coupler.c"
+  envelope_words = 4096
+  [[channels.tones]]
+  name = "coupler.d"
+  envelope_words = 4096
+
+[[channels]]
+name = "qubit"
+dac = "22"
+  [[channels.tones]]
+  name = "qubit.drive"
+  envelope_words = 4096
+
+[[channels]]
+name = "manipulate"
+dac = "23"
+  [[channels.tones]]
+  name = "manipulate.m1"
+  envelope_words = 4096
+  [[channels.tones]]
+  name = "manipulate.m2"
+  envelope_words = 4096
+
+[[channels]]
+name = "storage"
+dac = "00"
+frame_count = 8
+  [[channels.tones]]
+  name = "storage.drive"
+  envelope_words = 4096
+
+[[channels]]
+name = "readout"
+dac = "31"
+  [[channels.tones]]
+  name = "readout.tone"
+  envelope_words = 512
+
+[[readouts]]
+name = "ro0"
+adc = "20"
+band_MHz = [700, 800]
+window_queue = 16

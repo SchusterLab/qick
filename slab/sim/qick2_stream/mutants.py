@@ -30,10 +30,14 @@ M = [
     # player: overrides, counts, faults
     ("ovr_phase", P, "(vq[1:0] == 2'd1) ? vq[33:2]", "(vq[1:0] == 2'd1) ? {vq[33:18], 16'd0}", [MX]),
     ("ovr_gain", P, "ov_g <= e5.st && vq[1:0] == 2'd2", "ov_g <= 1'b0", [MX]),
+    ("imm_ph0", P, "imP_r <= !p.phase_s;", "imP_r <= 1'b0;", [MX]),
+    ("imm_gain", P, "imG_r <= !p.gain_s;", "imG_r <= 1'b0;", [MX]),
+    ("imm_inc", P, "imI_r <= !p.inc_s;", "imI_r <= 1'b0;", [MX]),
+    ("imm_over_ovr", P, "if (ov_i) ep[8+EX]", "if (ov_i && !imI_r) ep[8+EX]", [MX]),
     ("ovr_inc", P, "ov_i <= e5.st && vq[1:0] == 2'd3", "ov_i <= vq[1:0] == 2'd3", [MX]),
     ("no_toff", P, "assign rqx = {rq_r[7:0], pto[rq_r[7:0]]}", "assign rqx = {rq_r[7:0], 4'd0}", [MX]),
     ("no_wait_flag", P, "wait_r <= !popR_s && (wait_r || (i1.v && cred_r && hvS_r));", "wait_r <= 1'b0;", [ST]),
-    ("late_edge", P, "ep[7+EX].r.S <= tA0_r && !rst_i;", "ep[7+EX].r.S < tA0_r && !rst_i;", [ST]),
+    ("late_edge", P, "aLe && ep[7+EX].r.S != tA_r && !rst_i;", "aLe && ep[7+EX].r.S != tA_r && ep[7+EX].r.S + 1'b1 != tA_r && !rst_i;", [ST]),
     ("no_dry_flag", P, "fr_dr <= STREAM && dry_r && !dryD_r && i1.v;", "fr_dr <= 1'b0;", [ST, BR]),
     ("rec_number", P, "ea   = (STREAM && hvS_r) ? er_r[SAW:0]", "ea   = (STREAM && hvS_r) ? er_r[SAW:0] + 1'b1", [MX]),
     ("open_early", P, "else if (opn_r && nsd_r == 0)", "else if (opn_r)", [BR, MX]),
@@ -41,7 +45,7 @@ M = [
     ("flush_b", C, "if (flush) begin wv <= 1'b0;  ov <= 1'b0; end", "if (grst) begin wv <= 1'b0;  ov <= 1'b0; end", [RO]),
     ("flush_p", C, "if (flush) pv <= 1'b0;", "if (grst) pv <= 1'b0;", [RO]),
     ("flush_q", C, "if (flush) begin v1 <= 1'b0;  v2 <= 1'b0; end", "if (grst) begin v1 <= 1'b0;  v2 <= 1'b0; end", [RO]),
-    ("start_stream", P, "hmn = cq_m[chW_r] || (STREAM && wstx[chW_r].st);", "hmn = cq_m[chW_r];", [BD]),
+    ("start_stream", P, "hmn = cq_m[chWs] || (STREAM && wstx[chWs].st);", "hmn = cq_m[chWs];", [BD]),
     ("stop_waits", P, "Sstr_r && cd_r.next != NX_STOP", "Sstr_r", [SP]),
     ("seg_n", P, "pn = (STREAM && cx_r.st) ? KW'(hn_r)", "pn = (STREAM && cx_r.st) ? KW'(hn_r[11:0])", [RB]),
     # channel
@@ -53,8 +57,12 @@ M = [
     ("vis_early", C, "return !d[PT-1];", "return 1'b1;", [RB, MX]),
     ("rdb_ahead", C, "a_in({gseq, oidx, rp[PT-1:7]})", "a_in({gseq, oidx, 6'(rp[PT-1:7] + 6'd3)})", [RB]),
     ("stall_late", C, "stall <= bn >= 6'd26 || !sh_room;", "stall <= bn >= 6'd32 || !sh_room;", [MX, RB]),
-    ("ring_enable", C, "ren <= bn < 6'd26 && sh_room;", "ren <= bn < 6'd26;", [MX, RB, ST]),
-    ("ring_enable_hi", C, "ren <= bn < 6'd26 && sh_room;", "ren <= 1'b1;", [MX, RB]),
+    ("ring_enable", C, "ren <= {4{bn < 6'd26 && sh_room}};", "ren <= {4{bn < 6'd26}};", [MX, RB, ST]),
+    ("ring_enable_hi", C, "ren <= {4{bn < 6'd26 && sh_room}};", "ren <= '1;", [MX, RB]),
+    ("ring_enable_one", C, "ren <= {4{bn < 6'd26 && sh_room}};", "ren <= {1'b1, {3{bn < 6'd26 && sh_room}}};", [MX, RB]),
+    ("len_header", P, "SlenH_r  <= (STREAM && slS_r) ? hh_len : '0;", "SlenH_r  <= '0;", [MX]),
+    ("len_header_d", P, "SlenDH_r <= (STREAM && slD_r) ? hh_len : '0;", "SlenDH_r <= '0;", [MX]),
+    ("open_index", P, "so_idx <= opi_r;  ", "so_idx <= '0;  ", [BR, MX]),
     ("start_zero", C, "rp <= {g_start, 7'd0};  rp1 <= {g_start, 7'd1};", "rp <= {g_start[5:4], 11'd0};  rp1 <= {g_start[5:4], 11'd1};", [MX, BR]),
     ("full_time", C, "(wf == 2'd2) ? w[23:8]", "(wf == 2'd2) ? {1'b0, w[22:8]}", [MX]),
     # reader
@@ -92,7 +100,7 @@ def main():
     work = os.path.abspath(sys.argv[1])
     sel = [m for m in M if not sys.argv[2:] or m[0] in sys.argv[2:]]
     ref = ("none", None, None, None, [RB, MX, BR, ST, BD, M3, RO])
-    with ThreadPool(6) as p:
+    with ThreadPool(int(os.environ.get("JOBS", "6"))) as p:
         res = p.map(one, [(work, m) for m in ([ref] if not sys.argv[2:] else []) + sel], 1)
     bad = 0
     for name, ok, why in res:

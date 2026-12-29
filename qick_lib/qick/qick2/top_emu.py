@@ -33,6 +33,7 @@ import struct
 
 import numpy as np
 
+from . import follow as fo
 from . import player_drv as drv
 from .player_emu import Inp, Player
 from .stream import MemReader, StreamPlayer
@@ -46,6 +47,8 @@ CDC_RES = dict(G=0, **{"G/2": 4})
 RO_DLO = 16            # readout decision lead, R clocks (qick2_ro_tone)
 RO_RES_LAT = 12        # last input word to result, R clocks (full band, weights built)
 RO_RB_TO_G = 2         # result bus R -> G and the collector, G cycles (q2_ro, q2_core)
+FO_BIT_G = 30          # a sample of the trace (its ADC word) to a feedback loop's bits at q2_bits, on the scale of bit_at_g, G cycles; measured in run_core.py
+FO_SLOT_G = 54         # the same to the player's slot write (loop 1: one more)
 RO_BITS_G = 6          # bit_at_g to the player's bus write, G cycles ([player] bits: q2_bits, direct bits); measured like the others
 RO_DER_G = 5           # and a derived bit after the last of its inputs
 RO_CMD_LAT = 5         # command word to the readout's record queue, R clocks (q2_ro: toggle into R, word, template, record)
@@ -216,6 +219,7 @@ class Result:
         self.tones = {}           # name -> player_emu result
         self.players = {}         # name -> the player model after its last cycle (frames, rate, ...)
         self.avg = {}             # readout name -> averager bookkeeping (Q2Emu.averager)
+        self.follow = {}          # feedback loop -> per window dict(window, updates, fires) (Q2Emu.follow)
         self.flags = {}
         self.unsupported = {}     # tone name -> the player's sticky 'unsupported' flag (Q2Emu.tone_ramps)
         self.ninstr = 0
@@ -243,6 +247,8 @@ class Q2Emu:
         self._smem, self._stab = None, {}      # stream_memory()
         self._bits = dict(ctrl=0, der=[0] * (desc.get("bits") or {}).get("derived", 0))    # q2_bits registers
         self._thr2 = {}            # readout name -> second threshold
+        self._follow = {}          # loop -> settings (follow())
+        self.trace = None          # trace_with()
 
     def _with_pipe(self, tb):
         """The tables with the model's pipe set to the image's (description timing.player_pipe:
@@ -284,8 +290,47 @@ class Q2Emu:
         """The second threshold of a readout ([player] bits). The measurement model must then give I."""
         self._thr2[ro] = thr
 
-    def _player_bits(self, windows):
-        """q2_bits: [(system time of the players' bus write, bit, value)]."""
+    def follow(self, loop, settings):
+        """One loop of q2_follow with the settings Qick2Core.follow_config returned (None: off). It needs trace_with()."""
+        n = (self.desc.get("follow") or {}).get("loops", 0)
+        if not 0 <= loop < n:
+            raise ValueError(f"loop {loop}: this image has {n} ([follow] loops)")
+        self._follow.pop(loop, None)
+        if settings is not None:
+            self._follow[loop] = settings
+
+    def trace_with(self, model):
+        """model(window) -> the window's trace, I or (I, Q), integers, one per R clock from the first (n = last_r - A + 1).
+        It is asked before the players run, so it cannot depend on what a loop does with them: the emulator shows the times and
+        values of a loop's writes for a given trace. For the closed loop see slab/sim/qick2_follow/sim_rabi.py, sim_jump.py."""
+        self.trace = model
+
+    def _follow_run(self, windows, R):
+        """The loops on their windows: ([(G time, player, slot, value)], [(time as Window.bit_at_g, bit, value)])."""
+        slots, bits, over = [], [], {}
+        for w in windows:
+            for k, c in sorted(self._follow.items()):
+                if w.readout != c["readout"] or not w.template.get("trace") or w.tag & c["tag_mask"] != c["tag"]:
+                    continue
+                if self.trace is None:
+                    raise ValueError("a feedback loop follows this window: the emulator needs its trace (trace_with)")
+                x = self.trace(w)
+                x = np.asarray(x[c["useq"]] if isinstance(x, tuple) else x)
+                if c["useq"] and x.ndim != 1:
+                    raise ValueError("the loop follows Q: trace_with must give (I, Q)")
+                if len(x) != w.last_r - w.A + 1:
+                    raise ValueError(f"the trace has {len(x)} samples, the window {w.last_r - w.A + 1}")
+                ups, fires = fo.run(c, [int(v) for v in x])
+                R.follow.setdefault(k, []).append(dict(window=w.seq, updates=ups, fires=fires))
+                for i, _, u, f, s in ups:
+                    t = 2 * (w.A + i)
+                    if c["steer"]:
+                        slots.append((t + FO_SLOT_G + k, c["player"], c["slot"], u))
+                    bits += [(t + FO_BIT_G, b, v) for b, v in ((c["bit"], f), (c["state_bit"], s)) if b is not None]
+        return slots, bits
+
+    def _player_bits(self, windows, more=()):
+        """q2_bits: [(system time of the players' bus write, bit, value)]; more: the feedback loops' bits."""
         ctrl, der = self._bits["ctrl"], self._bits["der"]
         at = {}
         for w in windows:
@@ -293,6 +338,9 @@ class Q2Emu:
                 g = at.setdefault(w.bit_at_g, {})
                 for i, v in [(w.tag & 15, w.bit)] + ([(w.tag >> 9 & 15, w.bit2)] if w.tag & 0x2000 and ctrl >> 31 else []):
                     g[i] = g.get(i, 0) | int(v)
+        for t, i, v in more:
+            g = at.setdefault(t, {})
+            g[i] = g.get(i, 0) | int(v)
         out, dw, got = {}, {}, [{} for _ in der]          # {(time, bit): value}
         for t in sorted(at):
             out.update({(t + RO_BITS_G, i): v for i, v in at[t].items() if ctrl >> i & 1})
@@ -567,7 +615,8 @@ class Q2Emu:
         allcmd = [(t + CMD_DELAY + sl, tg, w) for (t, tg, w) in self.ps_cmds] + \
                  [(t + CMD_DELAY + CDC_CMD[ck] + sl, tg, w) for (t, tg, w) in R.pushes if tg < nt]
         allcmd = [x for x in allcmd if x[1] < nt]
-        rbits = self._player_bits(R.windows) if self.desc.get("bits") else []
+        fslots, fbits = self._follow_run(R.windows, R) if self._follow else ([], [])
+        rbits = self._player_bits(R.windows, fbits) if self.desc.get("bits") else []
         for i, name in enumerate(self.tone_names):
             if i not in self._tables:
                 continue
@@ -588,7 +637,14 @@ class Q2Emu:
             else:
                 pl = Player(tbr)
             R.players[name] = pl
-            inp = drv.cmd_inputs(sched, cfg, t0)
+            # a loop's slot write waits for the first cycle without a command; the newest value counts
+            busy, mine = {t for t, _ in sched}, sorted((t + self.toff + lead, s, u) for t, p, s, u in fslots if p == i)
+            for j, (t, s, u) in enumerate(mine):
+                while t in busy:
+                    t += 1
+                if t >= t0 and (j + 1 == len(mine) or t < mine[j + 1][0]):
+                    sched.append((t, drv.cmd_slot(s, u)))
+            inp = drv.cmd_inputs(sorted(sched), cfg, t0)
             for t, b, v in rbits:
                 if t + self.toff + lead >= t0:
                     inp.setdefault(t + self.toff + lead - t0, Inp()).bus.append((b, v))

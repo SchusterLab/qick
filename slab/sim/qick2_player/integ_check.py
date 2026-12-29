@@ -175,7 +175,7 @@ def sim(work, gen_fw, t_off, vec, xing=0, tphs=(0,), chirp=0, ramps=0):
     with open(os.path.join(work, "vec.txt"), "w") as f:
         f.write("\n".join(vec) + "\n")
     cdc = os.path.join(gen_fw, "ip", "axis_cdcsync_v1", "src")
-    srcs = [os.path.join(PLAYER, "qick2_player.sv"), os.path.join(PLAYER, "qick2_player_axi.sv"),
+    srcs = [os.environ.get("QICK2_PLAYER_RTL", os.path.join(PLAYER, "qick2_player.sv")), os.path.join(PLAYER, "qick2_player_axi.sv"),
             os.path.join(cdc, "cdcsync.sv"), os.path.join(cdc, "axis_cdcsync_v1.sv"),
             os.path.join(HERE, "tb_integ.sv")]
     gsv = [os.path.join(gen_fw, "ip", "axis_sg_b_v1", "src", f) for f in ("cand_gen_pkg.sv", "cand_gen_core.sv", "sg_b_envmem.sv", "sg_b_top.sv")

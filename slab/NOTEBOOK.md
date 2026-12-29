@@ -2898,6 +2898,19 @@ The first build with three frames missed setup by 0.305 ns. Shorter paths in the
 -0.058 ns, 475 endpoints; hold and bus skew met. Place directive `ExtraNetDelay_high` looks best. Diagnosis, table and builds:
 `slab/notes/qick2-stream-rtl.md`, section 8.
 
+## 2026-12-26: about 30 % fewer LUTs for the 16-channel image, measured per block
+
+Sine arithmetic of the generator and readout, and the player's slot accumulators, moved into DSP blocks. Routed out of context:
+generator 4581 to 1932 LUT, readout 5348 to 1539, player 5840 to 5093, slack about the same or better except the readout (+0.74 to
++0.62 ns). About 70k LUT less for the image (estimate). Outputs and cycle counts unchanged. No 16-channel build yet. `slab/notes/qick2-lean.md`.
+
+## 2026-12-26: second version of the lean blocks, for the timing of the 16-channel image
+
+The failing paths of the first version's 16-channel builds after phys-opt (0.06 to 0.09 ns short) are nearly all older paths of the player and stream channel,
+mostly wire and clock skew. The CLB count is set by flip-flops. Changed: long delays as SRLs, slot steps in the DSPs, no logic behind the
+block word RAM, copies for far wires. Routed out of context: player 12524 to 11212 flip-flops, generator 9546 to 6839, readout 5169 to
+3929; slack within 0.03 ns or better. Not in an image yet. `slab/notes/qick2-lean.md`.
+
 ## 2026-12-26, evening: a 16-channel image with streaming and three frames meets timing
 
 `x16-frames3` (4 slots, streaming, readout bits, 4 readouts) from commit 44e8b4630: setup 0.000 ns, hold +0.006 ns, bus skew met, routing clean, no
@@ -2915,6 +2928,16 @@ build and a rate measurement in q2t17; the image is being built again. `slab/not
 The image with the interconnect on the memory clock (`x16-bfg1b`, commit 669a4f43b) meets setup (0.000 ns), hold (+0.001 ns) and bus skew, and passes on
 the board: identity, 100000 gates on each of 16 channels at one byte per 3.7 ns, underrun flags, chosen sequences, phase frames at the default rate and
 combined readout bits. Memory path measured at 6.8 GB/s (3.2 before).
+
+## 2026-12-28: the slim 16-channel image meets timing and runs on a board
+
+`x16-slim-bfg1` (lean player, generator and readout, same features and programs as `x16-bfg1b`; commit d902159af) meets setup (+0.001 ns), hold (+0.008 ns)
+and bus skew. 85 % of the CLBs instead of 98 %, 42 % of the LUTs instead of 54 %, 41 % of the DSPs instead of 27 %. On a board it passes the same tests as
+`x16-bfg1b` (identity, 16 channels at the full rate, 6.85 GB/s, chosen sequences, frames, readout bits) and the reset that reads until g.
+
+What closed it: a fresh placement (`ExtraNetDelay_high`) with 80 ps more setup uncertainty on the fast clocks, taken off again before physical
+optimisation and routing (`set_clock_uncertainty -setup 0.080`, then 0). Two placements without it stopped at -0.040 and -0.057 ns, and further rounds of
+physical optimisation and rerouting on them did not move: a placement that is short by that much is better thrown away than repaired.
 
 ## 2026-12-27: scans for a better reset by readout (branch `lab/qick2-qubit-tests`)
 
@@ -2986,3 +3009,25 @@ The branch has `lab/qick2-stream` merged, so the qubit tests run on the 16-chann
 - A wait longer than 65535 G (122 us) must be split over blocks: a pulse's start is 16 bits.
 - **A parity probe must be a quarter turn of the present splitting.** The splitting drifts, so a fixed probe length can become blind without any flag. The test now refuses one that sees less than half.
 - **Do not bin correlations by the time between two shots** when a shot's duration depends on its outcome (reset by reading): a narrow bin selects outcomes. By shot distance it is clean.
+
+## 2026-12-28 Feedback during a measurement: the loop (`lab/qick2-follow`)
+
+- The readout's trace (one demodulated point per R clock while a window is open) is all that a feedback loop needs: no new stream and no command per
+  update. `q2_follow_loop` filters it and gives a slot value (steer a drive) and two bits (answer a jump). Design and delays:
+  `notes/qick2-follow.md`. RTL equals its exact model; not in an image yet.
+- After a fire the filter must be preset and stand still until the answer shows in the record; otherwise one jump is answered several times.
+- **In the core, the library and the emulator.** `[follow] loops`; registers, log, slot writes into the players, bits through `q2_bits`. The whole core equals the
+  models to the DAC words. A sample reaches the players as bits after 36 G and as a slot value after 54 G.
+- The dry run of the board test found a design mistake that neither the loop's bench nor its model could: with only the state bit in use a crossing still restarted
+  the filter, so the state never stayed up. Bench and model agreed because both did it. Now a crossing restarts the filter only when the "fired" bit is on.
+- `run_core.py` treats a tone as the readout only when it is the second on its channel: use the `s3-bf1-chip` configurations there, not the BFG1 ones. `Q2_FOLLOW=1` runs the
+  feedback case alone, which is much shorter.
+
+## 2026-12-28 Configurator (`lab/qick2-configurator`)
+
+- **Size:** the block sums miss what routing adds, and slices fill before LUTs. The verdict scales the sums by the one 16-channel image built
+  from today's blocks and orders builds by LUT % + FF %: 86 closed (after misses), 111 closed only after repeated repairs. One point per class,
+  so it is a guide, and it says nothing about timing.
+- **Several qubits per chip:** one player per qubit that plays its gates and its readout tone, with the readout in phase frame 1. A separate multi-tone readout
+  block per chip made 4 chips x 3 qubits too big (122); without the blocks it is 78. Checked in the emulator (independent gates, common readout, readout phase unaffected by
+  the gates' virtual phases). Not checked: the DAC sum's headroom with several tones at once, and crosstalk between tones on one line.

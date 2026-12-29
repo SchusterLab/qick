@@ -50,6 +50,8 @@ def generics(k):
         g += f" -generic_top CMDQ={int(os.environ['QICK2_PLAYER_CMDQ'])}"
     if os.environ.get("QICK2_PLAYER_SLIM"):             # the build with fewer LUTs (default 0)
         g += f" -generic_top SLIM={int(os.environ['QICK2_PLAYER_SLIM'])}"
+    if os.environ.get("QICK2_PLAYER_TS_CMD"):           # the wrapper's single time input (examples.py's cases)
+        g += f" -generic_top TS_CMD={int(os.environ['QICK2_PLAYER_TS_CMD'])}"
     if os.environ.get("QICK2_PLAYER_CHIRP"):            # default 1; 0: with cases from noramps.py
         g += f" -generic_top CHIRP={int(os.environ['QICK2_PLAYER_CHIRP'])}"
     return g

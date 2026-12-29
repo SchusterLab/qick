@@ -28,8 +28,9 @@ BLOCKS = {
                    src="est: the CHIRP=1 routed run less the measured synthesis difference to CHIRP=0 "
                        "(slab/notes/qick2-player-rtl.md, seventh round)", clock="G", slack=0.053),
     # [player] slim (SLIM = 1, CHIRP = 0)
-    "player_slim": dict(res=(4914, 10467, 11.5, 0, 0),
-                        src="measured, routed OOC at 537.6 MHz (slab/notes/qick2-slim-player.md)", clock="G", slack=0.178),
+    "player_slim": dict(res=(4914 - 747, 10467 + 196, 11.5, 0, 12),
+                        src="est: the routed OOC run without streaming (slab/notes/qick2-slim-player.md) less the measured "
+                            "saving of slab/notes/qick2-lean.md (routed, with streaming and frames)", clock="G", slack=0.156),
     # [player] stream: per tone on top of player_slim (ring, unpacker, queues), and once
     "stream_tone": dict(res=(786, 1474, 4, 0, 0), src="measured, routed OOC at 537.6 MHz: player_slim with streaming less without "
                         "(slab/notes/qick2-stream-rtl.md)", clock="G", slack=0.118),
@@ -40,11 +41,11 @@ BLOCKS = {
     "frames_tone": dict(res=(966, 2175, 0, 0, 0), src="measured, routed OOC at 537.6 MHz: player_slim with streaming, frames less without "
                         "(slab/notes/qick2-frames.md)", clock="G", slack=0.104),
     "bits": dict(res=(536, 500, 0, 0, 0), src="LUT measured, routed in g1-bfg1-branch (two players, one readout); FF est", clock="G", slack=None),
+    "follow": dict(res=(1200, 1900, 1, 0, 3), src="the loop measured alone out of context (886 LUT, 695 FF, 3 DSP, 0.5 BRAM); registers and crossing est", clock="R", slack=1.22),
     "bits_readout": dict(res=(60, 90, 0, 0, 0), src="est (second threshold and its bit index)", clock="R", slack=None),
-    # the generator with SLIM = 1: the N = 12 block above with the measured N = 9 difference (-4187 LUT, -2134 FF, +16 DSP)
-    "generator_slim": dict(res=(7239 - 4187, 8399 - 2134, 10, 8, 51 + 16),
-                           src="est: the N=12 routed run less the measured N=9 difference (slab/notes/qick2-slim-player.md)",
-                           clock="G", slack=0.372),
+    # the generator with SLIM = 1, N = 12
+    "generator_slim": dict(res=(1932, 9546, 12, 8, 82), src="measured, routed OOC at 537.6 MHz (slab/notes/qick2-lean.md)",
+                           clock="G", slack=0.405),
     "player_chirp": dict(res=(9444, 10859, 12.5, 0, 21),
                          src="measured, routed OOC, CHIRP=1 (slab/notes/qick2-player-rtl.md)", clock="G", slack=0.053),
     "generator": dict(res=(7239, 8399, 10, 8, 51),
@@ -84,9 +85,9 @@ BLOCKS = {
     "conductor": dict(res=(1777, 1736, 4.5, 0, 4),
                       src="measured, routed OOC as a system, rq_np_zicond_mulreg_rrr (slab/notes/qick2-conductor-cores.md)",
                       clock="G", slack=0.012),
-    "readout_fullband": dict(res=(4750, 5445, 5, 0, 23),
-                             src="measured, routed OOC at 307.2 MHz, candidate A, NW=10 (slab/notes/qick2-readout.md)",
-                             clock="R", slack=0.954),
+    "readout_fullband": dict(res=(4750 - 3809, 5445 - 1746, 7, 0, 59),
+                             src="est: the routed OOC run of candidate A, NW=10 (slab/notes/qick2-readout.md) less the measured "
+                                 "saving of slab/notes/qick2-lean.md (routed, in q2_ro)", clock="R", slack=0.616),
     "averager": dict(res=(2229, 3312, 7.5, 32, 4),
                      src="measured, routed OOC at 299.52 MHz, q2_avg AW=16 RB=12 (slab/notes/qick2-avgcap.md 12.8); URAM scales with AW",
                      clock="R", slack=0.370),
@@ -150,6 +151,8 @@ def estimate(c):
         if _s.player_bits(c):
             rows.append(("result bits to the players", 1, BLOCKS["bits"]["res"]))
             rows.append(("second threshold, per readout", len(c["readouts"]), BLOCKS["bits_readout"]["res"]))
+        if _s.follow_loops(c):
+            rows.append(("feedback loops from a readout's trace", _s.follow_loops(c), BLOCKS["follow"]["res"]))
         g = BLOCKS["generator_slim" if _s.player_slim(c) else "generator"]["res"]
         mf, mp = BLOCKS["multitone_fixed"]["res"], BLOCKS["multitone_per_tone"]["res"]
         for ch in c["channels"]:
@@ -263,6 +266,34 @@ def estimate(c):
     return dict(rows=rows, total=total, avail=avail, percent=pct, risks=risks, names=names)
 
 
+# What finished builds needed, against this estimate (LUT, FF in % of the device). The estimate leaves out what routing and
+# replication add, so it is scaled by the one 16-channel image built from today's blocks (x16-slim-bfg1: estimate 34.9 / 49.4,
+# built 41.74 / 44.38). Slices fill long before LUTs do; built LUT % + FF % orders the builds well.
+BUILT = (  # name, built LUT %, FF %, CLB %, how it went
+    ("g1-bfg1-branch", 14.28, 13.52, 29.07, "closed at the first try"),
+    ("x16-slim-bfg1", 41.74, 44.38, 84.93, "closed at +0.001 ns; earlier tries missed"),
+    ("x16-bfg1", 54.50, 56.53, 97.95, "closed only after repeated repairs"),
+)
+SCALE = (41.74 / 34.9, 44.38 / 49.4)
+
+
+def fit(c, e=None):
+    """Will it fit? dict(level, lut, ff, why): level 'ok' (no more than the largest image that closed without long repairs),
+    'tight' (up to the largest image ever closed), 'too big' (more than any image built). Based on size only, not on timing."""
+    e = e or estimate(c)
+    p = e["percent"]
+    lut, ff = p[0] * SCALE[0], p[1] * SCALE[1]
+    s, slim, full = lut + ff, sum(BUILT[1][1:3]), sum(BUILT[2][1:3])
+    hard = [f"{n} {x:.0f} %" for n, x in zip(e["names"][2:], p[2:]) if x > 90]
+    level = "too big" if s > full or hard else "tight" if s > slim + 0.5 else "ok"
+    ref = BUILT[2] if level == "too big" else BUILT[1]
+    why = (f"expected LUT {lut:.0f} %, FF {ff:.0f} % (sum {s:.0f}); {BUILT[1][0]} has sum {slim:.0f} and {BUILT[1][4]}; "
+           f"{BUILT[2][0]} has sum {full:.0f} and {BUILT[2][4]}")
+    if hard:
+        why += "; over 90 %: " + ", ".join(hard)
+    return dict(level=level, lut=round(lut, 1), ff=round(ff, 1), why=why, nearest=ref[0])
+
+
 def report(c):
     e = estimate(c)
     out = [f"Resource estimate for {c['name']} (sums of per-block numbers; see estimate.py for sources)", ""]
@@ -273,6 +304,9 @@ def report(c):
     out.append(f"{'total':52s} {'':3s} {t[0]:8.0f} {t[1]:8.0f} {t[2]:7.1f} {t[3]:5.0f} {t[4]:5.0f}")
     out.append(f"{'device':52s} {'':3s} {a[0]:8d} {a[1]:8d} {a[2]:7d} {a[3]:5d} {a[4]:5d}")
     out.append(f"{'percent':52s} {'':3s} {p[0]:7.1f}% {p[1]:7.1f}% {p[2]:6.1f}% {p[3]:4.0f}% {p[4]:4.1f}%")
+    out.append("")
+    f = fit(c, e)
+    out.append(f"Fit: {f['level'].upper()}: {f['why']}")
     out.append("")
     out.append("Timing risk (worst first):")
     for blk, clk, lvl, why in e["risks"]:

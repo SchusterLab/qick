@@ -69,6 +69,7 @@ from q2cfg import schema, gen  # noqa: E402
 from qick.qick2 import player_drv as drv  # noqa: E402
 from qick.qick2.player_emu import Fixed, Inp, Lookup, Player, Slot, Tables  # noqa: E402
 from qick.qick2 import stream as sm  # noqa: E402
+from qick.qick2 import follow as fom  # noqa: E402
 
 VSH = os.environ.get("VIVADO_SHELL", "/opt/xilinx/vivado-shell")
 L, NENV = 16, 9
@@ -391,10 +392,12 @@ def main():
         v.p(reg[f"cap{k}"] + 0x10, 2, 1)
         v.r(reg[f"cap{k}"] + 0x10)
     strm = None
-    if schema.player_stream(c):
+    if schema.player_stream(c) and not os.environ.get("Q2_FOLLOW"):
         strm = stream_phase(P, v, reg, push)
-        RO_BASE += 40000                               # the readout phase's fixed times come after it
-    short = bool(os.environ.get("Q2_SHORT"))              # only the streaming, frames and bits cases after the players' own
+        # the readout phase's fixed times come after it, and after its own loads (about 14000 more per tone beyond two)
+        RO_BASE += 40000 + 35000 * max(0, len(P["tones"]) - 2)
+    only = bool(os.environ.get("Q2_FOLLOW"))                # only the feedback case after the players' own
+    short = only or bool(os.environ.get("Q2_SHORT"))              # only the streaming, frames and bits cases after the players' own
     ro = None
     if P["readouts"] and not short:
         ro = ro_phase(c, P, v, reg, load_tables, progs, push, envs)
@@ -411,14 +414,17 @@ def main():
     if avg is not None:
         swp = sweep_phase(c, P, v, reg, load_tables, progs, gdir)
     cst = None
-    if schema.cond_stream(c):
+    if schema.cond_stream(c) and not only:
         cst = cstream_phase(c, P, v, reg, gdir, strm)
     frm = None
-    if schema.player_frames(c):
+    if schema.player_frames(c) and not only:
         frm = frames_phase(c, P, v, reg, gdir, strm)
     btp = None
-    if schema.player_bits(c) and c.get("conductor"):
+    if schema.player_bits(c) and c.get("conductor") and not only:
         btp = bits_phase(c, P, v, reg, gdir)
+    fol = None
+    if schema.follow_loops(c):
+        fol = follow_phase(c, P, v, reg)
     if strm is not None:
         with open(os.path.join(v.work, "smem.hex"), "w") as f:
             for b, d in strm["img"].items():
@@ -470,6 +476,8 @@ def main():
             f"$fdisplay(fo, \"arr {i} %0d\", {pl}.t_now); end")
         if new_ops:
             probes.append(f"logic arrv{i} = 1'b0; always @(posedge gclk) arrv{i} <= {pl}.c1.v;")
+        if schema.follow_loops(c):                          # slot writes of the feedback loops, in the player's time
+            probes.append(f"always @(posedge gclk) if ({pl}.slot_we != 0 && !arrv{i}) $fdisplay(fo, \"fsw {i} %0d %0d %0d\", {pl}.t_now, {pl}.slot_we, $signed({pl}.dat));")
         if (c.get("player") or {}).get("bits"):             # result bits written at a player, in its time
             probes.append(f"always @(posedge gclk) if ({pl}.bus_we != 0) $fdisplay(fo, \"bw {i} %0d %0d %0d\", {pl}.t_now, {pl}.bus_we, {pl}.bus_wdata);")
         # time zero at the generator: every edge of its "time leaves zero" toggle, and (generator
@@ -545,7 +553,7 @@ def main():
             + (f"always @(posedge rclk) begin if ({u}.tr_valid) $fdisplay(fo, \"rotr {k} %0d %0d %0d %0d %0d %0d\", {u}.t_r, "
                f"{u}.tr_first, {u}.tr_last, {u}.tr_tag, $signed({u}.tr_i), $signed({u}.tr_q)); "
                f"if ({u}.ev_dec != 0) $fdisplay(fo, \"roev {k} %0d %0d\", {u}.t_r, {u}.ev_dec); end "
-               if r.get("avg") else "") +
+               if r.get("avg") or schema.follow_loops(c) else "") +
             f"always @(posedge rclk) if ({u}.t_we) $fdisplay(fo, \"rotw {k} %0d\", "
             f"{u}.g_pend_r || {u}.c_w_v || ({u}.r_ack != {u}.tog_r)); "
             f"initial begin : inj{k} logic [7:0] last; last = 8'hFF; forever begin @(posedge rclk); "
@@ -581,7 +589,7 @@ def main():
         f.write(script + "\n")
     if "--nosim" not in sys.argv:
         subprocess.run(["nice", "-n", "15", VSH, "bash", os.path.join(work, "sim.sh")], check=True)
-    return check(c, P, desc, work, v, progs, pushed, envs, starts, T_CAP, cond, ro, loop, tzj, avg, swp, strm, cst, frm, btp)
+    return check(c, P, desc, work, v, progs, pushed, envs, starts, T_CAP, cond, ro, loop, tzj, avg, swp, strm, cst, frm, btp, fol)
 
 
 RO_QD = 4
@@ -1047,6 +1055,149 @@ def bits_check(c, P, g, reads, btp, envs, fails):
             continue
         print(f"bits latency, {what}: the conditional pulse can start {g0} G after the window's end (2 G scan; stale at {max(bad)}); at the "
               f"q2_core ports, last ADC word of the window to its first DAC word: {g0 + lat + 2} G = {(g0 + lat + 2) / DESC['clocks']['G_MHz'] * 1000:.0f} ns")
+
+
+FOL = dict(nblk=26, per=50, levels=[500, 12000, 500, 12000, 500, 12000], reps=8, tag=0x0A00, tz=6000,
+           # one loop steers slot 0 of player 0, the other answers a rise with a pulse: bit 0 fired, bit 1 the state
+           loops=[dict(k=4, sp=400000, kp=3000, ki=150, sh=16, u0=12000, lo=3000, hi=20000),
+                  dict(k=5, y0=0, thh=500000, thl=200000, hold=80)])
+
+
+def follow_phase(c, P, v, reg):
+    """[follow]: one long window over a readout tone whose level jumps. Loop 0 steers the gain of the drive tone's pulses
+    (slot 0), loop 1 sets result bits on which every block of the drive tone decides. Everything through registers and the software
+    command port, after a time zero."""
+    K, f, b, ro = FOL, reg["follow"], reg["bits"], P["readouts"][0]
+    cfg = drv.default_cfg(ledger=FRAMES_ON)
+    dr, rd = Tables(cfg), Tables(cfg)
+    v.mark("follow_load")
+    v.w(reg["cond"] + 0x00, 0)
+    v.w(b + 0x08, 0x80000003)
+    for x in (0x00, 0x04):
+        v.r(f + x)
+    for k, lp in enumerate(K["loops"]):
+        q = dict(fom.DEFAULT, d=K["per"] - 1, **lp)
+        a = f + 0x80 * k
+        for off, val in ((0x0C, 0), (0x10, 0xFF00 << 16 | K["tag"]), (0x14, q["d"]), (0x18, q["pinc"]), (0x1C, q["p0"]), (0x20, q["y0"]), (0x24, q["sp"]),
+                         (0x28, q["thh"]), (0x2C, q["thl"]), (0x30, q["kp"]), (0x34, q["ki"]), (0x38, q["u0"]), (0x3C, q["lo"]), (0x40, q["hi"]), (0x44, q["hold"])):
+            v.w(a + off, val)
+        v.w(a + 0x08, 1 | (2 if k == 0 else 12) | q["k"] << 8 | 0 << 12 | 1 << 16 | ro["index"] << 20 | q["sh"] << 24)
+    for lev in K["levels"]:
+        rd.pulse(freq=RO_F, phase=0, gain=lev, env=0, dur=16 * RO_DUR)
+    for j in range(len(K["levels"])):
+        rd.block([(j, 0)], length=RO_DUR, reps=K["reps"], **(dict(next=Fixed(j + 1)) if j + 1 < len(K["levels"]) else {}))
+    for m in range(3):                                          # steered; the answer; the state's mark
+        dr.pulse(freq=0x0A3D70A4 + 0x01456789 * m, phase=m << 29, gain=Slot(0) if m == 0 else 9000 * m, env=m, dur=32)
+    n, M = 2 * K["per"], K["nblk"]
+    for j in range(M):                                          # block 2 j: without, 2 j + 1: with the extra pulse
+        nx = dict(next=Lookup((j % 2,), (2 * j + 2, 2 * j + 3))) if j + 1 < M else {}
+        dr.block([(0, 0)], length=n, **nx)
+        dr.block([(0, 0), (2 if j % 2 == 0 else 1, 10)], length=n, **nx)
+    for i, tb in enumerate((dr, rd)):
+        r = reg[f"player{i}"]
+        v.w(r + drv.CTRL, 1)
+        for kind, off, val in table_ops(tb):
+            if kind == "w":
+                v.w(r + off, val)
+            else:
+                v.p(r + drv.STATUS, 0, 0)
+        v.w(r + drv.CTRL, 0)
+    ln = K["reps"] * len(K["levels"]) * RO_DUR
+    tpl = ro_template(v, reg["ro0"], 1, 4 * RO_F, RO_PHASE, 4 * ln - 1, trace=1)
+    v.mark("follow_run")
+    v.w(reg["sys"] + 0x10, 1)
+    v.g(400)
+    T, off = K["tz"], DESC["timing"]["player_time_offset"]
+    S = T + DESC["timing"]["dac_latency"] + 16
+    S += S % 2
+    D = S + 2 * K["per"] + K["shift"]                           # the drive's first block
+    cmds = [(0, drv.cmd_slot(0, 7000)), (1, drv.cmd_start_at(0, T + off)), (0, drv.cmd_start_at(0, D + off)), (ro["target"], ro_word(1, S, 0, K["tag"]))]
+    for i, word in cmds:
+        for k in range(6):
+            v.w(reg["cmd"] + 4 * k, (word >> (32 * k)) & 0xFFFFFFFF)
+        v.w(reg["cmd"] + 0x18, i)
+        v.w(reg["cmd"] + 0x1C, 1)
+    v.p(reg["cmd"] + 0x20, 2, 1)
+    v.g(max(S + ln, D + n * M) + 1500)
+    v.mark("follow_done")
+    for i in range(2):
+        r = reg[f"player{i}"]
+        v.w(r + drv.SNAP, 1)
+        v.p(r + drv.STATUS, 1, 0)
+        for x in (drv.FLAGS, drv.NPULSE):
+            v.r(r + x)
+    for k in range(len(K["loops"])):
+        v.r(f + 0x80 * k + 0x54)
+        v.r(f + 0x80 * k + 0x58)
+        for e in range(20):
+            v.w(f + 0x80 * k + 0x48, e)
+            v.r(f + 0x80 * k + 0x4C)
+            v.r(f + 0x80 * k + 0x50)
+        v.w(f + 0x80 * k + 0x08, 0)
+    v.w(b + 0x08, 0)
+    return dict(tabs=(dr, rd), cmds=cmds, S=S, D=D, n=n)
+
+
+FOL["shift"] = 40
+
+
+def follow_check(c, P, g, reads, fo, envs, fails):
+    K, off = FOL, DESC["timing"]["player_time_offset"]
+    lo, hi = g["marks"].index("follow_run") + 1, g["marks"].index("follow_done") + 1
+    tr = [x for x, m in g["rotr"][0] if lo <= m < hi and x["tag"] == K["tag"]]
+    I = [x["I"] for x in tr]
+    ok = len(tr) > 1000 and tr[0]["first"] == 1 and [x["t"] for x in tr] == list(range(tr[0]["t"], tr[0]["t"] + len(tr)))
+    print(f"follow: {len(tr)} trace samples without a gap, I from {min(I)} to {max(I)}: {'ok' if ok else 'FAIL'}")
+    q = [val for _, val in reads("follow_done")]
+    rd = [val for _, val in reads("follow_load") if val is not None]
+    ok &= 0x51324657 in rd
+    # each loop against its exact model on the trace the RTL gave; the times: constant from the sample on
+    ups = [fom.run(dict(fom.DEFAULT, d=K["per"] - 1, **lp), I) for lp in K["loops"]]
+    tG = lambda i: 2 * (tr[0]["t"] + i) + off                                                          # noqa: E731  player time of sample i's trace word
+    sw = [(t, we, d) for k, t, we, d, m in g.get("fsw", []) if k == 0 and lo <= m < hi]
+    lag = sorted({t - tG(u[0]) for (t, _, _), u in zip(sw, ups[0][0])})
+    o = [(we, d) for _, we, d in sw] == [(1, u[2]) for u in ups[0][0]] and len(lag) == 1 and len({d for _, _, d in sw}) > 5
+    print(f"follow: loop 0: {len(sw)} slot writes, {len({d for _, _, d in sw})} different values, equal to the model's; {lag} G after the trace sample: {'ok' if o else 'FAIL'}")
+    ok &= o and not [1 for k, *_, m in g.get("fsw", []) if k != 0 and lo <= m < hi]
+    for i in range(2):
+        bw = [(t, we, wd) for (k, t, we, wd), m in zip(g["bw"], g["bw_m"]) if k == i and lo <= m < hi]
+        lagb = sorted({t - tG(u[0]) for (t, _, _), u in zip(bw, ups[1][0])})
+        o = [(we & 3, wd & 3) for _, we, wd in bw] == [(3, u[3] | u[4] << 1) for u in ups[1][0]] and len(lagb) == 1
+        print(f"follow: loop 1 at player {i}: {len(bw)} writes of both bits, {sum(u[3] for u in ups[1][0])} fired, equal to the model's; {lagb} G after the trace sample: {'ok' if o else 'FAIL'}")
+        ok &= o
+    from qick.qick2 import top_emu                               # the emulator's times: the window's first sample at S
+    d0 = 2 * tr[0]["t"] - fo["S"]
+    o = lag == [top_emu.FO_SLOT_G - d0] and lagb == [top_emu.FO_BIT_G + top_emu.RO_BITS_G - d0]
+    print(f"follow: from a sample (system time of its ADC word) to the slot write {lag[0] + d0} G, to the bits at the players {lagb[0] + d0} G; the emulator's {top_emu.FO_SLOT_G}, "
+          f"{top_emu.FO_BIT_G + top_emu.RO_BITS_G}: {'ok' if o else 'FAIL'}")
+    ok &= o and 2 <= ups[1][1] and ups[1][1] == sum(u[3] for u in ups[1][0])
+    for k, (u, nf) in enumerate(ups):                            # counters and log
+        z = q[4 + 42 * k:4 + 42 * (k + 1)]
+        got = list(zip(z[2::2], z[3::2]))
+        want = [(x[3] << 31 | x[4] << 30 | x[1] & 0xFFFFFFF, x[2] & 0xFFFFFFFF) for x in u[:20]]
+        o = z[:2] == [len(u), nf] and got == want
+        print(f"follow: loop {k}: {z[0]} updates and {z[1]} fires counted, the log's first 20: {'ok' if o else 'FAIL'}")
+        ok &= o
+    # the players on those writes, to the DAC words
+    ch = {}
+    for i, tb in enumerate(fo["tabs"]):
+        words = [w for t, w in fo["cmds"] if t == i]
+        sched = list(zip(g["arr"][i][-len(words):], words))
+        t0 = min(t for t, _ in sched) - 10
+        bw = [(t, b, wd >> b & 1) for (k, t, we, wd), m in zip(g["bw"], g["bw_m"]) if k == i and lo <= m < hi for b in range(16) if we >> b & 1]
+        extra = [(t, drv.cmd_slot(0, d)) for t, _, d in sw] if i == 0 else []
+        end = max(fo["D"] + fo["n"] * K["nblk"], fo["S"] + 6000) + 300
+        p = model_tone(tb, sorted(sched + extra), t0, end, [], [], {}, bw)
+        res = types.SimpleNamespace(pulses=[r[1] for r in p.log if r[0] == "pulse"])
+        fl = p.flags
+        o = q[2 * i] & 0xFF == 0 and not (fl.late or fl.underrun or fl.stale or fl.overlap) and q[2 * i + 1] == len(res.pulses)
+        gains = {e.gain for e in res.pulses}
+        print(f"follow: tone {i}: {q[2 * i + 1]} pulses (model {len(res.pulses)}), {len(gains)} different gains, flags 0x{q[2 * i] & 0xFF:X} (model {fl}): {'ok' if o else 'FAIL'}")
+        ok &= o
+        ch.setdefault(P["tones"][i]["channel"], []).append((t0, expected_tone(res, t0, envs[i], end + 200)))
+    if not ok:
+        fails.append("follow: loops, counters or flags")
+    dac_phase(c, P, g, hi, ch, "follow: the drive steered and answered by the readout", fails)
 
 
 def stream_check(c, P, g, reads, strm, envs, arr_all, pushed, fails):
@@ -2345,6 +2496,8 @@ def parse(path):
         elif f[0] == "bw":
             g.setdefault("bw", []).append((int(f[1]), int(f[2]), int(f[3]), int(f[4])))
             g.setdefault("bw_m", []).append(len(g["marks"]))
+        elif f[0] == "fsw":
+            g.setdefault("fsw", []).append((int(f[1]), int(f[2]), int(f[3]), int(f[4]), len(g["marks"])))
         elif f[0] in ("arr", "push", "issue"):
             g[f[0]].setdefault(int(f[1]), []).append(int(f[2]))
         elif f[0] == "cpush":
@@ -2446,7 +2599,7 @@ def tone_exps(res, t0, env, nclk, i):
 
 
 def check(c, P, desc, work, v, progs, pushed, envs, starts, T_CAP, cond=None, ro=None, loop=None, tzj=None, avg=None,
-          swp=None, strm=None, cst=None, frm=None, btp=None):
+          swp=None, strm=None, cst=None, frm=None, btp=None, fol=None):
     g = parse(os.path.join(work, "out.txt"))
     g["gdir"] = os.path.join(work, "gen")
     fails = []
@@ -2512,7 +2665,7 @@ def check(c, P, desc, work, v, progs, pushed, envs, starts, T_CAP, cond=None, ro
     # 3. DAC words per case and channel
     arr_all = {i: list(g["arr"].get(i, [])) for i in pushed}
     for i in pushed:
-        ncw = sum(1 for tg, _ in g["cpush"] if tg == i)
+        ncw = sum(1 for tg, _ in g["cpush"] if tg == i) + sum(1 for k, _ in (fol or {}).get("cmds", ()) if k == i)     # (its pushes are last)
         if len(arr_all[i]) != len(pushed[i]) + ncw:
             fails.append(f"tone {i}: {len(arr_all[i])} arrivals for {len(pushed[i])} + {ncw} words")
             print(f"tone {i}: {len(arr_all[i])} arrivals for {len(pushed[i])} + {ncw} words: FAIL")
@@ -2647,6 +2800,8 @@ def check(c, P, desc, work, v, progs, pushed, envs, starts, T_CAP, cond=None, ro
         frames_check(c, P, g, reads, frm, envs, arr_all, pushed, fails)
     if btp is not None:
         bits_check(c, P, g, reads, btp, envs, fails)
+    if fol is not None:
+        follow_check(c, P, g, reads, fol, envs, fails)
     if tzj is not None:
         tz_check(P, g, reads, tzj, fails)
     if g["delta"]:

@@ -146,7 +146,7 @@ def body(board, args, res):
         em.measure_with(lambda w: (lambda o: (o[0], o[1], int(o[0] >= thr[0])))(model(w)))
         if slow:
             f = em._player_bits
-            em._player_bits = lambda w: [(t + slow, b, v) for t, b, v in f(w)]
+            em._player_bits = lambda *a: [(t + slow, b, v) for t, b, v in f(*a)]
         r = em.run_conductor(words, params=par, until=(par[0] + 1) * period + lead + 4000)
         return r, r.tones[td['name']]
 
