@@ -146,6 +146,23 @@ Risks overall: SYSREF capture windows (MTS reports marker delays and can fail wi
 error), the LMK configuration, option (B)'s timing closure. None of these touch the
 generator, readout or conductor RTL.
 
+### 5.1 Decided 2026-12-29: option (B), as an option of the build
+
+Source: the collaboration's ZCU216 designs with tile sync (`firmware/Top/216/tpv2_xcom_async_mc3_mts` and its two-board sibling, `mts_clk_div`), which
+take the fabric clocks from the clock chip and stay aligned across sync runs and reboots by their README. Why (B): in (A) nothing ties the tile's output
+divider to SYSREF, so the sync could succeed and the fabric still move by whole clocks.
+
+- **Option** `[clocks] tile_sync = true`, default false: an image without it is byte for byte what it is today (same configuration hash).
+- **Pins** (that design's `ios.xdc`): PL_SYSREF p E11, PL_CLK p E10, LVDS_25. PL_CLK 122.88 MHz, PL_SYSREF 7.68 MHz, both from the LMK04828 as the library programs it.
+- **Clocks:** PL_CLK / 4 on a SYSREF edge = 30.72 MHz, then one MMCM with M = N: VCO 30.72 N (1075.2 to 1228.8 MHz for N = 35 to 40), / 2 = G, / 4 = R. Both outputs
+  through plain buffers in one clock-delay group. Not a BUFGCE_DIV by 2 from G: its phase after lock would be free.
+- **SYSREF in the fabric:** sampled in PL_CLK, then registered in G (`user_sysref_dac`) and in R (`user_sysref_adc`).
+- **Converters:** `Multi_Tile_Sync` on every DAC and ADC tile in use; reference tile 2.
+- **Software:** after the load: clock tree locked, then the sync with a target latency per type; first run with -1, then fixed targets stored in the
+  description. Latencies and offsets go into the result of every test. A failed sync is an error, never a warning.
+- **Not known until a board run:** whether the clock chip's present configuration sends SYSREF continuously; the latency targets; the timing with the MMCM's jitter.
+  Measured by `q2t10_phase --reloads --restart-tiles --require-reproducible`.
+
 ## 6. Fix, step 3 (config only, no new RTL): a per-run loopback reference
 
 If MTS is delayed: add a second channel on a spare block of DAC tile 0 and a second readout on a
