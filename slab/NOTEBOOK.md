@@ -3059,3 +3059,10 @@ The branch has `lab/qick2-stream` merged, so the qubit tests run on the 16-chann
 - `Q2_CASES=loop,ro,...` runs only these cases after the players' own. They do not depend on each other, so a long run can be split and its parts run side by side. Without it everything runs, with
   the same stimulus as before.
 - A partial run clears the sticky system flags first: the clip case sets one on purpose, and in a full run only the readout case clears it, so the first loop-only run reported a flag that was not the loop's.
+
+## 2026-12-29 The 12-qubit BF1 image is built (`bf1-four-chips`, UID 0x17BB4627)
+
+- Both placements closed: 80 ps of margin while placing gave setup +0.009 ns, hold +0.010 ns (delivered), 110 ps gave +0.005 and +0.007. All bus skews met, no routing errors, in both.
+- The report's CDC-13 count is three times that of the 16-channel image because there are 12 readouts for 4: the same template memories, with the same delay constraints.
+- Not yet on a board. The one-chip simulation passes, and `q2t29_lanes` passes as a dry run on the delivered files.
+- The dry runs with a real-time clock (`q2t10`, `q2t17`) miss their start times when many tests run at once: at most about five parts side by side, and with `PYTHONPATH` at the branch's `qick_lib`.

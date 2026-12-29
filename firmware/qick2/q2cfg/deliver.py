@@ -49,7 +49,7 @@ def timing(build_dir):
         return None
     m = None
     for line in open(log, errors="replace"):
-        x = re.match(r"BUILD_TIMING WNS=(\S+) WHS=(\S+) (met|NOT_MET)", line)
+        x = re.match(r"BUILD_TIMING (?:SKEW_VIOLATED=\d+ )?WNS=(\S+) WHS=(\S+) (met|NOT_MET)", line)
         if x:
             m = x
     return (float(m.group(1)), float(m.group(2)), m.group(3) == "met") if m else None
