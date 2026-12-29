@@ -30,7 +30,7 @@ def dry(image, tmp_path, *args):
 
 def test_levels_slope_split(image, tmp_path):
     rc, out = dry(image, tmp_path, "--stages", "levels", "slope", "split", "--shots-log", "2000")
-    assert rc == 0 and "FAIL" not in out and out.count("emulator, ") == 12, out[-3000:]
+    assert rc == 0 and "FAIL" not in out and out.count("emulator, ") == 16, out[-3000:]
 
 
 def test_tracking_helps(image, tmp_path):

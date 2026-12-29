@@ -2978,3 +2978,11 @@ The branch has `lab/qick2-stream` merged, so the qubit tests run on the 16-chann
 - **Tuning with the benchmark needs the couplings.** One value scanned alone gives a biased result: the four light-shift phases and two amplitudes act together (equal shifts on both
   transitions cost nine times what opposite ones do). The curvature follows from the group, so it is computed and only the position of the maximum is fitted. A curvature fitted
   to the data was too uncertain to be of use.
+
+## 2026-12-29 Real-time tracking of frequency and charge parity (`lab/qick2-qubit-tests`)
+
+- `q2t28_track` with the conductor program `s3_track.c`: a shot ends in a reset by reading whose first readout is the outcome; from it the conductor moves its estimates and writes the next
+  pulse's frequency into a slot. The log is in the conductor's RAM (`cond_read`), because the result FIFO holds only 1025. It runs on a qubit, all stages, no flags. Results are not recorded here.
+- A wait longer than 65535 G (122 us) must be split over blocks: a pulse's start is 16 bits.
+- **A parity probe must be a quarter turn of the present splitting.** The splitting drifts, so a fixed probe length can become blind without any flag. The test now refuses one that sees less than half.
+- **Do not bin correlations by the time between two shots** when a shot's duration depends on its outcome (reset by reading): a narrow bin selects outcomes. By shot distance it is clean.

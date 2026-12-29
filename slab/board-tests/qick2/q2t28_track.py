@@ -61,8 +61,8 @@ def add_args(p):
     p.add_argument('--noise-runs', type=int, default=6)
     p.add_argument('--freq-idle-us', type=float, default=0.0, help='extra wait between the shots of noise and freq: do the readouts themselves disturb the qubit?')
     p.add_argument('--parity-ns', type=float, default=None, help='time between the pulses of the parity probe (default: a quarter turn of the splitting, measured before every run)')
-    p.add_argument('--parity-gain', type=int, default=2, help='step of the parity estimate per outcome')
-    p.add_argument('--parity-max', type=int, default=5, help='its limit: how soon it can turn')
+    p.add_argument('--parity-gain', type=int, default=3, help='step of the parity estimate per outcome')
+    p.add_argument('--parity-max', type=int, default=2, help='its limit: how soon it can turn (below the step: the last outcome alone decides, right when the parity jumps within a few shots)')
     p.add_argument('--steer-ns', type=float, nargs='+', default=[300, 600, 1000, 1600, 2500, 4000])
     p.add_argument('--shots-log', type=int, default=None, help='shots per run (default: what the log holds)')
     p.add_argument('--fake-noise-khz', type=float, default=4.0, help='dry run: the frequency wanders by this much (standard deviation)')
@@ -643,6 +643,10 @@ def parity_rows(u):
     if ns > 1500:
         return None
     ns = max(ns, u.slot / u.g)
+    see = abs(np.sin(2 * np.pi * u.split * ns * 1e-6))                            # what one outcome can tell of the parity: 1 at a quarter turn
+    if u.split and see < 0.5:
+        u.res.note('the parity probe of %.0f ns is nearly blind at a splitting of +- %.2f MHz (%.2f of the full contrast): a quarter turn is %.0f ns' % (ns, u.split / 1e3, see, 2.5e5 / u.split))
+        return None
     return [dict(kind='hi', tau=ns, phi=90 + 180 * k + u.turn, src='fixed', ltrk=1 if (k == 0) == (u.sign > 0) else 2, kick=0) for k in range(2)]
 
 
@@ -673,6 +677,18 @@ def correlate(s, t, g, edges):
     return num, sm, cnt
 
 
+def by_lag(runs, g, lags=(1, 2, 3, 4, 5, 6, 8, 10, 13, 17, 22, 30, 40, 60, 100)):
+    """Correlation at a distance of k shots: rows (mean distance (s), value, error from the scatter of the runs or the counts). Not binned by the time
+    between two shots: a shot's duration depends on its outcome, so a narrow time bin selects outcomes."""
+    out = []
+    for k in lags:
+        c = np.array([np.mean(x[k:] * x[:-k]) for x in (centred(s, f) for s, _, f in runs)])
+        n = sum(len(s) - k for s, _, _ in runs)
+        dt = np.mean([np.mean(t[k:] - t[:-k]) for _, t, _ in runs]) / (g * 1e9)
+        out.append((dt, c.mean(), max(c.std(ddof=1) / np.sqrt(len(c)) if len(c) > 3 else 0.0, 1 / np.sqrt(n))))
+    return np.array(out)
+
+
 def filtered(s, t, g, c, rate_hz):
     """Two-state filter: probability of + after every outcome; c: contrast of an outcome, rate_hz: jumps per second."""
     p, out, t = 0.5, np.zeros(len(s)), t / (g * 1e9)
@@ -694,8 +710,7 @@ def parity(u):
 def parity_at(u, idle, label):
     a, res = u.args, u.res
     key = label and '_%.0f' % idle
-    edges = np.geomspace(1e-5, 1.0, 26)
-    num, sm, cnt, runs, splits = 0, 0, 0, [], []
+    runs, splits = [], []
     for i in range(a.parity_runs):
         if u.out_of_time():
             break
@@ -711,15 +726,11 @@ def parity_at(u, idle, label):
         if f is None:
             continue
         s, t, f = telegraph(f, u.sign)
-        x = correlate(centred(s, f), t, u.g, edges)
-        num, sm, cnt = num + x[0], sm + x[1], cnt + x[2]
         runs.append((s, t, f))
     if not runs:
         res.note('no parity run' + label)
         return
-    ok = cnt > 200
-    c, x = num[ok] / cnt[ok], sm[ok] / cnt[ok]
-    e = np.sqrt(np.maximum(1 - c ** 2, 0.1) / cnt[ok] * 3) + 0.004                                        # pairs share shots: a rough error
+    x, c, e = by_lag(runs, u.g).T
     fit = lambda v: v[0] ** 2 * np.exp(-2 * np.exp(v[1]) * x) + v[2]                                      # noqa: E731
     best = min((LV.least_squares(lambda v: (fit(v) - c) / e, [0.6, np.log(r0), 0.0], [0.02, np.log(0.1), -0.2], [1.0, np.log(3e4), 0.2]) for r0 in (3, 30, 300, 3000)), key=lambda r: r[2])
     v, cov, chi = best
