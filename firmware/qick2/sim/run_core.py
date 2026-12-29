@@ -391,8 +391,8 @@ def main():
         v.w(reg[f"cap{k}"] + 0x00, 1)
         v.p(reg[f"cap{k}"] + 0x10, 2, 1)
         v.r(reg[f"cap{k}"] + 0x10)
-    # Q2_CASES=loop,ro,...: only these cases after the players' own (they do not depend on each other, so a long run
-    # can be split and its parts run side by side; "sweep" needs "avg", "cstream" and "frames" bring "stream" along)
+    # Q2_CASES=loop,ro,...: only these cases after the players' own (a long run can be split and its parts run side
+    # by side; "sweep" needs "avg", "race" brings "ro" along, whose templates it uses, "cstream" and "frames" bring "stream")
     cases = [x for x in os.environ.get("Q2_CASES", "").split(",") if x]
     known = ("stream", "ro", "cond", "loop", "avg", "sweep", "cstream", "frames", "bits", "follow", "race")
     if set(cases) - set(known) or ("sweep" in cases and "avg" not in cases):
@@ -408,10 +408,12 @@ def main():
         strm = stream_phase(P, v, reg, push)
         # the readout phase's fixed times come after it, and after its own loads (about 14000 more per tone beyond two)
         RO_BASE += 40000 + 35000 * max(0, len(P["tones"]) - 2)
+    else:
+        RO_BASE += 15000 * max(0, len(P["tones"]) - 2)
     only = bool(os.environ.get("Q2_FOLLOW"))                # only the feedback case after the players' own
     short = only or bool(os.environ.get("Q2_SHORT"))              # only the streaming, frames and bits cases after the players' own
     ro = None
-    if P["readouts"] and not short and on("ro"):
+    if P["readouts"] and not short and on("ro", "race"):
         ro = ro_phase(c, P, v, reg, load_tables, progs, push, envs)
     cond = None
     if c.get("conductor") and not short and on("cond"):
