@@ -399,6 +399,9 @@ def main():
         sys.exit(f"Q2_CASES: {cases}; known: {', '.join(known)} (sweep needs avg)")
     if cases:
         print(f"PARTIAL RUN, cases {', '.join(cases)}")
+        # the clip case leaves its sticky flag, which the readout case clears in a full run
+        v.w(reg["sys"] + 0x10, 2)
+        v.n(20)
     on = lambda *k: not cases or bool(set(k) & set(cases))   # noqa: E731
     strm = None
     if schema.player_stream(c) and not os.environ.get("Q2_FOLLOW") and on("stream", "cstream", "frames"):

@@ -3058,3 +3058,4 @@ The branch has `lab/qick2-stream` merged, so the qubit tests run on the 16-chann
 - The printed split of the loop latency used results of a later case; now only the loop's own windows (ADC to bit at the conductor 28 G, bit to command 110 G, command to DAC 96 G, together 234 G).
 - `Q2_CASES=loop,ro,...` runs only these cases after the players' own. They do not depend on each other, so a long run can be split and its parts run side by side. Without it everything runs, with
   the same stimulus as before.
+- A partial run clears the sticky system flags first: the clip case sets one on purpose, and in a full run only the readout case clears it, so the first loop-only run reported a flag that was not the loop's.
