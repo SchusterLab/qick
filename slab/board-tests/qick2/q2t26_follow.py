@@ -134,8 +134,7 @@ def body(board, args, res):
         nx = dict(next=Lookup((SB,), (2 * j + 2, 2 * j + 3))) if j + 1 < nb else {}
         dr.block([], length=blk, **nx)
         dr.block([(0, 0)], length=blk, **nx)
-    q2.bits_config(direct=[SB])
-    ctrl = q2.bits_config(direct=[SB])
+    ctrl = q2.bits_config(direct=[SB], second=True)      # the state bit goes the way of a second bit
     period, lead = max(total, nlev * SEG * level) + 6000, 1800            # the last level may end after the window
 
     def params(n):

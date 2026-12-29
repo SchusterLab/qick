@@ -1,7 +1,8 @@
 # QICK II: feedback during a measurement
 
 Status: 2026-12-28. Written and simulated from the registers to the DAC words: `[follow] loops = 1` or `2` in a configuration, library
-(`Qick2Core.follow_config`, `follow_log`), emulator (`Q2Emu.follow`), board test `q2t26_follow` (dry run). Not run on a board yet. Labels: **simulated**, **est**.
+(`Qick2Core.follow_config`, `follow_log`), emulator (`Q2Emu.follow`), board test `q2t26_follow` (dry run). Image `x16-slim-bfg1-follow` (one loop, setup +0.010 ns,
+hold +0.006 ns, bus skew met, 84 % of the CLBs) passes that test on a board (2026-12-28, readout line of a ZCU216). Labels: **measured**, **simulated**, **est**.
 
 ## What it is for
 
@@ -46,7 +47,7 @@ So about 0.3 to 0.5 us around the loop, est. What that allows (`slab/sim/qick2_f
 ## Use
 
 ```python
-q2.bits_config(direct=[1])
+q2.bits_config(direct=[1], second=True)      # the state bit goes the way of a window's second bit: without second=True it stops at q2_bits
 q2.ro_template(ro, 0, word, phase, nsamp, trace=True)
 q2.follow_config(0, ro, every=32, k=6, tag=0x8000, tag_mask=0x8000, steer=dict(player="drive", slot=0, u0=.., lo=.., hi=.., sp=.., ki=.., sh=..))
 q2.follow_config(0, ro, every=32, k=6, tag=0x8000, tag_mask=0x8000, answer=dict(high=.., low=.., state_bit=1))
@@ -55,6 +56,18 @@ q2.follow_log(0)            # y, value, fired, state of the last window's first 
 
 The two loops write their slots one G cycle apart. If a command for the player arrives in exactly that cycle the first value waits, and the second
 replaces it: with two loops on one player, one update of the first can be lost (the next one comes D samples later).
+
+## On a board (measured)
+
+`q2t26_follow` on a readout line with attenuators and a cold amplifier chain, tone at 0.22 of full scale, filter 3.8 us, an update every 0.24 us:
+
+- steer: the tone's own amplitude is taken to 0.6 of the open value while the window is open; all 503 logged values are those of the control law, bit for bit;
+- answer: the state bit follows the jumps between two levels, and the drive plays in exactly the blocks whose decision saw a 1; crossings are counted and the loop rests after each;
+- the filter must be long enough for the line: at 0.24 us (the test's default, meant for a cable) the noise was 0.8 of the signal.
+
+Found there: the state bit goes the way of a window's second bit, and `q2_bits` passes those only with CTRL bit 31 (`bits_config(second=True)`). The first run had it off: the log
+showed the right states, the drive got no bit, played nothing and raised `stale`. The emulator did not know the gate; it does now, and `follow_config` refuses a state bit without it.
+The older tests of the image (identity, streams, frames, bits) pass too.
 
 ## Checks (simulated)
 

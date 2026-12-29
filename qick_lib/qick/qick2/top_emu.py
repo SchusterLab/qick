@@ -306,7 +306,8 @@ class Q2Emu:
         self.trace = model
 
     def _follow_run(self, windows, R):
-        """The loops on their windows: ([(G time, player, slot, value)], [(time as Window.bit_at_g, bit, value)])."""
+        """The loops on their windows: ([(G time, player, slot, value)], [(time as Window.bit_at_g, bit, value)]). The state bit goes the way of a
+        window's second bit: q2_bits passes it on only with CTRL[31] (bits_config(second=True))."""
         slots, bits, over = [], [], {}
         for w in windows:
             for k, c in sorted(self._follow.items()):
@@ -326,7 +327,7 @@ class Q2Emu:
                     t = 2 * (w.A + i)
                     if c["steer"]:
                         slots.append((t + FO_SLOT_G + k, c["player"], c["slot"], u))
-                    bits += [(t + FO_BIT_G, b, v) for b, v in ((c["bit"], f), (c["state_bit"], s)) if b is not None]
+                    bits += [(t + FO_BIT_G, b, v) for b, v in ((c["bit"], f), (c["state_bit"] if self._bits["ctrl"] >> 31 else None, s)) if b is not None]
         return slots, bits
 
     def _player_bits(self, windows, more=()):

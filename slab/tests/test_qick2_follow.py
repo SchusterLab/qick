@@ -96,6 +96,10 @@ def test_registers(image):
                                                2 ** 32 - 3, 11, 5, 2 ** 32 - 1, 9, 0]
     assert c["readout"] == desc["readouts"][0]["name"] and c["player"] == 1
     seen.clear()
+    with pytest.raises(RuntimeError, match="second=True"):    # the state bit passes q2_bits as a second bit
+        q2.follow_config(0, 0, 16, 0, 1, answer=dict(high=8, low=-8, bit=3, state_bit=9))
+    q2.bits_config(direct=[3, 9], second=True)
+    seen.clear()
     q2.follow_config(0, 0, 16, 0, 1, answer=dict(high=8, low=-8, bit=3, state_bit=9, falling=True), hold=77)
     assert seen[-1] == (0x08, 1 | 4 | 8 | 1 << 6 | 3 << 12 | 9 << 16) and (0x44, 77) in seen
     with pytest.raises(ValueError, match="loop 2"):

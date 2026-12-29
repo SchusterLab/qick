@@ -3005,3 +3005,11 @@ The branch has `lab/qick2-stream` merged, so the qubit tests run on the 16-chann
   the filter, so the state never stayed up. Bench and model agreed because both did it. Now a crossing restarts the filter only when the "fired" bit is on.
 - `run_core.py` treats a tone as the readout only when it is the second on its channel: use the `s3-bf1-chip` configurations there, not the BFG1 ones. `Q2_FOLLOW=1` runs the
   feedback case alone, which is much shorter.
+
+## 2026-12-28 Feedback during a measurement: on a board (`lab/qick2-follow`)
+
+- `x16-slim-bfg1-follow` closed at +0.010 ns with 110 ps of margin while placing (the run with 80 ps was stopped at -0.091 ns after its first repair). Setup and hold were met but one bus skew was not
+  (a player's register word, 4.45 of 4.0 ns): `route_design` does not repair a bus skew by itself. Unrouting the two slow address nets and routing them again with `-delay` fixed it and
+  changed nothing else. **A build must count bus skew in what it calls met**; the delivery tool did refuse it.
+- `q2t26_follow` passes on the board. The first runs found three things that the dry run could not: a target table that was too long (the dry run did not load the tables; it does now), a round that ended
+  before its last level, and the state bit, which needs `bits_config(second=True)` (note `qick2-follow.md`). No change of the image.
