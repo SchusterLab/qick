@@ -1,5 +1,7 @@
-# DRAFT: the roles are from the device design; THE PORTS ARE PLACEHOLDERS, the wiring is not decided.
-# The coupler pump and its cancellation tone play at the same time on two outputs; the readout needs an external mixer.
+# DRAFT: the roles are from the device design; THE PORTS, THE READOUT'S MIXER AND ITS LO ARE PLACEHOLDERS, the wiring is not decided.
+# Key requirement: the coupler pump (channel pump) and its cancellation tone (drive.cancel) play at the same time, at the same selected
+# frequency, with a fixed phase between them. Both phases count from the same time zero, so start both at the same system time.
+# Not yet checked on this setup.
 name = "raqm"
 description = "DRAFT, ports are placeholders: qubit and buffer drives with a cancellation tone, coupler pump with 8 phase frames, one readout"
 floorplan = "none"

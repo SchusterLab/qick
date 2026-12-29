@@ -9,7 +9,7 @@ One file per experiment setup, in the ordinary configuration format (`python3 q2
 | `bf1-four-chips-4` | 4 chips, 4 qubits of each at a time | the same; tight. 16 readouts is the most with readout bits |
 | `bf1-two-chips` | 2 chips, all 6 qubits of each at once | the same; fits |
 | `bf5` | qubit, sidebands, coupler flux, manipulate modes, direct storage drive, one readout | ports from the setup's records; fits |
-| `raqm` | qubit and buffer drives, coupler pump with its cancellation tone, one readout | draft: the roles are from the device design, **the ports are placeholders** |
+| `raqm` | qubit and buffer drives, coupler pump with its cancellation tone, one readout | draft: the roles are from the device design, **the ports, the readout's mixer and its LO are placeholders**. The pump and its cancellation tone must be simultaneous and phase coherent |
 
 **One player per qubit.** Simultaneous benchmarking and T1, T2 or echo tracking need sequences that do not depend on each other, so each
 qubit measured at the same time needs its own player. A qubit is never driven and read at once, so the same player also plays its readout tone.
