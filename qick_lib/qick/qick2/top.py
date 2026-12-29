@@ -541,7 +541,8 @@ class Qick2Core:
         """Feedback during a measurement ([follow] loops; slab/notes/qick2-follow.md): loop 0 or 1 follows the trace of the
         windows of readout ``ro`` that carry ``tag`` (their template must have trace on) and steers a player's slot, or answers
         with result bits. The other settings: qick.qick2.follow.settings; steer=dict(player=...) takes a tone's name or index.
-        The bits reach the players as those of a window do: name them in bits_config(direct=...).
+        The bits reach the players as those of a window do: name them in bits_config(direct=...), before this call; ``state_bit``
+        goes the way of a second bit, so it needs second=True there too (found on a board, 2026-12-28).
         Call it while no such window is open. Returns the settings, for the emulator (Q2Emu.follow)."""
         from . import follow as fo
         d = self.desc.get('follow')
@@ -554,6 +555,8 @@ class Qick2Core:
             kw['steer'] = dict(kw['steer'], player=self.tone(kw['steer']['player'])['index'])
         c = fo.settings(every, k, tag, **kw)
         c['readout'] = rr['name']
+        if c['state_bit'] is not None and not self.regions['bits'].read(BITS_REGS['CTRL']) >> 31 & 1:
+            raise RuntimeError('state_bit goes to the players as a second bit: call bits_config(direct=[%d], second=True) first' % c['state_bit'])
         r, b = self.regions['follow'], fo.STEP * loop
         r.write(b + fo.REGS['CTRL'], 0)
         for off, v in fo.registers(c, rr['index']):

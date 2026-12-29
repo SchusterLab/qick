@@ -125,7 +125,7 @@ def body(board, args, res):
     # the drive: a first block until the loop writes, then blocks that each decide what the next one plays. A player takes a bit only if it was
     # written since the block began, so a block spans two updates; the last one ends before the window does
     blk, SB = 4 * args.every, 1
-    nb = min((2 * nr - 400) // blk - 3, 100)
+    nb = min((2 * nr - 400) // blk - 3, 60)                              # two blocks each, with two targets: the player's target table has 256
     idle = Tables(cfg)
     idle.pulse(freq=fq, gain=0, env=0, dur=16)
     idle.block([(0, 0)], length=64)
@@ -134,9 +134,8 @@ def body(board, args, res):
         nx = dict(next=Lookup((SB,), (2 * j + 2, 2 * j + 3))) if j + 1 < nb else {}
         dr.block([], length=blk, **nx)
         dr.block([(0, 0)], length=blk, **nx)
-    q2.bits_config(direct=[SB])
-    ctrl = q2.bits_config(direct=[SB])
-    period, lead = total + 6000, 1800
+    ctrl = q2.bits_config(direct=[SB], second=True)      # the state bit goes the way of a second bit
+    period, lead = max(total, nlev * SEG * level) + 6000, 1800            # the last level may end after the window
 
     def params(n):
         return [n, period, lead, args.seed, 1, woff, 0, 0, 0, 0, 1, woff + 400, 0, g0, g0, g0, g0, td['index'] | tr['index'] << 8 | args.readout << 16, 0]
@@ -162,6 +161,8 @@ def body(board, args, res):
     def run(n, c, read, phase=0.0, what='steady'):
         """n rounds with loop settings c: (the last round's log, the drive's pulses, flags)"""
         if board.fake:
+            q2.load_tables(td['index'], drive(c))                       # the tables must fit the player's memories
+            q2.load_tables(tr['index'], read)
             if what == 'steer' and args.dry_fault != 'off':
                 x = closed(c, line_, g0, nr, phase, args.seed)
             else:
