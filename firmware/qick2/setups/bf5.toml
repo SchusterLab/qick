@@ -1,7 +1,13 @@
 # Ports from the setup's records (2026-12-28). DAC 30, 32, 33 and 10: cabling unknown, do not drive. An external LO brings the readout to 750 MHz.
+# This is also the published 3D RAQM experiment (from the setup's records, 2026-12-29): qubit, manipulate cavities, seven storage modes, RF coupler flux.
+# At 8601.6 MS/s: qubit 3419-3570 MHz and coupler 174-2313 MHz in zone 1; manipulate 4979-5162, storage drive 5335-6407 MHz in zone 2. The stock image runs
+# 6389.76 MS/s, so the qubit changes zone and every amplitude must be calibrated again; pulses sit on a 1.86 ns grid (stock: 2.504 ns).
+# Coupler: four tones, one per storage of a whole swap cycle. Full-swap gains are 0.12-0.29 each and the sum saturates (clip flag): keep the sum below 1.
+# OPEN, settle before building: the DAC rate. A tone at f has an image at 8601.6 - f, so with N = 35 the manipulate drives have theirs at 3440-3623 MHz, on
+# the qubit's band. Fine with a high-pass filter on that line; else N = 37 (images at least 361 MHz from the band for manipulate, 8 MHz for the storage drive).
 # DAC_AVTT stays at 2.5 V on this board (20 mA mode, the default).
 name = "bf5"
-description = "qubit, manipulate modes, sidebands, coupler flux with 8 phase frames and two tones at once, direct storage drive, one readout"
+description = "BF5, the 3D RAQM experiment: qubit, manipulate modes, sidebands, coupler flux with 8 phase frames and four tones at once, direct storage drive, one readout"
 floorplan = "none"
 place_directive = "ExtraNetDelay_high"
 
@@ -42,6 +48,12 @@ frame_count = 8
   envelope_words = 4096
   [[channels.tones]]
   name = "coupler.b"
+  envelope_words = 4096
+  [[channels.tones]]
+  name = "coupler.c"
+  envelope_words = 4096
+  [[channels.tones]]
+  name = "coupler.d"
   envelope_words = 4096
 
 [[channels]]
