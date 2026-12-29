@@ -391,39 +391,48 @@ def main():
         v.w(reg[f"cap{k}"] + 0x00, 1)
         v.p(reg[f"cap{k}"] + 0x10, 2, 1)
         v.r(reg[f"cap{k}"] + 0x10)
+    # Q2_CASES=loop,ro,...: only these cases after the players' own (they do not depend on each other, so a long run
+    # can be split and its parts run side by side; "sweep" needs "avg", "cstream" and "frames" bring "stream" along)
+    cases = [x for x in os.environ.get("Q2_CASES", "").split(",") if x]
+    known = ("stream", "ro", "cond", "loop", "avg", "sweep", "cstream", "frames", "bits", "follow", "race")
+    if set(cases) - set(known) or ("sweep" in cases and "avg" not in cases):
+        sys.exit(f"Q2_CASES: {cases}; known: {', '.join(known)} (sweep needs avg)")
+    if cases:
+        print(f"PARTIAL RUN, cases {', '.join(cases)}")
+    on = lambda *k: not cases or bool(set(k) & set(cases))   # noqa: E731
     strm = None
-    if schema.player_stream(c) and not os.environ.get("Q2_FOLLOW"):
+    if schema.player_stream(c) and not os.environ.get("Q2_FOLLOW") and on("stream", "cstream", "frames"):
         strm = stream_phase(P, v, reg, push)
         # the readout phase's fixed times come after it, and after its own loads (about 14000 more per tone beyond two)
         RO_BASE += 40000 + 35000 * max(0, len(P["tones"]) - 2)
     only = bool(os.environ.get("Q2_FOLLOW"))                # only the feedback case after the players' own
     short = only or bool(os.environ.get("Q2_SHORT"))              # only the streaming, frames and bits cases after the players' own
     ro = None
-    if P["readouts"] and not short:
+    if P["readouts"] and not short and on("ro"):
         ro = ro_phase(c, P, v, reg, load_tables, progs, push, envs)
     cond = None
-    if c.get("conductor") and not short:
+    if c.get("conductor") and not short and on("cond"):
         cond = cond_phase(c, v, reg, load_tables, progs)
     loop = None
-    if c.get("conductor") and P["readouts"] and not short:
+    if c.get("conductor") and P["readouts"] and not short and on("loop"):
         loop = loop_phase(c, P, v, reg, load_tables, progs, gdir)
     avg = None
-    if c.get("conductor") and P["readouts"] and P["readouts"][0].get("avg") and not short:
+    if c.get("conductor") and P["readouts"] and P["readouts"][0].get("avg") and not short and on("avg"):
         avg = avg_phase(c, P, v, reg, progs, push, gdir)
     swp = None
-    if avg is not None:
+    if avg is not None and on("sweep"):
         swp = sweep_phase(c, P, v, reg, load_tables, progs, gdir)
     cst = None
-    if schema.cond_stream(c) and not only:
+    if schema.cond_stream(c) and not only and on("cstream"):
         cst = cstream_phase(c, P, v, reg, gdir, strm)
     frm = None
-    if schema.player_frames(c) and not only:
+    if schema.player_frames(c) and not only and on("frames"):
         frm = frames_phase(c, P, v, reg, gdir, strm)
     btp = None
-    if schema.player_bits(c) and c.get("conductor") and not only:
+    if schema.player_bits(c) and c.get("conductor") and not only and on("bits"):
         btp = bits_phase(c, P, v, reg, gdir)
     fol = None
-    if schema.follow_loops(c):
+    if schema.follow_loops(c) and on("follow"):
         fol = follow_phase(c, P, v, reg)
     if strm is not None:
         with open(os.path.join(v.work, "smem.hex"), "w") as f:
@@ -431,7 +440,7 @@ def main():
                 d += bytes(-len(d) % 32)
                 f.write("@%x\n" % (b * 32) + "\n".join(d[j:j + 32][::-1].hex() for j in range(0, len(d), 32)) + "\n")
     tzj = None
-    if P["readouts"] and not short:
+    if P["readouts"] and not short and on("race"):
         tzj = tz_phase(P, v, reg, push)
     for k in range(len(c["captures"]) if tzj is not None else 0):
         # a capture with an odd START, after the time jumps (time is near 4000 here; without a
@@ -1984,6 +1993,12 @@ def tz_check(P, g, reads, tzj, fails):
         fails.append("time jump phases")
 
 
+def loop_tones(P):
+    """The drive and the readout tone of s3_reset.c: channel 0's first and last (Q2_DEF_DRIVE and Q2_DEF_READ of q2_build.h)."""
+    ch0 = [t["index"] for t in P["tones"] if t["channel"] == 0]
+    return [ch0[0], ch0[-1]]
+
+
 def loop_phase(c, P, v, reg, load_tables, progs, gdir):
     """Closed loop (step 3): the conductor runs sw/s3_reset.c, built against this build's
     q2_build.h. Each round: a readout pulse (amplitude from the program's table), a window on
@@ -1991,6 +2006,7 @@ def loop_phase(c, P, v, reg, load_tables, progs, gdir):
     when the bit is 1. The DAC is looped back to the ADC in the bench, so the bits follow the
     amplitudes."""
     kb = c["conductor"]["memory_kb"]
+    tones = loop_tones(P)
     sw = os.path.join(Q2, "sw")
     prefix = os.path.join(v.work, "s3_reset")
     subprocess.run([os.path.join(sw, "build.sh"), prefix, os.path.join(sw, "s3_reset.c"), str(kb), f"-I{gdir}"], check=True)
@@ -2004,7 +2020,7 @@ def loop_phase(c, P, v, reg, load_tables, progs, gdir):
     for w in words:
         v.w(cr + 0x0C, w)
         v.p(cr + 0x04, 2, 0)
-    blocks = [progs["loop"][i][1][1] for i in range(2)]
+    blocks = [progs["loop"][i][1][1] for i in tones]
     rounds = 8
     v.w(cr + 0x20, blocks[0] | (blocks[1] << 8) | (rounds << 16))
     v.mark("loop_run")
@@ -2015,14 +2031,14 @@ def loop_phase(c, P, v, reg, load_tables, progs, gdir):
     for off in (0x04, 0x1C, 0x2C):
         v.r(cr + off)
     v.r(reg["sys"] + 0x20)
-    for i in range(2):
+    for i in tones:
         v.w(reg[f"player{i}"] + drv.SNAP, 1)
         v.p(reg[f"player{i}"] + drv.STATUS, 1, 0)
         for off in (drv.FLAGS, drv.NPULSE, drv.NCMD):
             v.r(reg[f"player{i}"] + off)
     v.mark("loop_results")
     ro_read_results(v, base, rounds)
-    return dict(words=words, blocks=blocks, rounds=rounds, tpl0=tpl0)
+    return dict(words=words, blocks=blocks, rounds=rounds, tpl0=tpl0, tones=tones)
 
 
 def cond_phase(c, v, reg, load_tables, progs):
@@ -2294,14 +2310,14 @@ def loop_check(c, P, g, reads, loop, progs, envs, arr_all, pushed, fails):
         fails.append("loop bits vs gains")
     # pushes per round: slot (readout tone), startAt (readout tone), window, [startAt drive if bit]
     seq, j, ok = [], 0, True
-    tr = 1
+    td, tr = loop["tones"]
     for i in range(loop["rounds"]):
         grp = [w for w in cp[j:j + 3]]
         j += 3
         if len(grp) < 3 or grp[0][0][0] != tr or grp[1][0][0] != tr or grp[2][0][0] != tg_ro:
             ok = False
             break
-        drv_push = j < len(cp) and cp[j][0][0] == 0
+        drv_push = j < len(cp) and cp[j][0][0] == td
         if drv_push:
             seq.append((i, grp[2][1], cp[j][1], cp[j][0][1]))
             j += 1
@@ -2324,15 +2340,15 @@ def loop_check(c, P, g, reads, loop, progs, envs, arr_all, pushed, fails):
             if a != b:
                 print("   got ", a, "\n   want", b)
     # DAC: both tones, bit-exact, from the emulator on the logged arrivals
-    words = {i: [w for (tg, w), _ in cp if tg == i] for i in range(2)}
+    words = {i: [w for (tg, w), _ in cp if tg == i] for i in loop["tones"]}
     n_before = {i: len(pushed[i]) + sum(1 for (tg, _), (_, mk) in zip(g["cpush"], g["cpush_t"]) if tg == i and mk < lo)
-                for i in range(2)}
-    sched = {i: list(zip(arr_all[i][n_before[i]:], words[i])) for i in range(2)}
+                for i in loop["tones"]}
+    sched = {i: list(zip(arr_all[i][n_before[i]:], words[i])) for i in loop["tones"]}
     t0p = min(a for i in sched for a, _ in sched[i]) - 10
     tend = max(a for i in sched for a, _ in sched[i]) + 600
     exps = []
     res_all = {}
-    for i in range(2):
+    for i in loop["tones"]:
         cfg, (tb, b) = progs["loop"][i]
         res_i = Player(tb).run(tend - t0p, drv.cmd_inputs(sched[i], cfg, t0p))
         res_i.t0 = t0p
@@ -2345,10 +2361,14 @@ def loop_check(c, P, g, reads, loop, progs, envs, arr_all, pushed, fails):
     rr = reads("loop_done")
     st, done_n, npush, sysfl = (val for _, val in rr[:4])
     okp = True
-    kk = 4
-    for i in range(2):
-        fl, npulse, ncmd = rr[kk][1], rr[kk + 1][1], rr[kk + 2][1]
-        kk += 3
+    base = {x["name"]: (x["region"] << 16) for x in P["regions"]}
+    ra = dict(rr[4:])                          # by address: another player's registers must not pass for this one's
+    for i in loop["tones"]:
+        fl, npulse, ncmd = (ra.get(base[f"player{i}"] + x) for x in (drv.FLAGS, drv.NPULSE, drv.NCMD))
+        if None in (fl, npulse, ncmd):
+            print(f"   tone {i}: its registers were not read")
+            okp = False
+            continue
         okp &= (fl & 0xFF) == 0 and npulse == len(res_all[i].pulses) and not res_all[i].flags.late
         print(f"   tone {i}: flags 0x{fl & 0xFF:X}, pulses {npulse} (emulator {len(res_all[i].pulses)}), "
               f"commands {ncmd}")
@@ -2358,7 +2378,7 @@ def loop_check(c, P, g, reads, loop, progs, envs, arr_all, pushed, fails):
     if not okp:
         fails.append("loop status")
     # latencies, G cycles at the q2_core ports
-    rb = [x for x in g.get("rorb", {}).get(k, []) if x[2] & 0x8000][-loop["rounds"]:]
+    rb = [x for x in g.get("rorb", {}).get(k, []) if x[2] & 0x8000 and x[0] > 2 * m["starts"][0][0]][:loop["rounds"]]
     rows = []
     for i, (A, d) in enumerate(zip([s[0] for s in m["starts"]], mres)):
         q = (arrs[i]["sub"] + arrs[i]["nm1"]) >> 3
@@ -2394,7 +2414,7 @@ def emu_check(c, P, g, loop, progs, cp, bits, mres, res_all, xd, fails):
     from qick.qick2 import top_emu
     desc = json.load(open(os.path.join(g["gdir"], f"{c['name']}.q2.json")))
     em = top_emu.Q2Emu(desc)
-    for i in range(2):
+    for i in loop["tones"]:
         em.tables(i, progs["loop"][i])
     t = loop["tpl0"]
     em.template(P["readouts"][0]["name"], 0, t["pinc"], t["phase"], t["nm1"], t["wen"], t["waddr"], t["thr"])
