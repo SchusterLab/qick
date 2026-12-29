@@ -27,8 +27,8 @@ TESTS = ["q2t00_identify", "q2t01_tone", "q2t02_overlap", "q2t03_conductor", "q2
          "q2t11_envelopes", "q2t12_chirp", "q2t13_frames", "q2t14_reset",
          "q2t15_rb", "q2t16_stress", "q2t17_stream",
          "q2t18_condstream", "q2t19_frames", "q2t20_bits",
-         "q2t21_rb", "q2t22_reset", "q2t23_readout", "q2t24_ef", "q2t25_until", "q2t27_qutrit"]
-PROGRAMS = ["s3_rbstream", "s3_rounds", "s3_until"]             # sw/: of q2t21, q2t22 to 24 and q2t25
+         "q2t21_rb", "q2t22_reset", "q2t23_readout", "q2t24_ef", "q2t25_until", "q2t27_qutrit", "q2t28_track"]
+PROGRAMS = ["s3_rbstream", "s3_rounds", "s3_until", "s3_track"]             # sw/: of q2t21, q2t22 to 24, q2t25 and q2t28
 OUTPUTS = ["*.json", "*.npz", "*.png"]
 
 

@@ -791,6 +791,18 @@ class Qick2Core:
             r.write(COND_REGS['LDATA'], int(v) & 0xFFFFFFFF)
             self._cond_wait(r)
 
+    def cond_read(self, offset, n):
+        """n 32-bit words of the conductor's RAM from byte ``offset`` on (what a program left there). Holds the conductor: after its end."""
+        r = self.regions['cond']
+        r.write(COND_REGS['CTRL'], 0)
+        r.write(COND_REGS['LADDR'], offset)
+        out = []
+        for _ in range(n):
+            r.write(COND_REGS['LREAD'], 1)
+            self._cond_wait(r)
+            out.append(r.read(COND_REGS['RDATA']))
+        return out
+
     @staticmethod
     def _cond_wait(r, timeout=0.1):
         t0 = time.time()

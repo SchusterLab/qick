@@ -561,6 +561,7 @@ class Q2Emu:
             if str(e):
                 raise RuntimeError(str(e))
         R.ninstr = cpu.ninstr
+        R.ram = bytes(cpu.mem)      # what the program left in the conductor's RAM
         # tone players on every command (PS and conductor), from their arrival times
         until = until or (now() + 2000)
         allcmd = [(t + CMD_DELAY + sl, tg, w) for (t, tg, w) in self.ps_cmds] + \
