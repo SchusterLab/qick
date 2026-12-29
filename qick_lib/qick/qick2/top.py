@@ -937,6 +937,17 @@ def _qick2_soc_class():
             if probs:
                 raise RuntimeError('QICK II image does not match its description: ' + '; '.join(probs))
             self['qick2'] = {k: desc[k] for k in ('name', 'uid', 'cfg_hash', 'clocks')}
+            self.tile_sync = None
+            if desc['rfdc'].get('mts'):
+                # [clocks] tile_sync: after a load, start the fabric clocks on SYSREF and align every converter tile to
+                # it; without a load, only check that this was done. Raises TileSyncError when it fails.
+                from . import tilesync
+                self.tile_sync = tilesync.TileSync(self.q2, tilesync.XrfdcConverters(self.rf))
+                if kwargs.get('download', True):
+                    self.tile_sync.run(reset=True, why='load')
+                else:
+                    self.tile_sync.attach()
+                self['tile_sync'] = self.tile_sync.record
     return Qick2Soc
 
 

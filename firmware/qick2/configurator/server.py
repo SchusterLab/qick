@@ -46,7 +46,7 @@ def needs(c):
     p = c.get("player") or {}
     return dict(dac={ch["dac"]: ch["tones"] for ch in c["channels"]}, frames={ch["dac"]: schema.frame_count(c, i) if p.get("frames") else 2 for i, ch in enumerate(c["channels"])},
                 adc={a: sum(r["adc"] == a for r in c["readouts"]) for a in {r["adc"] for r in c["readouts"]}},
-                features={k for k in ("stream", "frames", "bits", "chirp") if p.get(k)}, loops=schema.follow_loops(c), N=c["clocks"]["N"], box=c["rf_board"]["present"])
+                features={k for k in ("stream", "frames", "bits", "chirp") if p.get(k)} | ({"tile_sync"} if schema.tile_sync(c) else set()), loops=schema.follow_loops(c), N=c["clocks"]["N"], box=c["rf_board"]["present"])
 
 
 def missing(want, have):

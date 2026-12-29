@@ -3066,3 +3066,12 @@ The branch has `lab/qick2-stream` merged, so the qubit tests run on the 16-chann
 - The report's CDC-13 count is three times that of the 16-channel image because there are 12 readouts for 4: the same template memories, with the same delay constraints.
 - Not yet on a board. The one-chip simulation passes, and `q2t29_lanes` passes as a dry run on the delivered files.
 - The dry runs with a real-time clock (`q2t10`, `q2t17`) miss their start times when many tests run at once: at most about five parts side by side, and with `PYTHONPATH` at the branch's `qick_lib`.
+
+## 2026-12-29 Tile sync as a build option (`lab/qick2-sync`)
+
+- `[clocks] tile_sync = true`: G and R come from the clock chip through a divider that starts on SYSREF and one MMCM, and the library aligns all converter tiles to the same SYSREF after every load. Without
+  the option all 39 configurations generate the same files as before, byte for byte.
+- The simulation found a mistake in the plan: with N = 35, 37 or 39 the MMCM locks in one of two phases of G and four of R, with 38 in two of R. Only N = 36 and 40 have a single one, so the option refuses the others.
+- The converter IP silently ignores the sync setting unless tile 0 and block 0 of each tile are on. The generator switches them on, and the shell script now stops if a setting was not taken.
+- A bench with wrong versions of the clock tree (divider not aligned, clocks released too early, and so on) catches each of them. The library's error paths run against simulated converters.
+- Not yet synthesised or on a board. Open points: section 5.1 of `slab/notes/qick2-phase.md`.

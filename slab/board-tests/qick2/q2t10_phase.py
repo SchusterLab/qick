@@ -26,6 +26,8 @@ sample) of converter latency makes at this frequency, 360 f / fs mod 360.
 
 Cold-sample limits as q2t01 (amplitude <= q2_harness.SAFE max_gain unless --max-amp). Dry run:
 the simulated tone keeps its phase within a load and takes a new random one at every reload.
+An image with tile sync ([clocks] tile_sync) is synced after every load and after the tile restart; the
+latencies are in the result. Its dry run takes the phase from the simulated converters' latencies.
 """
 import json
 import sys
@@ -133,11 +135,19 @@ def body(board, args, res):
     settle_g = int(round(args.settle_us * g))
     rng = np.random.default_rng(10)
 
+    def fake_path():
+        """Dry run with tile sync: the phase that the simulated converters' present latencies give."""
+        dly = board.sync.conv.delay
+        n = dly['dac', int(ch['dac'][0])] / fs_dac + dly['adc', int(cap['adc'][0])] / fs_adc
+        board.window.inject([(f_played, 300.0, float(wrap(20.0 - 360.0 * f_played * n)))])
+
     def setup(load_no):
         board.set_dac_card(args.channel, args.dac_att[0], args.dac_att[1], filt(args.dac_filter))
         board.set_adc_card(args.capture, args.adc_att, filt(args.adc_filter))
         z = board.dac_zone(args.channel, [args.freq], args.zone)
-        if board.fake:   # a fixed latency per load: a phase that stays until the next load
+        if board.fake and board.sync:
+            fake_path()
+        elif board.fake:   # a fixed latency per load: a phase that stays until the next load
             board.window.inject([(f_played, 300.0, float(rng.uniform(-180, 180)))])
         return z
 
@@ -167,6 +177,8 @@ def body(board, args, res):
         rows += measure('zone toggle')
     if args.restart_tiles:
         board.restart_tiles(dac_tiles=[int(ch['dac'][0])], adc_tiles=[int(cap['adc'][0])])
+        if board.fake and board.sync:
+            fake_path()
         res.measure('tiles restarted', {'dac': int(ch['dac'][0]), 'adc': int(cap['adc'][0])})
         rows += measure('tile restart')
     for k in range(1, args.reloads + 1):

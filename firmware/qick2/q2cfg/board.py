@@ -8,6 +8,14 @@ XCZU49DR-2 data sheet DS926 (limits quoted there).
 
 REFCLK_MHZ = 245.76          # LMK04828 on the CLK104, into DAC tile 2 (230) and ADC tile 2 (226)
 
+# [clocks] tile_sync (slab/notes/qick2-phase.md section 5.1): what the LMK04828 sends to the fabric, and where
+PL_CLK_MHZ = 122.88
+SYSREF_MHZ = 7.68
+SYNC_PINS = dict(pl_clk_p="E10", pl_sysref_p="E11")      # LVDS_25; the n pins follow
+# target latency of the converters' sync by N: {N: dict(dac=.., adc=..)}, from the first board runs (the largest latency
+# seen plus a margin). Absent: -1, not measured yet: the driver then takes the largest latency it finds, at each sync.
+SYNC_TARGETS = {}
+
 # device: xczu49dr-ffvf1760-2-e (report_utilization "Available")
 DEVICE = dict(part="xczu49dr-ffvf1760-2-e", board_part="xilinx.com:zcu216:part0:2.0",
               lut=425280, ff=850560, bram36=1080, uram=80, dsp=4272)
