@@ -62,7 +62,7 @@ replaces it: with two loops on one player, one update of the first can be lost (
   runs of 92 windows, every update and fire equal; every planted mistake in the RTL caught.
 - Whole core: `Q2_FOLLOW=1 python firmware/qick2/sim/run_core.py ../configs/s3-bf1-chip-follow.toml WORKDIR`: one window over a readout tone that jumps between
   levels. One loop steers the drive's gain, the other's state bit decides what every block of the drive plays. Slot values, bits and their times, counters, log,
-  flags and every DAC word equal the models'.
+  flags and every DAC word equal the models'. Without `Q2_FOLLOW` the same bench also runs every older case (readout, conductor, averager, sweep, streams, frames, bits): all pass.
 - `slab/tests/test_qick2_follow.py`: without the option the hash and the HDL are unchanged; wrong settings are refused; registers; the board test's dry run and
   its planted faults.
 
