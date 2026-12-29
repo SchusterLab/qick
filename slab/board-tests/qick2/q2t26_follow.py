@@ -136,7 +136,7 @@ def body(board, args, res):
         dr.block([(0, 0)], length=blk, **nx)
     q2.bits_config(direct=[SB])
     ctrl = q2.bits_config(direct=[SB])
-    period, lead = total + 6000, 1800
+    period, lead = max(total, nlev * SEG * level) + 6000, 1800            # the last level may end after the window
 
     def params(n):
         return [n, period, lead, args.seed, 1, woff, 0, 0, 0, 0, 1, woff + 400, 0, g0, g0, g0, g0, td['index'] | tr['index'] << 8 | args.readout << 16, 0]
