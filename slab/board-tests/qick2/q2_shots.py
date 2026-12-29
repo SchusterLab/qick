@@ -24,8 +24,7 @@ END = 0x80000000
 
 
 def add_args(p, max_min):
-    p.add_argument('--max-amp-r', type=float, default=0.22, help='amplitude limit of the readout tone (default '
-                   '%(default)s); --max-amp limits both tones')
+    p.add_argument('--max-amp-r', type=float, default=None, help='optional amplitude limit of the readout tone; --max-amp limits both tones')
     p.add_argument('--max-min', type=float, default=max_min, help='take no new run after this many minutes (default %(default)s)')
 
 
@@ -53,7 +52,7 @@ def build_program(image_dir, name, out, memory_kb):
 
 
 def readout_limit(board, args):
-    if args.amp_r > args.max_amp_r:
+    if args.max_amp_r is not None and args.amp_r > args.max_amp_r:
         raise Q.Abort('--amp-r %.3f is above the readout limit --max-amp-r %.3f' % (args.amp_r, args.max_amp_r))
     board.gain_word(args.amp_r)
 

@@ -27,7 +27,7 @@ converter is fixed for a power-up and moves every pulse alike.
 Pass criteria: per start and per pulse index, the circular mean phase (against the run's mean)
 within --tol-deg; single-shot spread stated; no player late flag; tone detected. Measures: the
 phase table (start x pulse), the step a one-clock slip would give, the largest deviation.
-Cold-sample limits as q2t01 (q2_harness.SAFE).
+No amplitude limits (q2_harness).
 """
 import math
 import sys
@@ -45,8 +45,7 @@ def add_args(p):
     p.add_argument('--freq', type=float, default=None,
                    help='carrier inside the envelope, MHz, below fs (above fs/2: the second Nyquist zone, '
                         'mixed mode unless --zone 1); best near (k + 1/2) G: a slip then gives ~180 deg')
-    p.add_argument('--amp', type=float, default=Q.DEFAULT_AMP, help='(default %(default)s; the limit applies, '
-                   'or --unsafe-limits)')
+    p.add_argument('--amp', type=float, default=Q.DEFAULT_AMP, help='(default %(default)s)')
     p.add_argument('--len-g', type=int, default=64, help='pulse length, G clocks')
     p.add_argument('--period-g', type=int, default=128, help='pulse spacing within a shot, G clocks')
     p.add_argument('--pulses-per-shot', type=int, nargs='+', default=[1, 2, 3, 4])
@@ -91,7 +90,7 @@ def body(board, args, res):
         if not board.fake:
             raise Q.Abort('--freq is required on a board (MHz)')
         args.freq = 1075.2 * 0.5 + 537.6 * 0.5                     # (k + 1/2) G at N = 35
-    gain = board.gain_word(args.amp)          # the amplitude limit (board.limits: --unsafe-limits lifts it)
+    gain = board.gain_word(args.amp)
     ck = d['clocks']
     G, fs_dac, fs_adc = ck['G_MHz'], ck['dac_fs_MSps'], ck['adc_fs_MSps']
     spg = fs_adc / G                                                # ADC samples per G clock

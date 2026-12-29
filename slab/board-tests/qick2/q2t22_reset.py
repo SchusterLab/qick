@@ -22,7 +22,7 @@ inside the window still counts partly as g). Errors: counting statistics.
 Pass: from e, one round leaves less than half of what is left without reset; from g, no number of rounds leaves
 more than without reset.
 
-Amplitudes: --max-amp for both tones, --max-amp-r (0.22) for the readout. Dry run: a simulated qubit (T1, thermal population, pi
+Amplitudes: no limit unless --max-amp (both tones) or --max-amp-r (readout) sets one. Dry run: a simulated qubit (T1, thermal population, pi
 error, noisy readout) follows the decisions of the tables; the emulator runs the conductor program and the tables on some of
 those results and must play the same pulses. The planted fraction must come back. --dry-fault inverted (threshold) | missing (the
 conditional pulse) | ways (the two ways of the decision swapped in the player) | forget (--history without its memory).

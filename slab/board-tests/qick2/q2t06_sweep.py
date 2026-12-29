@@ -110,7 +110,7 @@ def fake_qubit(board, args, g_per_ns):
         env, _ = drive_envelope(args, g_per_ns)
         area = float(np.sum(env)) / 32767 / (16 * g_per_ns)
         fq = board.fake_qubit = dict(f_r=args.freq_r + 0.35, kappa=0.6, chi=0.5, f_q=args.freq_q + 0.02, width=1.0,
-                                     pi_area=0.6 * board.limits['max_gain'] * area, T1=200.0, T2=40.0, A=40.0,
+                                     pi_area=0.6 * board.limits['scan'] * area, T1=200.0, T2=40.0, A=40.0,
                                      amp_r=args.amp_r)
     return fq
 

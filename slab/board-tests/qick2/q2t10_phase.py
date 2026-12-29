@@ -24,7 +24,7 @@ a state). Across groups and against --ref the differences are measured and, with
 it they are reported only. For scale the result gives the phase one DAC sample (and one ADC
 sample) of converter latency makes at this frequency, 360 f / fs mod 360.
 
-Cold-sample limits as q2t01 (amplitude <= q2_harness.SAFE max_gain unless --max-amp). Dry run:
+Dry run:
 the simulated tone keeps its phase within a load and takes a new random one at every reload.
 """
 import json

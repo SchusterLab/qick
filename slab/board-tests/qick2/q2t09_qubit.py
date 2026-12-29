@@ -9,7 +9,7 @@ each fit feeds the next step:
           frequency to its centre; otherwise the given one is kept and the result says so.
   qspec   (only with --qspec) drive frequency --freq-q +- --qspec-span / 2 at --qspec-amp. A
           significant line moves the drive frequency to its centre.
-  rabi    drive amplitude 0 .. --rabi-max (default: the amplitude limit). The pi amplitude is half
+  rabi    drive amplitude 0 .. --rabi-max (default: --max-amp, else 0.05). The pi amplitude is half
           the fitted period. The chain stops here (FAIL) unless that fit is significant and the pi
           amplitude lies inside the scanned range, or --pi-amp is given (which then wins over the
           fit; both are recorded).
@@ -58,7 +58,7 @@ def add_args(p):
     p.add_argument('--rspec-span', type=float, default=3.0, help='MHz (default %(default)s)')
     p.add_argument('--qspec-span', type=float, default=20.0, help='MHz (default %(default)s)')
     p.add_argument('--qspec-amp', type=float, default=None, help='qspec drive amplitude (default --amp-q)')
-    p.add_argument('--rabi-max', type=float, default=None, help='largest Rabi amplitude (default: the amplitude limit)')
+    p.add_argument('--rabi-max', type=float, default=None, help='largest Rabi amplitude (default: --max-amp, else 0.05)')
     p.add_argument('--pi-amp', type=float, default=None,
                    help='pi amplitude to use for t1 and ramsey whatever the Rabi fit says (recorded)')
     p.add_argument('--t1-guess-us', type=float, default=250.0, help='T1 guess: waits to 5x, relaxation 5x')
@@ -135,7 +135,7 @@ def body(board, args, res):
         if not board.fake:
             raise Q.Abort('--freq-q and --freq-r are required on a board (MHz)')
         args.freq_q, args.freq_r = 1500.0, 5500.0
-    limit = board.limits['max_gain']
+    limit = board.limits['scan']
     d = board.desc
     t_drv, _ = S6.pick_tones(d, args.drive_tone, args.read_tone)
     max_drive = t_drv['generator']['env_words'] / (d['clocks']['G_MHz'] / 1000.0)
@@ -191,7 +191,7 @@ def body(board, args, res):
                 st['pi'] = p_fit
             rec['fed']['pi_amp'] = st['pi']
             if st['pi'] is not None and st['pi'] > limit:
-                res.note('rabi: pi amplitude %.4f is above the amplitude limit %.3f' % (st['pi'], limit))
+                res.note('rabi: pi amplitude %.4f is above the scan range %.3f' % (st['pi'], limit))
                 st['pi'] = None
             ok = res.check('chain: a pi amplitude for the next steps (significant Rabi fit or --pi-amp)',
                            st['pi'] is not None, st['pi'], fit['summary'] if st['pi'] is None else 'a value')

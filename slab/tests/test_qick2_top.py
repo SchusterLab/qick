@@ -336,15 +336,15 @@ def test_board_test_dry_runs(script, tmp_path):
                             "--image", str(img), "--dry-run", "--out", str(tmp_path / "out"), "--starts", "8",
                             "--dry-slip"], capture_output=True, text=True, env=env, timeout=300)
         assert r.returncode != 0 and "at the slip step" in r.stdout, r.stdout + r.stderr
-        # a second-zone carrier given directly, and --unsafe-limits lifting the amplitude limit
+        # a second-zone carrier given directly, at an amplitude of 0.5
         r = subprocess.run([sys.executable, os.path.join(REPO, "slab", "board-tests", "qick2", script + ".py"),
                             "--image", str(img), "--dry-run", "--out", str(tmp_path / "out"), "--starts", "4",
-                            "--freq", "6809.4", "--amp", "0.5", "--unsafe-limits"],
+                            "--freq", "6809.4", "--amp", "0.5"],
                            capture_output=True, text=True, env=env, timeout=300)
         assert r.returncode == 0 and "second Nyquist zone" in r.stdout + r.stderr, r.stdout + r.stderr
         r = subprocess.run([sys.executable, os.path.join(REPO, "slab", "board-tests", "qick2", script + ".py"),
                             "--image", str(img), "--dry-run", "--out", str(tmp_path / "out"), "--starts", "4",
-                            "--amp", "0.5"], capture_output=True, text=True, env=env, timeout=300)
+                            "--amp", "0.5", "--max-amp", "0.4"], capture_output=True, text=True, env=env, timeout=300)
         assert r.returncode != 0 and "limit" in r.stdout + r.stderr, r.stdout + r.stderr
     if script == "q2t04_feedback":
         r = subprocess.run([sys.executable, os.path.join(REPO, "slab", "board-tests", "qick2", script + ".py"),
@@ -467,16 +467,18 @@ def test_board_test_zone2_and_late_start(tmp_path):
 
 
 def test_board_test_limits(tmp_path):
+    """No limit on amplitude or attenuation by default; --max-amp sets one."""
     c, _ = schema.normalize(schema.load(os.path.join(Q2, "configs", "s1-bf1ch.toml")))
     img = tmp_path / "img"
     gen.generate(c, str(img), uid=0x12345678)
     env = dict(os.environ, PYTHONPATH=os.path.join(REPO, "qick_lib"))
     base = [sys.executable, os.path.join(REPO, "slab", "board-tests", "qick2", "q2t01_tone.py"),
             "--image", str(img), "--dry-run", "--out", str(tmp_path / "out")]
-    for extra, why in ((["--amp", "0.5"], "amplitude"), (["--dac-att", "5", "5"], "DAC card attenuation"),
-                       (["--adc-att", "3"], "ADC card attenuation")):
+    for extra, refused in ((["--amp", "0.5"], False), (["--amp", "1"], False), (["--dac-att", "0", "0"], False), (["--adc-att", "0"], False),
+                           (["--amp", "0.5", "--max-amp", "0.4"], True), (["--amp", "1.1"], True)):
         r = subprocess.run(base + extra, capture_output=True, text=True, env=env, timeout=300)
-        assert r.returncode == 3 and why in r.stdout, r.stdout
+        assert (r.returncode == 3 and "above the limit" in r.stdout) == refused, r.stdout
+        assert refused or r.returncode in (0, 1), r.stdout             # it ran; whether the tone is found is not the question here
 
 
 def test_warning_fast_clock():
@@ -1272,10 +1274,10 @@ def test_sweep_separate_dacs_no_rf_board(tmp_path):
     txt = json.dumps(res)
     assert '"DAC 00 Nyquist zone": {"value": 2' in txt and '"DAC 12 Nyquist zone": {"value": 1' in txt
     assert "image without an RF board" in txt
-    # an unknown tone name, and an amplitude over the default limit without --max-amp, stop it
+    # an unknown tone name, and an amplitude over --max-amp, stop it
     r = subprocess.run(base + ["--exp", "rspec", "--drive-tone", "nope"], capture_output=True, text=True, env=env, timeout=300)
     assert r.returncode != 0 and "not in this image" in r.stdout + r.stderr
-    r = subprocess.run(base + ["--exp", "rspec", "--amp-r", "0.15"], capture_output=True, text=True, env=env, timeout=300)
+    r = subprocess.run(base + ["--exp", "rspec", "--amp-r", "0.15", "--max-amp", "0.1"], capture_output=True, text=True, env=env, timeout=300)
     assert r.returncode != 0 and "limit" in r.stdout + r.stderr
 
 

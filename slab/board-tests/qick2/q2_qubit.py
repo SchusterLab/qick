@@ -206,8 +206,8 @@ class Setup:
         if args.pi_amp is None:
             if not board.fake:
                 raise Q.Abort('--pi-amp is required on a board (the Gaussian pi amplitude: q2t09_qubit measures it)')
-            args.pi_amp = round(0.6 * board.limits['max_gain'], 4)
-            res.note('dry run: --pi-amp %.4f (0.6 x the amplitude limit)' % args.pi_amp)
+            args.pi_amp = round(0.6 * board.limits['scan'], 4)
+            res.note('dry run: --pi-amp %.4f (0.6 x the scan range)' % args.pi_amp)
         self.board, self.q2, self.d = board, q2, d
         self.g = d['clocks']['G_MHz'] / 1000.0                  # G cycles per ns
         self.fs = d['clocks']['dac_fs_MSps'] / 1000.0           # DAC samples per ns

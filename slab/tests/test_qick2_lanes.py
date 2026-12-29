@@ -28,7 +28,7 @@ def image(tmp_path_factory):
 
 def dry(image, tmp_path, *args):
     r = subprocess.run([sys.executable, os.path.join(BT, "q2t29_lanes.py"), "--image", image, "--dry-run", "--out", str(tmp_path / "o"), "--lanes", os.path.join(image, "lanes.json"),
-                        "--zone", "1", "--unsafe-limits", "--max-amp", "1"] + list(args), capture_output=True, text=True, timeout=600, env=dict(os.environ, PYTHONPATH=os.path.join(REPO, "qick_lib")))
+                        "--zone", "1", "--max-amp", "1"] + list(args), capture_output=True, text=True, timeout=600, env=dict(os.environ, PYTHONPATH=os.path.join(REPO, "qick_lib")))
     return r.returncode, r.stdout + r.stderr
 
 

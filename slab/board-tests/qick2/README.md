@@ -24,10 +24,9 @@ description. Results go to `./board-test-results/` as in `../README.md`.
 ## The fridge (BF1 box)
 
 The first target is the BF1 QICK box through the fridge feedline. The scripts set both cards'
-attenuators and filters from their arguments every time and refuse, before driving anything:
-amplitude above 0.05 of full scale, RF Out attenuation att1 + att2 below 30 dB, RF In
-attenuation below 10 dB (the RF In chain is overdriven by the room-temperature amplifiers at low
-attenuation). `--unsafe-limits` lifts this and is recorded. On exit every player is held and the
+attenuators and filters from their arguments every time. There are no limits on amplitude or attenuation: no amplitude can damage
+the sample or the electronics (the lab head, 2026-12-29). `--max-amp` sets a limit for a run that wants one. At RF In attenuation
+below 10 dB the room-temperature amplifiers overdrive that chain and the data are wrong. On exit every player is held and the
 RF Out attenuators go to maximum, every RF In amplifier is switched off and every ADC step
 attenuator goes to 27 dB. Frequencies are arguments (`--freq`, MHz); there is no default on a
 board.

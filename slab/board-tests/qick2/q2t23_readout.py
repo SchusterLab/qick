@@ -20,7 +20,7 @@ with --ef-freq also after pi ef and pi (what was f reads as g) and after pi and 
               measurement (q2t22_reset measures it).
 Printed: a table of the points, best first.
 
-Amplitudes: --max-amp for both tones, --max-amp-r (0.22) for the readout. Dry run: a simulated qubit whose separation grows with
+Amplitudes: no limit unless --max-amp (both tones) or --max-amp-r (readout) sets one. Dry run: a simulated qubit whose separation grows with
 amplitude x sqrt(window) and has a line in frequency, and whose readout drives transitions as amplitude^2 x length. Separation and
 driven transitions must come back at every point.
 """
@@ -55,7 +55,7 @@ def add_args(p):
 
 def points(args):
     fs, am, wi, wo = args.freqs_r or [args.freq_r], args.amps_r or [args.amp_r], args.windows_ns or [args.window_ns], args.woffs_ns or [args.woff_ns]
-    if max(am) > args.max_amp_r:
+    if args.max_amp_r is not None and max(am) > args.max_amp_r:
         raise Q.Abort('an amplitude of --amps-r is above the readout limit --max-amp-r %.3f' % args.max_amp_r)
     return [dict(freq=f, amp=a, window=w, woff=o, extra=x) for f, a, w, o, x in itertools.product(fs, am, wi, wo, args.read_extra_ns)]
 

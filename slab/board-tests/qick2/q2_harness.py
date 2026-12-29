@@ -17,11 +17,10 @@ RF-ADC tile; without multi-tile sync each restart gives the converters a new lat
 readout phase by hundreds of degrees (slab/notes/qick2-phase.md). Attaching keeps the phase of the
 load across runs. --load download forces the old behaviour; --load attach refuses to download.
 
-RF safety (the fridge): every script that drives an output sets the RF Out card's two
+RF settings: every script that drives an output sets the RF Out card's two
 attenuators and its filter, and the RF In card's attenuator and filter, explicitly, and
-refuses settings outside SAFE below (generator amplitude, total DAC-card attenuation, ADC
-attenuation: the RF In chain of the BF1 box is overdriven by its room-temperature amplifiers
-at low card attenuation). Outputs are switched off (amplitude 0, cards back to maximum
+records them. There are no amplitude limits; --max-amp sets one. (The RF In chain of the BF1 box
+is overdriven, and its data wrong, at low card attenuation.) Outputs are switched off (amplitude 0, cards back to maximum
 attenuation) in a ``finally``.
 """
 import argparse
@@ -39,18 +38,20 @@ import bt_harness as H  # noqa: E402
 
 Abort, Skip, Result, EXIT_CODES = H.Abort, H.Skip, H.Result, H.EXIT_CODES
 
-# limits for a cold sample on a feedline (override only with --unsafe-limits, which is recorded)
-SAFE = dict(max_gain=0.05,          # generator amplitude, fraction of full scale
-            min_dac_att_db=30.0,    # att1 + att2 of the RF Out card
-            min_adc_att_db=10.0,    # RF In card attenuator
+# No amplitude limits (decided by the lab head, 2026-12-29: no amplitude can damage a sample or the electronics).
+# --max-amp sets one for a run that wants it.
+SAFE = dict(max_gain=1.0,           # generator amplitude, fraction of full scale
+            min_dac_att_db=0.0,     # att1 + att2 of the RF Out card
+            min_adc_att_db=0.0,     # RF In card attenuator
             max_cap_words=4096)
+SCAN_AMP = 0.05                     # top of an amplitude scan whose range the arguments leave open (or --max-amp)
 DSA_DEFAULT_DB = 20.0               # RFSoC ADC step attenuator (0 .. 27 dB) unless --dsa-db
 DSA_SAFE_DB = 27.0                  # ... and on exit
 DETECT_SIGMA = 6.0                  # a tone is "there" when its coherent amplitude is >= this many
                                     # standard errors of the noise (see tone_in_capture)
 # Test tone defaults. On BF1 (image U2, through the chip line) amplitude 0.02 with 12 pulses gave
 # about 2 standard errors and 128 pulses about 5: the pulse-train tests now integrate as long as
-# the capture allows (default_pulses) at DEFAULT_AMP, inside SAFE['max_gain'].
+# the capture allows (default_pulses) at DEFAULT_AMP.
 DEFAULT_AMP = 0.04
 MAX_PULSES = 96                     # 1024-sample pulses: 11.4 us at 8601.6 MS/s, inside 4096 capture words
 
@@ -524,7 +525,7 @@ class Q2Board:
 
     def gain_word(self, frac):
         if not 0 <= frac <= self.limits['max_gain']:
-            raise Abort('amplitude %.3f of full scale is above the limit %.3f (cold sample)'
+            raise Abort('amplitude %.3f of full scale is above the limit %.3f'
                         % (frac, self.limits['max_gain']))
         return int(round(frac * 32767))
 
@@ -554,9 +555,9 @@ def parser(test, doc):
     p.add_argument('--keep-avtt', action='store_true',
                    help='stop before loading if the image would change DAC_AVTT (its DAC output mode differs)')
     p.add_argument('--max-amp', type=float, default=None,
-                   help='amplitude limit, fraction of full scale (default %.2f; at most 1), recorded' % SAFE['max_gain'])
+                   help='optional amplitude limit, fraction of full scale, and the top of an amplitude scan without a given range (default: no limit); recorded')
     p.add_argument('--unsafe-limits', action='store_true',
-                   help='allow amplitudes and attenuations outside the cold-sample limits (recorded in the result)')
+                   help='no effect any more: there are no default limits (kept for old commands)')
     return p
 
 
@@ -576,14 +577,11 @@ def main(test, doc, add_args, body, argv=None):
     board = None
     try:
         board = Q2Board(args, res)
-        board.limits = dict(SAFE)
-        if args.unsafe_limits:
-            board.limits.update(max_gain=1.0, min_dac_att_db=0.0, min_adc_att_db=0.0)
-            res.note('--unsafe-limits: cold-sample limits off')
+        board.limits = dict(SAFE, scan=SCAN_AMP)
         if args.max_amp is not None:
             if not 0 < args.max_amp <= 1:
                 raise Abort('--max-amp %r: 0 .. 1' % args.max_amp)
-            board.limits['max_gain'] = args.max_amp
+            board.limits['max_gain'] = board.limits['scan'] = args.max_amp
             res.note('--max-amp %.3f: amplitude limit set to it' % args.max_amp)
         body(board, args, res)
         res.finish()

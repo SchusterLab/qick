@@ -119,13 +119,13 @@ def test_rb_faults(image, tmp_path, fault, what):
 @needs_gcc
 def test_rb_own_gates(image, tmp_path):
     """A qubit whose Y drive is 10 % weak: bad with equal amplitudes, right with Y's own ones. Also gates further apart
-    than one grid step, and an amplitude above the readout's limit is refused."""
+    than one grid step, and an amplitude above a readout limit that was set is refused."""
     a = ["--seqs", "100", "--shots", "500", "--fake-y-gain", "0.9"]
     assert dry(image, tmp_path, "q2t21_rb", *a)[0] == 1
     rc, _, _, out = dry(image, tmp_path, "q2t21_rb", *a, "--spacing-ns", "450", "--gate", "y180", "0.33333", "90", "0",
                         "--gate", "y90", "0.166667", "90", "0.5", "--lengths", "1", "5", "10", "20", "40", "80", "160", "320", "600")
     assert rc == 0, out[-3000:]
-    rc, _, _, out = dry(image, tmp_path, "q2t21_rb", "--amp-r", "0.3")
+    rc, _, _, out = dry(image, tmp_path, "q2t21_rb", "--amp-r", "0.3", "--max-amp-r", "0.22")
     assert rc not in (0, 1) and "readout limit" in out
 
 
@@ -353,7 +353,7 @@ def test_readout_scan_two_levels(image, tmp_path):
 
 @needs_gcc
 @pytest.mark.parametrize("args,what", [(["--windows-ns", "3500", "20000"], "do not fit the readout tone"),
-                                       (["--amps-r", "0.1", "0.3"], "above the readout limit")])
+                                       (["--amps-r", "0.1", "0.3", "--max-amp-r", "0.22"], "above the readout limit")])
 def test_readout_scan_refuses(image, tmp_path, args, what):
     rc, _, _, out = dry(image, tmp_path, "q2t23_readout", *args)
     assert rc == 3 and what in out, out[-3000:]

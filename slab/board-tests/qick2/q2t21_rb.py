@@ -28,7 +28,7 @@ Result: survival P = B + A p^m per set, fitted with the errors of the sequence m
 per gate; the coherence limit of a gate, 1/2 - exp(-t/T1)/6 - exp(-t/T2)/3, for --t1-us and --t2-us (and --t2e-us, the echo
 T2: a slowly drifting frequency makes T2* too pessimistic for RB), and the difference.
 
-Amplitudes: --max-amp for both tones, --max-amp-r (0.22) for the readout. Dry run: the conductor program, the tables and the
+Amplitudes: no limit unless --max-amp (both tones) or --max-amp-r (readout) sets one. Dry run: the conductor program, the tables and the
 memory run on the image's emulator for one shot per length, whose pulses must be those decoded from the memory; all
 shots then play on a simulated qubit (T1, T2, --fake-gate-error per gate, noisy readout) driven by the decoded pulses, and the
 planted error must come back. --dry-fault swap | recovery | missing changes the sequences in the memory.

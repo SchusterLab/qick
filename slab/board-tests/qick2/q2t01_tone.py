@@ -16,8 +16,7 @@ ERROR (LateError: increase --lead-ms) instead of analysing the wrong samples. Me
 LSB), noise, the delay from the start time to the tone's onset (DAC pipeline + converters + cables +
 fridge + ADC pipeline, in ns), and the spectrum (plot).
 
-Cold-sample limits (q2_harness.SAFE): amplitude <= 0.05 of full scale, RF Out card attenuation
-att1 + att2 >= 30 dB, RF In card attenuation >= 10 dB. Card attenuators, filters and the ADC step
+No amplitude or attenuation limits (--max-amp sets one). Card attenuators, filters and the ADC step
 attenuator (--dsa-db) are always set from the arguments. Cabling: the box's DAC port of the channel to
 the fridge input line, the fridge output line to the ADC port of the capture (as the BF1 box is wired).
 """

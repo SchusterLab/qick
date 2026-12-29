@@ -19,7 +19,7 @@ The readout tells g from the rest. Each sequence is read three times, after no p
 decay and heating are weak; what the pulses leak into h shows as a sum below that of the references.
 
 Before playing the memory is read back and decoded; every sequence is multiplied out again as 3 x 3 matrices and must bring g back to g. Runs with a late, stale, underrun or lost
-flag or a missing pulse are not used and fail the test. Amplitudes: --max-amp for both tones, --max-amp-r (0.22) for the readout.
+flag or a missing pulse are not used and fail the test. Amplitudes: no limit unless --max-amp (both tones) or --max-amp-r (readout) sets one.
 Dry run: conductor, memory and tables on the image's emulator for one shot of every row, whose pulses and phases must be those in the memory; all shots then play on a simulated
 three-level system (T1 of e and f, dephasing, --fake-shift, --fake-amp errors, noisy readout). --dry-fault frame | recovery | missing changes the sequences.
 """

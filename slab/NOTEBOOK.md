@@ -3066,3 +3066,7 @@ The branch has `lab/qick2-stream` merged, so the qubit tests run on the 16-chann
 - The report's CDC-13 count is three times that of the 16-channel image because there are 12 readouts for 4: the same template memories, with the same delay constraints.
 - Not yet on a board. The one-chip simulation passes, and `q2t29_lanes` passes as a dry run on the delivered files.
 - The dry runs with a real-time clock (`q2t10`, `q2t17`) miss their start times when many tests run at once: at most about five parts side by side, and with `PYTHONPATH` at the branch's `qick_lib`.
+
+## 2026-12-29 No amplitude limits
+
+- The lab head: no amplitude can damage the sample or the electronics. The board tests had default limits (0.05 of full scale, 30 dB of output attenuation, 0.22 for the readout); they are gone. The DAC supply rule (2.5 V in 20 mA mode) is a separate matter and stays.
