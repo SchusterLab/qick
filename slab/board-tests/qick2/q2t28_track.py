@@ -48,10 +48,11 @@ def add_args(p):
     p.add_argument('--probe-us', type=float, default=20.0, help='time between the pulses of the frequency probe')
     p.add_argument('--gain-hz', type=float, default=150.0, help='step of the frequency estimate per outcome')
     p.add_argument('--max-khz', type=float, default=40.0, help='limit of the frequency estimate')
-    p.add_argument('--taus-us', type=float, nargs='+', default=[5, 20, 40, 60, 90, 130, 180, 250])
+    p.add_argument('--taus-us', type=float, nargs='+', default=[5, 20, 40, 60, 90, 130, 180, 230])
     p.add_argument('--passes', type=int, default=6, help='of freq and steer over their times')
     p.add_argument('--split-ns', type=float, nargs='+', default=[84, 120, 170, 230, 300, 390, 500, 640, 820, 1050])
     p.add_argument('--parity-runs', type=int, default=20)
+    p.add_argument('--idle-us', type=float, nargs='+', default=[0.0], help='extra wait between the shots of the parity stage: jumps per second, or per readout?')
     p.add_argument('--parity-gain', type=int, default=2, help='step of the parity estimate per outcome')
     p.add_argument('--parity-max', type=int, default=5, help='its limit: how soon it can turn')
     p.add_argument('--steer-ns', type=float, nargs='+', default=[300, 600, 1000, 1600, 2500, 4000])
@@ -109,7 +110,7 @@ class Track:
         self.ctrl = board.q2.bits_config(second=True)
         board.q2.threshold2(st.ro['index'], self.hi)
         self.lsb = st.fs * 1e6 / 2 ** 32                                         # kHz per step of a frequency word
-        self.acc, self.split, self.center, self.sign = 0, None, 0.0, 1
+        self.acc, self.split, self.center, self.turn, self.sign = 0, None, 0.0, 0.0, 1
         self.rng = np.random.default_rng(a.seed + 7)
         self.fq = Qubit(a, self.rng, self.g) if board.fake else None
         self.t0, self.nrun, self.bad, self.loaded, self.emulated = time.time(), 0, [], False, set()
@@ -124,7 +125,7 @@ class Track:
     def tables(self, rows):
         """rows: dicts kind ('ge', 'echo', 'hi': two half pulses, the second tau ns after the first; or a tuple of pi pulses), tau, phi (degrees),
         src ('fixed', 'tracked')."""
-        from qick.qick2.player_emu import Slot, Stop, Tables
+        from qick.qick2.player_emu import Fixed, Slot, Stop, Tables
         tb, n, dur = Tables(self.board.q2.player_cfg()), self.slot, len(self.env)
         seen = {}
 
@@ -151,7 +152,19 @@ class Track:
                 e.append((pulse(line, True, r['phi'], r['src']), t + d))
                 e += [(pulse(x), t + d + n + i * n) for i, x in enumerate(post)]
                 r['d'] = d
-            r['block'], r['D'] = tb.block(e, length=e[-1][1] + n, next=Stop()), RS.even(e[-1][1] + n + self.st.gap)
+            r['D'] = RS.even(e[-1][1] + n + self.st.gap)
+            parts, base = [[]], 0                                                # a pulse starts at most 65535 G into its block: long waits take several
+            for x, t in e:
+                while t - base > 60000:
+                    cut = min(60000, t - base - 100)
+                    parts[-1], base = (parts[-1], cut), base + cut
+                    parts.append([])
+                parts[-1].append((x, t - base))
+            parts[-1] = parts[-1], e[-1][1] + n - base
+            k = len(tb.blocks)
+            r['block'] = k
+            for i, (x, length) in enumerate(parts):
+                tb.block(x, length=length, next=Fixed(k + i + 1) if i + 1 < len(parts) else Stop())
         return tb
 
     def params(self, rows, n, gain, acc, llr_gain):
@@ -185,9 +198,10 @@ class Track:
         return dict(T=T, R=R, acc=A, llr=L, o=o, ok=ok, starts=starts)
 
     # -------------------------------------------------------------------------------- one run
-    def run(self, rows, name, n=None, gain=0, acc=None, llr_gain=0):
+    def run(self, rows, name, n=None, gain=0, acc=None, llr_gain=0, idle_us=0.0):
         """A run without gaps. dict(row, o, ok, T, acc, llr per shot), or None after a fault."""
         n = min(n or self.nmax, self.nmax)
+        self.rest = RS.even(self.rspace + 1500 + idle_us * 1e3 * self.g)
         tb = self.tables(rows)
         par = self.params(rows, n, int(round(gain / 1e3 / self.lsb)), self.acc if acc is None else acc, llr_gain)
         if self.board.fake:
@@ -373,7 +387,11 @@ class Track:
         want, i = [], 0
         for s in range(n):
             slots = [(good[10] + int(f['acc'][s])) & 0xFFFFFFFF, good[20] if f['llr'][s] >= 0 else good[21], 0, 0]
-            ev = lambda b, t: [(e['t'], e['freq'] % 2 ** 32, e['gain']) for e in QQ.block_events(tb, b, slots, t_player=t)]                       # noqa: E731
+
+            def ev(b, t):
+                out = [(e['t'], e['freq'] % 2 ** 32, e['gain']) for e in QQ.block_events(tb, b, slots, t_player=t)]
+                nx = getattr(tb.blocks[b].next, 'b', None)
+                return out if nx is None else out + ev(nx, t + tb.blocks[b].len)
             p = rows[s % len(rows)]
             want += ev(p['block'], int(f['T'][s]))
             k, R = p.get('kick', 0), int(f['T'][s]) + p['D']
@@ -515,7 +533,8 @@ def freq(u):
 
 
 def split(u, quiet=False):
-    """Frequency splitting now: Ramsey between h and i at 0 and 90 degrees; averaged over the parity cos(2 pi (center) d - phi) cos(2 pi split d)."""
+    """Frequency splitting now: Ramsey between h and i at 0 and 90 degrees; averaged over the parity cos(2 pi (center) d - phi + turn) cos(2 pi split d);
+    turn: what the pulses' light shifts add."""
     a = u.args
     rows = [dict(kind='hi', tau=x, phi=p, src='fixed', kick=3 * (k + i & 1)) for k, x in enumerate(a.split_ns[:10]) for i, p in enumerate((0, 90))]
     keep, u.center = u.center, 0.0
@@ -526,21 +545,21 @@ def split(u, quiet=False):
     d = np.array([r['d'] / u.g / 1e3 for r in rows])                             # us
     ph = np.radians([r['phi'] for r in rows])
     p = np.array([rate(f, k) for k in range(len(rows))])
-    model = lambda v: v[0] + v[1] * np.exp(-d / v[2]) * np.cos(2 * np.pi * v[3] * d) * np.cos(2 * np.pi * v[4] * d - ph)                 # noqa: E731
+    model = lambda v: v[0] + v[1] * np.exp(-d / v[2]) * np.cos(2 * np.pi * v[3] * d) * np.cos(2 * np.pi * v[4] * d - ph + v[5])          # noqa: E731
     best = None
     for s0 in np.arange(0.1, 3.3, 0.2):
         for c0 in (-0.1, 0.1):
-            r = LV.least_squares(lambda v: (model(v) - p[:, 0]) / p[:, 1], [0.5, 0.4, 3.0, s0, c0], [0.2, 0.05, 0.3, 0.0, -0.5], [0.8, 0.6, 60.0, 3.5, 0.5], steps=30)
+            r = LV.least_squares(lambda v: (model(v) - p[:, 0]) / p[:, 1], [0.5, 0.4, 3.0, s0, c0, 0.0], [0.2, 0.05, 0.3, 0.0, -0.5, -0.8], [0.8, 0.55, 60.0, 3.5, 0.5, 0.8], steps=30)
             if best is None or r[2] < best[2]:
                 best = r
     v, cov, chi = best
-    o = dict(split=float(v[3]), dsplit=float(np.sqrt(cov[3, 3])), center=float(v[4]), dcenter=float(np.sqrt(cov[4, 4])), contrast=float(2 * v[1]), T_us=float(v[2]), chi2=chi, n=len(rows))
+    o = dict(split=float(v[3]), dsplit=float(np.sqrt(cov[3, 3])), center=float(v[4]), dcenter=float(np.sqrt(cov[4, 4])), contrast=float(2 * v[1]), T_us=float(v[2]), turn=float(np.degrees(v[5])), chi2=chi, n=len(rows))
     if not quiet:
-        print('  RESULT h to i: center %+.1f +- %.1f kHz from --hi-freq, split +- %.3f +- %.3f MHz, contrast %.2f, chi2 %.0f of %d points' % (
-            1e3 * o['center'], 1e3 * o['dcenter'], o['split'], o['dsplit'], o['contrast'], chi, len(rows)))
+        print('  RESULT h to i: center %+.1f +- %.1f kHz from --hi-freq, split +- %.3f +- %.3f MHz, phase offset %+.0f deg, contrast %.2f, chi2 %.0f of %d points' % (
+            1e3 * o['center'], 1e3 * o['dcenter'], o['split'], o['dsplit'], o['turn'], o['contrast'], chi, len(rows)))
     u.res.arrays['split_%d' % len([k for k in u.res.arrays if k.startswith('split_')])] = np.column_stack([d, ph, p, model(v)])
     if o['dsplit'] < 0.1 * max(o['split'], 0.1) and chi < 6 * len(rows):
-        u.split, u.center = 1e3 * o['split'], 1e3 * o['center'] * u.sign
+        u.split, u.center, u.turn = 1e3 * o['split'], 1e3 * o['center'] * u.sign, o['turn']
         return o
     return None
 
@@ -551,7 +570,7 @@ def parity_rows(u):
     if ns > 1500:
         return None
     ns = max(ns, u.slot / u.g)
-    return [dict(kind='hi', tau=ns, phi=90 + 180 * k, src='fixed', ltrk=1 if (k == 0) == (u.sign > 0) else 2, kick=0) for k in range(2)]
+    return [dict(kind='hi', tau=ns, phi=90 + 180 * k + u.turn, src='fixed', ltrk=1 if (k == 0) == (u.sign > 0) else 2, kick=0) for k in range(2)]
 
 
 def telegraph(f, sign):
@@ -589,7 +608,13 @@ def filtered(s, t, g, c, rate_hz):
 
 
 def parity(u):
+    for x in u.args.idle_us:
+        parity_at(u, x, ', %.0f us idle' % x if len(u.args.idle_us) > 1 else '')
+
+
+def parity_at(u, idle, label):
     a, res = u.args, u.res
+    key = label and '_%.0f' % idle
     edges = np.geomspace(1e-5, 1.0, 26)
     num, sm, cnt, runs, splits = 0, 0, 0, [], []
     for i in range(a.parity_runs):
@@ -601,7 +626,7 @@ def parity(u):
             res.note('parity run %d left out: %s' % (i + 1, 'no clear splitting' if not o else 'splitting too small'))
             continue
         splits.append((time.time() - u.t0, o['split'], o['dsplit'], o['center']))
-        f = u.run(rows, 'parity, run %d' % (i + 1), llr_gain=a.parity_gain)
+        f = u.run(rows, 'parity, run %d' % (i + 1), llr_gain=a.parity_gain, idle_us=idle)
         if f is None:
             continue
         s, t, f = telegraph(f, u.sign)
@@ -609,7 +634,7 @@ def parity(u):
         num, sm, cnt = num + x[0], sm + x[1], cnt + x[2]
         runs.append((s, t, f))
     if not runs:
-        res.note('no parity run')
+        res.note('no parity run' + label)
         return
     ok = cnt > 200
     c, x = num[ok] / cnt[ok], sm[ok] / cnt[ok]
@@ -621,8 +646,8 @@ def parity(u):
     dhz = hz * float(np.sqrt(cov[1, 1]))
     per = np.mean([np.diff(t).mean() / (u.g * 1e3) for _, t, _ in runs])
     splits = np.array(splits)
-    print('  RESULT parity: %d runs of %d shots, one every %.1f us; contrast of one outcome %.2f; %.1f +- %.1f jumps per second (one in %.2f ms), chi2 %.0f of %d; split %.2f to %.2f MHz' % (
-        len(runs), len(runs[0][0]), per, con, hz, dhz, 1e3 / hz, chi, len(c), splits[:, 1].min(), splits[:, 1].max()))
+    print('  RESULT parity%s: %d runs of %d shots, %.1f readouts each, one every %.1f us; contrast of one outcome %.2f; %.1f +- %.1f jumps per second (one in %.2f ms), chi2 %.0f of %d; split %.2f to %.2f MHz' % (
+        label, len(runs), len(runs[0][0]), np.mean([f['rounds'] for _, _, f in runs]), per, con, hz, dhz, 1e3 / hz, chi, len(c), splits[:, 1].min(), splits[:, 1].max()))
     p = [filtered(s, t, u.g, min(con, 0.98), hz) for s, t, _ in runs]
     sure = float(np.mean([np.maximum(q, 1 - q).mean() for q in p]))
     live = float(np.mean([((f['llr'][:-1][f['ok']] >= 0) == (q >= 0.5)).mean() for q, (_, _, f) in zip(p, runs)]))
@@ -632,11 +657,11 @@ def parity(u):
         seen += np.count_nonzero(np.diff(z[z != 0]))
     jumps = float(seen / sum(f['seconds'] for _, _, f in runs))
     print('  RESULT the best filter afterwards is %.1f %% sure of the parity on average and sees %.0f jumps per second; the conductor\'s estimate agrees with it in %.1f %% of the shots' % (100 * sure, jumps, 100 * live))
-    res.measure('parity', dict(runs=len(runs), shot_us=float(per), contrast=con, jumps_per_s=hz, error=dhz, offset=float(v[2]), chi2=chi, sure=sure, conductor_agrees=live, seen_per_s=jumps))
-    res.store('splits', splits)
-    res.store('correlation', np.column_stack([x, c, e, fit(v)]))
+    res.measure('parity' + label, dict(runs=len(runs), shot_us=float(per), contrast=con, jumps_per_s=hz, error=dhz, offset=float(v[2]), chi2=chi, sure=sure, conductor_agrees=live, seen_per_s=jumps))
+    res.store('splits' + key, splits)
+    res.store('correlation' + key, np.column_stack([x, c, e, fit(v)]))
     for k, (s, t, _) in enumerate(runs):
-        res.store('telegraph_%d' % k, np.column_stack([t / (u.g * 1e9), s, p[k]]).astype(np.float32))
+        res.store('telegraph%s_%d' % (key, k), np.column_stack([t / (u.g * 1e9), s, p[k]]).astype(np.float32))
     u.parity = con, hz
     if u.board.fake:
         true = 500.0 / a.fake_parity_ms * 2
