@@ -3031,3 +3031,13 @@ The branch has `lab/qick2-stream` merged, so the qubit tests run on the 16-chann
 - **Several qubits per chip:** one player per qubit that plays its gates and its readout tone, with the readout in phase frame 1. A separate multi-tone readout
   block per chip made 4 chips x 3 qubits too big (122); without the blocks it is 78. Checked in the emulator (independent gates, common readout, readout phase unaffected by
   the gates' virtual phases). Not checked: the DAC sum's headroom with several tones at once, and crosstalk between tones on one line.
+
+## 2026-12-29 Many qubits at the same time, mixed experiments (`lab/qick2-lanes`)
+
+- `q2t29_lanes`: every qubit has one player and one readout and steps through its own list; all sequences of a shot end at one common readout. T1, Ramsey, echo and benchmarking are all streams (a sparse record has
+  the gate, the time to the next and an added phase), so the conductor (`s3_lanes.c`) has one mechanism and knows nothing about experiments. The player's tables hold six gates and the readout pulse.
+- 12 qubits: a run of 1000 shots needs 2.8 s with 2.4 ms between shots, against 12 times that one after the other. Dry run: pulse by pulse in the emulator, planted values come back, exchanged or
+  stretched sequences are seen. Not yet on a board.
+- The dry run found a mistake: the closing block (8 G) after a stream still ran when the same player's readout was due, which then was 6 G late, with the flags. Leave at least that much (`TAIL`). With
+  a separate readout tone (`q2t21_rb`) it cannot happen.
+- Frequencies of tones that share a DAC need a check of all images and mixing products before the qubits are grouped.

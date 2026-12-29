@@ -1,0 +1,52 @@
+"""Board test q2t29_lanes (several qubits at once, each with its own sequences): dry runs on the 12-qubit BF1 image with made-up qubits, and planted faults."""
+import json
+import os
+import subprocess
+import sys
+
+import pytest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.normpath(os.path.join(HERE, "..", ".."))
+Q2, BT = os.path.join(REPO, "firmware", "qick2"), os.path.join(REPO, "slab", "board-tests", "qick2")
+pytestmark = pytest.mark.skipif(not os.path.exists(os.path.expanduser("~/.local/opt/xpack/xpack-riscv-none-elf-gcc-15.2.0-1/bin/riscv-none-elf-gcc")), reason="no RISC-V GCC")
+
+
+@pytest.fixture(scope="module")
+def image(tmp_path_factory):
+    sys.path.insert(0, Q2)
+    from q2cfg import gen, schema
+    d = tmp_path_factory.mktemp("q") / "img"
+    c, _ = schema.normalize(schema.load(os.path.join(Q2, "setups", "bf1-four-chips.toml")))
+    gen.generate(c, str(d), uid=1)
+    lanes = [dict(name="c%dq%d" % (a, b), tone="chip%d.q%d" % (a, b), readout="chip%d.r%d" % (a, b), f_q=3000.0 + 100 * a + 210 * b, pi_amp=0.2, sigma_ns=[40, 80, 160][b], drag_ns=0.0,
+                  f_r=6600.0 + 100 * b, amp_r=0.03, read_us=2.0 + 5 * b, woff_ns=400, window_ns=1600 + 5000 * b, t1_us=60.0 + 20 * a, t2_us=12.0 + 4 * b, t2e_us=30.0 + 8 * a,
+                  fake_df_khz=4.0 * (a - 2), dac_att=[6, 0], adc_att=20) for a in (1, 2, 3, 4) for b in (0, 1, 2)]
+    (d / "lanes.json").write_text(json.dumps(dict(lanes=lanes)))
+    return str(d)
+
+
+def dry(image, tmp_path, *args):
+    r = subprocess.run([sys.executable, os.path.join(BT, "q2t29_lanes.py"), "--image", image, "--dry-run", "--out", str(tmp_path / "o"), "--lanes", os.path.join(image, "lanes.json"),
+                        "--zone", "1", "--unsafe-limits", "--max-amp", "1"] + list(args), capture_output=True, text=True, timeout=600, env=dict(os.environ, PYTHONPATH=os.path.join(REPO, "qick_lib")))
+    return r.returncode, r.stdout + r.stderr
+
+
+def test_twelve_at_once(image, tmp_path):
+    """Pulse by pulse in the emulator, and every planted T1, T2*, offset, echo and gate error comes back."""
+    rc, out = dry(image, tmp_path, "--emulate", "2", "--runs", "12")
+    assert rc == 0 and "FAIL" not in out and out.count("comes back") == 60 and out.count("ok    emulator") == 3, out[-4000:]
+
+
+@pytest.mark.parametrize("fault", ["swap", "delay"])
+def test_planted_faults_are_seen(image, tmp_path, fault):
+    rc, out = dry(image, tmp_path, "--only", "c1q0", "c4q1", "--emulate", "1", "--runs", "40", "--dry-fault", fault)
+    assert rc == 1 and "FAIL  c1q0: planted t1 comes back" in out, out[-4000:]
+
+
+def test_refusals(image, tmp_path):
+    """Too much amplitude on one DAC; too little time for the commands."""
+    rc, out = dry(image, tmp_path, "--max-amp", "0.5")
+    assert rc != 0 and "above the limit" in out and "Traceback" not in out
+    rc, out = dry(image, tmp_path, "--relax-us", "20")
+    assert rc != 0 and "--relax-us: at least" in out
