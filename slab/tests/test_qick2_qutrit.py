@@ -105,3 +105,13 @@ def test_tuning(image, tmp_path):
 def test_faults(image, tmp_path, fault):
     rc, ok, out = dry(image, tmp_path, "--seqs", "10", "--shots", "100", "--dry-fault", fault)
     assert rc == 1 and not ok["every sequence in the memory brings g back to g"], out[-3000:]
+
+
+def test_product():
+    """The fast product of a sequence equals the pulses one by one."""
+    rng = np.random.default_rng(5)
+    for n in (0, 1, 2, 7, 64, 101):
+        t, phi, u = rng.integers(0, 2, n), rng.uniform(-9, 9, n), np.eye(3)
+        for a, b in zip(t, phi):
+            u = T.half(a, b) @ u
+        assert np.allclose(T.product(t, phi), u, atol=1e-10)

@@ -190,16 +190,17 @@ class Plan:
     def decode(self, q):
         """Sequence q as it is in the memory: (table entry, frame phase in radians) of its pulses; frames start at 0."""
         kb, n = self.words[q]
-        p, d, fr, out = 0, self.back[kb * 1024:kb * 1024 + n], [0, 0], []
+        p, d, out = 0, self.back[kb * 1024:kb * 1024 + n], []
         while p < len(d):
-            h = int.from_bytes(d[p:p + 8], 'little')
-            for w in np.frombuffer(d, '<u8', h & 0xFFFF, p + 8).tolist():
-                i = w & 255
-                fr[i % 2] = (fr[i % 2] + (w >> 32)) % 2 ** 32
-                out.append((i, fr[i % 2]))
-            p += 8 + 8 * (h & 0xFFFF)
-        a = np.array(out, float).reshape(-1, 2)
-        return a[:, 0].astype(int), a[:, 1] / TURN
+            h = int.from_bytes(d[p:p + 8], 'little') & 0xFFFF
+            out.append(np.frombuffer(d, '<u8', h, p + 8))
+            p += 8 + 8 * h
+        w = np.concatenate(out) if out else np.zeros(0, '<u8')
+        i, turn, ph = (w & np.uint64(255)).astype(int), (w >> np.uint64(32)).astype(np.int64), np.zeros(len(w))
+        for f in (0, 1):
+            k = i % 2 == f
+            ph[k] = np.cumsum(turn[k]) % 2 ** 32
+        return i, ph / TURN
 
 
 class FakeQutrit:
@@ -419,7 +420,9 @@ def body(board, args, res):
     print('  %d sequences in %.1f MB (%.1f s); %d rows, %d shots in %d runs, about %.0f s of play' % (len(plan.words), plan.kb / 1024, time.time() - t0, len(plan.rows), len(plan.shot_seq), len(plan.runs), secs))
     mem = stream_drv.Streams(q2, mem=stream_drv.FakeMem() if board.fake else None)
     mem.wait_memory()
+    t1 = time.time()
     res.check('the memory reads back as written', plan.write(mem.mem, d['stream']['mem_bytes']), '%d KB' % plan.kb, 'equal')
+    print('  written and read back in %.1f s (%.2f MB/s each way on average)' % (time.time() - t1, 2 * plan.kb / 1024 / max(time.time() - t1, 1e-3)))
     seqs = [plan.decode(q) for q in range(len(plan.words))]
     wrong = 0
     for r in plan.rows:                                       # as matrices, with the light shifts that the phases were made for
@@ -427,11 +430,10 @@ def body(board, args, res):
             continue
         k, m = len(TAIL[r['tail']]), plan.sets[r['set']]['shift']
         for q in range(r['first'], r['first'] + r['n']):
-            v, acc = np.array([1, 0, 0], complex), np.zeros(2)
             i, ph = seqs[q]
-            for t, p in zip(i[:len(i) - k] % 2, ph):
-                v, acc = QT.half(t, p - acc[t]) @ v, acc + m[t]
-            wrong += abs(v[0]) ** 2 < 1 - 1e-6
+            t = i[:len(i) - k] % 2
+            acc = np.cumsum(np.vstack([np.zeros(2), m[t]]), axis=0)[np.arange(len(t)), t]
+            wrong += abs(QT.product(t, ph[:len(t)] - acc)[0, 0]) ** 2 < 1 - 1e-6
     res.check('every sequence in the memory brings g back to g', wrong == 0, wrong, 0)
     print('  memory written and checked after %.0f s' % (time.time() - t0))
     tb, stream, opens, amp = tables(board, st, args, plan, env)

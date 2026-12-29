@@ -17,6 +17,20 @@ def half(t, phi):
     return m
 
 
+def product(t, phi):
+    """The matrix of half pulses played one after the other, multiplied in pairs: fast for the board's processor."""
+    t = np.asarray(t, int)
+    base = np.array([half(0, 0.0), half(1, 0.0)]), np.array([half(0, np.pi / 2), half(1, np.pi / 2)])
+    zero = np.array([half(0, np.pi), half(1, np.pi)])
+    mean = (base[0] + zero) / 2                                            # half = mean + cos(phi) x + sin(phi) y
+    a = mean[t] + np.cos(phi)[:, None, None] * (base[0] - mean)[t] + np.sin(phi)[:, None, None] * (base[1] - mean)[t]
+    while len(a) > 1:
+        if len(a) % 2:
+            a = np.concatenate([a, np.eye(3, dtype=complex)[None]])
+        a = a[1::2] @ a[::2]
+    return a[0] if len(a) else np.eye(3, dtype=complex)
+
+
 def key(u):
     """The same for matrices that differ by a phase."""
     v = u.ravel()
