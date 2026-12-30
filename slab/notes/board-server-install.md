@@ -13,7 +13,8 @@ environment active, as root for FPGA access):
 
 Install the same commit on the PCs that will connect (the client warns, as
 `QickConfig` does, when versions differ). Stop any Pyro server first: both
-would construct a `QickSoc` and fight over the FPGA. The board server takes
+would construct a `QickSoc` and fight over the FPGA (old Pyro clients can be
+served by the board server itself: end of section 4). The board server takes
 the lock file `/tmp/qick-boardserver.lock`; the Pyro server does not check it.
 
 ## 2. Token file
@@ -69,6 +70,68 @@ More images can be imported the same way or uploaded by a client with
 
 To keep it running, a systemd unit like `pyro4/qick_pyro.service` with this
 command line works the same way.
+
+### Old Pyro clients on the same board (optional)
+
+The board server can also serve the loaded soc under a name in a Pyro4 name
+server, for experiment code that is not ported yet. What such clients may do
+while jobs run, and the reverse, is in `board-server-protocol.md`, "Pyro
+compatibility front". Tested on the fake board only.
+
+Replacing a stock Pyro server:
+
+1. Note its name, its name server (host, port) and its `QickSoc` arguments: they
+   are in the script or unit that starts it (`start_server(ns_host=...,
+   ns_port=..., proxy_name=..., bitfile=..., ...)`). Leave the name server
+   running if it is a separate program. If the same script starts it (as
+   `pyro4/pyro_service.py` does), start one on its own: `pyro4/nameserver.sh -n
+   0.0.0.0 -p 8888`.
+2. Stop the Pyro server and keep it from starting at boot: `systemctl disable
+   --now qick_pyro` (or the unit's name). Two programs must never hold the FPGA.
+3. Import its bitstream as an image (section 3).
+4. Start the board server with the options of section 4 and
+
+       --pyro-name myqick --pyro-ns-host NAMESERVER --pyro-ns-port 8888
+
+   and give the `QickSoc` arguments of step 1 with `--soc-kwargs`. Pyro4 is
+   already there if the stock server ran in the same Python environment.
+5. From a PC: `soc, soccfg = make_proxy(...)` as before. Client code does not
+   change. `BoardClient.status()['pyro']` shows the address, whether the name is
+   registered, and who has the board.
+
+| Option (config key) | Default | Meaning |
+|---|---|---|
+| `--pyro-name` (`pyro_name`) | off | the name; turns the front on |
+| `--pyro-ns-host`, `--pyro-ns-port` | `localhost`, 8888 | the name server |
+| `--pyro-host` | see below | address to listen on and to give to clients |
+| `--pyro-iface` | | listen on this network interface's address instead |
+| `--pyro-port` | any free one | port, e.g. for a firewall rule |
+| `--pyro-idle-s` | 60 | a client without a call for this long gives the board up |
+| `--pyro-share` | off | Pyro clients at different addresses may use the board together |
+
+Without `--pyro-host` and `--pyro-iface` the address is chosen as
+`qick.pyro.start_server` does: the one that faces the name server or, if that is
+this board, the one of `eth0`.
+
+**Anyone who can reach the front's port can run any code as the server's user
+(root), without a token**, exactly as with the stock Pyro server.
+
+What users notice: after an image load they must call `make_proxy` again; while
+a job runs they get "board busy"; a notebook keeps the board for 60 s after its
+last call (`soc._pyroRelease()` gives it back at once).
+
+Going back: stop the board server, then `systemctl enable --now qick_pyro`. It
+loads its own bitstream and takes the name again.
+
+To check on the board, with the front (record in `slab/NOTEBOOK.md`):
+
+- the same program through `acquire(soc)` over Pyro and through the server gives
+  the same data, for `acquire_decimated` too;
+- the fastest shot rate that worked with the stock Pyro server still works: the
+  readout loop now sleeps 0.5 ms when it finds nothing and shares a lock;
+- Ctrl-C in `acquire()` and then `acquire()` again;
+- after `load_image`, an old proxy raises and a new one works;
+- a restart of the name server.
 
 ## 5. Before use on a fridge: measure on a loopback board
 

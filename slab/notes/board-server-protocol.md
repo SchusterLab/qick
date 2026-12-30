@@ -630,6 +630,7 @@ Every refusal is an `error` with a stable `code` and a human `message`.
 | `adc_flags` | `rf_set` applied, but an ADC is over range / over voltage at idle | `flags`, `flagged`, `flags_latched_before`, `record` |
 | `rf_failed` | an `rf_set` step raised; the later steps were not applied | `record` |
 | `rf_limit` | an `rf_set` (or safe-state) setting is outside the image's limits table; nothing applied | `output`, `limit`, `value` |
+| `board_in_use` | a Pyro client is using the board (only with the Pyro front on): `submit`, `load_image` (even with `force`), `rf_get`, `rf_set`, `rf_clear_flags` | `pyro` {`by`, `since_s`, `last_call`, `last_call_s`, `readout_running`, ...} |
 | `internal` | unexpected server error | `traceback` |
 
 In `done.error.code` only: `job_exception` (any Python exception in the job;
@@ -681,10 +682,114 @@ also fail with `image_mismatch`, `image_load_failed`, `no_image`,
   (`stop_tproc`, `reset_gens`, internal start), unless the job set
   `run.idle_after: false` and ran to its end; and always before an image load.
 - **Board ownership.** The server constructs the `QickSoc` itself and exposes
-  no object; it holds an exclusive `flock` on the lock file (default
+  no object (unless the Pyro front is on, next section); it holds an exclusive `flock` on the lock file (default
   `/tmp/qick-boardserver.lock`, with pid and port in it). A second server
   refuses to start. `qick.boardserver.server.board_lock_holder(path)` lets
   another program (the Pyro server, if someone adds the check) see it.
+
+## Pyro compatibility front
+
+Off by default. With `--pyro-name NAME` the board server also serves its loaded
+soc under that name in a Pyro4 name server, so old code (`make_proxy`, then
+`prog.acquire(soc)` and other `soc.*`, `soc.tproc.*`, `soc.streamer.*` calls)
+works unchanged while new clients use this protocol. Code: `pyrofront.py`,
+imported only when it is on (it needs Pyro4). Tested on the fake board only
+(`slab/tests/test_boardserver_pyro.py`); options in `board-server-install.md`.
+
+**What is served.** Not the soc itself but stand-ins with exactly the public
+methods and properties Pyro would expose of it: one for the soc, one for each
+member in `soc.autoproxy`. Each call is forwarded to the soc the backend holds
+now. On an image with RF cards the soc also has the `rfbox_*` and `labdev_*`
+methods, as one served through `rfbox.soc_class` has.
+
+**Who has the board.** One experiment through Pyro is hundreds of calls with a
+readout running in a background thread between them, so a lock per call would
+let a job in halfway. Instead the first call that can touch the board starts a
+*session*, which holds the board as a running job does:
+
+- During a session `submit`, `load_image` (even with `force`), `rf_get`,
+  `rf_set` and `rf_clear_flags` are refused with `board_in_use` ("busy: in use
+  through Pyro by ADDRESS:PORT ..."). They are not queued: a job waiting for a
+  notebook that somebody left open would look like a hang. `get_state` answers
+  without reading registers (`not_read` says so): such a read moves the tProc's
+  debug selector, which the readout thread uses. `status.pyro` shows the session.
+- A session cannot start while a job runs or is queued, an image loads, or an
+  `rf_set` is in progress. The Pyro client gets `RuntimeError: board busy: job
+  j3 (engine, ref 'run7') of the board server is running`.
+- Both directions are decided under the job queue's lock, in one place
+  (`JobManager.set_foreign` / `check_foreign`).
+- **Always answered**, without a session: the methods of `QickConfig`
+  (`get_cfg`, `description`, `freq2reg`, `us2cycles`, ...), which only read the
+  configuration, and fetching `soc.tproc` / `soc.streamer`. Any other call
+  counts as use, also a harmless one such as `clocks_locked()`.
+
+**When a session ends.** Never while a call is in progress or a readout started
+through Pyro runs. Otherwise:
+
+- as soon as its client has no connection left (a script that ended; a proxy
+  released with `soc._pyroRelease()`). All connections from the client's
+  address count, because each proxy (`soc`, `soc.tproc`) has its own;
+- or `--pyro-idle-s` (default 60) after its last call. Static calls do not count.
+- If the client is gone and its readout is still running (or a `poll_data`
+  still waits) after the idle time, the front stops the readout the way
+  `start_readout` does, then ends the session. Otherwise a killed script whose
+  shots never arrive would hold the board until a restart.
+- A readout that never finishes, with its client still connected, does hold the
+  board. The client frees it with `soc.streamer.stop_readout()` or by closing.
+
+Ending a session changes nothing on the board: outputs stay as the client left
+them, as with the stock server. A program that runs without a readout and
+without calls (start, sleep five minutes, read the buffer) is not seen as
+use: such code needs a longer `--pyro-idle-s`.
+
+**After somebody else used the board**, `start_tproc`, `start_readout` and
+`tproc.start` raise until this client has loaded a program again, so it cannot
+start another user's program and take the result for its own. `acquire()`,
+`acquire_decimated()` and `run_rounds()` load the program themselves and never
+see this.
+
+**Several Pyro clients.** A session belongs to an address; a client at another
+address is refused while it lasts. The stock server lets them all in, and they
+spoil each other's data. `--pyro-share` gives that behaviour back. Clients that
+arrive through one gateway or tunnel have one address and count as one.
+
+**After an image load** the name points at a new object. Every old proxy
+(`soc`, `tproc`, `streamer`) raises "this Pyro object belongs to an image load
+that has been replaced; now image X is loaded. Get the object and its
+configuration again (make_proxy)", also when it reconnects. The `soc` proxy is
+not redirected to the new soc: the client's `soccfg` describes the old image,
+and its programs would run with wrong channels and frequencies. This holds for
+a reload of the same image too. The stand-ins keep no reference to the old soc.
+
+**Images a stock client cannot use** (QICK II images, images without a tProc,
+no image, a failed load): connecting to the name is refused, and the error
+names the image and the reason.
+
+**Threads.** Pyro serves each connection in its own thread. Every forwarded
+call holds the backend's `hw_lock`, as the drain and `get_state` do. Two do
+not: `poll_data` and the streamer's methods only use queues and flags, and
+`poll_data` may wait for minutes. The streamer's readout loop takes `hw_lock`
+around each counter read and transfer and sleeps `poll_interval` when it finds
+nothing new (`DataStreamer.lock`, `.poll_interval`; the defaults are the stock
+behaviour). `start_readout` with an old readout still running would wait inside
+the lock for a loop that needs it, so the front ends that readout first.
+
+**Name server.** A thread registers the name and checks it every 10 s: the
+server starts and runs without a name server, and the name comes back after the
+name server restarts. An entry found at the start is replaced (left behind by
+an earlier server); if another program takes the name later, the front reports
+it (log, `status.pyro.name_state`) and does not take it back, so that two boards
+with one name do not fight. The name is removed when the server stops.
+
+**Security.** The wire format is pickle, with the stock server's settings:
+**anyone who can reach the front's port can run any code in the server process
+(as root on a board), without the board server's token.** It listens on one
+address only. Turn it on only where the stock Pyro server was acceptable.
+
+**Not covered.** The `limits` table of an image's RF safe-state file is checked
+for `rf_set`, not for `rfb_*` or `rfbox_*` calls through Pyro (the stock server
+has no limits either). Calls that reprogram the board (`soc.download()`,
+`soc.pl_reset()`) are exposed as they are by the stock server.
 
 ## Not in version 1 (reserved)
 
@@ -699,9 +804,6 @@ also fail with `image_mismatch`, `image_load_failed`, `no_image`,
 
 ## Open questions
 
-- **Pyro compatibility front.** Not built. Existing experiment code that calls
-  `soc.something()` through Pyro would need either porting to the client or a
-  small shim; whether the lab wants one, and for which calls, is open.
 - Behaviour of the real backend on hardware: everything in
   `board-server-install.md`'s measurement list.
 - tProc v1 programs: the code path exists (`AcquireProgram` + `load_prog`) but

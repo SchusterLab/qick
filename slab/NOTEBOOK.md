@@ -3109,3 +3109,11 @@ scan stopped at 0.05 and `q2t09` refused a given pi amplitude above it, a leftov
 averager or a capture pass as dry runs on this image, except `q2t02` and `q2t03`, which need two tones on one channel.
 
 2026-12-30 `bf5-trace` is built: setup +0.008 ns, hold +0.007 ns, bus skew met, after two polish rounds (the second placement ended at -0.024). Eight board tests pass as dry runs on the delivered files. Not on a board.
+
+## 2026-12-30 Pyro front of the board server (`lab/boardserver-pyro`)
+
+- The board server can serve its loaded soc to old Pyro clients as well, so a board no longer has to choose between the two servers. A per-call lock is not enough (one `acquire()` is hundreds of calls
+  around a background readout), so a Pyro client holds the board from its first hardware call until it disconnects or makes no call for 60 s. Rules and reasons: `slab/notes/board-server-protocol.md`.
+- `QickSoc.start_readout` waits for the previous readout loop to stop. With a lock around both that is a deadlock (the test hangs without the front's own stop); the front ends the old readout first.
+- A client killed inside `poll_data` is not noticed by Pyro, whose thread is waiting in the call and not reading the socket. The front looks at the socket itself.
+- On the fake board `acquire`, `acquire_decimated` and `run_rounds` through Pyro work, and the first two give exactly the board server's results. Not run on a board, nor on Python 3.8 or PYNQ.
