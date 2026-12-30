@@ -3102,3 +3102,8 @@ within 0.01 MHz of the planted frequency in 16 of 16 dry runs (three pulse stren
 
 2026-12-29 setup `bf5-trace`: `bf5` with an averager (time traces averaged on chip), a raw capture and tile sync. The first BF5 images left
 them out because the averager's table was in UltraRAM, of which 90 % is used; in block RAM (4096 entries, 24 blocks) everything fits (34 % of the block RAM).
+
+2026-12-29 `bf5-trace` in simulation and dry runs: the averaging case failed because of the bench (run alone it loaded no pulse tables, and it took tone 1 for the readout, which
+is a coupler tone here). `s3_avg` and `q2t05_avg` played only on channel 0 (DAC 20 on BF5): the readout tone is an argument now, by default the image's readout tone. An amplitude
+scan stopped at 0.05 and `q2t09` refused a given pi amplitude above it, a leftover of the old limits: a scan now reaches 2.5 times the given pi amplitude. All tests that need an
+averager or a capture pass as dry runs on this image, except `q2t02` and `q2t03`, which need two tones on one channel.

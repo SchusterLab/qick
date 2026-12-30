@@ -191,8 +191,8 @@ def body(board, args, res):
             else:
                 st['pi'] = p_fit
             rec['fed']['pi_amp'] = st['pi']
-            if st['pi'] is not None and st['pi'] > limit:
-                res.note('rabi: pi amplitude %.4f is above the scan range %.3f' % (st['pi'], limit))
+            if st['pi'] is not None and st['pi'] > limit and args.max_amp is not None:
+                res.note('rabi: pi amplitude %.4f is above --max-amp %.3f' % (st['pi'], limit))
                 st['pi'] = None
             ok = res.check('chain: a pi amplitude for the next steps (significant Rabi fit or --pi-amp)',
                            st['pi'] is not None, st['pi'], fit['summary'] if st['pi'] is None else 'a value')

@@ -783,6 +783,8 @@ def main(test, doc, add_args, body, argv=None):
     try:
         board = Q2Board(args, res)
         board.limits = dict(SAFE, scan=SCAN_AMP)
+        if getattr(args, 'pi_amp', None):                              # a scan has to reach the pi amplitude that was given
+            board.limits['scan'] = min(1.0, max(SCAN_AMP, 2.5 * args.pi_amp))
         if args.max_amp is not None:
             if not 0 < args.max_amp <= 1:
                 raise Abort('--max-amp %r: 0 .. 1' % args.max_amp)

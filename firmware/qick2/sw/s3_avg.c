@@ -19,7 +19,7 @@
    window WOFF after the pulse's start. MARK first carries the first repetition's T0.
 
    MODE (from the PS): [7:0] block of the readout tone (one pulse, gain from slot 0),
-   [15:8] NROWS (0: 4), [23:16] REPS (0: 3), [31] use the parameter block (else the defaults):
+   [15:8] NROWS (0: 4), [23:16] REPS (0: 3), [30:24] readout tone + 1 (0: READ), [31] use the parameter block (else the defaults):
      P[0..15] gain per row, P[16] PERIOD, P[17] WOFF, P[18] FBG (G cycles, gains as the slot).
    Readout templates (the PS writes them): 0 the feedback window (trace off), 1 the averaged
    window (trace on, a threshold no shot reaches, so its bit is 0). */
@@ -43,11 +43,11 @@ static const int32_t GAIN[4] = {6000, 12000, 18000, 24000};
    enters from then on, and the player enters an iteration shortly before it plays: so the
    gain of shot k is written only once shot k - 1's start time (prev) has passed, else a
    conductor running ahead would give every queued shot the last gain written. */
-static uint64_t shot(uint64_t T, uint64_t prev, uint32_t br, int32_t gain) {
+static uint64_t shot(uint32_t tone, uint64_t T, uint64_t prev, uint32_t br, int32_t gain) {
   while (q2_time() < prev) {
   }
-  q2_slot(READ, 0, gain);
-  q2_start_at(READ, br, T + Q2_PLAYER_OFFSET);
+  q2_slot(tone, 0, gain);
+  q2_start_at(tone, br, T + Q2_PLAYER_OFFSET);
   return T;
 }
 
@@ -57,6 +57,8 @@ int main(void) {
   uint32_t nrows = (mode >> 8) & 0xff, reps = (mode >> 16) & 0xff;
   if (!nrows) nrows = 4;
   if (!reps) reps = 3;
+  uint32_t tone = (mode >> 24) & 0x7f;
+  tone = tone ? tone - 1 : READ;
   int use_p = (mode >> 31) & 1;
   volatile int32_t *P = Q2_PARAMS(Q2_RAM_BYTES);
   uint32_t period = use_p ? (uint32_t)P[16] : PERIOD;
@@ -66,13 +68,13 @@ int main(void) {
     uint64_t T0 = (q2_time() + LEAD) & ~1ull;
     uint64_t k = 0;
     if (r == 0) q2_mark((uint32_t)T0);
-    uint64_t T = shot(T0 + (k++) * period, 0, br, fbg);
+    uint64_t T = shot(tone, T0 + (k++) * period, 0, br, fbg);
     q2_window(RO, 0, T + woff, 0, Q2_TAG_BIT | 1);            /* feedback: bit 1, more to come */
     for (uint32_t p = 0; p < nrows; p++) {
-      T = shot(T0 + (k++) * period, T, br, use_p ? P[p & 15] : GAIN[p & 3]);
+      T = shot(tone, T0 + (k++) * period, T, br, use_p ? P[p & 15] : GAIN[p & 3]);
       q2_avg_window(RO, 1, T + woff, 0, p);                    /* averaged: row p */
     }
-    T = shot(T0 + (k++) * period, T, br, 0);
+    T = shot(tone, T0 + (k++) * period, T, br, 0);
     q2_window(RO, 0, T + woff, 0, Q2_TAG_LAST | 0);            /* feedback: bit 0, word complete */
     uint32_t w = q2_wait_result();
     q2_ack();

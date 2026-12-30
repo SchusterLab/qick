@@ -15,7 +15,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.normpath(os.path.join(HERE, "..", ".."))
 Q2, BT = os.path.join(REPO, "firmware", "qick2"), os.path.join(REPO, "slab", "board-tests", "qick2")
 pytestmark = pytest.mark.skipif(not os.path.exists(os.path.expanduser("~/.local/opt/xpack/xpack-riscv-none-elf-gcc-15.2.0-1/bin/riscv-none-elf-gcc")), reason="no RISC-V GCC")
-A, B = "bf5", "bf1-four-chips"
+A, B, C = "bf5", "bf1-four-chips", "bf5-trace"
 ALL = sorted(os.path.basename(f)[:-3] for f in glob.glob(os.path.join(BT, "q2t[0-9]*.py")))
 
 
@@ -24,7 +24,7 @@ def images(tmp_path_factory):
     sys.path.insert(0, Q2)
     from q2cfg import deliver, gen, schema
     out = {}
-    for name in (A, B):
+    for name in (A, B, C):
         d = str(tmp_path_factory.mktemp("q") / name)
         c, _ = schema.normalize(schema.load(os.path.join(Q2, "setups", name + ".toml")))
         gen.generate(c, d, uid=1)
@@ -157,6 +157,14 @@ def test_planted_faults(images, tmp_path, fault, image, sees):
     x = ("--drive-tone", "qubit.drive") if image == A else ("--lanes", lanes_b(tmp_path), "--only", "a", "b")
     rc, out = dry(images, tmp_path, image, "q2t30_cal", "--dry-fault", fault, "--steps", "level", "rspec", "qspec", *(x + FEW))
     assert rc == 1 and sees in out and "Traceback" not in out, out[-4000:]
+
+
+def test_averager_and_capture_with_a_readout_dac(images, tmp_path):
+    """The tests that need an averager or a capture play the readout on its own DAC, and a scan reaches the pi amplitude that was given."""
+    q = ("--drive-tone", "qubit.drive", "--freq-q", "3563.6", "--freq-r", "750.1")
+    for (_, t, *_a), rc, out in many(images, tmp_path, [(C, "q2t05_avg", "--freq-r", "750.1"), (C, "q2t10_phase", "--tone", "readout.tone"), (C, "q2t06_sweep") + q,
+                                                        (C, "q2t09_qubit", "--pi-amp", "0.166") + q]):
+        assert rc == 0 and "DAC 31 (readout.tone)" in out and "DAC 20" not in out, (t, out[-3000:])
 
 
 def test_python38():

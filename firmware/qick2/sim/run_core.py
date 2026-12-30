@@ -423,7 +423,7 @@ def main():
         loop = loop_phase(c, P, v, reg, load_tables, progs, gdir)
     avg = None
     if c.get("conductor") and P["readouts"] and P["readouts"][0].get("avg") and not short and on("avg"):
-        avg = avg_phase(c, P, v, reg, progs, push, gdir)
+        avg = avg_phase(c, P, v, reg, progs, push, gdir, None if loop else load_tables)
     swp = None
     if avg is not None and on("sweep"):
         swp = sweep_phase(c, P, v, reg, load_tables, progs, gdir)
@@ -1330,7 +1330,7 @@ def avg_read6(v, a, space, idx):
         v.r(a + 0x24 + 4 * k)
 
 
-def avg_phase(c, P, v, reg, progs, push, gdir):
+def avg_phase(c, P, v, reg, progs, push, gdir, load_tables=None):
     """Averaging case (readouts[0].averager): q2_avg configured through its registers, RMODE set
     so the averaged windows' results skip the FIFO, a time zero (known times), then the
     conductor runs sw/s3_avg.c: REPS round-robin sweeps of the readout pulse's gain over NROWS
@@ -1345,6 +1345,8 @@ def avg_phase(c, P, v, reg, progs, push, gdir):
     words = [int(x, 16) for x in open(prefix + ".hex").read().split()]
     r0 = P["readouts"][0]
     base, tgt, a, cr = reg["ro0"], r0["target"], reg["avg0"], reg["cond"]
+    if load_tables:                                     # the loop case did not run before (Q2_CASES): its tables are not in yet
+        load_tables("loop")
     v.mark("avg_load")
     tpl0 = ro_template(v, base, 0, 4 * RO_F, RO_PHASE, 127, thr=RO_THR)
     tpl1 = ro_template(v, base, 1, 4 * RO_F, RO_PHASE, 127, thr=AVG_THR, trace=1)
@@ -1362,7 +1364,7 @@ def avg_phase(c, P, v, reg, progs, push, gdir):
     for w in words:
         v.w(cr + 0x0C, w)
         v.p(cr + 0x04, 2, 0)
-    br = progs["loop"][1][1][1]                         # the readout tone's block, as loop_phase gives s3_reset.c
+    br = progs["loop"][loop_tones(P)[-1]][1][1]         # the readout tone's block, as loop_phase gives s3_reset.c
     v.w(cr + 0x20, br | (AVG_NR << 8) | (AVG_REPS << 16))
     v.w(reg["sys"] + 0x10, 1)                           # time zero: the PS windows below need known times
     v.g(1000)

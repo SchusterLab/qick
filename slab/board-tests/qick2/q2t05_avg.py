@@ -29,6 +29,7 @@ from q2t01_tone import filt
 
 def add_args(p):
     p.add_argument('--channel', type=int, default=None, help='channel index (default 0; required with several drive channels)')
+    p.add_argument('--tone', default=None, help="tone of the readout pulse, name or index (default: the image's only readout tone, else the last tone of the channel)")
     p.add_argument('--program', default=None)
     p.add_argument('--freq-r', type=float, default=None, help='readout tone, MHz')
     p.add_argument('--amp-min', type=float, default=0.005)
@@ -57,7 +58,10 @@ def body(board, args, res):
     from qick.qick2.player_emu import Slot
     q2, d = board.q2, board.desc
     Q.need_image(board)
-    ch, t_read = Q.pick_channel(d, args.channel, None)
+    ros = [t for t in d['tones'] if Q.is_readout_tone(d, t)]
+    if args.tone is None and args.channel is None and len(ros) == 1:
+        args.tone = ros[0]['name']
+    ch, t_read = Q.pick_channel(d, args.channel, args.tone)
     if args.freq_r is None:
         if not board.fake:
             raise Q.Abort('--freq-r is required on a board (MHz)')
@@ -65,16 +69,14 @@ def body(board, args, res):
     if not (1 <= args.rows <= 16 and 1 <= args.reps <= 255 and 1 <= args.presum <= 16):
         raise Q.Abort('--rows 1..16, --reps 1..255, --presum 1..16')
     g = d['clocks']['G_MHz'] / 1000.0                 # G cycles per ns
-    if ch['index'] != 0:
-        raise Q.Abort('this program is built for channel 0 (DAC %s): --channel 0 is the only choice' % d['channels'][0]['dac'])
     board.will_drive([t_read])
     av = d['averagers'][0]
     ro = d['readouts'][av['readout']]
     prog = args.program or os.path.join(args.image_dir, 's3_avg.hex')
     words = top.read_hex(prog)
-    board.set_dac_card(0, args.dac_att[0], args.dac_att[1], filt(args.dac_filter))
+    board.set_dac_card(ch['index'], args.dac_att[0], args.dac_att[1], filt(args.dac_filter))
     board.set_ro_card(ro['index'], args.adc_att, filt(args.adc_filter))
-    board.dac_zone(0, [args.freq_r], args.zone)
+    board.dac_zone(ch['index'], [args.freq_r], args.zone)
     amps = np.linspace(args.amp_min, args.amp_max, args.rows)
     gains = [board.gain_word(a) for a in amps]
     fbg = board.gain_word(args.amp_max)
@@ -112,7 +114,7 @@ def body(board, args, res):
     res.measure('program parameters (G cycles)', dict(woff=woff, period=period, gains=gains, fbg=fbg))
     q2.clear_flags()
     q2.ro_results(ro['index'])                        # empty the FIFO
-    mode = tr[1] | (args.rows << 8) | (args.reps << 16) | (1 << 31)
+    mode = tr[1] | (args.rows << 8) | (args.reps << 16) | ((t_read['index'] + 1) << 24) | (1 << 31)
     q2.cond_run(mode=mode)
     t1 = time.time()
     while not q2.cond_status()['done'] and time.time() - t1 < 2 + args.reps * (args.rows + 2) * args.period_us * 1e-6:
