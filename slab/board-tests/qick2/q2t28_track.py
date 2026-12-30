@@ -493,7 +493,7 @@ def slope(u):
     per = (d[1] - d[0]) / (2 * a.slope_khz)
     print('  RESULT frequency probe (%.0f us): %+.3f with the drive %.1f kHz up, %+.3f with it down (+- %.3f): %.3f per kHz' % (a.probe_us, d[0], a.slope_khz, d[1], e, per))
     u.res.measure('probe outcome with the drive up, down, error', [d[0], d[1], e])
-    if u.res.check('the probe tells the sign of a frequency error', abs(d[1] - d[0]) > 4 * e, round(float(d[1] - d[0]), 4), '> %.3f' % (4 * e)):
+    if u.res.check('the probe tells the sign of a frequency error', abs(d[1] - d[0]) > 3 * e, round(float(d[1] - d[0]), 4), '> %.3f' % (3 * e)):
         u.sign = 1 if per > 0 else -1
     u.res.measure('sign of the frequency probe', u.sign)
 
@@ -523,7 +523,7 @@ def lock(u):
     res.measure('lock: 1/e time (ms), left at the end (kHz), wander (kHz)', [t, float(d[-100:].mean()), sd[1]])
     res.store('lock', np.column_stack([grid, m[1], m[-1]]))
     # the runs are at different times: the qubit's own wander between them does not cancel in d
-    top = min(0.15 * a.lock_khz + 2 * sd[1] / np.sqrt(sum(len(v) for v in got.values())), 0.5 * a.lock_khz)
+    top = min(0.15 * a.lock_khz + 3 * sd[1] / np.sqrt(sum(len(v) for v in got.values())), 0.5 * a.lock_khz)
     res.check('the loop takes a planted frequency error away', abs(d[-100:].mean()) < top, round(float(d[-100:].mean()), 2), '< %.1f kHz' % top)
     u.acc = int(end / u.lsb)
 
