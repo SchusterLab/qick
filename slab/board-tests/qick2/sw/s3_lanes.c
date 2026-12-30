@@ -1,6 +1,6 @@
 /* Several qubits measured at the same time, each with its own sequence in every shot (board test q2t29_lanes).
-   Needs [conductor] stream = true and [player] stream = true. A lane is one player (a tone), which plays a qubit's gates and
-   its readout pulse, and one readout. Everything about a sequence is data: gates, delays and the phase of the last pulse are records
+   Needs [conductor] stream = true and [player] stream = true. A lane is one player (a tone), which plays a qubit's gates, one
+   that plays its readout pulse (the same one, or a tone of its own), and one readout. Everything about a sequence is data: gates, delays and the phase of the last pulse are records
    of a stream, so benchmarking, T1, Ramsey and echo shots of different lanes mix freely.
 
    The conductor reads the list of shots through its own stream. A shot is 1 + 2 NLANES 64-bit words:
@@ -13,7 +13,7 @@
    MARK: the first shot's R; at the end 0x80000000 | the number of shots.
    Parameter block (Q2_PARAMS, int32):
      P[0] NSHOTS  P[1] LEAD (G)  P[2] list (KB)  P[3] NLANES (1..16)
-     P[4 + 2 k] tone | readout target << 8 | readout block << 16  P[5 + 2 k] WOFF (G, even) */
+     P[4 + 2 k] tone | readout target << 8 | readout block << 16 | readout pulse's tone << 24  P[5 + 2 k] WOFF (G, even) */
 #include "qick2.h"
 #include "q2_build.h"
 
@@ -43,7 +43,7 @@ int main(void) {
       uint32_t tone = lane[k] & 0xff;
       q2_stream_set(tone, 0, (uint32_t)a, (uint32_t)(a >> 32));
       q2_start_at(tone, (uint32_t)(b >> 32) & 0xff, R - (uint32_t)b + Q2_PLAYER_OFFSET);
-      q2_start_at(tone, lane[k] >> 16, R + Q2_PLAYER_OFFSET);
+      q2_start_at(lane[k] >> 24, lane[k] >> 16 & 0xff, R + Q2_PLAYER_OFFSET);
       q2_window(lane[k] >> 8 & 0xff, 0, R + woff[k], 0, Q2_TAG_BIT | (s & 0x1fff));
     }
     done = R + lead / 4;

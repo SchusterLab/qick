@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Q2T29 several qubits at the same time, each with its own sequences: randomized benchmarking, T1, Ramsey and echo, over and over.
 
-For images where one player plays a qubit's gates and its readout pulse (firmware/qick2/setups/bf1-four-chips.toml: 4 chips x 3 qubits), with
-[player] stream and [conductor] stream. --lanes FILE (JSON): {"lanes": [{...}, ..]}, one entry per qubit:
+For images with [player] stream and [conductor] stream. One player can play a qubit's gates and its readout pulse
+(firmware/qick2/setups/bf1-four-chips.toml: 4 chips x 3 qubits), or the readout pulse has a tone of its own (bf5.toml). --lanes FILE (JSON): {"lanes": [{...}, ..]}, one entry per qubit:
   name, tone, readout                      which player and which readout of the image
+  read_tone                                the player of the readout pulse, if it is another one (default: the image's only tone named for
+                                           the readout; without one, the lane's tone)
   f_q (MHz), pi_amp, sigma_ns, drag_ns     the pi pulse: Gaussian of 4 sigma; the 90 degree gates have half its amplitude
   f_r (MHz), amp_r, read_us, woff_ns, window_ns       readout pulse, and the window after the pulse's start
   t1_us, t2_us, t2e_us                     rough values: they set the delays, the sequence lengths and the wait between shots
@@ -124,16 +126,23 @@ class Lane:
         q2, d = board.q2, board.desc
         self.board, self.t, self.ro = board, q2.tone(self.tone), q2.readout(self.readout)
         self.g, self.fs = d['clocks']['G_MHz'] / 1e3, d['clocks']['dac_fs_MSps'] / 1e3
-        if self.t.get('multi'):
-            raise Q.Abort('tone %s is a multi-tone block' % self.tone)
+        ros = [t for t in d['tones'] if Q.is_readout_tone(d, t)]
+        if spec.get('read_tone') is None and len(ros) > 1:
+            raise Q.Abort('lane %s: read_tone is missing (this image has %s)' % (self.name, ', '.join(t['name'] for t in ros)))
+        self.tr = q2.tone(spec['read_tone']) if spec.get('read_tone') is not None else ros[0] if ros else self.t
+        self.shared = self.tr['index'] == self.t['index']                        # one player for gates and readout
+        self.tones = [self.t] if self.shared else [self.t, self.tr]
+        for t in self.tones:
+            if t.get('multi'):
+                raise Q.Abort('tone %s is a multi-tone block' % t['name'])
         fs_adc = d['clocks']['adc_fs_MSps']
         self.nsamp = 8 * int(round(self.window_ns * fs_adc / 8000.0))
         self.woff = 2 * (int(round(self.woff_ns * self.g)) // 2)
         self.env = QQ.drag_env(self.sigma_ns, self.fs, self.drag_ns)
         self.L = len(self.env) // 16                                             # a gate, G cycles
-        words = self.t['generator']['env_words']
-        self.flat = min(words - self.L, 256)                                     # the readout pulse: this flat piece over and over
-        if self.flat < 16:
+        words = self.tr['generator']['env_words']
+        self.flat = min(words - self.L * self.shared, 256)                                     # the readout pulse: this flat piece over and over
+        if self.flat < 16 or self.L > self.t['generator']['env_words']:
             raise Q.Abort('lane %s: gates of %d words leave no room in the envelope memory (%d)' % (self.name, self.L, words))
         self.nread = -(-int(round(self.read_us * 1e3 * self.g)) // self.flat)
         self.rlen = self.nread * self.flat
@@ -193,7 +202,7 @@ class Lane:
                 img.append(b + bytes(-len(b) % 1024))
                 kb += len(img[-1]) // 1024
         self.nsegs = sorted({s['nseg'] for s in self.seqs})
-        self.rblock = 3 * len(self.nsegs)
+        self.rblock = 3 * len(self.nsegs) if self.shared else 0
         return b''.join(img), kb
 
     def check(self, back, group):
@@ -209,14 +218,19 @@ class Lane:
         return wrong
 
     def tables(self):
+        """Per player: (tone description, tables, stream blocks, what opens them, envelope)."""
         from qick.qick2.player_emu import Fixed, Tables
         q2 = self.board.q2
-        tb = Tables(q2.player_cfg())
+        tb = Tables(q2.player_cfg(self.t['index']))
         fw = q2.freq_word(self.f_q)
         a = self.pi_amp
         for amp, ph in ((a, 0), (a, 90), (a / 2, 0), (a / 2, 90), (a / 2, 180), (a / 2, 270)):          # GATES
             tb.pulse(freq=fw, phase=QQ.turns(ph), gain=self.board.gain_word(amp), env=0, dur=len(self.env))
-        read = tb.pulse(freq=self.f_gen, gain=self.board.gain_word(self.amp_r), env=self.L, dur=16 * self.flat, frame=1)
+        flat = np.full(16 * self.flat, 32767.0)
+
+        def readout(tb, env, frame):
+            """The readout pulse: the flat piece, over and over."""
+            tb.block([(tb.pulse(freq=self.f_gen, gain=self.board.gain_word(self.amp_r), env=env, dur=len(flat), frame=frame), 0)], length=self.flat, reps=self.nread)
         stream, opens = [], {}
         for k, n in enumerate(self.nsegs):
             opens[3 * k] = 0
@@ -224,9 +238,18 @@ class Lane:
             tb.block([], length=HEAD, next=Fixed(3 * k + 1))
             tb.block([], length=8, reps=n, next=Fixed(3 * k + 2))
             tb.block([], length=8)
-        tb.block([(read, 0)], length=self.flat, reps=self.nread)
-        e = np.concatenate([self.env, np.full(16 * self.flat, 32767.0)])
-        return tb, stream, opens, e
+        if self.shared:
+            readout(tb, self.L, 1)
+            return [(self.t, tb, stream, opens, np.concatenate([self.env, flat]))]
+        rd = Tables(q2.player_cfg(self.tr['index']))
+        readout(rd, 0, 0)
+        return [(self.t, tb, stream, opens, self.env), (self.tr, rd, (), None, flat)]
+
+    def planned(self, lst):
+        """The pulses each of the lane's players plays in the list's shots."""
+        n = lst['seq'].shape[1]
+        a, b = int(self.npulse[lst['seq'][self.k]].sum()), n * self.nread
+        return [a + b] if self.shared else [a, b]
 
 
 # ------------------------------------------------------------------------------------------------ simulated qubits
@@ -396,29 +419,32 @@ def emulate(board, args, res, lanes, tabs, words, par, back, lst):
     n = lst['seq'].shape[1]
     em = top_emu.Q2Emu(board.desc)
     em.stream_memory(lambda off, k: back[off:off + k])
-    for L, (tb, stream, opens, _) in zip(lanes, tabs):
-        em.tables(L.t['index'], (tb.cfg, tb), stream=stream, opens=opens)
+    for L, tab in zip(lanes, tabs):
+        for t, tb, stream, opens, _ in tab:
+            em.tables(t['index'], (tb.cfg, tb), stream=stream, opens=opens)
         em.template(L.ro['name'], 0, 0, 0, L.nsamp - 1)
     em.measure_with(lambda w: (0, 0, 0))
     p = [n, par[1], lst['kb']] + par[3:]
     r = em.run_conductor(words, params=p, until=int(lst['gap'].sum()) + 200000, max_instr=30_000_000)
     R = r.marks[0] + np.concatenate([[0], np.cumsum(lst['gap'][1:])])
     off, good, count = board.desc['timing']['player_time_offset'], [], 0
-    for k, (L, (tb, _, _, _)) in enumerate(zip(lanes, tabs)):
-        want = []
+    for k, L, (tone, tb, _, _, _) in [(k, L, x) for k, (L, tab) in enumerate(zip(lanes, tabs)) for x in tab]:
+        want, gates = [], tone is L.t
         for s in range(n):
             q = lst['seq'][k, s]
             t0 = int(R[s]) - L.seqs[q]['D'] + HEAD
-            want += [(t0 + t, i, int(round(u * 65536)) << 16) for t, i, u in L.pulses[q]]
-            want += [(int(R[s]) + j * L.flat, 6, 0) for j in range(L.nread)]
+            if gates:
+                want += [(t0 + t, i, int(round(u * 65536)) << 16) for t, i, u in L.pulses[q]]
+            if L.shared or not gates:
+                want += [(int(R[s]) + j * L.flat, len(tb.pulses) - 1, 0) for j in range(L.nread)]
         want = [(t, tb.pulses[i].freq, (tb.pulses[i].phase + u) % 2 ** 32, tb.pulses[i].gain, tb.pulses[i].env, tb.pulses[i].dur) for t, i, u in want]
-        tr = r.tones[L.t['name']]
+        tr = r.tones[tone['name']]
         got = [(e.t + tr.t0 - off, e.freq, (e.phase - e.freq * 16 * e.t) % 2 ** 32, e.gain, e.env, e.dur) for e in tr.pulses]
         good.append(got == want)
         count += len(got)
         if got != want:
             j = next((j for j, (a, b) in enumerate(zip(got, want)) if a != b), min(len(got), len(want)))
-            print('  lane %s: %d pulses, %d planned; first difference at %d: %s, planned %s' % (L.name, len(got), len(want), j, got[j:j + 1], want[j:j + 1]))
+            print('  lane %s, tone %s: %d pulses, %d planned; first difference at %d: %s, planned %s' % (L.name, tone['name'], len(got), len(want), j, got[j:j + 1], want[j:j + 1]))
     res.check('emulator: %d shots, every lane plays the pulses in the memory and its readout, at their times' % n, all(good), '%d pulses' % count, good)
     wins = sorted((int(R[s]) + L.woff, L.ro['name']) for L in lanes for s in range(n))
     res.check('emulator: every window at its time', sorted((w.T, w.readout) for w in r.windows) == wins, len(r.windows), len(wins))
@@ -436,13 +462,13 @@ def judge(lanes, lst, rr, snaps, flags, mark, g):
         why.append('end mark 0x%08X' % mark)
     t = np.concatenate([[0], np.cumsum(lst['gap'][1:])])
     for k, L in enumerate(lanes):
-        s, r = snaps[k], rr[k]
-        bad = [x for x in S1.PLAYER_BAD if s.get(x)] + ['stream ' + x for x in ('late', 'bad_header') if (s.get('stream') or {}).get(x)]
-        if bad:
-            why.append('%s: %s, first %s' % (L.name, bad, s.get('first')))
-        want = int(L.npulse[lst['seq'][k]].sum()) + n * L.nread
-        if s['pulses'] != want:
-            why.append('%s played %d pulses, not %d' % (L.name, s['pulses'], want))
+        r = rr[k]
+        for t, s, want in zip(L.tones, snaps[k], L.planned(lst)):
+            bad = [x for x in S1.PLAYER_BAD if s.get(x)] + ['stream ' + x for x in ('late', 'bad_header') if (s.get('stream') or {}).get(x)]
+            if bad:
+                why.append('%s, tone %s: %s, first %s' % (L.name, t['name'], bad, s.get('first')))
+            if s['pulses'] != want:
+                why.append('%s, tone %s played %d pulses, not %d' % (L.name, t['name'], s['pulses'], want))
         if [x['tag'] for x in r] != [0x4000 | i for i in range(n)]:
             why.append('%s: %d results, %d planned, or in another order' % (L.name, len(r), n))
         elif any(2 * (x['A'] - r[0]['A']) != a for x, a in zip(r, t)) or any(x['late'] or x['overlap'] for x in r):
@@ -452,9 +478,10 @@ def judge(lanes, lst, rr, snaps, flags, mark, g):
 
 def play(q2, lanes, tabs, par, lst, secs):
     """A run on the board: (results per lane, players' counts, flags, mark)."""
-    for L, (tb, stream, opens, _) in zip(lanes, tabs):
+    for L, tab in zip(lanes, tabs):
         S1.clear_all(q2, L.ro['index'])
-        q2.load_tables(L.t['index'], tb, stream=stream, opens=opens)
+        for t, tb, stream, opens, _ in tab:
+            q2.load_tables(t['index'], tb, stream=stream, opens=opens)
     q2.cond_params([lst['seq'].shape[1], par[1], lst['kb']] + par[3:])
     q2.cond_run()
     rr, t1 = [[] for _ in lanes], time.time()
@@ -470,7 +497,7 @@ def play(q2, lanes, tabs, par, lst, secs):
     time.sleep(0.002 + float(lst['gap'].max()) / (lanes[0].g * 1e9))
     for k, L in enumerate(lanes):
         rr[k] += q2.ro_results(L.ro['index'])
-    snaps = [q2.player(L.t['index']).snapshot() for L in lanes]
+    snaps = [[q2.player(t['index']).snapshot() for t in L.tones] for L in lanes]
     flags = [f for L in lanes for f in S1.ro_faults(q2, L.ro['index'])] + [k for k, v in q2.flags().items() if v]
     return rr, snaps, flags, c['mark']
 
@@ -487,17 +514,20 @@ def body(board, args, res):
         raise Q.Abort('1 to 16 lanes, 10 to 1000 shots per run')
     group = RB.cliffords()
     lanes = [Lane(board, args, s, k, group) for k, s in enumerate(specs)]
-    for a, b in (('tone', 'two lanes on one tone'), ('readout', 'two lanes on one readout')):
-        if len({getattr(L, a) for L in lanes}) < len(lanes):
-            raise Q.Abort(b)
-    for c in sorted({L.t['channel'] for L in lanes}):                            # what shares a DAC
-        on = [L for L in lanes if L.t['channel'] == c]
-        top = sum(max(L.pi_amp, L.amp_r) for L in on)
+    if len({t['index'] for L in lanes for t in L.tones}) < sum(len(L.tones) for L in lanes):
+        raise Q.Abort('two lanes on one tone')
+    if len({L.ro['index'] for L in lanes}) < len(lanes):
+        raise Q.Abort('two lanes on one readout')
+    board.will_drive([t for L in lanes for t in L.tones])
+    for c in sorted({t['channel'] for L in lanes for t in L.tones}):             # what shares a DAC
+        on = [(L, t) for L in lanes for t in L.tones if t['channel'] == c]
+        plays = [([L.f_q] if t is L.t else []) + ([L.f_r] if t is L.tr else []) for L, t in on]
+        top = sum(max(([L.pi_amp] if t is L.t else []) + ([L.amp_r] if t is L.tr else [])) for L, t in on)
         res.measure('channel %s: sum of the largest amplitudes' % d['channels'][c]['name'], round(top, 4))
         board.gain_word(top)                                                     # Abort beyond the limit
-        s = on[0].spec
+        s = on[0][0].spec
         board.set_dac_card(c, *s.get('dac_att', [20.0, 10.0]), filt=s.get('dac_filter', 'bypass'))
-        board.dac_zone(c, [L.f_q for L in on] + [L.f_r for L in on], args.zone)
+        board.dac_zone(c, [f for x in plays for f in x], args.zone)
     seen = set()
     for L in lanes:
         if L.ro['adc'] not in seen:
@@ -542,18 +572,18 @@ def body(board, args, res):
         len(lanes), sum(len(L.seqs) for L in lanes), kb / 1024, time.time() - t0, args.shots_run, secs))
     tabs = []
     for L in lanes:
-        tb, stream, opens, e = L.tables()
-        q2.load_envelope(L.t['index'], np.round(e.real).astype(int), np.round(e.imag).astype(int))
+        tabs.append(L.tables())
         q2.ro_template(L.ro['index'], 0, L.pinc, 0, L.nsamp)
         q2.ro_skip_averaged_results(L.ro['index'], False)
         S1.clean_start(board, res, L.ro['index'])
-        tabs.append((tb, stream, opens, e))
-        q2.load_tables(L.t['index'], tb, stream=stream, opens=opens)             # also in a dry run: it checks the sizes
+        for t, tb, stream, opens, e in tabs[-1]:
+            q2.load_envelope(t['index'], np.round(e.real).astype(int), np.round(e.imag).astype(int))
+            q2.load_tables(t['index'], tb, stream=stream, opens=opens)           # also in a dry run: it checks the sizes
         print('    %-8s %s, %s: %.3f MHz, gate %.1f ns; read at %.3f MHz for %.1f us; %d rows, longest sequence %.0f us' % (
-            L.name, L.tone, L.readout, L.f_q, L.slot / L.g, L.f_r, L.nsamp / d['clocks']['adc_fs_MSps'], len(L.rows), max(s['D'] for s in L.seqs) / L.g / 1e3))
+            L.name, ' + '.join(t['name'] for t in L.tones), L.readout, L.f_q, L.slot / L.g, L.f_r, L.nsamp / d['clocks']['adc_fs_MSps'], len(L.rows), max(s['D'] for s in L.seqs) / L.g / 1e3))
     par = [0, args.lead, 0, len(lanes)]
     for L in lanes:
-        par += [L.t['index'] | L.ro['target'] << 8 | L.rblock << 16, L.woff]
+        par += [L.t['index'] | L.ro['target'] << 8 | L.rblock << 16 | L.tr['index'] << 24, L.woff]
     fakes = []
     if board.fake:
         emulate(board, args, res, lanes, tabs, words, par, back, emu)
