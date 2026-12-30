@@ -3273,3 +3273,9 @@ So on hardware the new generator's case rests on what it costs and enables (fewe
 - Tested on the fake board: stock image with a Pyro client, QICK II image with a `run`, stock image with a new Pyro client, twice in a row.
 - Board server and Pyro tests also pass on Python 3.8.20 with NumPy 1.21.6 (a conda-forge environment on a PC, not PYNQ). Still not run on a board.
 - Known from a board: a server started without `/etc/environment` and `/etc/profile.d/*.sh` sourced fails every load with "No Devices Found" (`XILINX_XRT` missing).
+
+## 2026-12-30 First run of the board server with the Pyro front on a board (BF5)
+
+- Started as one more choice of the board's existing daemon, with the DAC supply pinned at 2.5 V and `--keep-dac-avtt` (the usual image there asks for 3.0 V). Up in 13 s, supply unchanged at 2.49 V.
+- Unchanged experiment code through Pyro gave the same results and the same job times as with the stock Pyro server on the same image: readout separation and fidelity, feedback in the tProc, T1, a swap calibration.
+- The readout phase moved at the start, as at every start on this board (no tile sync in that image).
