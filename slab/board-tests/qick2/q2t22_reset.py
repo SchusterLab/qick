@@ -243,9 +243,9 @@ class FakeQubit:
 
 
 class Test:
-    def __init__(self, board, args, res):
+    def __init__(self, board, args, res, long_read=False):
         self.board, self.args, self.res = board, args, res
-        self.st = st = QQ.Setup(board, args, res, need_avg=False)
+        self.st = st = QQ.Setup(board, args, res, need_avg=False, long_read=long_read)
         self.words = S1.program(board, args, res, 's3_rounds')
         q2, g = board.q2, st.g
         st.nsamp = 8 * int(round(args.window_ns * st.fs_adc / 8000.0))
@@ -327,7 +327,7 @@ class Test:
         n = passes * len(rows)
         w = self.windows(rows, n, self.relax)
         t = np.array([x[4] for x in w])
-        plan = dict(tag=[x[3] for x in w], t=t - t[0], seconds=float(t[-1] + self.relax) / (self.st.g * 1e9), read=len(w),
+        plan = dict(tag=[x[3] for x in w], t=t - t[0], seconds=float(t[-1] + self.relax) / (self.st.g * 1e9), read=len(w) * self.st.pieces,
                     drive=lambda rr: len(self.drive_pulses(rows, n, [x['bit'] for x in rr], self.plain)))
         true = []
         if self.board.fake:
@@ -340,7 +340,7 @@ class Test:
             if not self.emulated and any(r['on'] for r in rows):
                 self.emulate(rows, rr[:sum(r['rounds'] + 1 for r in rows)])
             pulses = len(self.drive_pulses(rows, n, [x['bit'] for x in rr], self.drv))
-            snap = {self.st.t_drv['index']: dict(pulses=pulses), self.st.t_read['index']: dict(pulses=len(w))}
+            snap = {self.st.t_drv['index']: dict(pulses=pulses), self.st.t_read['index']: dict(pulses=len(w) * self.st.pieces)}
             rr = self.run.judge([n], plan, name, S1.END | n, rr, snap, [])
         else:
             rr = self.run.play(self.params(rows, n), plan, name)
@@ -583,7 +583,7 @@ def body(board, args, res):
         raise Q.Abort('--rounds 1 .. %d, --shots at least 50' % MOST)
     S1.readout_limit(board, args)
     try:
-        t = Test(board, args, res)
+        t = Test(board, args, res, long_read=True)
         gauss = calibrate(t)
         if args.ef_freq:
             return mechanisms(t, gauss)

@@ -164,13 +164,13 @@ class Runner:
 
 
 def readout_tables(board, st):
-    """The readout tone's block 0: one flat pulse; its envelope is loaded."""
+    """The readout tone's block 0: one flat pulse, or st.pieces equal ones back to back; the envelope is loaded."""
     from qick.qick2.player_emu import Tables
-    e = np.full(st.nr, 32767, dtype=np.int64)
+    e = np.full(16 * st.piece, 32767, dtype=np.int64)
     board.q2.load_envelope(st.t_read['index'], e, np.zeros_like(e))
     tb = Tables(board.q2.player_cfg(st.t_read['index']))
-    tb.pulse(freq=st.f_r_gen, gain=st.rgain, env=0, dur=st.nr)
-    tb.block([(0, 0)], length=st.nr // 16)
+    tb.pulse(freq=st.f_r_gen, gain=st.rgain, env=0, dur=16 * st.piece)
+    tb.block([(0, i * st.piece) for i in range(st.pieces)], length=st.nr // 16)
     return tb
 
 

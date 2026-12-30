@@ -869,17 +869,25 @@ def run_limited(fn, timeout_s):
 
 
 # ---- tones
-def fit_readout(board, tone, read_ns, woff_ns, window_ns, res, early_ns=0.0):
+def fit_readout(board, tone, read_ns, woff_ns, window_ns, res, early_ns=0.0, pieces=False):
     """Readout pulse (ns) within the envelope memory of `tone`, and the window inside the pulse.
     Returns (pulse samples, woff_ns, window_ns). A pulse longer than the memory (a band-limited
     block has 512 words in images S and T: 0.95 us at N = 35) is shortened to it; then a window
     that would leave the pulse is moved to start at 1/4 of the pulse and shortened to end 40 ns
     before the pulse end. Each change is written to the result as a note.
-    early_ns: the window may end this much later (the signal arrives later than the pulse is played)."""
+    early_ns: the window may end this much later (the signal arrives later than the pulse is played).
+    pieces: the caller plays a longer pulse as equal flat pieces (read_pieces), so nothing is shortened; the window may end up to
+    400 G cycles after the pulse (the line's delay, and the resonator still rings)."""
     t = board.q2.tone(tone)
     g = board.desc['clocks']['G_MHz'] / 1000.0
     mem = t['generator']['env_words'] * 16
     nr = 16 * int(round(read_ns * g))
+    if pieces:
+        n, piece = read_pieces(t, nr)
+        nr = 16 * n * piece
+        if (woff_ns + window_ns) * g > nr / 16 + 400:
+            raise Abort('the window ends %.0f ns after the readout pulse: --window-ns, --woff-ns or --read-us' % (woff_ns + window_ns - nr / 16 / g))
+        return nr, woff_ns, window_ns
     if nr > mem:
         nr = mem
         res.note('readout pulse %.0f ns does not fit the envelope memory of tone %s (%d samples): %.0f ns'
@@ -894,6 +902,13 @@ def fit_readout(board, tone, read_ns, woff_ns, window_ns, res, early_ns=0.0):
         res.note('window %.0f ns from %.0f ns moved inside the %.0f ns pulse: %.0f ns from %.0f ns'
                  % (l0, w0, pulse_ns, window_ns, woff_ns))
     return nr, woff_ns, window_ns
+
+
+def read_pieces(tone, nr):
+    """A flat pulse of nr samples on `tone` as equal pieces back to back: (how many, words = G cycles of one)."""
+    words, most = nr // 16, min(tone['generator']['env_words'], 256)
+    n = 1 if words <= tone['generator']['env_words'] else -(-words // most)
+    return n, -(-words // n)
 
 
 def pulse_freq_word(board, tone, freqs_mhz):

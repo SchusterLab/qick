@@ -138,6 +138,13 @@ def test_a_drive_line_that_saturates(images, tmp_path):
     assert rc == 0 and "the drive line is not linear" in out and out.count("planted pi_amp comes back") >= 1, out[-4000:]
 
 
+def test_reset_with_a_readout_longer_than_the_envelope_memory(images, tmp_path):
+    """1.7 us from 0.93 us of memory: played in pieces, nothing shortened, the window ends after the pulse."""
+    rc, out = dry(images, tmp_path, A, "q2t22_reset", "--drive-tone", "qubit.drive", "--freq-q", "3563.6", "--freq-r", "750.1", "--pi-amp", "0.08",
+                  "--sigma-ns", "35", "--read-us", "1.7", "--window-ns", "1500", "--woff-ns", "890", "--ringdown-ns", "1000")
+    assert rc == 0 and "does not fit" not in out and "moved inside" not in out and "a round takes 2854 ns" in out, out[-3000:]
+
+
 def test_level_drives_the_readout_only(images, tmp_path):
     rc, out = dry(images, tmp_path, A, "q2t30_cal", "--steps", "level", "rspec", "--level-ref", "-40", "0.1")
     assert rc == 0 and "will drive DAC 31 (readout.tone)\n" in out and "dB against the reference" in out, out[-3000:]

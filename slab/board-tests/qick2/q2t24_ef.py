@@ -134,7 +134,7 @@ def body(board, args, res):
         raise Q.Abort('--many: odd, at least 3')
     S1.readout_limit(board, args)
     try:
-        t = Test(board, args, res)
+        t = Test(board, args, res, long_read=True)
         gauss = RS.calibrate(t)
         nm, args.f0, a0 = target(t)
         todo = rows_of(args, args.f0, a0)

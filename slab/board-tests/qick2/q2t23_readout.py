@@ -182,7 +182,7 @@ def body(board, args, res):
                 a.seed = args.seed + 1000 * c + int(i)
                 S1.readout_limit(board, a)
                 quiet = Quiet(res)
-                t = RS.Test(board, a, quiet)
+                t = RS.Test(board, a, quiet, long_read=True)
                 if abs(a.window_ns - pts[i]['window']) > 10 or abs(a.woff_ns - pts[i]['woff']) > 10:
                     raise Q.Abort('window %.0f ns, start %.0f ns do not fit the readout tone: at most %.0f, %.0f here' % (
                         pts[i]['window'], pts[i]['woff'], a.window_ns, a.woff_ns))

@@ -181,7 +181,7 @@ def turns(deg):
 class Setup:
     """Tones, cards, zones, readout pulse and window for a qubit test (q2t06's sequence)."""
 
-    def __init__(self, board, args, res, need_avg=True, drive_freqs=()):
+    def __init__(self, board, args, res, need_avg=True, drive_freqs=(), long_read=False):
         q2, d = board.q2, board.desc
         Q.need_image(board, need_avg)
         if args.freq_q is None or args.freq_r is None:
@@ -229,7 +229,8 @@ class Setup:
             board.dac_zone(c_read, [args.freq_r], args.zone)
             board.dac_zone(c_drv, fq, None)
         self.nr, args.woff_ns, args.window_ns = Q.fit_readout(board, self.t_read['index'], args.read_us * 1000,
-                                                              args.woff_ns, args.window_ns, res, args.read_early_ns)
+                                                              args.woff_ns, args.window_ns, res, args.read_early_ns, long_read)
+        self.pieces, self.piece = Q.read_pieces(self.t_read, self.nr) if long_read else (1, self.nr // 16)   # S1.readout_tables plays them
         self.f_r_gen, self.pinc, _ = q2.matched_freq_words(args.freq_r)
         self.fw_q = q2.freq_word(args.freq_q)
         nclk = int(round(args.window_ns * self.fs_adc / 1000.0)) // 8
