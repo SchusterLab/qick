@@ -145,6 +145,15 @@ def test_reset_with_a_readout_longer_than_the_envelope_memory(images, tmp_path):
     assert rc == 0 and "does not fit" not in out and "moved inside" not in out and "a round takes 2854 ns" in out, out[-3000:]
 
 
+def test_drag_and_fine_amplitudes(images, tmp_path):
+    """On a line that saturates: the DRAG factor of the simulated transmon (0.47 ns at -200 MHz), and both pulse amplitudes within 1 %."""
+    rc, out = dry(images, tmp_path, A, "q2t30_cal", "--drive-tone", "qubit.drive", "--freq-q", "3563.6", "--freq-r", "750.1", "--pi-amp", "0.081", "--sigma-ns", "35",
+                  "--fake-compress", "0.05", "--steps", "qspec", "rabi", "ramsey", "drag", "fine")
+    assert rc == 0 and "planted 90 degree amplitude comes back" in out and "planted 180 degree amplitude comes back" in out, out[-4000:]
+    v, = [float(x.split("drag_ns = ")[1].split()[0]) for x in out.splitlines() if "drag_ns = " in x]
+    assert abs(v - 0.47) < 0.12
+
+
 def test_level_drives_the_readout_only(images, tmp_path):
     rc, out = dry(images, tmp_path, A, "q2t30_cal", "--steps", "level", "rspec", "--level-ref", "-40", "0.1")
     assert rc == 0 and "will drive DAC 31 (readout.tone)\n" in out and "dB against the reference" in out, out[-3000:]

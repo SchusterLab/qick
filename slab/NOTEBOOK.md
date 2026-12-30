@@ -3279,3 +3279,8 @@ So on hardware the new generator's case rests on what it costs and enables (fewe
 - Started as one more choice of the board's existing daemon, with the DAC supply pinned at 2.5 V and `--keep-dac-avtt` (the usual image there asks for 3.0 V). Up in 13 s, supply unchanged at 2.49 V.
 - Unchanged experiment code through Pyro gave the same results and the same job times as with the stock Pyro server on the same image: readout separation and fidelity, feedback in the tProc, T1, a swap calibration.
 - The readout phase moved at the start, as at every start on this board (no tile sync in that image).
+
+## 2026-12-30 Pulse tuning in the QICK II calibration (q2t30: drag, fine)
+
+- A drive line that saturates makes half the pi amplitude the wrong 90 degree pulse, so the two amplitudes are now found separately, from trains of pulses.
+- Checked on the simulated transmon only, with three strengths of saturation: DRAG 0.46 to 0.53 ns where 0.47 is ideal; planted amplitudes come back within 1 %. Not yet run on a qubit.

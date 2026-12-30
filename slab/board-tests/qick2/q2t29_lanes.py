@@ -6,7 +6,8 @@ For images with [player] stream and [conductor] stream. One player can play a qu
   name, tone, readout                      which player and which readout of the image
   read_tone                                the player of the readout pulse, if it is another one (default: the image's only tone named for
                                            the readout; without one, the lane's tone)
-  f_q (MHz), pi_amp, sigma_ns, drag_ns     the pi pulse: Gaussian of 4 sigma; the 90 degree gates have half its amplitude
+  f_q (MHz), pi_amp, sigma_ns, drag_ns     the pi pulse: Gaussian of 4 sigma; the 90 degree gates have half its amplitude,
+                                          or half_amp if the lane has it (q2t30_cal's step fine)
   f_r (MHz), amp_r, read_us, woff_ns, window_ns       readout pulse, and the window after the pulse's start
   t1_us, t2_us, t2e_us                     rough values: they set the delays, the sequence lengths and the wait between shots
   optional: rb_max (Cliffords), dac_att [dB, dB], dac_filter, adc_att (dB), adc_filter
@@ -223,8 +224,8 @@ class Lane:
         q2 = self.board.q2
         tb = Tables(q2.player_cfg(self.t['index']))
         fw = q2.freq_word(self.f_q)
-        a = self.pi_amp
-        for amp, ph in ((a, 0), (a, 90), (a / 2, 0), (a / 2, 90), (a / 2, 180), (a / 2, 270)):          # GATES
+        a, h = self.pi_amp, self.spec.get('half_amp') or self.pi_amp / 2
+        for amp, ph in ((a, 0), (a, 90), (h, 0), (h, 90), (h, 180), (h, 270)):          # GATES
             tb.pulse(freq=fw, phase=QQ.turns(ph), gain=self.board.gain_word(amp), env=0, dur=len(self.env))
         flat = np.full(16 * self.flat, 32767.0)
 

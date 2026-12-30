@@ -12,6 +12,9 @@ Steps (--steps, in this order; each prints the value to use next and hands it to
   qspec   qubit frequency scan over --qspec-span with a flat pulse of --qspec-us and --qspec-amp; then the line itself, finer, at 1/4 and 1/16 of the amplitude
   rabi    amplitude scan 0 .. --rabi-max of one Gaussian pulse (4 sigma long, --sigma-ns, DRAG with --drag-ns), then again over the first maximum
   ramsey  two half pulses, the second one's phase advancing at --detune: the exact frequency, T2*
+  drag    the DRAG factor (--drag-ns) for which a pi pulse's axis is not tilted, +- --drag-span around the start value, from pairs of pi and -pi
+  fine    the amplitudes of the 90 and of the 180 degree pulse, each from trains of up to 33 pulses (on a line that saturates, half
+          the amplitude turns more than half as far)
   t1      pi pulse and wait
   shots   single shots prepared in g and e: rotation angle, threshold, histograms, fidelity; then again with the angle and the threshold in the
           readout's template, and the readout's own bits counted
@@ -37,15 +40,15 @@ import q2_levels as LV
 import q2_qubit as QQ
 import q2_shots as S1
 
-STEPS = ('level', 'rspec', 'qspec', 'rabi', 'ramsey', 't1', 'shots')
-NEED_DRIVE = ('qspec', 'rabi', 'ramsey', 't1', 'shots')
+STEPS = ('level', 'rspec', 'qspec', 'rabi', 'ramsey', 'drag', 'fine', 't1', 'shots')
+NEED_DRIVE = ('qspec', 'rabi', 'ramsey', 'drag', 'fine', 't1', 'shots')
 TAIL = 40                                    # G cycles between the end of the drive and the readout pulse, at least
 LEAD = 2500                                  # G cycles the commands of a shot are ahead
 SHOTS, ROWS, TEMPLATES = 1000, 48, 16         # of one run: results (the readout's memory holds 1024), rows, frequencies
 FS = 32768.0                                 # ADC full scale, LSB
 # a tone of A LSB at the ADC gives |I + jQ| = 32 A per sample; noise of s LSB rms gives 64 s sqrt(n / 2) in I and in Q
 TONE_GAIN, NOISE_GAIN = 32.0, 64.0
-VALUES = ('f_q', 'pi_amp', 'sigma_ns', 'drag_ns', 'f_r', 'amp_r', 'read_us', 'woff_ns', 'window_ns', 't1_us')
+VALUES = ('f_q', 'pi_amp', 'half_amp', 'sigma_ns', 'drag_ns', 'f_r', 'amp_r', 'read_us', 'woff_ns', 'window_ns', 't1_us')
 
 
 def add_args(p):
@@ -62,6 +65,8 @@ def add_args(p):
     p.add_argument('--freq-r', type=float, default=None, help='readout frequency, MHz')
     p.add_argument('--amp-r', type=float, default=Q.DEFAULT_AMP, help='readout amplitude (default %(default)s)')
     p.add_argument('--pi-amp', type=float, default=None, help='pi amplitude, if rabi is not run')
+    p.add_argument('--half-amp', type=float, default=None, help='amplitude of the 90 degree pulse (default half of the pi amplitude; the step fine measures it)')
+    p.add_argument('--drag-span', type=float, default=2.0, help='drag: scan of --drag-ns, this far to both sides, ns')
     p.add_argument('--sigma-ns', type=float, default=20.0)
     p.add_argument('--drag-ns', type=float, default=0.0, help='DRAG: the Q part is this times the slope of the I part')
     p.add_argument('--read-us', type=float, default=0.9, help='readout pulse')
@@ -155,6 +160,8 @@ class Qubit:
         self.rlen = self.nread * self.rpiece
         for t, e in self.env.items():
             q2.load_envelope(t, np.round(e.real).astype(int), np.round(e.imag).astype(int))
+        if getattr(self, 'fake', None):
+            self.fake.new_envelope()
 
     def pieces(self, us, most):
         """A flat pulse as equal pieces back to back: (how many, G cycles of one)."""
@@ -163,6 +170,10 @@ class Qubit:
         return k, -(-n // k)
 
     # -------------------------------------------------------------------------------- rows
+    @property
+    def half(self):
+        return self.half_amp or self.pi_amp / 2
+
     def gate(self, amp, deg=0.0, freq=None):
         return dict(freq=self.board.q2.freq_word(freq or self.f_q), phase=QQ.turns(deg), gain=self.board.gain_word(amp), env=0, dur=16 * self.L, frame=0)
 
@@ -360,6 +371,11 @@ class Fake:
         fq = dict(f_q=self.true.f_q, T1=self.true.t1, T2=self.true.t2, alpha=-200.0, omega=np.pi / (self.true.pi * area), thermal=0.02)
         self.sim = QQ.QubitSim(fq, q.board.q2.player_cfg((q.t_drv or q.t_read)['index']), q.fs, env)
         self.rng = np.random.default_rng([q.args.seed, 77, k])
+
+    def new_envelope(self):
+        """The simulated qubit is driven with what is in the envelope memory now."""
+        self.sim.env = np.asarray(self.q.env[(self.q.t_drv or self.q.t_read)['index']], dtype=complex)
+        self.sim.__dict__.pop('_ucache', None)
 
     def passes(self, f, state):
         """The resonator's transmission for the qubit in ``state``."""
@@ -611,7 +627,7 @@ def ramsey(q, a):
     w = np.round(np.linspace(0, a.ramsey_us * 1e3 * q.g, a.points[3])).astype(int)
     x = (w + q.L) / q.g / 1e3                                                    # from pulse to pulse, us
     det = a.detune if a.detune is not None else 8.0 / a.ramsey_us
-    z, _ = q.acquire([q.row(t, [(q.gate(q.pi_amp / 2), q.L + int(n), 1), (q.gate(q.pi_amp / 2, 360.0 * ((det * t) % 1.0)), q.L, 1)]) for n, t in zip(w, x)], a.avg[4], 'ramsey')
+    z, _ = q.acquire([q.row(t, [(q.gate(q.half), q.L + int(n), 1), (q.gate(q.half, 360.0 * ((det * t) % 1.0)), q.L, 1)]) for n, t in zip(w, x)], a.avg[4], 'ramsey')
     keep(q, 'ramsey', x, z)
     y, err = axis(z)
     fit = F.damped_cos(x, y, err)
@@ -623,6 +639,98 @@ def ramsey(q, a):
     print('  the drive was off by %+.4f MHz (the scan tells offsets between %.2f and %.2f MHz)' % (det - f, det - half, det))
     use(q, 'ramsey', 'f_q', q.f_q + det - f, df, 'MHz', q.fake and q.fake.true.f_q, 0.003)
     use(q, 'ramsey', 't2_us', *fit['params']['T2'], unit='us', planted=q.fake and q.fake.true.t2, tol=0.15 * (q.fake.true.t2 if q.fake else 0))
+    return True
+
+
+def population(q, rows, avg, what):
+    """(excited fraction between the rows prepared in g and in e, its error) of the rows after those two."""
+    z, _ = q.acquire([q.row(0), q.row(1, [(q.gate(q.pi_amp), q.L, 1)])] + rows, avg, what)
+    m = np.array([v.mean() for v in z])
+    u = (m[1] - m[0]) / abs(m[1] - m[0]) ** 2
+    s, e = ((m - m[0]) * np.conj(u)).real, np.array([np.std((v * np.conj(u)).real) / np.sqrt(len(v)) for v in z])
+    return s[2:], np.maximum(e[2:], 1e-4)
+
+
+def small_angle(model, s, err, span):
+    """The angle in +-span for which s = offset + model(angle), and its error (offset free)."""
+    w = 1 / err ** 2
+
+    def chi2(d):
+        r = s - model(d)
+        return float((w * (r - (w * r).sum() / w.sum()) ** 2).sum())
+    x = np.linspace(-span, span, 401)
+    d = x[int(np.argmin([chi2(v) for v in x]))]
+    h = span / 200
+    x = np.linspace(d - h, d + h, 201)
+    d = float(x[int(np.argmin([chi2(v) for v in x]))])
+    bend = (chi2(d + h) + chi2(d - h) - 2 * chi2(d)) / h ** 2
+    return d, float(np.sqrt(2 / bend * max(1.0, chi2(d) / max(len(s) - 2, 1)))) if bend > 0 else np.inf
+
+
+def drag(q, a):
+    """The DRAG factor for which a pi pulse turns about an axis in the plane: n pairs (pi, -pi), then a half pulse about +-Y. An axis that
+    is tilted out of the plane makes each pair a small turn about Y; amplitude errors cancel in a pair. The difference of the two rows is
+    the sine of all pairs' turn. (From the equator, after a half pulse about X, the state would lie along Y and show nothing.)"""
+    x0, span = q.drag_ns, a.drag_span
+    for n in (2, 8):
+        x, y, ye = np.linspace(x0 - span, x0 + span, 7), [], []
+        for b in x:
+            q.drag_ns = float(b)
+            q.layout()
+            pairs = [(q.gate(q.pi_amp), q.L, 1), (q.gate(q.pi_amp, 180), q.L, 1)] * n
+            s, e = population(q, [q.row(p, pairs + [(q.gate(q.half, p), q.L, 1)]) for p in (90, 270)], a.avg[4], 'drag, %d pairs, %.2f ns' % (n, b))
+            y.append(s[0] - s[1])
+            ye.append(float(np.hypot(*e)))
+        x, y, ye = x, np.array(y), np.array(ye)
+        best = None                                                              # y = A sin(k (x - x0)), A = 1: k from a grid, then x0
+        for k in np.linspace(-1.5, 1.5, 601) * np.pi / 2 / span:
+            for c in np.linspace(x[0], x[-1], 81):
+                v = float((((y - np.sin(k * (x - c))) / ye) ** 2).sum())
+                if best is None or v < best[0]:
+                    best = (v, k, c)
+        v, k, c = best
+        x0, dx = float(c), float(np.sqrt(max(1.0, v / 5) / np.sum((k / ye) ** 2 * np.cos(k * (x - c)) ** 2)) if k else np.inf)
+        ok = np.isfinite(dx) and dx < span / 4 and v < 40 * 5
+        print('  %d pairs: no tilt at %.3f +- %.3f ns; %.2f degrees per pi pulse and ns (chi2 %.0f of 5)' % (n, x0, dx, np.degrees(k) / 2 / n, v))
+        if not ok:
+            break
+        q.phase_ns, span = np.degrees(k) / 2 / n, max(span / 4, 4 * dx)
+    q.res.check('%s drag: the tilt of a pi pulse goes through zero in the scan' % q.name, bool(ok), [x0, dx], 'an error below a quarter of the scan')
+    if not ok:
+        q.drag_ns = q.spec.get('drag_ns') or a.drag_ns
+        q.layout()
+        return False
+    use(q, 'drag', 'drag_ns', x0, dx, 'ns')
+    q.layout()
+    q.res.measure('%s drag: turn by a tilted pi pulse' % q.name, [q.phase_ns, abs(q.phase_ns) * dx], 'degrees per ns, error in degrees')
+    return True
+
+
+def fine(q, a):
+    """Amplitudes of the 90 and of the 180 degree pulse, each from trains that add up its error: 1, 3, 5, .. half pulses end on the
+    equator, a half pulse and 0, 1, 2, .. pi pulses too; the errors tip them up and down in turn."""
+    if not q.half_amp:
+        q.half_amp = q.pi_amp / 2
+    for top in (9, 33):
+        m = np.unique(np.round(np.linspace(0, (top - 1) // 2, 9)).astype(int)) * 2 + 1
+        s, e = population(q, [q.row(int(k), [(q.gate(q.half), q.L, int(k))]) for k in m], a.avg[4], 'fine, up to %d half pulses' % top)
+        sign = np.where((m // 2) % 2, -1, 1)
+        dh, eh = small_angle(lambda d: 0.5 * sign * np.sin(m * d), s, e, 1.5 / top)
+        use(q, 'fine, %d half pulses' % top, 'half_amp', q.half / (1 + dh / (np.pi / 2)), q.half * eh / (np.pi / 2))
+        k = np.unique(np.round(np.linspace(0, top - 1, 9)).astype(int))
+        s, e = population(q, [q.row(int(j), [(q.gate(q.half), q.L, 1)] + ([(q.gate(q.pi_amp), q.L, int(j))] if j else [])) for j in k], a.avg[4], 'fine, up to %d pi pulses' % (top - 1))
+        sign = np.where(k % 2, -1, 1)
+        dp, ep = small_angle(lambda d: 0.5 * sign * np.sin(k * d), s, e, 1.5 / top)
+        use(q, 'fine, %d pi pulses' % (top - 1), 'pi_amp', q.pi_amp / (1 + dp / np.pi), q.pi_amp * ep / np.pi)
+        print('  the 90 degree pulse was off by %+.2f +- %.2f degrees, the 180 degree pulse by %+.2f +- %.2f' % tuple(np.degrees([dh, eh, dp, ep])))
+    q.res.measure('%s fine: last correction of the 90 and 180 degree pulse' % q.name, [float(np.degrees(v)) for v in (dh, eh, dp, ep)], 'degrees: value, error, value, error')
+    q.res.check('%s fine: the last correction is small' % q.name, max(abs(dh), abs(dp)) < np.radians(1.5) + 4 * max(eh, ep), [round(float(np.degrees(v)), 2) for v in (dh, dp)], 'below 1.5 degrees')
+    if q.fake:
+        t, c = q.fake.true, q.args.fake_compress                                 # what turns half as far on the simulated line
+        h = np.linspace(0.4, 0.6, 2001) * t.pi
+        h = float(h[np.argmin(abs(h * (1 + c) / (1 + c * (h / t.pi) ** 2) - t.pi / 2))])
+        q.res.check('%s: planted 90 degree amplitude comes back' % q.name, abs(q.half / h - 1) < 0.01, round(q.half, 5), round(h, 5))
+        q.res.check('%s: planted 180 degree amplitude comes back' % q.name, abs(q.pi_amp / t.pi - 1) < 0.01, round(q.pi_amp, 5), round(t.pi, 5))
     return True
 
 
@@ -800,7 +908,7 @@ def body(board, args, res):
             q.name, 'gates on ' + q.t_drv['name'] if q.t_drv else 'no gates', q.t_read['name'], q.nread, q.rpiece / q.g, q.ro['name'], q.nsamp / q.fs_adc * 1e3, q.woff / q.g))
         qs.append(q)
         for step in [x for x in STEPS if x in args.steps]:
-            if step in ('ramsey', 't1', 'shots') and not q.pi_amp:
+            if step in ('ramsey', 'drag', 'fine', 't1', 'shots') and not q.pi_amp:
                 res.check('%s %s: the pi amplitude is known' % (q.name, step), False, None, 'rabi before it, or --pi-amp')
                 break
             if not globals()[step](q, args) and not args.keep_going:
