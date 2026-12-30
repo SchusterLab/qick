@@ -3107,3 +3107,5 @@ them out because the averager's table was in UltraRAM, of which 90 % is used; in
 is a coupler tone here). `s3_avg` and `q2t05_avg` played only on channel 0 (DAC 20 on BF5): the readout tone is an argument now, by default the image's readout tone. An amplitude
 scan stopped at 0.05 and `q2t09` refused a given pi amplitude above it, a leftover of the old limits: a scan now reaches 2.5 times the given pi amplitude. All tests that need an
 averager or a capture pass as dry runs on this image, except `q2t02` and `q2t03`, which need two tones on one channel.
+
+2026-12-30 `bf5-trace` is built: setup +0.008 ns, hold +0.007 ns, bus skew met, after two polish rounds (the second placement ended at -0.024). Eight board tests pass as dry runs on the delivered files. Not on a board.
