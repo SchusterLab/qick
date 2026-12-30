@@ -3083,7 +3083,7 @@ The branch has `lab/qick2-stream` merged, so the qubit tests run on the 16-chann
 - Dry runs on the delivered files, planted values against found: `bf5` f_r +0.350 MHz: 0.356(7), f_q +3.3000: 3.2989(10), pi amplitude 0.230: 0.2298(5), T2* 12 us: 12.0(9), T1 40 us: 41.0(1.7).
   `bf1-four-chips`, two qubits: all planted values back too. Six and three other seeds pass. A start to the wrong player, late commands and exchanged qubits are seen.
 - The sign of the Ramsey correction (qubit = drive + detuning - fringe) rests on the simulated qubit's phase convention, as in `q2t29_lanes`. On a board: run `ramsey` twice, the second time the offset must be near zero.
-- `q2t28_track` (part lock) can fail in a dry run: the planted frequency wander is averaged over few runs, and the limit is tight (1 of 3 seeds; without wander it passes). Not caused by these images.
+- `q2t28_track`: the parts slope and lock failed in some dry runs, because the qubit's planted wander (4 kHz) did not average out over four runs. Slope takes 32 shorter runs and counts the scatter between them in its error, lock takes 12 runs and its limit follows the measured wander. With the loop off lock still fails.
 - Not on a board.
 
 2026-12-29 q2t30_cal: with the pulse values expected on BF5 the finer qubit scan (step 0.45 MHz, about three turns on
