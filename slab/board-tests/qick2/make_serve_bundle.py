@@ -27,8 +27,8 @@ TESTS = ["q2t00_identify", "q2t01_tone", "q2t02_overlap", "q2t03_conductor", "q2
          "q2t11_envelopes", "q2t12_chirp", "q2t13_frames", "q2t14_reset",
          "q2t15_rb", "q2t16_stress", "q2t17_stream",
          "q2t18_condstream", "q2t19_frames", "q2t20_bits", "q2t26_follow",
-         "q2t21_rb", "q2t22_reset", "q2t23_readout", "q2t24_ef", "q2t25_until", "q2t27_qutrit", "q2t28_track", "q2t29_lanes", "q2t30_cal"]
-PROGRAMS = ["s3_rbstream", "s3_rounds", "s3_until", "s3_track", "s3_lanes", "s3_cal"]   # sw/: of q2t21, q2t22 to 24, q2t25, q2t28, q2t29 and q2t30
+         "q2t21_rb", "q2t22_reset", "q2t23_readout", "q2t24_ef", "q2t25_until", "q2t27_qutrit", "q2t28_track", "q2t29_lanes", "q2t30_cal", "q2seq"]
+PROGRAMS = ["s3_rbstream", "s3_rounds", "s3_until", "s3_track", "s3_lanes", "s3_cal", "s3_seq"]   # sw/: of q2t21, q2t22 to 24, q2t25, q2t28, q2t29, q2t30 and q2seq
 OUTPUTS = ["*.json", "*.npz", "*.png"]
 
 
@@ -64,6 +64,7 @@ def main(delivery, out):
                                  "{image}/board-tests/qick2/%s.py" % name, "--image", "{image}/img", "--out", "{out}"],
                          "timeout_s": 3600, "outputs": OUTPUTS,
                          "note": "QICK II board test %s (source %s); add its arguments" % (name, commit[:9])}
+    entries["qexp"] = dict(entries["q2seq"], note="labdev's sequence descriptions (--cfg-z TEXT; out.npz), source %s" % commit[:9])
     json.dump(entries, open(os.path.join(out, "entries.json"), "w"), indent=1)
     sha = lambda f: hashlib.sha256(open(os.path.join(out, f), "rb").read()).hexdigest()   # noqa: E731
     json.dump(dict(name=os.path.basename(os.path.abspath(out)), kind="qick2", bit="image.bit", hwh="image.hwh", bundle="bundle.tgz", entries=entries,

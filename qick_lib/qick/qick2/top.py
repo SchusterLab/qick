@@ -836,6 +836,17 @@ class Qick2Core:
             r.write(COND_REGS['LDATA'], int(v) & 0xFFFFFFFF)
             self._cond_wait(r)
 
+    def cond_write(self, offset, values):
+        """Write 32-bit words into the conductor's RAM from byte ``offset`` on (data of a program: s3_seq's events). Holds the conductor."""
+        r = self.regions['cond']
+        if offset % 4 or offset + 4 * len(values) > self.desc['conductor']['memory_kb'] * 1024 - PARAMS_OFFSET:
+            raise ValueError('the words do not fit below the parameter block')
+        r.write(COND_REGS['CTRL'], 0)
+        r.write(COND_REGS['LADDR'], offset)
+        for v in values:
+            r.write(COND_REGS['LDATA'], int(v) & 0xFFFFFFFF)
+            self._cond_wait(r)
+
     def cond_read(self, offset, n):
         """n 32-bit words of the conductor's RAM from byte ``offset`` on (what a program left there). Holds the conductor: after its end."""
         r = self.regions['cond']

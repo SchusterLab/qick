@@ -3284,3 +3284,10 @@ So on hardware the new generator's case rests on what it costs and enables (fewe
 
 - A drive line that saturates makes half the pi amplitude the wrong 90 degree pulse, so the two amplitudes are now found separately, from trains of pulses.
 - Checked on the simulated transmon only, with three strengths of saturation: DRAG 0.46 to 0.53 ns where 0.47 is ideal; planted amplitudes come back within 1 %. Not yet run on a qubit.
+
+## 2026-12-30 labdev's experiments on QICK II
+
+- labdev's experiments all hand a description of the sequence to one function, so the backend is that function for QICK II: the experiments stay as they are.
+- What a shot does is data, not a program: per sweep point a list of timed events (start a block, open a window, decide on a bit) that one small conductor program plays. Pulses closer than
+  2 us are one block of the player, so the conductor's speed does not limit the gate rate.
+- On the emulator and a simulated qubit: Rabi, T1, Ramsey, a resonator scan, active reset, heralds, readout windows, simultaneous pulses, 300 pulses in a shot, 401 points. Not yet on a board.

@@ -1,0 +1,528 @@
+"""Measurements on a QICK II image from a description of the sequence: the compiler behind labdev's experiments.
+
+``compile_cfg(desc, cfg)`` takes the description labdev's generic program takes (board_side/qexp.py in the labdev repository: 'ro', 'seq',
+'reset', 'steps', 'steps2', 'reps', 'rounds', 'relax', 'x', 'shots') and gives a ``Plan``: per sweep point the pulses of every tone and the
+readout windows, in G cycles, and those points packed into chunks that fit the players' tables and the conductor's memory. ``collect``
+turns the windows' sums into what qexp.run returns. The conductor program is slab/board-tests/qick2/sw/s3_seq.c, the board side q2seq.py.
+
+Differences from a tProc image:
+  * 'gen' and 'ch' are names of the image's tones and readouts ('qubit.drive', 'ro0'), or their numbers;
+  * pulses and windows start on whole G cycles (G = 15.36 MHz x N, 1.8 ns at N = 36; windows on even ones); lengths too. 'x' is what was played;
+  * the Nyquist zone follows from the frequency ('nqz' is not used), there is no digital mixer;
+  * a pulse may have 'drag' (ns): Q = drag x dI/dt, for 'gauss';
+  * shots are always on the scale of the averages (shots_correction 1, 0, 0);
+  * a reset's pi pulse comes read_wait + wait after its window, but not before DECIDE G cycles after it.
+What is not made raises ``Unsupported`` with its name, before anything plays."""
+import json
+
+import numpy as np
+
+from .player_emu import Fixed, Tables                                            # noqa: F401  (Fixed: for users of the tables)
+
+EVENTS = 4096                     # byte offset of the event list in the conductor's RAM (s3_seq.c Q2_EVENTS)
+PARAMS = 2048                     # the RAM's end that is not ours (parameters, stack)
+LEAD = 3000                       # G cycles an event is sent before its time
+DECIDE = 600                      # G cycles from the end of a reset's window to its pulse, at least
+JOIN = 1200                       # pulses of a tone closer than this are one block of the player
+RESULTS = 1000                    # windows of one run: the readout's memory holds 1024
+AFTER = 0.01                      # us between items that follow each other, as qexp
+MOST = dict(pulses=256, blocks=256, entries=4096)
+
+
+class Unsupported(ValueError):
+    """The description asks for something this backend does not make."""
+
+
+def value(v, k, n, k2, n2):
+    """A number of the description at point k of n (and k2 of n2 of the inner sweep)."""
+    if isinstance(v, dict):
+        if set(v) == {'sweep'}:
+            a, b = v['sweep']
+            return a if n == 1 else a + (b - a) * k / (n - 1)
+        if set(v) == {'sweep2'}:
+            a, b = v['sweep2']
+            return a if n2 == 1 else a + (b - a) * k2 / (n2 - 1)
+        raise Unsupported('a swept value is {"sweep": [a, b]} or {"sweep2": [a, b]}, not %s' % v)
+    return v
+
+
+RO_KEYS = {'gen', 'nqz', 'ch', 'freq', 'gain', 'length', 'pulse_length', 'trig_offset', 'phase', 'phrst', 'ro_phrst', 'windows', 'window_gap',
+           'with', 'adc_freq', 'weights', 'mixer_freq', 'lo'}
+PULSE_KEYS = {'type', 'name', 'gen', 'nqz', 'style', 'freq', 'gain', 'phase', 'length', 'sigma', 'nsigma', 'at', 'same_as', 'span', 'taper', 'amp',
+              'env_phase', 'drag', 'phrst', 'mixer_freq'}
+
+
+class Compiler:
+    def __init__(self, desc, cfg):
+        self.desc, self.cfg = desc, cfg
+        c = desc['clocks']
+        self.g, self.fs, self.fsa = c['G_MHz'], c['dac_fs_MSps'], c['adc_fs_MSps']            # cycles, samples per us
+        self.steps, self.steps2 = int(cfg.get('steps') or 1), int(cfg.get('steps2') or 1)
+        if cfg.get('steps2') and not (cfg.get('steps') and cfg.get('shots')):
+            raise ValueError('steps2 (a second, inner sweep loop) needs steps and shots')
+        ro = self.ro = dict(cfg['ro'])
+        for k in ('weights', 'adc_freq'):
+            if ro.get(k) is not None:
+                raise Unsupported("QICK II backend: ro '%s' is not made yet" % k)
+        self._known(ro, RO_KEYS, 'ro')
+        if cfg.get('decimated'):
+            raise Unsupported('QICK II backend: decimated traces are not made yet')
+        self.read, self.adc = self.tone(ro['gen']), self.readout(ro['ch'])
+        self.env = {}                                                            # tone -> {'at': words used, 'have': {shape: (address, words)}, 'data': [..]}
+        self.waves = {}
+        self.names = {}
+        self._reset_cfg()
+        self._scan()
+
+    # ---------------------------------------------------------------- names
+    def _known(self, d, keys, what):
+        bad = set(d) - keys
+        if bad:
+            raise Unsupported('QICK II backend: %s does not take %s' % (what, ', '.join(sorted(bad))))
+        for k in ('phrst', 'ro_phrst'):
+            if d.get(k):
+                raise Unsupported("QICK II backend: '%s' (phase resets) is not made: pulses are phase coherent without it" % k)
+
+    def _find(self, lst, x, what):
+        for d in lst:
+            if d['name'] == x or (not isinstance(x, str) and d['index'] == x):
+                return d
+        raise ValueError('this image has no %s %r; it has %s' % (what, x, ', '.join(d['name'] for d in lst)))
+
+    def tone(self, x):
+        t = self._find(self.desc['tones'], x, 'tone')
+        if t.get('multi'):
+            raise Unsupported('QICK II backend: tone %s is a multi-tone block' % t['name'])
+        return t
+
+    def readout(self, x):
+        return self._find(self.desc['readouts'], x, 'readout')
+
+    # ---------------------------------------------------------------- numbers
+    def cyc(self, us):
+        return int(round(us * self.g))
+
+    def freq_word(self, mhz):
+        return int(round(mhz / self.fs * 2 ** 32)) & 0xFFFFFFFF
+
+    @staticmethod
+    def turns(deg):
+        return int(round(deg / 360.0 * 2 ** 32)) & 0xFFFFFFFF
+
+    def gain_word(self, x, what):
+        if not -1 <= x <= 1:
+            raise ValueError('%s: gain %g is beyond full scale' % (what, x))
+        return int(round(x * 32767))
+
+    # ---------------------------------------------------------------- envelopes
+    def shape(self, t, key, make):
+        """(address, words) of an envelope in the tone's memory."""
+        e = self.env.setdefault(t['index'], dict(at=0, have={}, data=[]))
+        if key not in e['have']:
+            y = np.asarray(make(), dtype=complex)
+            y = np.concatenate([y, np.zeros(-len(y) % 16)])
+            if max(np.abs(y.real).max(), np.abs(y.imag).max()) > 32767.5:
+                raise ValueError('an envelope on %s is beyond full scale (drag too large?)' % t['name'])
+            n = len(y) // 16
+            if e['at'] + n > t['generator']['env_words']:
+                raise ValueError('the envelopes of tone %s do not fit its memory (%d words of 16 samples): %d more needed after %d'
+                                 % (t['name'], t['generator']['env_words'], n, e['at']))
+            e['have'][key] = (e['at'], n)
+            e['data'].append(y)
+            e['at'] += n
+        return e['have'][key]
+
+    def flat(self, t):
+        """The flat piece constant pulses are made of: it takes what the shaped ones leave, at most 256 words."""
+        e = self.env.setdefault(t['index'], dict(at=0, have={}, data=[]))
+        if ('flat',) not in e['have']:
+            n = min(256, t['generator']['env_words'] - e['at'])
+            if n < 16:
+                raise ValueError('the envelopes of tone %s leave no room for its constant pulses' % t['name'])
+            self.shape(t, ('flat',), lambda: np.full(16 * n, 32767.0))
+        return e['have'][('flat',)]
+
+    def shaped(self, t, s):
+        """(address, words) for a pulse item with an envelope of its own; None for a constant one."""
+        st = s['style']
+        if st == 'const':
+            return None
+        if st == 'gauss':
+            if any(isinstance(s.get(k), dict) for k in ('sigma', 'nsigma', 'drag')):
+                raise Unsupported('QICK II backend: a swept sigma or drag is not made (one job per value)')
+            sig, ns, drag = float(s['sigma']), float(s.get('nsigma', 4)), float(s.get('drag') or 0.0)
+
+            def make():
+                n = max(2, 2 * int(round(sig * ns * self.g / 2))) * 16
+                x, si = np.arange(n) - (n / 2 - 0.5), sig * self.fs
+                y = 32767 * np.exp(-x ** 2 / (2 * si ** 2))
+                return y + 1j * (drag * 1e-3 * self.fs) * (-x / si ** 2) * y
+            return self.shape(t, ('gauss', sig, ns, drag), make)
+        if isinstance(s.get('length'), dict):
+            raise Unsupported('QICK II backend: a swept length of a %s pulse is not made' % st)
+        n = max(1, self.cyc(float(s['length']))) * 16
+        if st == 'chirp':
+            span, taper = float(s['span']), float(s.get('taper', 0.1))
+
+            def make():
+                x = (np.arange(n) + 0.5) / self.fs
+                T = n / self.fs
+                ph = 2 * np.pi * (-0.5 * span * x + 0.5 * span / T * x ** 2)
+                tp = max(1, int(round(taper * n)))
+                w = np.ones(n)
+                w[:tp] = 0.5 * (1 - np.cos(np.pi * (np.arange(tp) + 0.5) / tp))
+                w[-tp:] = w[:tp][::-1]
+                return 32767 * w * np.exp(1j * ph)
+            return self.shape(t, ('chirp', n, span, taper), make)
+        if st == 'shaped':
+            def make():
+                u = (np.arange(n) + 0.5) / n
+                am = np.clip(np.interp(u, np.linspace(0, 1, len(s['amp'])), np.asarray(s['amp'], float)), 0, 1)
+                ph = np.interp(u, np.linspace(0, 1, len(s['env_phase'])), np.asarray(s['env_phase'], float)) if s.get('env_phase') else np.zeros(n)
+                return 32767 * am * np.exp(1j * ph)
+            return self.shape(t, ('shaped', n, json.dumps([s['amp'], s.get('env_phase')])), make)
+        raise Unsupported('QICK II backend: pulse style %r' % (st,))
+
+    # ---------------------------------------------------------------- the description
+    def _reset_cfg(self):
+        self.rst, r = None, self.cfg.get('reset')
+        if not any(s['type'] == 'reset' for s in self.cfg.get('seq', [])):
+            return
+        if not isinstance(r, dict) or 'threshold' not in r or 'pi' not in r:
+            raise ValueError("a reset item needs cfg['reset'] = {threshold, pi, rounds?, phase?, wait?, read_wait?, ef?}")
+        self._known(r, {'threshold', 'pi', 'rounds', 'phase', 'wait', 'read_wait', 'ef'}, 'reset')
+        if any(isinstance(v, dict) for k, v in r.items() if k not in ('pi', 'ef')) or any(isinstance(self.ro.get(k), dict) for k in ('freq', 'gain', 'length', 'trig_offset', 'pulse_length', 'phase')):
+            raise ValueError('active reset: its settings and the readout\'s must be fixed, not swept')
+        if 'windows' in self.ro:
+            raise ValueError('active reset with readout windows: not made')
+        self.rst = dict(rounds=int(r.get('rounds', 1)), phase=float(r.get('phase', self.ro.get('phase') or 0)), wait=float(r.get('wait', 0.5)),
+                        read_wait=float(r.get('read_wait', 0.1)), threshold=float(r['threshold']), pi=r['pi'], ef=r.get('ef'))
+        if not 1 <= self.rst['rounds'] <= 8:
+            raise ValueError('reset.rounds is 1 to 8')
+
+    def _scan(self):
+        """Every shaped envelope first (the flat piece takes the rest); names of the pulses; what is refused."""
+        items = [s for s in self.cfg.get('seq', []) if s['type'] == 'pulse'] + list(self.ro.get('with') or [])
+        if self.rst:
+            items += [p for p in (self.rst['pi'], self.rst['ef']) if p]
+        for s in items:
+            self._known(s, PULSE_KEYS, 'pulse %r' % s.get('name'))
+            if s.get('same_as'):
+                continue
+            if s['name'] in self.names and self.names[s['name']] is not s and self.names[s['name']] != s:
+                raise ValueError('two different pulses are named %r' % s['name'])
+            self.names[s['name']] = s
+            self.shaped(self.tone(s['gen']), s)
+        for s in self.cfg.get('seq', []):
+            if s['type'] == 'measure':
+                self._known(s, {'type', 'freq', 'gain', 'phase', 'pulse_length'}, 'a measure item')
+            elif s['type'] == 'acquire':
+                raise Unsupported("QICK II backend: 'acquire' items are not made yet")
+            elif s['type'] not in ('pulse', 'delay', 'reset'):
+                raise ValueError('unknown sequence item type %r' % s['type'])
+
+    def row(self, k, k2=0):
+        """One sweep point: dict(pulses [(tone, start, record)], events, windows, period, played). Times in G cycles from the shot's start."""
+        v = lambda x: value(x, k, self.steps, k2, self.steps2)                    # noqa: E731
+        ro, g = self.ro, self.g
+        pulses, wins, decide, played = [], [], [], {}
+        ref = end = 0
+
+        def play(t, s, at, only_if=None):
+            """A pulse item at cycle `at`: its end. only_if: number of the window whose bit decides."""
+            f, gain, ph = float(v(s['freq'])), float(v(s['gain'])), float(v(s.get('phase') or 0))
+            fw = self.freq_word(f)
+            w = dict(freq=fw, phase=self.turns(ph), gain=self.gain_word(gain, s['name']))
+            a = self.shaped(t, s)
+            if a is None:
+                n = max(1, self.cyc(float(v(s['length']))))
+                a0, most = self.flat(t)
+                rec, at0, left = [], at, n
+                while left:
+                    m = min(left, most)
+                    if 0 < left - m < 2:                                         # a rest too short to follow
+                        m -= 2
+                    rec.append((at0, dict(w, env=a0, dur=16 * m)))
+                    at0, left = at0 + m, left - m
+            else:
+                n, rec = a[1], [(at, dict(w, env=a[0], dur=16 * a[1]))]
+            played[s['name']] = dict(freq=((fw / 2 ** 32) + round(f / self.fs - fw / 2 ** 32)) * self.fs, gain=w['gain'] / 32767.0, phase=ph, length=n / g)
+            if only_if is None:
+                pulses.extend((t['index'], a0, p) for a0, p in rec)
+            else:
+                decide.append((only_if, t['index'], rec))
+            return at + n
+
+        def readout(at, over, name, phase=None, bit=False, windows=1):
+            """The readout pulse at `at` and its window(s): the end of both."""
+            f = float(v(over.get('freq', ro['freq'])))
+            fw, pinc, f = matched(f, self.fs, self.fsa)
+            pl = over.get('pulse_length', ro.get('pulse_length'))
+            n = max(8, 8 * int(round(float(v(ro['length'])) * self.fsa / 8)))
+            wl = n / self.fsa * g                                                # G cycles, not always whole
+            trig, gap = float(v(ro['trig_offset'])), float(ro.get('window_gap') or 0.0)
+            step = 2 * int(np.ceil((wl + gap * g) / 2 - 1e-9))
+            L = float(v(pl)) if pl is not None else float(v(ro['length'])) if windows == 1 else ((windows - 1) * step + wl) / g
+            s = dict(style='const', name=name, freq=f, gain=over.get('gain', ro['gain']), phase=ro.get('phase') or 0 if phase is None else phase, length=L)
+            if 'phase' in over:
+                s['phase'] = over['phase']
+            e = play(self.read, s, at)
+            played[name]['freq'] = f
+            for j in range(windows):
+                t = at + 2 * int(round(trig * g / 2)) + j * step
+                thr = int(round(self.rst['threshold'] * n)) if bit else (1 << 47) - 1
+                wins.append(dict(t=t, pinc=pinc, phase=0, n=n, thr=thr, kind='r' if bit else 'm', length=wl))
+                e = max(e, int(np.ceil(t + wl)))
+            return e
+
+        after, nm, group, tags = False, 0, None, {}
+        for s in self.cfg.get('seq', []):
+            ty = s['type']
+            if ty == 'pulse':
+                p = self.names[s['same_as']] if s.get('same_as') else s
+                if 'at' in s:
+                    if group is None:
+                        raise ValueError("pulse %r has 'at' but does not follow a pulse" % s.get('name'))
+                    at = ref + self.cyc(float(v(s['at'])))
+                    if at < ref:
+                        raise ValueError("pulse %r: 'at' is an offset >= 0" % s.get('name'))
+                else:
+                    if after:
+                        ref = end + self.cyc(AFTER)
+                    at, group = ref, True
+                end = max(end, play(self.tone(p['gen']), p, at))
+                after = True
+            elif ty == 'delay':
+                n = max(0, self.cyc(float(v(s['t']))))
+                if s.get('tag'):
+                    tags[s['tag']] = n / g
+                ref = end = max(end, ref) + n
+                after, group = False, None
+            elif ty == 'measure':
+                if after:
+                    ref = end + self.cyc(AFTER)
+                ref = 2 * -(-ref // 2)
+                end = max(end, readout(ref, s, 'ro_m%d' % nm))
+                nm, after, group = nm + 1, True, None
+            else:                                                                # reset
+                r = self.rst
+                if after:
+                    ref = end + self.cyc(AFTER)
+                for j in range(r['rounds']):
+                    if j and r['ef']:
+                        ref = max(end, play(self.tone(r['ef']['gen']), r['ef'], ref)) + self.cyc(AFTER)
+                    ref = 2 * -(-ref // 2)
+                    end = readout(ref, {}, 'ro_rst', phase=r['phase'], bit=True)
+                    ref = end + max(self.cyc(r['read_wait'] + r['wait']), DECIDE)
+                    end = play(self.tone(r['pi']['gen']), r['pi'], ref, only_if=len(wins) - 1)
+                    ref = end = end + self.cyc(AFTER)
+                after, group = False, None
+        if after:
+            ref = end + self.cyc(AFTER)
+        ref = 2 * -(-ref // 2)
+        nw = int(ro.get('windows') or 1)
+        end = max(end, readout(ref, {}, 'ro', windows=nw))
+        for x in wins[-nw:]:
+            x['kind'] = 'f'
+        for p in ro.get('with') or []:
+            end = max(end, play(self.tone(p['gen']), p, ref + self.cyc(float(v(p['at'])))))
+        period = 2 * int(np.ceil((end + float(self.cfg.get('relax') or 0) * g) / 2)) + 200
+        self._check(pulses, decide, wins)
+        return dict(pulses=pulses, decide=decide, wins=wins, period=period, played=played, tags=tags,
+                    win_t=[(w['t'] - ref) / g for w in wins[-nw:]], win_length=wins[-1]['length'] / g)
+
+    def _check(self, pulses, decide, wins):
+        by = {}
+        for t, at, p in pulses + [(t, at, p) for _, t, rec in decide for at, p in rec]:
+            by.setdefault(t, []).append((at, at + p['dur'] // 16))
+        for t, x in by.items():
+            x.sort()
+            for a, b in zip(x, x[1:]):
+                if b[0] < a[1]:
+                    raise ValueError('two pulses on tone %s overlap: %.4f us and %.4f us after the shot\'s start' % (self.desc['tones'][t]['name'], a[0] / self.g, b[0] / self.g))
+        w = sorted((x['t'], x['length']) for x in wins)
+        if any(b[0] < a[0] + a[1] - 1e-6 for a, b in zip(w, w[1:])):
+            raise ValueError('two readout windows overlap')
+
+    def blocks(self, row):
+        """A row's events in the order they are sent: [(time, op, target, what)], what a block (a tuple of (dt, pulse)) or a window."""
+        ev, by = [], {}
+        fix = lambda p: tuple(sorted(p.items()))                                 # noqa: E731
+        for t, at, p in sorted(row['pulses'], key=lambda x: (x[0], x[1])):
+            b = by.setdefault(t, [])
+            if b and at - (b[-1][1][-1][0] + b[-1][0]) < JOIN and at - b[-1][0] < 60000:
+                b[-1][1].append((at - b[-1][0], fix(p)))
+            else:
+                b.append((at, [(0, fix(p))]))
+        for t, bs in by.items():
+            ev += [(at, 1, t, tuple(x)) for at, x in bs]
+        for i, t, rec in row['decide']:
+            ev.append((rec[0][0], 4, t, tuple((at - rec[0][0], fix(p)) for at, p in rec)))
+            if len(rec) and rec[-1][0] - rec[0][0] > 60000:
+                raise Unsupported('a reset pulse longer than 100 us')
+        for x in row['wins']:
+            ev.append((x['t'], 3 if x['kind'] == 'r' else 2, self.adc['target'], (x['pinc'], x['phase'], x['n'], x['thr'])))
+        return sorted(ev, key=lambda e: (e[0], e[1]))
+
+
+def matched(f, fs_dac, fs_adc):
+    """top.matched_words, with the frequency that is played."""
+    from . import top
+    gw, rw, fr = top.matched_words(f, fs_dac, fs_adc)
+    return gw, rw, fr
+
+
+class Chunk:
+    """Some rows and the tables that play them."""
+
+    def __init__(self, comp, first):
+        self.c, self.first, self.rows, self.ev = comp, first, [], []
+        self.pulses, self.blocks, self.tpl, self.words, self.nwin = {}, {}, {}, 0, 0
+
+    def add(self, row):
+        """Take one more row if everything still fits."""
+        ev = self.c.blocks(row)
+        pu = {t: dict(x) for t, x in self.pulses.items()}
+        bl = {t: dict(x) for t, x in self.blocks.items()}
+        tp = dict(self.tpl)
+        for _, op, t, x in ev:
+            if op in (1, 4):
+                p, b = pu.setdefault(t, {}), bl.setdefault(t, {})
+                for _, w in x:
+                    p.setdefault(w, len(p))
+                b.setdefault(x, len(b))
+            else:
+                tp.setdefault(x, len(tp))
+        words = self.words + 2 + 2 * len(ev)
+        room = (self.c.desc['conductor']['memory_kb'] * 1024 - PARAMS - EVENTS) // 4
+        nwin = self.nwin + len(row['wins'])
+        if (any(len(p) > MOST['pulses'] for p in pu.values()) or any(len(b) > MOST['blocks'] or sum(map(len, b)) > MOST['entries'] for b in bl.values())
+                or len(tp) > self.c.adc['templates'] or words > room or nwin > RESULTS):
+            return False
+        self.pulses, self.blocks, self.tpl, self.words, self.nwin = pu, bl, tp, words, nwin
+        self.rows.append(row)
+        self.ev.append(ev)
+        return True
+
+    def finish(self, player_cfg):
+        """tables {tone: Tables}, templates [(pinc, phase, n, thr)], events (words)."""
+        self.tables = {}
+        for t in {**self.blocks}:
+            tb = self.tables[t] = Tables(player_cfg(t))
+            for w in self.pulses[t]:
+                tb.pulse(**dict(w))
+            for b in self.blocks[t]:
+                tb.block([(self.pulses[t][w], dt) for dt, w in b], length=max(8, b[-1][0] + 2))
+        self.templates = list(self.tpl)
+        self.events = []
+        for row, ev in zip(self.rows, self.ev):
+            self.events += [len(ev), row['period']]
+            for at, op, t, x in ev:
+                self.events += [op | t << 4 | (self.blocks[t][x] if op in (1, 4) else self.tpl[x]) << 12, at]
+        return self
+
+    def params(self, passes):
+        return [passes * len(self.rows), LEAD, len(self.rows)]
+
+    def expected(self, passes):
+        """(tags, window times after the first one's (G), pulses per tone without the resets', reset pulses [(window, tone, pulses)], seconds)."""
+        tags, t, T, n, count, cond = [], [], 0, 0, {k: 0 for k in self.tables}, []
+        for _ in range(passes):
+            for row, ev in zip(self.rows, self.ev):
+                last = None
+                for at, op, tg, x in ev:
+                    if op == 1:
+                        count[tg] += len(x)
+                    elif op == 4:
+                        cond.append((last, tg, len(x)))
+                    else:
+                        tags.append(0x8000 | (n & 0x3ff) << 4 if op == 3 else 0x4000 | (n & 0x1ff) << 4 | 4)
+                        t.append(T + at)
+                        last = n if op == 3 else last
+                        n += 1
+                T += row['period']
+        return tags, np.array(t) - t[0], count, cond, T / (self.c.g * 1e6)
+
+
+class Plan:
+    def __init__(self, desc, cfg, player_cfg):
+        self.c, self.cfg = c, cfg = Compiler(desc, cfg), cfg
+        self.rows = [c.row(k, k2) for k in range(c.steps) for k2 in range(c.steps2)]
+        self.chunks = []
+        for i, r in enumerate(self.rows):
+            if not self.chunks or not self.chunks[-1].add(r):
+                self.chunks.append(Chunk(c, i))
+                if not self.chunks[-1].add(r):
+                    raise Unsupported('QICK II backend: one point of this sequence does not fit the tables (%d events, %d windows)' % (len(c.blocks(r)), len(r['wins'])))
+        for ch in self.chunks:
+            ch.finish(player_cfg)
+        self.envelopes = {t: np.concatenate(e['data']) for t, e in c.env.items()}
+        self.tones = sorted({t for ch in self.chunks for t in ch.tables})
+        self.freqs = {}                                                          # per DAC channel, for its Nyquist zone
+        for ch in self.chunks:
+            for t, p in ch.pulses.items():
+                self.freqs.setdefault(desc['tones'][t]['channel'], set())
+        for r in self.rows:
+            for name, p in r['played'].items():
+                s = c.names.get(name)
+                self.freqs[(c.tone(s['gen']) if s else c.read)['channel']].add(p['freq'])
+
+    @property
+    def x(self):
+        """What was played at each point of the outer sweep."""
+        xp, rows = self.cfg.get('x'), self.rows[::self.c.steps2]
+        if not xp:
+            return None
+        if xp[0] == 'time':
+            return np.array([r['tags'][xp[1]] for r in rows])
+        if xp[0] == 'pulse':
+            return np.array([r['played'][xp[1]][xp[2]] for r in rows])
+        if xp[0] == 'measure':
+            n = sum(s['type'] == 'measure' for s in self.cfg.get('seq', []))
+            k = int(xp[1]) % (n + 1)
+            return np.array([r['played']['ro' if k == n else 'ro_m%d' % k]['length' if xp[2] == 'pulse_length' else xp[2]] for r in rows])
+        raise Unsupported('QICK II backend: x = %r' % (xp,))
+
+    def seconds(self, reps):
+        return reps * sum(r['period'] for r in self.rows) / (self.c.g * 1e6)
+
+
+def mean(plan, z):
+    """The final readout's average at each point: x of on_round."""
+    nw = int(plan.c.ro.get('windows') or 1)
+    return z[:, :, -nw:].mean(-1).mean(0)
+
+
+def collect(plan, z):
+    """qexp.run's output from z: complex (reps, points, windows of a shot), per sample."""
+    cfg, c = plan.cfg, plan.c
+    nw, kinds = int(c.ro.get('windows') or 1), [w['kind'] for w in plan.rows[0]['wins']]
+    ridx, keep = [k for k, x in enumerate(kinds) if x == 'r'], [k for k, x in enumerate(kinds) if x != 'r']
+    rst, wz, z = z[:, :, ridx], z[:, :, len(kinds) - nw:], z[:, :, keep]
+    if 'windows' in c.ro:
+        z = np.concatenate([z[:, :, :-nw], wz.mean(-1, keepdims=True)], -1)
+    m = z.mean(0).T                                                              # (readouts, points)
+    out = dict(i=m[-1].real, q=m[-1].imag)
+    if ridx:
+        r = rst.mean(0).T
+        out.update(reset_i=r.real, reset_q=r.imag)
+    if len(m) > 1:
+        out.update(reads_i=m.real, reads_q=m.imag)
+    if plan.x is not None:
+        out['x'] = plan.x
+    if 'windows' in c.ro:
+        w, r0 = wz.mean(0).T, plan.rows[0]
+        out.update(win_i=w.real, win_q=w.imag, windows=nw, win_length=r0['win_length'], win_t=np.array(r0['win_t']))
+        out['win_gap'] = float(np.min(np.diff(out['win_t']))) - out['win_length'] if nw > 1 else 0.0
+    if cfg.get('shots'):
+        lead = (len(z),) + ((c.steps,) if cfg.get('steps') else ()) + ((c.steps2,) if cfg.get('steps2') else ())
+        out['shots_correction'] = np.array([1.0, 0.0, 0.0])
+        sh = lambda a: a.reshape(lead + a.shape[-1:])                            # noqa: E731
+        if ridx:
+            out.update(shots_reset_i=sh(rst).real, shots_reset_q=sh(rst).imag)
+        if 'windows' in c.ro:
+            out.update(shots_win_i=sh(wz).real, shots_win_q=sh(wz).imag)
+        out.update(si=z[:, :, -1].real.ravel(), sq=z[:, :, -1].imag.ravel())
+        if z.shape[-1] > 1:
+            out.update(shots_i=sh(z).real, shots_q=sh(z).imag)
+    return out

@@ -1,0 +1,143 @@
+"""labdev's sequence descriptions on QICK II (qick.qick2.seq, board entry q2seq, conductor program s3_seq): what the emulator plays is the
+description's, and a simulated qubit behind it gives back the numbers planted in it."""
+import json
+import os
+import sys
+
+import numpy as np
+import pytest
+
+from test_qick2_cal import A, BT, B, dry, images, pytestmark                     # noqa: F401
+RO = dict(gen="readout.tone", ch="ro0", nqz=1, freq=750.1, gain=0.05, length=1.5, trig_offset=0.2, pulse_length=1.8, phase=0)
+F, PI = 3563.6, 0.08
+FAKE = dict(f_q=F, f_r=750.4, pi_amp=PI, t1=40.0, t2=20.0, noise=0.05)
+
+
+def gauss(name, gain=PI, phase=0, freq=F, **k):
+    return dict(type="pulse", name=name, gen="qubit.drive", nqz=1, style="gauss", sigma=0.035, freq=freq, gain=gain, phase=phase, **k)
+
+
+def go(images, tmp_path, cfgs, image=A, rc=0, fake=FAKE, *more):
+    f = tmp_path / "cfg.json"
+    f.write_text(json.dumps(cfgs))
+    r, out = dry(images, tmp_path, image, "q2seq", "--cfg", f, "--fake", json.dumps(fake), *more)
+    assert r == rc, out[-4000:]
+    if rc:
+        return out
+    n = len(cfgs) if isinstance(cfgs, list) else 1
+    d = [dict(np.load(tmp_path / "o" / ("seq_%d.npz" % k))) for k in range(n)]
+    return d if isinstance(cfgs, list) else d[0]
+
+
+def population(d, ref):
+    """Excited fraction along the line from g to e of a reference."""
+    z, (g, e) = d["i"] + 1j * d["q"], ref
+    return ((z - g) * np.conj(e - g)).real / abs(e - g) ** 2
+
+
+def levels(images, tmp_path):
+    d = go(images, tmp_path, [dict(ro=RO, seq=s, reps=100, relax=5) for s in ([], [gauss("pi", drag=0.47)])])
+    return tuple((x["i"] + 1j * x["q"])[0] for x in d)
+
+
+def fit(x, y, model, grid):
+    """The value of the grid at which model(x, value), with free offset and height, is closest to y."""
+    def left(v):
+        a = np.column_stack([np.ones(len(x)), *np.atleast_2d(model(x, v))])
+        return float(np.sum((y - a @ np.linalg.lstsq(a, y, rcond=None)[0]) ** 2))
+    return grid[int(np.argmin([left(v) for v in grid]))]
+
+
+D = 0.5                                                                          # MHz
+SCANS = {
+    "rabi": (dict(seq=[gauss("pi", dict(sweep=[0, 0.24]))], steps=61, x=["pulse", "pi", "gain"]), lambda x, v: np.cos(np.pi * x / v), np.linspace(0.06, 0.1, 401), PI, 0.03),
+    "t1": (dict(seq=[gauss("pi"), dict(type="delay", t=dict(sweep=[0, 120]), tag="d")], steps=41, x=["time", "d"]), lambda x, v: np.exp(-x / v), np.linspace(15, 100, 851), 40, 0.15),
+    "ramsey": (dict(seq=[gauss("a", PI / 2), dict(type="delay", t=dict(sweep=[0, 20]), tag="d"), gauss("b", PI / 2, dict(sweep=[0, 360 * D * 20]))], steps=81, x=["time", "d"]),
+               lambda x, v: np.exp(-x / 20) * np.array([np.cos(2 * np.pi * v * x), np.sin(2 * np.pi * v * x)]), np.linspace(0.2, 0.8, 1201), D, 0.02)}
+
+
+@pytest.mark.parametrize("scan", SCANS)
+def test_a_scan_gives_back_what_is_planted(images, tmp_path, scan):
+    cfg, model, grid, true, tol = SCANS[scan]
+    d = go(images, tmp_path, dict(cfg, ro=RO, reps=240, relax=5))
+    y = population(d, levels(images, tmp_path))
+    assert abs(fit(d["x"], y, model, grid) / true - 1) < tol and np.ptp(y) > 0.75
+    if scan == "rabi":
+        assert np.allclose(d["x"], np.linspace(0, 0.24, 61), atol=2e-5)
+
+
+def test_resonator_scan(images, tmp_path):
+    d = go(images, tmp_path, dict(ro=dict(RO, freq=dict(sweep=[748, 752])), seq=[], steps=61, x=["pulse", "ro", "freq"], reps=60, relax=5))
+    assert abs(d["x"][np.argmin(abs(d["i"] + 1j * d["q"]))] - 750.4) < 0.15
+
+
+def test_active_reset(images, tmp_path):
+    """The reset's pulse comes only where its readout says e, the reads come back in their own arrays, both branches keep one timeline."""
+    g, e = levels(images, tmp_path)
+    turn = -np.degrees(np.angle(e - g))                                                # the readout pulse's phase that puts e - g on +I
+    c = np.exp(1j * np.radians(turn))
+    r = dict(threshold=float(((g + e) / 2 * c).real), phase=float(turn), rounds=2, pi=gauss("rst_pi", drag=0.47))
+    prep = [dict(type="pulse", name="prep", gen="qubit.drive", nqz=1, style="gauss", sigma=0.035, freq=F, gain=PI, phase=0)]
+    base = dict(ro=RO, reps=150, relax=5, shots=True, reset=r)
+    d, h = go(images, tmp_path, [dict(base, seq=prep + [dict(type="reset")]), dict(base, seq=prep + [dict(type="measure"), dict(type="delay", t=0.5), dict(type="reset")])])
+    pe = lambda z: float(np.mean(((z - g) * np.conj(e - g)).real / abs(e - g) ** 2 > 0.5))       # noqa: E731
+    assert d["shots_reset_i"].shape == (150, 2) and d["reset_i"].shape == (2, 1) and "shots_i" not in d
+    turned = (d["shots_reset_i"] + 1j * d["shots_reset_q"]) / c
+    assert pe(turned[:, 0]) > 0.85 and pe(turned[:, 1]) < 0.12 and pe(d["si"] + 1j * d["sq"]) < 0.06
+    assert h["shots_i"].shape == (150, 2) and pe(h["shots_i"][:, 0] + 1j * h["shots_q"][:, 0]) > 0.85 and pe(h["si"] + 1j * h["sq"]) < 0.06
+
+
+def test_shapes_of_the_results(images, tmp_path):
+    """Heralds, windows, the inner sweep, rounds and pulses at the same time have qexp's arrays."""
+    base = dict(ro=RO, reps=20, relax=20, steps=5, shots=True)
+    two = dict(type="pulse", name="tone", gen="storage.drive", nqz=1, style="const", freq=1000.0, gain=0.1, length=3.0)
+    cfgs = [dict(base, seq=[dict(type="measure"), dict(type="delay", t=1.0), gauss("pi", dict(sweep=[0, PI]))], x=["pulse", "pi", "gain"]),
+            dict(base, seq=[gauss("pi", dict(sweep=[0, PI]), phase=dict(sweep2=[0, 90]))], steps2=3, x=["pulse", "pi", "gain"]),
+            dict(base, seq=[gauss("pi", dict(sweep=[0, PI]))], ro=dict(RO, windows=4, length=0.4, window_gap=0.03, pulse_length=None), x=["pulse", "pi", "gain"]),
+            dict(base, seq=[two, gauss("pi", dict(sweep=[0, PI]), at=1.0)], shots=False, rounds=3, x=["pulse", "pi", "gain"]),
+            dict(base, seq=[dict(two, gen="qubit.drive", freq=3400.0, length=dict(sweep=[0.05, 40.0]))], x=["pulse", "tone", "length"])]
+    a, b, w, t, c = go(images, tmp_path, cfgs)
+    assert a["shots_i"].shape == (20, 5, 2) and a["reads_i"].shape == (2, 5) and a["si"].shape == (100,) and np.allclose(a["reads_i"][-1], a["i"])
+    assert b["si"].shape == (20 * 5 * 3,) and b["x"].shape == (5,) and "shots_i" not in b
+    assert w["win_i"].shape == (4, 5) and w["shots_win_i"].shape == (20, 5, 4) and w["win_gap"] >= 0.03 - 1e-9 and np.allclose(w["win_i"].mean(0), w["i"])
+    assert t["i"].shape == (5,) and t["round_i"].shape == (3, 5) and np.allclose(t["round_i"].mean(0), t["i"]) and np.allclose(c["x"], np.linspace(0.05, 40, 5), atol=0.002)
+
+
+def test_long_sequence_and_many_points(images, tmp_path):
+    """300 pulses in a shot, and a sweep of 401 points: chunks as needed, nothing late."""
+    clifford = [gauss("x"), gauss("h", PI / 2), gauss("y", PI, 90)]
+    seq = clifford + [dict(type="pulse", same_as=n) for n in np.random.default_rng(1).choice(["x", "h", "y"], 297)]
+    go(images, tmp_path, [dict(ro=RO, seq=seq, reps=2, relax=20)])
+    d = go(images, tmp_path, dict(ro=RO, seq=[gauss("pi", freq=dict(sweep=[3540, 3580]))], steps=401, reps=2, relax=20, x=["pulse", "pi", "freq"]))
+    assert d["i"].shape == (401,) and abs(np.diff(d["x"]).mean() - 0.1) < 1e-4
+
+
+@pytest.mark.parametrize("change, says", [
+    (dict(decimated=True), "decimated"), (dict(ro=dict(RO, weights={"i": [1]})), "weights"), (dict(ro=dict(RO, gen="nothing")), "no tone"),
+    (dict(seq=[gauss("pi", phrst=1)]), "phrst"), (dict(seq=[gauss("a"), gauss("b", at=0.05)]), "overlap"), (dict(seq=[dict(type="acquire", at=0)]), "acquire"),
+    (dict(seq=[gauss("a", colour=1)]), "colour"), (dict(seq=[gauss("a", gain=1.2)]), "full scale")])
+def test_what_is_not_made_is_refused_before_anything_plays(images, tmp_path, change, says):
+    out = go(images, tmp_path, dict(dict(ro=RO, seq=[], reps=2, relax=5), **change), rc=3)
+    assert says in out and "will drive" not in out and "Traceback" not in out
+
+
+def test_one_player_for_gates_and_readout(images, tmp_path):
+    d = json.load(open(next(os.path.join(images[B], f) for f in os.listdir(images[B]) if f.endswith(".q2.json"))))
+    tone = next(t for t in d["tones"] if not t.get("multi"))
+    ro = dict(RO, gen=tone["name"], ch=d["readouts"][0]["name"], freq=1000.0)
+    x = go(images, tmp_path, dict(ro=ro, seq=[dict(gauss("pi", freq=2000.0), gen=tone["name"])], reps=5, relax=5), image=B, fake=dict(FAKE, f_q=2000.0))
+    assert x["i"].shape == (1,)
+
+
+def test_what_labdev_calls(images, tmp_path):
+    """--cfg-z TEXT gives out.npz; a refusal is the last line on stderr."""
+    import base64
+    import subprocess
+    import zlib
+    z = lambda c: base64.b64encode(zlib.compress(json.dumps(c).encode())).decode()       # noqa: E731
+    run = lambda c, o: subprocess.run([sys.executable, os.path.join(BT, "q2seq.py"), "--image", images[A], "--dry-run", "--out", str(tmp_path / o), "--cfg-z", z(c)],      # noqa: E731
+                                      capture_output=True, text=True, env=dict(os.environ, PYTHONPATH=os.path.join(BT, "..", "..", "..", "qick_lib")))
+    a = run(dict(ro=RO, seq=[gauss("pi")], reps=10, relax=5, shots=True), "a")
+    assert a.returncode == 0 and np.load(tmp_path / "a" / "out.npz", allow_pickle=False)["si"].shape == (10,)
+    b = run(dict(ro=RO, seq=[], reps=10, relax=5, decimated=True), "b")
+    assert b.returncode != 0 and "decimated" in b.stderr.strip().splitlines()[-1] and not (tmp_path / "b" / "out.npz").exists()

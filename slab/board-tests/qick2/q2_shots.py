@@ -103,7 +103,7 @@ class Runner:
 
     def play(self, params, plan, name):
         """One run on the board. plan: dict(tag, t: window starts after the first one's (G), seconds, tail: seconds the last
-        shot takes, drive: function(results) -> pulses the drive tone must have played, read: the readout tone's; or for both pulses: {tone index: pulses}). Results, or None after a fault."""
+        shot takes, drive: function(results) -> pulses the drive tone must have played, read: the readout tone's; or for both pulses: {tone index: pulses}, or function(results) -> that). Results, or None after a fault."""
         q2 = self.q2
         clear_all(q2, self.ro)
         for tone, tb, stream, opens in self.tables:
@@ -148,7 +148,7 @@ class Runner:
                 why.append('%d windows not at their planned time, the first is window %d' % (len(k), k[0]))
             if any(r['late'] or r['overlap'] for r in rr):
                 why.append('windows late or overlapping')
-            for tone, want in plan['pulses'].items() if 'pulses' in plan else ((self.st.t_drv['index'], plan['drive'](rr)), (self.st.t_read['index'], plan['read'])):
+            for tone, want in (plan['pulses'](rr) if callable(plan['pulses']) else plan['pulses']).items() if 'pulses' in plan else ((self.st.t_drv['index'], plan['drive'](rr)), (self.st.t_read['index'], plan['read'])):
                 if snaps[tone]['pulses'] != want:
                     why.append('tone %s played %d pulses, not %d' % (self.board.desc['tones'][tone]['name'], snaps[tone]['pulses'], want))
         self.nrun += 1

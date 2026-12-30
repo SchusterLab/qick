@@ -407,11 +407,16 @@ class QubitSim:
             r[j, i] = np.conj(r[i, j])
         return r
 
-    def run(self, events, t_readout_abs=None):
+    def run(self, events, t_readout_abs=None, start=None):
         """Excited population (levels 1 and 2) after the pulses, at t_readout_abs (DAC samples, the
-        events' clock; default the end of the last pulse)."""
+        events' clock; default the end of the last pulse). start: (level, time) a readout before found, instead of rest."""
         th = self.fq.get('thermal', 0.0)
         rho = np.diag([1 - th, th, 0.0]).astype(complex)
+        if start is not None:
+            rho = np.diag([float(k == start[0]) for k in range(3)]).astype(complex)
+            if not events:
+                return float((lambda x: x[1, 1] + x[2, 2])(self.wait(rho, (t_readout_abs - start[1]) / self.fs)).real)
+            rho = self.wait(rho, (min(e['tAbs'] for e in events) - start[1]) / self.fs)
         if events:
             evs = sorted(events, key=lambda e: e['tAbs'])
             t_ref = evs[0]['tAbs']
