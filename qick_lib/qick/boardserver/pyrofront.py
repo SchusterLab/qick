@@ -344,6 +344,8 @@ class PyroFront(object):
         ci = self.server.current_image
         if ci is None:
             return 'no image is loaded'
+        if ci['state'] == 'released':
+            return 'no QICK image is loaded (%s)' % ci.get('detail')
         if ci['state'] == 'failed':
             return 'no image is loaded (loading %r failed: %s)' % (ci['name'], ci.get('error'))
         name = ci.get('name') or (ci.get('assumed') or {}).get('name')
@@ -351,14 +353,18 @@ class PyroFront(object):
 
     def _unsuitable(self, soc):
         """Why a stock QICK client cannot use this soc, or None."""
-        if soc is None and (self.server.current_image or {}).get('state') == 'loaded':
-            return '%s: it has no QickSoc (not a QICK image)' % self._image_text()
+        ci = self.server.current_image or {}
+        qick2 = ('%s: a QICK II image, which has its own class (qick.qick2) and cannot be used as a QickSoc through '
+                 'Pyro' % self._image_text())
+        if soc is None and ci.get('state') == 'loaded':
+            if ci.get('kind') == 'qick2':
+                return qick2
+            return '%s: it has no QickSoc (an image of kind %r)' % (self._image_text(), ci.get('kind'))
         if soc is None:
             return '%s: load one with a board server client' % self._image_text()
         cfg = soc.get_cfg()
         if cfg.get('qick2') is not None or hasattr(type(soc), 'q2') or 'q2' in getattr(soc, '__dict__', {}):
-            return ('%s: a QICK II image, which has its own class (qick.qick2) and cannot be used as a QickSoc through '
-                    'Pyro' % self._image_text())
+            return qick2
         if not cfg.get('tprocs'):
             return '%s: it has no tProc and cannot be used as a QickSoc through Pyro' % self._image_text()
         return None
@@ -461,7 +467,7 @@ class PyroFront(object):
             if member_name is None and name == 'start_readout':
                 with self._readout_lock:
                     # QickSoc.start_readout would wait, inside the hardware lock, for a readout loop that needs it
-                    self._stop_readout(soc)
+                    self.stop_readout(soc)
                     with self.backend.hw_lock:
                         return fn(*args, **kwargs)
             with self.backend.hw_lock:
@@ -484,10 +490,10 @@ class PyroFront(object):
         if runs != self.jobs.runs_started or (by not in (None, addr) and not self.share):
             raise RuntimeError('the program in the tProc is no longer yours: %s used the board after this client had made '
                                'no call for %g s or had disconnected. Load the program again (acquire() does)'
-                               % ('a board server job' if runs != self.jobs.runs_started else 'another Pyro client',
+                               % ('a board server client' if runs != self.jobs.runs_started else 'another Pyro client',
                                   self.idle_s))
 
-    def _stop_readout(self, soc):
+    def stop_readout(self, soc):
         """What QickSoc.start_readout does about a readout still running, holding the lock only for the hardware."""
         st = getattr(soc, 'streamer', None)
         if st is None or not st.readout_running() or not st.readout_worker.is_alive():
@@ -606,7 +612,7 @@ class PyroFront(object):
         log.warning('Pyro client %s is gone: stopping the readout it left running', s.peer)
         try:
             soc = self.backend.soc
-            self._stop_readout(soc)
+            self.stop_readout(soc)
             if s.inflight and getattr(soc, 'streamer', None) is not None:
                 self._release_poll(soc.streamer)
         except Exception:

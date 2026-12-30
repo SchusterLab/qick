@@ -137,8 +137,9 @@ SIDE_KINDS = {'adc': ('rf_in', 'dc_in', 'balun_in'), 'dac': ('rf_out', 'dc_out',
 # references and the hardware checks.
 LIBRARY_CONSTRUCTOR = {
     'source': 'read from qick.rfboard RFQickSoc216V1Mixin._rfb_config and the card/chain constructors; not measured',
-    'bias': 'every DAC11001 written CONFIG1 = 0x4e00 and 0 V (BiasDAC11001.__init__), then the bias switch enabled '
-            '(rfb_enable_bias): a load steps every bias output to 0 V',
+    'bias': 'every DAC11001 written CONFIG1; one configured before since power-on keeps its voltage, one that was not '
+            'is written 0 V (BiasDAC11001, bias_init="hold", the lab default; with "zero", and with the upstream '
+            'library, every load steps every bias output to 0 V); then the bias switch enabled (rfb_enable_bias)',
     'card_detect': 'every slot is selected and its GPIO expander written IODIR = 0xf0, then the ID read '
                    '(GPIO_REG >> 4); unknown IDs (and balun IDs before 0.2.4xx) give no card',
     'gpio_defaults': 'SwitchControl.add_MCP writes the defaults MSB-first: output i lands on pin 3-i while set_bits '
@@ -155,7 +156,8 @@ LIBRARY_CONSTRUCTOR = {
     'rf_adc_dsa': 'not written by the constructor; the bitstream load leaves it at 0 dB (measured on an rfbv2 box)',
     'adc_tiles': '0.2.4xx: every ADC tile restarted, then every ADC interrupt cleared (clear_interrupts)',
     'forced': {
-        'bias_volts': [0.0] * 8, 'bias_enabled': True,
+        'bias_volts': 'held; 0 V only for a DAC not configured since power-on, or with bias_init="zero"',
+        'bias_enabled': True,
         'rf_out_att_db': {'chain 0 of each card': [ATT_MAX, ATT_MAX], 'chains 1-3': 'written deselected: unknown'},
         'rf_in_att_db': {'chain 0': ATT_MAX, 'chain 1': 'written deselected: unknown'},
         'rf_out_supply_on': False, 'rf_in_amp_on': 'written False, but measured to stay on through start-up',

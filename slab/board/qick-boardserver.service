@@ -1,0 +1,16 @@
+# QICK board server. Copy to /etc/systemd/system and edit the ExecStart options;
+# see slab/notes/board-server-install.md, section 4.
+[Unit]
+Description=QICK board server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=root
+# the script sources /etc/environment and /etc/profile.d/*.sh (XILINX_XRT, BOARD)
+ExecStart=/usr/local/sbin/qick-boardserver.sh --token-file /home/xilinx/.qick/board.token --image-dir /home/xilinx/qick-images --port 8788
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

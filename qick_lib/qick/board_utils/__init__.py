@@ -60,13 +60,15 @@ def control_fan(mode):
 
     if board == 'ZCU111':
         ch = 1 # the open-drain FANFAIL output and the FULLSPD input are both wired to this pin, driving it high
+        chip = '/dev/gpiochip2'
     elif board in ['ZCU208', 'ZCU216']:
         ch = 7
+        chip = expander_gpiochip()
     elif board in ['RFSoC4x2', 'RFSoC2x4']:
         raise RuntimeError("RFSoC4x2/2x4 does not support fan control (it's always on auto)")
     else:
         raise RuntimeError("board %s is not recognized" % (board))
-    write_gpio(expander_gpiochip(), [ch], [gpio_vals[mode]])
+    write_gpio(chip, [ch], [gpio_vals[mode]])
         
 def set_dac_avtt(val):
     board = os.environ['BOARD']

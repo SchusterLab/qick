@@ -599,6 +599,7 @@ Utilization against r31: LUT 161417 (+1551), FF 274674 (+2770), block RAM 949.5 
 clocks longer than in the 2026-11-29 image; the driver reads it as `latency_vs_v6` 2.
 Post-place it was −0.435 ns; post-place phys_opt brought it to +0.001 and the router
 held it.
+
 ## 2026-11-30: parametric envelopes from the gain ramps; segment order 1/2/3 (branch `lab/qick2-generator`)
 
 Chains of SR + RAMPS pulse starts with outsel 1 play piecewise-linear envelopes with no
@@ -629,6 +630,7 @@ against v6: +2 clocks, 169 pulse words within 2 LSB16. Out of context, the drop-
 `run_compare.py` lost `--override_timeunit` (it froze the XPM FIFO model in reset).
 Details: notes/qick2-generator.md §10. Also carried over from `lab/box-firmware`: the
 `proj.tcl` top fix and `OUT_TIME 1` in `add_sg_b`.
+
 ## 2026-11-29: revision 31 images (held-push fix + late-dispatch flags) (branch `lab/box-firmware`)
 
 Commit c9b24e08, tProc coreRevision 31 (LATE_FLAG 1, FIFO_GUARD 8, checked in
@@ -898,6 +900,7 @@ late, 3 on time); the stale-push bench as in the table.
 
 Candidate for an upstream pull request (upstream has the same code); not
 proposed.
+
 ## 2026-11-28: library matched to the lab RF-board image (branch `lab/box-detect`, with `lab/box-firmware` merged in)
 
 `lab/box-firmware` (builds `slab_tprocv2_216rfb_2026-11-28_standard` / `_compact`) is merged into `lab/box-detect`,
@@ -937,6 +940,60 @@ chip drivers running over it under a pynq stand-in.
 - Found: `RFQickSoc216V1` links a readout on ADC tile 0 to the wrong card and fails on tile 3; QickBoxSoc links
   them to no card.
 - Also: `soc['fw_identity']` on every QickSoc (optional `fw_id_gpio` word, lab build by manifest hash or ID).
+
+## 2026-12-11: weighted-buffer default weights in release 0.2.450.2 (branch `lab/release-0.2.450.2`)
+
+Board check of the release on r31: a resonator sweep came back scrambled; the
+same library on the stock image was normal, and the earlier lab images showed
+the same thing, so it is the weighted buffers, not the tProc. The release had
+upstream's default weights and no correction (the lab's fix, 2d4abdcb9, was on
+the `lab/dac-zero-crossing` line and was left out of the release). Upstream's
+default multiplies by -j/2 and the floor adds about -1/2 on I and Q per sample;
+with signals of a few LSB per sample that offset is comparable to the signal,
+so the magnitude depends on the signal's phase, which changes with frequency
+and between loads. The memory word format of the weighted buffer is the same
+as the plain buffer's (32-bit I and Q sums); nothing is misread. The "averaged"
+result of the other lab library is not a separate hardware average: the
+library computes it from the same per-shot words as `get_raw()`, with the
+correction `(y + 0.5)/0.5` applied; applying that correction to the release's
+words gives the same sweep shape.
+
+That correction is itself not exact: the weight 32766 is a hair under one half,
+so `floor(x*32766/65536)` is `x/2 - 1` for positive even `x` and `x/2` for
+negative even `x`, an offset that depends on the sign of each sample (bit
+model: errors up to about 0.5 LSB, 0.26 at zero mean with 1.5 LSB noise).
+Release default now `(0, -32768)`: `floor(-x/2)`, mean offset exactly 1/4 when
+the noise is about 1 LSB rms or more, corrected as `(y + 0.25)/(-0.5)`.
+Decimated data go through the same multiplier and are corrected the same way.
+Offline end-to-end test against the bit model (`test_weighted_readout_e2e.py`).
+Not yet run on a board.
+
+## 2026-12-11: release 0.2.450.2 prepared (branch `lab/release-0.2.450.2`, not tagged)
+
+Library for the `standard-r31` image: `main` + `lab/box-firmware` (10df6e64) +
+`feat/lib-fixes-combined` (ba32a4c7). Conflicts only in this file and
+`CHANGES.md` (both sides kept). The reset-before-arm change was identical on
+both sides. Missing after the merges: nothing opened the RF-board output gate
+(the code was only on the `lab/dac-zero-crossing` lineage, bundled with the
+weighted-default change); ported the gate part alone to `rfboard.py`, with an
+off-board test.
+
+Checked offline: r31 `.hwh` has `qick_processor_0` COREREVISION 31,
+`TIME_SYNC_PERIOD` 28, `FIFO_GUARD` 8, `LATE_FLAG` 1, `PMEM_AW` 13, and
+`rfb_gate_gpio` (dual axi_gpio, 2 outputs, 4 status inputs); the tProc
+driver's `_init_config` on those parameters gives `time_sync_period` 28,
+`queue_flags` and `late_flags` true, and a config built with them compiles
+programs and refuses an off-grid phase reset. A stock rev-27 RF-board
+config, the testbench config and a rev-21 copy construct and compile with
+all three features off. The bit and hwh sha256s match the manifest.
+
+Late flag in xsim of the lab tProc (r31 sources, `slab/sim/fifo_overflow`
+bench with a `final_delay` setting; one readout config, pulse and trigger
+per shot, 40 shots): `final_delay` 0 and 0.05 us set the trigger and wave
+late flags (register 9 = 0x00c42809), 0.2 us and above clean. So on r31 a
+short `final_delay` that used to play the next shot's first entries late
+without notice now raises `RuntimeError` every round. Stated in the release
+notes. Not run on a board.
 
 ## 2026-11-28: one ZCU216 firmware, on the RF-board design (branch `lab/box-firmware`)
 
@@ -1098,6 +1155,7 @@ Lean 4.36.0 was installed with elan in `~/.elan`.
   readout-trigger edges in 20 us against 29 pin edges. It affects upstream
   and the lab fix. Not fixed yet; the fix is clearing `push_r` on
   `core_rst`.
+
 ## 2026-11-30: tone player: the overlap rule (branch `lab/qick2-player`)
 
 The lab head: "overlapping pulses should raise an error (probably a good property for
@@ -1137,6 +1195,7 @@ RTL only on paper: another agent is editing `qick2_player.sv` for timing on
 - Dead end: the first test assumed the check reports every overlapping pair. It compares
   consecutive entries only, which is enough by monotonicity but reports only the first
   pair.
+
 ## 2026-11-30: conductor study: FPGA results (branch `lab/qick2-conductor`)
 
 OOC place-and-route on the ZCU216 part (`slab/sim/qick2_conductor/results/fpga.txt`).
@@ -1207,6 +1266,7 @@ is history dependent.
   interlock compares the rs1/rs2 fields of every instruction, so an I/U/J-type whose
   immediate bits equal the previous rd stalls one clock (performance only).
 - Synthesis queued (one Vivado job at a time, after the other agents' builds).
+
 ## 2026-11-30: emulator: vectorised measurement and batched feedback shots (branch `lab/qick2-emulator`)
 
 The coordinator's follow-on: sweeps of 10^6 windows in seconds, and feedback runs not
@@ -1338,6 +1398,7 @@ and builds run one at a time.
     added.
   - The passed word was first placed where it collided with a pulse's wave word:
     dropped and flagged *wave lost*, as designed.
+
 ## 2026-11-29: QICK II readout: baseline, candidates, prototype bit-exact and out of context (branch `lab/qick2-readout`)
 
 The coordinator's brief: redesign the readout from scratch, today's blocks as the
@@ -1601,6 +1662,7 @@ Write-up: `slab/notes/qick2-player-model.md`. No hardware.
   record; worked examples: 10000-cycle RB-like sequence with a pulse every clock, active
   reset by lookup with no conductor, nested delay x frequency sweep with no commands, chirp
   against the closed form.
+
 ## 2026-11-29: bias player built and simulated (branch `lab/qick2-bias`)
 
 Dave approved the bias player for current and future hardware. Built for today's box in
@@ -1742,6 +1804,7 @@ Dave's direction: design the best core we can, without backwards compatibility a
 [notes/qick2-sequencer.md](notes/qick2-sequencer.md). Per-channel schedule players, RISC-V conductor(s) programmed in
 C with the standard toolchain, one time base, sticky late/lost flags, declarative sequences as the user layer, a
 Lean model as the reference for emulator and firmware. A proposal only; nothing built.
+
 ## 2026-11-29: readout chain timing limits and trace capture (branch `lab/readout-limits`)
 
 Dave: many very fast readouts may hit buffer overflows or timing issues; and
@@ -1881,6 +1944,7 @@ firmware variants are named presets of the lab design generator, on `main`;
 code variants are `variant/<name>` branches that merge `main` in and label
 their version `+<name>` through `qick_lib/qick/LAB_VARIANT`. Rules in
 `slab/README.md`.
+
 ## 2026-11-27: rfbox 0.3, deterministic filter settings (branch `lab/rf-driver`)
 
 Asked for directly: filter settings must be deterministic. Against the fake
@@ -2036,6 +2100,7 @@ current mode asked for it (both images 20 mA mode, rail 2.475 V, no switch);
 the reference-clock equality check. `BOARD=ZCU216` comes from the Jupyter
 service's environment and is empty in a plain root shell: a service that
 starts QickSoc must set it.
+
 ## 2026-11-26: board server, third round: from the engine side's client run (branch `lab/board-server`)
 
 All against the fake board; additive on the wire. 78 tests in
@@ -3110,6 +3175,86 @@ averager or a capture pass as dry runs on this image, except `q2t02` and `q2t03`
 
 2026-12-30 `bf5-trace` is built: setup +0.008 ns, hold +0.007 ns, bus skew met, after two polish rounds (the second placement ended at -0.024). Eight board tests pass as dry runs on the delivered files. Not on a board.
 
+## 2026-12-13: board server QICK <-> RISC-Q switch (lab/riscq-switch)
+
+- Branch from `lab/box-detect`: its `qick/boardserver/` is identical to
+  `lab/qick2-top`'s (the newest board-server code), without the QICK II work.
+- `load_image(kind='riscq'|'qick')`, the supervised RISC-Q child, the
+  personality record and name-server entries: `slab/notes/riscq-switch.md`.
+- Measured here (offline): 226 tests pass (`test_boardserver`, `test_rfbox`,
+  `test_box_detect`, new `test_riscq_switch` with fake child / fake registry and
+  a stand-in `riscq.board.server` run as a real subprocess).
+- Found: `qick.boardserver` has no Pyro or name-server code at all, so the QICK
+  name-server entry is only made when `ns.qick_uri` is configured.
+- RF-board pins vs RISC-Q constraints: no pin overlap; risk is the unused-pin
+  default (from memory: weak pull-down) taking the bias switch and bias-DAC
+  clear low and asserting two chip selects. Details and the read-back list in
+  the note. Nothing run on a board.
+
+## 2026-12-20: qick-serve: AVTT check, image kinds, bundles and run entries, proxy
+
+- Branch `lab/qick-serve-v1` (from `lab/riscq-switch`). Features ported as
+  ideas from the abandoned `qick.serve` package (`lab/qick-serve`) into
+  `qick.boardserver`; nothing of the old package is imported. Protocol: the
+  "qick-serve additions" section of `slab/notes/board-server-protocol.md`.
+- DAC_AVTT: refusal before anything is touched (no RF procedure, no idle);
+  `allow_avtt` lets `QickSoc` change the rail as before. Choice: a
+  fabric-only image (kind not `tproc`) whose rail differs is refused even with
+  `allow_avtt`, because `pynq.Overlay` never changes the rail.
+- Image kinds: every non-tproc kind (including `riscq`) is programmed as plain
+  fabric; the RISC-Q personality switch stays as it was and separate.
+- Runs: one subprocess per request, exclusive like a load (`begin_exclusive`
+  gained `info` and `ignore_label`: the caller's own queued jobs do not block
+  and run after). Output files are sent after the board is released, as
+  numbered `run_output` frames (4 MiB), then `run_done`. `cancel` with the run
+  id stops a run. The job queue and chunk stores were not reused (built
+  around tProc rounds and acks).
+- Proxy: `call` with an allow-list file; changing calls take the board
+  exclusively for the call. "Held by another client" = another client's
+  queued job, a running job, a run, a load; no reservation request.
+- Measured here (offline, fake board only): `test_boardserver.py` 81 -> 116
+  tests, `test_riscq_switch.py` 18 unchanged, all pass. Nothing run on a
+  board; `read_dac_avtt()` and the `pynq.Overlay` path are untested.
+- Later the same day: on PYNQ 2.7 a run's process could not see the server's
+  load. PYNQ 2.7's `Device` falls back to a private PL server per process
+  when no global one serves the device (`pynq/pl_server/device.py`
+  `Device.__init__`; the stock `pl_server` service serves only the XRT
+  device), so `PL.bitfile_name` is empty in the child and a test downloads
+  again (new converter latencies, new readout phase). The server now passes
+  `QICK_SERVE_LOADED_*` (store paths, sha256, load id) in the run's
+  environment when it loaded the image itself; the test compares sha256 with
+  its build and sets its own process's PL record (`Device.reset`) before
+  constructing with `download=False`. Chosen over a shared PL server (would
+  change PYNQ's behaviour for every process on the board, and a stale socket
+  breaks later ones) and over bypassing `Overlay.is_loaded` (would leave the
+  record empty for drivers that read `PL.*`). 389 -> 390 tests, all pass.
+
+## 2026-12-06: first board run of the line-2 candidate image (standard-zc)
+
+- Start-slip fix (upstream log B29) and DAC dither stage (B9) both pass on a board in the candidate next line-2 default: no slipped start in 112, floor gone with 9-bit dither, noise unchanged, an ordinary resonator sweep equal in shape to stock.
+- A reported "integrated readout fault" was a false alarm: the test read raw accumulated values, which skip the library's correction of the weighted buffer's constant offset (B31); at small signal the offset is as large as the signal. Lesson: say in the library that raw reads of a weighted buffer are uncorrected.
+- Latency did not move with the crossing fix (0.15 ns), against a simulated 2 ns. Open. The lab images share about 15 ns of extra latency against stock that is not in the generator, the stage or the crossing.
+- Not yet run: the library defaults decided today (dither on for RF, free-running phase reference, explicit grid padding), the explicit time-zero phase reference, and the line-1 image.
+- Build tooling: a failed build left processes holding the build lock, so the line-1 rebuild sat queued for nine hours while reported as running. New launcher and waiter on the build branches.
+
+## 2026-12-11: QICK II U2 image re-run with the fixed library
+
+The U2 image (UID 0xCAB6AB05) re-run on BF1 with `lab/qick2-top` db1f467f, the library fixes made after the 12-06 run (multi-tone readout set written in the sweep, readout window time, RF In settle, q2t05 and q2t08 fixes), with no board-side patches. Every test that failed or errored on 12-06 for library reasons now passes:
+- q2t05 short (2 us readout) and long (4 us, presum 16): 800 of 800 accepted (long errored on 12-06).
+- q2t06 Rabi and resonator spectroscopy: counts complete, no late entries, no saturation.
+- q2t07 transfer with DAC output options: passes (failed on 12-06 with empty rows). The sign-dependent step at 6809.4 MHz is present (+19 codes); the options change it: offset 64 removes it, an 8-bit dither nearly so, offset 0 or 8192 and 14-bit rounding do not.
+- q2t08 start slip at amplitude 0.5: one phase cluster in every start, 0 of 160 at the slip step. At amplitude 0.05 it fails only on signal-to-noise (tolerance wider than half the slip step), with no slip seen; same as 12-06.
+- RF In settle worked every time (first capture about 21 LSB, settled about 390 by the third).
+
+## 2026-12-12: QICK II candidate-B generator against the stock generator on a board
+
+Image `2026-11-30_standard-sgb` (the lab standard design with `axis_sg_b_v1` on generator 0) against r31 (same design, stock `axis_signal_gen_v6` on generator 0), library 0.2.450.2, one load each on BF1. The new generator matches the old one on everything measurable here; it does not beat it:
+- resonator sweep through generator 0: same shape and scale within load-to-load scatter;
+- linearity, no dither: both have the small-gain floor (the new generator's floor is slightly lower at registers 1-2 only, the same from 4 up); at the large end both within +0.1 to +0.5 % of linear;
+- start coherence: no hard slips on either; partial counts (12 and 6 of 84) are within the load-to-load spread seen before;
+- spurs: not measurable through the fridge (noise floor 17-20 dB below the carrier); needs a loopback or longer integration.
+So on hardware the new generator's case rests on what it costs and enables (fewer DSP per channel, sample-resolution timing, chirps, absolute-time phase), not on output quality, which is the same. The small-gain floor is in the DAC, so it needs the dither stage with either generator.
+
 ## 2026-12-30 Pyro front of the board server (`lab/boardserver-pyro`)
 
 - The board server can serve its loaded soc to old Pyro clients as well, so a board no longer has to choose between the two servers. A per-call lock is not enough (one `acquire()` is hundreds of calls
@@ -3117,3 +3262,14 @@ averager or a capture pass as dry runs on this image, except `q2t02` and `q2t03`
 - `QickSoc.start_readout` waits for the previous readout loop to stop. With a lock around both that is a deadlock (the test hangs without the front's own stop); the front ends the old readout first.
 - A client killed inside `poll_data` is not noticed by Pyro, whose thread is waiting in the call and not reading the socket. The front looks at the socket itself.
 - On the fake board `acquire`, `acquire_decimated` and `run_rounds` through Pyro work, and the first two give exactly the board server's results. Not run on a board, nor on Python 3.8 or PYNQ.
+
+## 2026-12-30 Pyro front merged with the serving round (`lab/boardserver-pyro`, `lab/qick-serve-v1` merged in)
+
+- The front was built on a branch without the server that is in use (`run`, `call`, image kinds, restart). Merged; both sides' behaviour kept. Conflicts where one side had to win:
+  the GPIO expander lookup raises when the chip is not found (this branch) rather than warn and write to `/dev/gpiochip2`; `RFQickSoc216V1` keeps the bias voltages at a load (`bias_init='hold'`),
+  where the server in use wrote 0 V.
+- The front gives the readout thread the hardware lock, so a `call` of `poll_data`, or of `start_readout` over a running readout, would have hung the server. Both have their own path now; removing either
+  makes a test hang.
+- Tested on the fake board: stock image with a Pyro client, QICK II image with a `run`, stock image with a new Pyro client, twice in a row.
+- Board server and Pyro tests also pass on Python 3.8.20 with NumPy 1.21.6 (a conda-forge environment on a PC, not PYNQ). Still not run on a board.
+- Known from a board: a server started without `/etc/environment` and `/etc/profile.d/*.sh` sourced fails every load with "No Devices Found" (`XILINX_XRT` missing).

@@ -41,6 +41,8 @@ To make a release:
 
 The library on the board and the library on the PC have to match. If you
 install this fork on a PC, install the same commit on the board.
+Installing a release on a board and a PC, loading its firmware, and going
+back: [DEPLOY.md](DEPLOY.md).
 
 ## Branches
 

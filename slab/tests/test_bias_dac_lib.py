@@ -258,6 +258,7 @@ def test_mixin_passes_the_option(hw):
 
     class Soc(hw.rfb.RFQickSocMixin, Base):
         HAS_LO = False
+        ip_dict = {}        # no RF-board output gate
 
         def _rfb_config(self):
             seen['init'] = self._bias_init

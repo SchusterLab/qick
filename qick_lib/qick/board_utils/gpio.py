@@ -127,6 +127,14 @@ class GpioChip(Handle):
         fcntl.ioctl(self._fd, ioc, info)
         return "%s [%s] (%d lines)" % (info.name.decode(), info.label.decode(), info.lines)
 
+    def get_label(self):
+        """Returns the chip's label (for an I2C port expander, "<bus>-<address>", e.g. "0-0020").
+        """
+        info = gpiochip_info()
+        ioc = _IOC(_IOC_READ, 0xB4, 0x01, sizeof(gpiochip_info))
+        fcntl.ioctl(self._fd, ioc, info)
+        return info.label.decode()
+
     def get_line_info(self, line):
         """Returns a description string similar to what gpioinfo prints.
         """
@@ -222,10 +230,7 @@ class LineRequestOutput(Handle):
 def gpiochip_label(path):
     """The label of a GPIO chip (for an I2C port expander: '<bus>-<address>', e.g. '0-0020')."""
     with GpioChip(path) as chip:
-        info = gpiochip_info()
-        ioc = _IOC(_IOC_READ, 0xB4, 0x01, sizeof(gpiochip_info))
-        fcntl.ioctl(chip._fd, ioc, info)
-        return info.label.decode()
+        return chip.get_label()
 
 def find_gpiochip(label, devdir='/dev'):
     """Path of the GPIO chip with this label. Chip numbers depend on the kernel and on probe

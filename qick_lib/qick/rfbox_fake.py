@@ -256,8 +256,11 @@ class FakeLMH6401(_Chip):
 class FakeDAC11001(object):
     def __init__(self, box, i):
         self.box, self.i = box, i
-        self.box.calls.append(('bias config', 'bias', i, 0x4e00))
-        self.set_volt(0)
+        self.box.calls.append(('bias config', 'bias', i, 0x0e00))
+        # qick.drivers.hardware.BiasDAC11001, init='hold': 0 V only when not configured since power-on
+        if i not in self.box._bias_configured:
+            self.box._bias_configured.add(i)
+            self.set_volt(0)
 
     def set_volt(self, volt):
         if volt < -10 or volt > 10:
@@ -554,6 +557,7 @@ class FakeQickBox(object):
         self.slots = {}
         self._att, self._filters, self._gain = {}, {}, {}
         self._bias = [0] * 8
+        self._bias_configured = set()
         self.bias_enabled = False
         self.dsa, self.latched, self.inject = {}, {}, {}
         self._block_of_index = {}

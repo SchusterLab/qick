@@ -293,8 +293,8 @@ class ZCU208Board:
         self.clk104.RF_PLL_ADC_REF.sysref_enable = en_adc_pll and mts
 
         en_dac_pll = clkreqs["RF_CLKO_DAC"] is not None
-        self.clk104.RF_PLL_ADC_REF.enable = en_dac_pll
-        self.clk104.RF_PLL_ADC_REF.sysref_enable = en_dac_pll and mts
+        self.clk104.RF_PLL_DAC_REF.enable = en_dac_pll
+        self.clk104.RF_PLL_DAC_REF.sysref_enable = en_dac_pll and mts
 
         en = clkreqs["ADC_REFCLK"] is not None
         self.clk104.ADC_REFCLK.enable = en

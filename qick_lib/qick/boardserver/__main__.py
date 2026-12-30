@@ -2,7 +2,9 @@
 
     python -m qick.boardserver --token-file F --image-dir D --port P [--load NAME | --attach NAME]
     python -m qick.boardserver --fake --token-file F --image-dir D --port P
+    ... --name BF1 --riscq-bits ~/riscq-bits [--riscq-python PY] [--ns-host H]   (riscq mode, lab change)
     python -m qick.boardserver import-image --image-dir D --name NAME --bit X.bit [--hwh X.hwh]
+        [--kind tproc|qick2|riscq|other] [--bundle B.tar.gz] [--entries E.json]
     python -m qick.boardserver new-token FILE [--role run|read]
 
 The token is only ever read from a file (never a command-line argument or an
@@ -23,6 +25,19 @@ from . import protocol as P
 log = logging.getLogger('qick.boardserver')
 
 
+def missing_board_environment(env=None):
+    """What a start on a board lacks in its environment: text for the log, or None. Seen on a board: without
+    /etc/environment and /etc/profile.d/*.sh sourced the server starts, and every load fails with 'No Devices Found'."""
+    env = os.environ if env is None else env
+    why = {'XILINX_XRT': 'image loads will fail with "No Devices Found"',
+           'BOARD': 'QickSoc cannot tell which board this is'}
+    lack = [v for v in ('XILINX_XRT', 'BOARD') if not env.get(v)]
+    if not lack:
+        return None
+    return ('NOT SET in the environment: %s. Start the server from a shell or unit that sources /etc/environment and '
+            '/etc/profile.d/*.sh (slab/board/qick-boardserver.sh does)' % '; '.join('%s (%s)' % (v, why[v]) for v in lack))
+
+
 def _serve(argv):
     ap = argparse.ArgumentParser(prog='python -m qick.boardserver', description='QICK board server')
     ap.add_argument('--config', help='JSON file with any of the settings below (command line wins)')
@@ -41,8 +56,24 @@ def _serve(argv):
     ap.add_argument('--soc-class', default=None, choices=['auto', 'QickSoc', 'RFQickSoc216V1'],
                     help='soc class for the real backend (default auto: RFQickSoc216V1 when the .hwh has the '
                          'rfb_control block)')
+    ap.add_argument('--dac-avtt', type=float, default=None, metavar='VOLTS',
+                    help='pin DAC_AVTT: never load an image that needs another rail (e.g. 2.5 where the external '
+                         'chain is calibrated at 2.5 V)')
+    ap.add_argument('--allow-avtt-at-start', action='store_true',
+                    help='let --load change DAC_AVTT (default: refused like a load_image without allow_avtt)')
     ap.add_argument('--no-rf-safe-on-load', action='store_true',
                     help='do NOT switch readout amplifiers off before a load and apply the RF safe state after it')
+    ap.add_argument('--name', default=None, help='this board\'s name (name-server entry; RISC-Q default riscq.NAME)')
+    ap.add_argument('--riscq-bits', default=None, metavar='DIR',
+                    help='enable riscq mode: load_image(kind="riscq", bundle=B) runs RISC-Q\'s board server on '
+                         'bundle DIR/B (off by default; more settings under "riscq" in --config)')
+    ap.add_argument('--riscq-python', default=None, help='interpreter for RISC-Q\'s server (default: this one)')
+    ap.add_argument('--riscq-path', default=None, help='put this directory (a RISC-Q software/ checkout) on the '
+                    'child\'s PYTHONPATH')
+    ap.add_argument('--riscq-port', type=int, default=None, help='RISC-Q server port (default 9091)')
+    ap.add_argument('--ns-host', default=None, help='Pyro name server to keep entries in (never started or '
+                    'restarted by this server; more settings under "ns" in --config)')
+    ap.add_argument('--ns-port', type=int, default=None, help='name server port (default 8888)')
     g = ap.add_argument_group('Pyro front', 'also serve the loaded soc to old Pyro4 clients (needs Pyro4; anyone who '
                               'reaches its port can run any code in this process, as with the stock Pyro server)')
     g.add_argument('--pyro-name', default=None, help='turn the front on: the name to register, e.g. myqick')
@@ -69,13 +100,24 @@ def _serve(argv):
     if 'token' in cfg:
         sys.exit('refusing to start: the config file contains "token"; put tokens in a token file (token_file)')
     for key in ('host', 'port', 'token_file', 'image_dir', 'lock_file', 'allow_job_image_load', 'soc_kwargs',
-                'log_file', 'soc_class', 'pyro_name', 'pyro_ns_host', 'pyro_ns_port', 'pyro_host', 'pyro_iface',
-                'pyro_port', 'pyro_idle_s', 'pyro_share'):
+                'log_file', 'soc_class', 'name', 'pyro_name', 'pyro_ns_host', 'pyro_ns_port', 'pyro_host',
+                'pyro_iface', 'pyro_port', 'pyro_idle_s', 'pyro_share'):
         v = getattr(a, key)
         if v is not None:
             cfg[key] = v
+    for group, pairs in (('riscq', (('bits', a.riscq_bits), ('python', a.riscq_python), ('path', a.riscq_path),
+                                    ('port', a.riscq_port))),
+                         ('ns', (('host', a.ns_host), ('port', a.ns_port)))):
+        sub = dict(cfg.get(group) or {})
+        sub.update({k: v for k, v in pairs if v is not None})
+        if sub:
+            cfg[group] = sub
     if a.no_rf_safe_on_load:
         cfg['rf_safe_on_load'] = False
+    if a.dac_avtt is not None:
+        cfg['dac_avtt_V'] = a.dac_avtt
+    if a.allow_avtt_at_start:
+        cfg['allow_avtt_at_start'] = True
     if a.max_queue_mb is not None:
         cfg['max_queue_bytes'] = int(a.max_queue_mb * (1 << 20))
 
@@ -118,6 +160,9 @@ def _serve(argv):
             a.load = 'fake-a'
     else:
         from .backend import QickSocBackend
+        lack = missing_board_environment()
+        if lack:
+            log.error(lack)
         kw = cfg.get('soc_kwargs')
         if isinstance(kw, str):
             kw = json.loads(kw)
@@ -125,6 +170,9 @@ def _serve(argv):
     if cfg.get('rf_safe_on_load') is False:
         log.warning('RF safe procedure around image loads is OFF (--no-rf-safe-on-load)')
 
+    allow_avtt_at_start = bool(cfg.pop('allow_avtt_at_start', False))
+    if cfg.get('dac_avtt_V') is not None:
+        log.info('DAC_AVTT pinned at %.2f V: images that need another rail are refused', cfg['dac_avtt_V'])
     server_cfg = {k: v for k, v in cfg.items() if k not in ('token_file', 'image_dir', 'soc_kwargs', 'soc_class')}
     try:
         srv = BoardServer(backend, images, server_cfg, tokens=tokens)
@@ -132,10 +180,11 @@ def _serve(argv):
         if not cfg.get('pyro_name'):
             raise
         sys.exit('refusing to start: %s' % e)
+    srv.can_restart = True
     srv.start()
     try:
         if a.load:
-            srv.load_at_start(a.load)
+            srv.load_at_start(a.load, allow_avtt=allow_avtt_at_start)
         elif a.attach:
             srv.attach_at_start(a.attach)
         else:
@@ -148,10 +197,23 @@ def _serve(argv):
     stop = threading.Event()
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, lambda *x: stop.set())
-    while not stop.wait(1.0):
+    while not stop.wait(0.2) and not srv.restart_requested.is_set():
         pass
-    log.info('shutting down')
+    if stop.is_set():
+        log.info('shutting down')
+        srv.stop()
+        return
+    stop.wait(0.5)                  # the reply goes out
+    try:
+        backend.idle()
+    except Exception:
+        log.exception('restart: could not make the outputs idle first')
     srv.stop()
+    # the same process number and command line, so a systemd unit does not notice; Python's files are closed by exec
+    log.warning('restarting')
+    logging.shutdown()
+    sys.stdout.flush()
+    os.execv(sys.executable, [sys.executable, '-m', 'qick.boardserver'] + argv)
 
 
 def _import_image(argv):
@@ -163,6 +225,15 @@ def _import_image(argv):
     ap.add_argument('--hwh', default=None, help='default: the .bit path with .hwh')
     ap.add_argument('--note', default=None)
     ap.add_argument('--replace', action='store_true')
+    ap.add_argument('--kind', default='tproc', choices=['tproc', 'qick2', 'riscq', 'other'],
+                    help='what the image is (default tproc: a QICK tProc image, loaded with QickSoc; the others are '
+                         'programmed as plain fabric)')
+    ap.add_argument('--bundle', default=None, metavar='TAR_GZ',
+                    help='extra files for the image (QICK II description *.q2.json, scripts, programs); extracted '
+                         'into <image>/bundle/')
+    ap.add_argument('--entries', default=None, metavar='JSON',
+                    help='the image\'s named commands for the run request: {"name": {"cmd": [...], "timeout_s": n, '
+                         '"outputs": ["*.json"]}}')
     ap.add_argument('--rf-safe', default=None, metavar='JSON',
                     help='RF safe state applied right after each load of this image: {"settings": [...], '
                          '"limits": {...}, "settle_s": s} (rf_set settings; limits as in the protocol note)')
@@ -179,7 +250,16 @@ def _import_image(argv):
                 'limits': RF.check_limits_table(doc.get('limits')), 'stored_by': 'import-image'}
         if doc.get('settle_s') is not None:
             safe['settle_s'] = RF.check_settle(doc['settle_s'])
-    meta = store.add_files(a.name, a.bit, hwh, added_by='import-image', replace=a.replace, note=a.note)
+    entries = None
+    if a.entries:
+        with open(a.entries) as f:
+            entries = json.load(f)
+    from .protocol import RequestError
+    try:
+        meta = store.add_files(a.name, a.bit, hwh, added_by='import-image', replace=a.replace, note=a.note,
+                               kind=a.kind, bundle_path=a.bundle, entries=entries)
+    except RequestError as e:
+        sys.exit('import-image: %s: %s%s' % (e.code, e, (' (%s)' % e.fields) if e.fields else ''))
     if safe is not None:
         store.set_rf_safe(a.name, safe)
         meta['rf_safe'] = safe

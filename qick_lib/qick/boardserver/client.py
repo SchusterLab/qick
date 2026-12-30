@@ -240,6 +240,7 @@ class BoardClient:
         self._plock = threading.Lock()
         self._nid = 0
         self._jobs = {}
+        self._runs = {}
         self._known_progs = set()
         self._soccfg = None
         self.unsolicited_errors = []
@@ -327,6 +328,8 @@ class BoardClient:
         self._fail_pending(ConnectionError('connection to the board lost: %s' % (err,)))
         for j in list(self._jobs.values()):
             j._wake()
+        for r in list(self._runs.values()):
+            r.event.set()
 
     def _dispatch(self, h, body):
         rid = h.get('reply_to')
@@ -342,6 +345,11 @@ class BoardClient:
         t = h['type']
         if t == 'error':
             self.unsolicited_errors.append(h)
+            return
+        if t in ('run_output', 'run_done'):
+            run = self._runs.get(h.get('run'))
+            if run is not None:
+                run._add(h, body)
             return
         job = self._jobs.get(h.get('job'))
         if job is None:
@@ -359,8 +367,9 @@ class BoardClient:
         elif t == 'done':
             job._set_done(h)
 
-    def request(self, typ, body=b'', timeout=None, on_reply=None, **fields):
-        """Send a request and wait for its reply header (raises BoardError on `error`)."""
+    def request(self, typ, body=b'', timeout=None, on_reply=None, with_body=False, **fields):
+        """Send a request and wait for its reply header (raises BoardError on `error`).
+        with_body: return (header, body)."""
         if self.closed:
             raise ConnectionError('connection closed')
         with self._plock:
@@ -380,7 +389,7 @@ class BoardClient:
         rh, rbody = p['reply']
         if rh['type'] == 'error':
             raise BoardError(rh)
-        return rh
+        return (rh, rbody) if with_body else rh
 
     # --- board ---
     def get_config(self, refresh=False):
@@ -394,6 +403,13 @@ class BoardClient:
 
     def status(self, job=None):
         h = self.request('status', job=job.id if isinstance(job, Job) else job)
+        return {k: v for k, v in h.items() if k not in ('type', 'reply_to')}
+
+    def restart_server(self, force=False, reason=None, timeout=60.0):
+        """Restart the server program on the board, for example when status()['open_files'] nears its limit. Outputs go idle; the
+        server then does what its command line says (--load programs the start image again). Refused while anything runs;
+        force cancels queued jobs. Connect again afterwards: this client's connection ends."""
+        h = self.request('restart', force=force, reason=reason, timeout=timeout)
         return {k: v for k, v in h.items() if k not in ('type', 'reply_to')}
 
     # --- programs and jobs ---
@@ -411,14 +427,19 @@ class BoardClient:
         return r['hash']
 
     def submit(self, prog, rounds=1, mode='acc', start_src='internal', stride=None, time_limit_s=None,
-               image=None, ref=None, limits=None, fake=None, use_cache=True, on_chunk=None, idle_after=True):
+               image=None, ref=None, limits=None, fake=None, use_cache=True, on_chunk=None, idle_after=True,
+               stop_on_disconnect=False):
         """Queue a compiled program. mode 'acc' = acquire(), 'dec' = acquire_decimated().
+        stop_on_disconnect: the server cancels the job (and makes the outputs idle) when this
+        connection is lost; by default a job outlives its client.
         Returns a Job; chunks start arriving as soon as it runs."""
         tree, arrays, h = self.pack_program(prog)
         run = {'rounds': rounds, 'mode': mode, 'start_src': start_src, 'stride': stride,
                'time_limit_s': time_limit_s, 'image': image}
         if idle_after is not True:
             run['idle_after'] = idle_after
+        if stop_on_disconnect:
+            run['stop_on_disconnect'] = True
         if fake is not None:
             run['fake'] = fake
         holder = {}
@@ -507,26 +528,102 @@ class BoardClient:
     def current_image(self):
         return self.request('current_image')['image']
 
-    def load_image(self, image, force=False, timeout=900.0, skip_rf_safe=False):
+    def load_image(self, image=None, force=False, timeout=900.0, skip_rf_safe=False, kind='qick', bundle=None,
+                   allow_avtt=False):
+        """Load a QICK store image (kind 'qick'), or with kind='riscq' hand the board to
+        RISC-Q's board server running bundle (servers started with --riscq-bits).
+        allow_avtt: let the load change the DAC_AVTT rail (refused with avtt_change otherwise)."""
         kw = {'skip_rf_safe': True} if skip_rf_safe else {}
-        r = self.request('load_image', image=image, force=force, timeout=timeout, **kw)
+        if allow_avtt:
+            kw['allow_avtt'] = True
+        if kind == 'riscq':
+            kw.update(kind='riscq', bundle=bundle)
+        else:
+            kw['image'] = image
+        r = self.request('load_image', force=force, timeout=timeout, **kw)
         self._soccfg = None
         self._known_progs.clear()
         return {k: v for k, v in r.items() if k not in ('type', 'reply_to')}
 
+    def personality(self):
+        """{'kind': 'qick'|'riscq', 'state', 'image', 'bundle', 'since', ...} from status."""
+        return self.status()['personality']
+
+    def ensure_personality(self, kind='qick', image=None, bundle=None, **kw):
+        """Switch only when the board does not already run kind with this image (name or
+        hash) / bundle in state running. Returns None when nothing was done, else the
+        load_image record."""
+        p = self.personality()
+        if p.get('state') == 'running' and p.get('kind') == kind:
+            if kind == 'riscq' and p.get('bundle') == bundle:
+                return None
+            if kind == 'qick' and image is not None and image in (p.get('image'), p.get('image_hash')):
+                return None
+        return self.load_image(image=image, kind=kind, bundle=bundle, **kw)
+
+    # --- run entries and the call proxy ---
+    def run(self, entry, args=(), image=None, timeout_s=None, out_dir=None, wait=None):
+        """Run one of the loaded image's entries (`run`). Returns run_done as a dict, with
+        'files' {name: bytes, or the local path when out_dir is given}. Raises BoardError on
+        a refusal; TimeoutError if run_done does not arrive within wait (default the run's
+        timeout plus 60 s)."""
+        res = RunResult(out_dir)
+
+        def on_reply(h):
+            res.started = h
+            self._runs[h['run']] = res
+        fields = {'entry': entry, 'args': list(args)}
+        if image is not None:
+            fields['image'] = image
+        if timeout_s is not None:
+            fields['timeout_s'] = timeout_s
+        h = self.request('run', on_reply=on_reply, **fields)
+        try:
+            if not res.event.wait(wait if wait is not None else h['timeout_s'] + 60):
+                raise TimeoutError('run %s: no run_done' % h['run'])
+            if res.done is None:
+                raise ConnectionError('connection lost during run %s' % h['run'])
+        finally:
+            self._runs.pop(h['run'], None)
+        out = {k: v for k, v in res.done.items() if k != 'type'}
+        out['files'] = {k: (bytes(v) if isinstance(v, bytearray) else v) for k, v in res.files.items()}
+        out['started'] = {k: v for k, v in h.items() if k not in ('type', 'reply_to')}
+        return out
+
+    def call(self, method, *args, **kwargs):
+        """Call an allow-listed method on the board's soc (`call`); target with _target='soc.<attr>'.
+        Numpy arrays and bytes travel as raw bytes. Returns the value."""
+        target = kwargs.pop('_target', 'soc')
+        (targs, tkw), named = P.pack_value([list(args), kwargs])
+        descs, parts = P.pack_arrays(named)
+        body = b''.join(bytes(p) for p in parts)
+        h, rbody = self.request('call', body=body, with_body=True, target=target, method=method, args=targs,
+                                kwargs=tkw, arrays=descs)
+        return P.unpack_value(h['value'], P.unpack_arrays(h.get('arrays', []), rbody))
+
     def put_image(self, name, bit_path, hwh_path, replace=False, note=None, chunk_bytes=8 << 20,
-                  bit_sha256=None, hwh_sha256=None):
-        """Upload a bit/hwh pair in chunks. bit_sha256/hwh_sha256 override the announced
-        hashes (only useful to test the board's check)."""
+                  bit_sha256=None, hwh_sha256=None, kind=None, entries=None, bundle_path=None, bundle_sha256=None):
+        """Upload a bit/hwh pair (and an optional bundle tar.gz) in chunks. kind: tproc
+        (default), qick2, riscq, other; entries: the image's named commands (run).
+        bit_sha256/hwh_sha256/bundle_sha256 override the announced hashes (only useful to
+        test the board's check)."""
         files = {'bit': bit_path, 'hwh': hwh_path}
+        if bundle_path is not None:
+            files['bundle'] = bundle_path
         sha = {k: _sha256_file(p) for k, p in files.items()}
-        if bit_sha256:
-            sha['bit'] = bit_sha256
-        if hwh_sha256:
-            sha['hwh'] = hwh_sha256
+        for k, v in (('bit', bit_sha256), ('hwh', hwh_sha256), ('bundle', bundle_sha256)):
+            if v:
+                sha[k] = v
+        extra = {}
+        if kind is not None:
+            extra['kind'] = kind
+        if entries is not None:
+            extra['entries'] = entries
+        if bundle_path is not None:
+            extra.update(bundle_sha256=sha['bundle'], bundle_size=os.path.getsize(bundle_path))
         r = self.request('put_image', phase='begin', name=name, replace=replace, note=note,
                          bit_sha256=sha['bit'], hwh_sha256=sha['hwh'],
-                         bit_size=os.path.getsize(bit_path), hwh_size=os.path.getsize(hwh_path))
+                         bit_size=os.path.getsize(bit_path), hwh_size=os.path.getsize(hwh_path), **extra)
         up = r['upload']
         try:
             for which, path in files.items():
@@ -546,6 +643,38 @@ class BoardClient:
                 except Exception:
                     pass
             raise
+
+
+class RunResult:
+    """Collects one `run`: run_output frames into files (out_dir) or memory, then run_done."""
+
+    def __init__(self, out_dir=None):
+        self.out_dir = out_dir
+        self.started = None
+        self.done = None
+        self.files = {}          # name -> bytes (out_dir None) or local path
+        self.event = threading.Event()
+        self._lock = threading.Lock()
+
+    def _add(self, h, body):
+        with self._lock:
+            if h['type'] == 'run_done':
+                self.done = h
+                self.event.set()
+                return
+            name = h['name']
+            if self.out_dir is None:
+                buf = self.files.setdefault(name, bytearray())
+                buf[h['offset']:h['offset'] + len(body)] = body
+            else:
+                path = os.path.join(self.out_dir, *name.split('/'))
+                if not os.path.realpath(path).startswith(os.path.realpath(self.out_dir) + os.sep):
+                    return
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, 'r+b' if h['offset'] else 'wb') as f:
+                    f.seek(h['offset'])
+                    f.write(body)
+                self.files[name] = path
 
 
 def _sha256_file(path):

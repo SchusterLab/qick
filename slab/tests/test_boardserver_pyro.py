@@ -28,7 +28,8 @@ from qick.qick_asm import QickConfig                                            
 from qick.boardserver import pyrofront                                          # noqa: E402
 from qick.boardserver.backend import FakeSoc, fake_image_files                  # noqa: E402
 from qick.boardserver.client import BoardError                                  # noqa: E402
-from test_boardserver import Board, REPO, make_prog, wait_for                   # noqa: E402
+from qick.boardserver import riscq as RQ                                        # noqa: E402
+from test_boardserver import Board, REPO, _fake_pair, _run_image, make_prog, wait_for      # noqa: E402
 
 
 def free_port():
@@ -450,7 +451,7 @@ def test_program_of_somebody_else_is_not_started(make):
     q = make_prog(c.get_config(), reps=5, loop=2)
     assert c.submit(q).wait(10)['outcome'] == 'complete'
     for call in (soc.start_tproc, soc.tproc.start, lambda: soc.start_readout(10, ch_list=[0])):
-        with pytest.raises(RuntimeError, match='no longer yours: a board server job'):
+        with pytest.raises(RuntimeError, match='no longer yours: a board server client'):
             call()
     assert prog.acquire(soc, progress=False)[0].shape == (1, 2, 2)      # loads it again
 
@@ -592,6 +593,162 @@ def test_images_without_a_stock_soc(make, monkeypatch):
     c.load_image('fake-a')
     registered(b)
     assert b.proxy()[1]['board'] == 'ZCU216'
+
+
+# --- the requests of the serving round: run, call, restart, other image kinds, RISC-Q ---
+
+QICK2_ENTRIES = {
+    'measure': {'cmd': ['{python}', '-c', 'import os, sys; open(os.path.join(sys.argv[1], "r.json"), "w").write("[1]")',
+                        '{out}'], 'timeout_s': 30, 'outputs': ['*.json']},
+    'wait': {'cmd': ['{python}', '-c', 'import time; time.sleep(60)'], 'timeout_s': 60}}
+
+
+def add_qick2(b, name='q2'):
+    bit, hwh = _fake_pair(tag=name)
+    b.images.add_bytes(name, bit, hwh, added_by='test', kind='qick2', entries=QICK2_ENTRIES)
+
+
+def test_stock_image_then_qick2_and_back(make, tmp_path):
+    """A day on a shared board: old scripts on the stock image, a QICK II image with its own programs, the stock image."""
+    b = make(run_dir=str(tmp_path / 'runs'))
+    add_qick2(b)
+    c = b.client(label='engine')
+    for _ in range(2):
+        registered(b)
+        soc, soccfg = b.proxy()
+        assert make_prog(soccfg, reps=20, loop=4).acquire(soc, progress=False)[0].shape == (1, 4, 2)
+        with pytest.raises(BoardError) as e:
+            c.load_image('q2', force=True)
+        assert e.value.code == 'board_in_use'
+        soc._pyroRelease()
+        free(b)
+        assert c.load_image('q2')['kind'] == 'qick2'
+        assert b.backend.soc is None and b.backend.overlay is not None
+        registered(b)
+        # the front refuses, with the reason; the board server serves the image
+        with pytest.raises(Pyro4.errors.CommunicationError, match="image 'q2' is loaded: a QICK II image"):
+            b.proxy()
+        with pytest.raises(Pyro4.errors.CommunicationError, match="replaced; now image 'q2' is loaded"):
+            soc.start_src('internal')
+        assert c.get_state()['fabric_only'] is True and c.status()['pyro']['session'] is None
+        r = c.run('measure')
+        assert r['returncode'] == 0 and json.loads(r['files']['r.json']) == [1]
+        assert c.status()['pyro']['name_state'] == 'registered'
+        assert c.load_image('fake-a')['kind'] == 'tproc'
+    registered(b)
+    soc, soccfg = b.proxy()
+    assert make_prog(soccfg, reps=20, loop=4).acquire(soc, progress=False)[0].shape == (1, 4, 2)
+
+
+def test_pyro_told_what_has_the_board(make, monkeypatch, tmp_path):
+    b = make(run_dir=str(tmp_path / 'runs'))
+    _run_image(b)
+    c, other = b.client(label='engine'), b.client(label='other')
+    c.load_image('runimg')
+    registered(b)
+    soc, soccfg = b.proxy()
+    th = threading.Thread(target=lambda: c.run('sleep'))
+    th.start()
+    wait_for(lambda: b.srv.active_run is not None and b.srv.active_run['pid'] is not None)
+    rid = b.srv.active_run['run']
+    with pytest.raises(RuntimeError, match=r'board busy: .*run %s \(entry sleep of image runimg\) by engine' % rid) as e:
+        soc.start_src('internal')
+    assert 'image load' not in str(e.value)
+    assert soc.get_cfg()['board'] == 'ZCU216'
+    other.request('cancel', job=rid)
+    th.join(20)
+    wait_for(lambda: not b.srv.jobs.loading)
+
+    entered, go = threading.Event(), threading.Event()
+    real = FakeSoc.start_src
+
+    def slow(self, src):
+        entered.set()
+        go.wait(10)
+        return real(self, src)
+    with monkeypatch.context() as m:
+        m.setattr(FakeSoc, 'start_src', slow)
+        th = threading.Thread(target=lambda: c.call('start_src', 'internal'))
+        th.start()
+        assert entered.wait(10)
+        with pytest.raises(RuntimeError, match=r'board busy: .*call soc\.start_src by engine'):
+            soc.stop_tproc()
+        go.set()
+        th.join(10)
+    wait_for(lambda: not b.srv.jobs.loading)
+    assert make_prog(soccfg, reps=5, loop=2).acquire(soc, progress=False)[0].shape == (1, 2, 2)
+
+
+def test_run_call_and_restart_refused_during_session(make, tmp_path):
+    b = make(run_dir=str(tmp_path / 'runs'))
+    b.srv.can_restart = True
+    _run_image(b)
+    c = b.client()
+    c.load_image('runimg')
+    registered(b)
+    soc, soccfg = b.proxy()
+    prog = make_prog(soccfg, reps=5, loop=2)
+    prog.acquire(soc, progress=False)
+    assert session(b) is not None
+    n = len(b.backend.soc.calls)
+    for what in (lambda: c.run('hello'), lambda: c.call('stop_tproc'), lambda: c.call('get_tproc_counter', 1),
+                 lambda: c.call('poll_data'), lambda: c.call('get_accumulated', 0, 0, 2),
+                 lambda: c.restart_server(force=True)):
+        with pytest.raises(BoardError) as e:
+            what()
+        assert e.value.code == 'board_in_use' and e.value.header['pyro']['last_call']
+    assert b.backend.soc.calls[n:] == [] and not b.srv.restart_requested.is_set()
+    assert c.call('get_cfg')['board'] == 'ZCU216'
+    assert c.status()['calls'] == {'read': 1, 'change': 0, 'refused': 4, 'failed': 0}
+    soc._pyroRelease()
+    free(b)
+    # a run or a changing call may leave another program in the tProc
+    c.call('stop_tproc')
+    with pytest.raises(RuntimeError, match='no longer yours: a board server client'):
+        soc.start_tproc()
+    soc._pyroRelease()
+    free(b)
+    assert c.run('hello')['returncode'] == 0
+
+
+def test_readout_through_call_with_the_front_on(make):
+    """`call` start_readout and poll_data, with the readout thread taking the hardware lock: neither may wait for the
+    other, also when a readout still running (200 s) is replaced."""
+    b = make(inject={'shot_rate': 5})
+    c = b.client()
+    p = make_prog(c.get_config(), reps=5, loop=2)
+    p.config_all(b.backend.soc, load_mem=True)
+    c.call('start_readout', 1000, counter_addr=1, ch_list=[0], reads_per_shot=[1])
+    done = []
+    th = threading.Thread(target=lambda: done.append(
+        (c.call('start_readout', 10, counter_addr=1, ch_list=[0], reads_per_shot=[1]),
+         c.call('poll_data'))), daemon=True)
+    th.start()
+    th.join(15)
+    assert len(done) == 1 and sum(n for n, _ in done[0][1]) == 10
+
+
+def test_riscq_mode_refuses_pyro_clients(make, monkeypatch):
+    from test_riscq_switch import FakeChild
+    b = make()
+    b.srv.riscq_cfg = RQ.riscq_config({'bits': '/nonexistent'}, 'x')
+    b.srv._child_factory = FakeChild
+    soc, _ = b.proxy()
+    b.srv.jobs.begin_exclusive(False)
+    try:
+        b.srv._switch_to_riscq('bundle1', 'test')
+    finally:
+        b.srv.jobs.end_exclusive()
+    registered(b)
+    with pytest.raises(Pyro4.errors.CommunicationError, match='no QICK image is loaded .board handed to RISC-Q bundle bundle1'):
+        b.proxy()
+    with pytest.raises(RuntimeError, match='has been replaced'):
+        soc.stop_tproc()
+
+
+def test_pyro_name_not_also_registered_by_the_server(make):
+    with pytest.raises(ValueError, match='is also a name'):
+        make(pyro_name='board1', name='board1', ns={'host': '127.0.0.1', 'qick_uri': 'PYRO:x@h:1'})
 
 
 def test_no_image_at_start(make):

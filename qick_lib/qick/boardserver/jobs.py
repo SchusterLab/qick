@@ -63,7 +63,7 @@ class Job:
         self.times = {'received': now, 'queued': now, 'loaded': None, 'started': None, 'finished': None,
                       'drained': None, 'sent': None}
         self.stop_event = threading.Event()
-        self.stop_reason = None         # 'cancel', 'queue_bound', 'image_load'
+        self.stop_reason = None         # 'cancel', 'queue_bound', 'image_load', 'disconnect'
         self.chunks = OrderedDict()     # seq -> Chunk (retained)
         self.next_seq = 0
         self.next_pos = 0
@@ -120,10 +120,11 @@ class JobManager:
         self.jobs = OrderedDict()
         self.running = None
         self.loading = False
+        self.exclusive = None               # what holds the board exclusively: {'what': 'image load'|'run'|'call', ...}
         self.held = False                   # True: start no new job (operator pause; tests)
         self.exec_lock = threading.Lock()   # held while a job runs or an image loads
         self.foreign = None                 # whoever else uses the board (the Pyro front's session): .refusal()
-        self.runs_started = 0
+        self.runs_started = 0               # jobs, runs, changing calls and loads: whose program is in the tProc
         self._n = 0
         self._listeners = []
         self.last_error = None
@@ -187,7 +188,7 @@ class JobManager:
                 self._finish(job, 'cancelled', reason)
                 was = 'queued'
             elif job.state == 'running':
-                job.stop_reason = job.stop_reason or ('image_load' if reason == 'image_load' else 'cancel')
+                job.stop_reason = job.stop_reason or (reason if reason in ('image_load', 'disconnect') else 'cancel')
                 job.stop_event.set()
                 was = 'running'
             else:
@@ -216,16 +217,25 @@ class JobManager:
             if self.foreign is not None:
                 raise self.foreign.refusal()
 
+    def check_exclusive(self):
+        """Refuse (board_loading), naming what it is, while an image load, a run or a changing call has the board."""
+        with self.lock:
+            if self.loading:
+                ex = self.exclusive or {'what': 'image load'}
+                if ex.get('what') == 'image load':
+                    raise RequestError('board_loading', 'an image load is already in progress')
+                raise RequestError('board_loading', 'the board is busy: %s' % ex.get('text', ex.get('what')),
+                                   busy=ex)
+
     def set_foreign(self, holder):
         """Give the board to `holder` (refusal() -> the RequestError other users get), or raise RequestError
-        when a job runs or is queued or an image loads. While it is set no job is accepted or started and no image
-        is loaded."""
+        when a job runs or is queued, or an image load, a run or a changing call has the board. While it is set no
+        job is accepted or started and nothing else gets the board."""
         with self.lock:
             self.check_foreign()
             if self._shutdown:
                 raise RequestError('board_in_use', 'the board server is shutting down')
-            if self.loading:
-                raise RequestError('board_loading', 'an image load is in progress')
+            self.check_exclusive()
             j = self.running or (self.queue[0] if self.queue else None)
             if j is not None:
                 raise RequestError('job_running', 'job %s (%s, ref %r) of the board server is %s'
@@ -239,30 +249,36 @@ class JobManager:
 
     # --- exclusive board access (image loads) ----------------------------
 
-    def begin_exclusive(self, force, cancel_reason='image_load'):
-        """For load_image: refuse while a job runs; refuse while jobs are queued
-        unless force, in which case cancel them (each gets done/cancelled/image_load).
+    def begin_exclusive(self, force, cancel_reason='image_load', info=None, ignore_label=None):
+        """For load_image (and run, and changing calls): refuse while a job runs; refuse
+        while jobs are queued unless force, in which case cancel them (each gets
+        done/cancelled/image_load). Queued jobs submitted under ignore_label do not
+        block (they stay queued and run afterwards). info: what takes the board
+        ({'what': ..., ...}), shown to whoever is refused meanwhile.
         On success the runner is held off until end_exclusive(). Returns cancelled jobs."""
         with self.lock:
-            if self.loading:
-                raise RequestError('board_loading', 'an image load is already in progress')
+            self.check_exclusive()
             self.check_foreign()
             if self.running is not None:
                 j = self.running
                 raise RequestError('job_running', 'job %s (%s, ref %r) is running; cancel it first' %
                                    (j.id, j.owner_label, j.ref), job=j.id, submitter=j.owner_label, ref=j.ref)
-            if self.queue and not force:
+            blocking = [j for j in self.queue if ignore_label is None or j.owner_label != ignore_label]
+            if blocking and not force:
                 listed = [{'job': j.id, 'submitter': j.owner_label, 'ref': j.ref, 'state': j.state,
-                           'image': j.run.get('image')} for j in self.queue]
-                raise RequestError('jobs_queued', '%d job(s) queued (%s); pass force to cancel them' % (
-                    len(self.queue), ', '.join('%s by %s, ref %r' % (x['job'], x['submitter'], x['ref'])
-                                               for x in listed)), jobs=listed)
+                           'image': j.run.get('image')} for j in blocking]
+                raise RequestError('jobs_queued', '%d job(s) queued (%s)%s' % (
+                    len(blocking), ', '.join('%s by %s, ref %r' % (x['job'], x['submitter'], x['ref'])
+                                             for x in listed),
+                    '; pass force to cancel them' if ignore_label is None else ''), jobs=listed)
             cancelled = []
-            while self.queue:
+            while force and self.queue:
                 j = self.queue.popleft()
                 self._finish(j, 'cancelled', 'image_load')
                 cancelled.append({'job': j.id, 'submitter': j.owner_label, 'ref': j.ref})
             self.loading = True
+            self.exclusive = dict(info or {'what': 'image load'})
+            self.runs_started += 1              # a run or a call may put another program in the tProc
         self._notify()
         # the runner releases exec_lock between jobs; it cannot start one while loading
         self.exec_lock.acquire()
@@ -286,6 +302,7 @@ class JobManager:
         self.exec_lock.release()
         with self.lock:
             self.loading = False
+            self.exclusive = None
             self.cond.notify_all()
         self._notify()
 
@@ -417,6 +434,19 @@ class JobManager:
                 job.prog = be.make_program(job.progdict)
                 job.prog_gen = getattr(be, 'generation', 0)
                 job.layout = be.layout(job.prog, job.run)
+            prev = self.last_idle
+            if prev is not None and prev.get('skipped'):
+                # the previous job ended with run.idle_after false: its outputs are still playing.
+                # Make them idle before this job's program starts (found on BF1, 2026-12-20: the
+                # tone played through the whole next job and was only reset when that job ended)
+                idle = be.idle()
+                idle['reason'] = 'before job %s: the previous job left its outputs playing' % job.id
+                idle['t'] = self.clock()
+                with self.lock:
+                    self.last_idle = idle
+                    if idle.get('done'):
+                        self.outputs_idle_at = idle['t']
+                self._event(job, 'outputs_idled', idle=idle)
             self._event(job, 'started', image=getattr(be, 'image_hash', None), layout=job.layout)
             tl = job.run.get('time_limit_s')
             deadline = time.monotonic() + float(tl) if tl else None
@@ -502,6 +532,8 @@ class JobManager:
             return 'cancelled', 'client'
         if job.stop_reason == 'image_load':
             return 'cancelled', 'image_load'
+        if job.stop_reason == 'disconnect':
+            return 'cancelled', 'disconnect'
         if job.timed_out:
             return 'timed_out', 'time_limit'
         if job.bound_stop is not None:

@@ -43,6 +43,34 @@ pair is in the installed package, e.g. `.../site-packages/qick/qick_216.bit`.
 More images can be imported the same way or uploaded by a client with
 `BoardClient.put_image()`.
 
+**Image kind, bundle and entries** (2026-12-20). A QICK tProc image needs
+none of these (`--kind tproc` is the default). For anything else:
+
+    python -m qick.boardserver import-image --image-dir /home/xilinx/qick-images \
+        --name q2-test --bit /path/to/top.bit --kind qick2 \
+        --bundle /path/to/q2-test-bundle.tar.gz --entries /path/to/entries.json
+
+- `--kind tproc|qick2|riscq|other`: anything but `tproc` is programmed as
+  plain fabric (`pynq.Overlay`), no `QickSoc`; tProc jobs are refused while it
+  is loaded (`wrong_image_kind`).
+- `--bundle`: a tar.gz of extra files, extracted into
+  `<image dir>/<name>/bundle/` (links, devices, absolute paths and `..` are
+  refused). For `qick2`, the first `*.q2.json` in it is what `get_config`
+  returns while the image is loaded. With a bundle the image hash includes
+  the bundle's SHA-256.
+- `--entries FILE.json`: the image's named commands for the `run` request,
+  e.g.
+
+      {"selftest": {"cmd": ["{python}", "selftest.py", "--out", "{out}"],
+                    "timeout_s": 600, "outputs": ["*.json"]}}
+
+  `{image}` is the bundle directory, `{out}` a fresh output directory per
+  run, `{python}` the server's interpreter. Entries run **as the server's
+  user (root on a board)**, with the bundle directory as cwd: only import
+  bundles and entries you would run by hand as root.
+- Re-importing the same files with another kind or other entries needs
+  `--replace`.
+
 ## 4. Start
 
     python -m qick.boardserver --token-file /home/xilinx/.qick/board.token \
@@ -59,6 +87,18 @@ More images can be imported the same way or uploaded by a client with
 - `--soc-kwargs '{"external_clk": true}'` passes options to `QickSoc`.
 - `--allow-job-image-load` lets a job that names another image load it
   (default: refused with `image_mismatch`).
+- `--dac-avtt 2.5` pins the DAC_AVTT rail: an image that needs another value
+  (3.0 V for VOP or 32 mA output mode in its `.hwh`) is never loaded
+  (`avtt_pinned`), whatever the client asks. Use it on a board whose external
+  chain is calibrated at 2.5 V. Without a pin, a load that would change the
+  rail is refused (`avtt_change`) unless the request has `allow_avtt: true`;
+  `--allow-avtt-at-start` allows it for `--load`. The rail is read with
+  `qick.board_utils.read_dac_avtt()` (needs `BOARD` set, as for `QickSoc`);
+  if it cannot be read only the pin is checked. Config file: `dac_avtt_V`.
+- `run_dir` (config file; default `<tmp>/qick-boardserver-runs`) holds the
+  output directories of `run` requests, the last 20 kept (`run_keep`).
+- `call_allow_file` (config file) replaces the `call` allow-list shipped in
+  the package (`qick/boardserver/call_allow.json`).
 - `--soc-class auto|QickSoc|RFQickSoc216V1` (default `auto`: the RF class when
   the `.hwh` has the `rfb_control` block). `--no-rf-safe-on-load` turns off
   the RF procedure around image loads (section 6); it is on by default.
@@ -68,8 +108,26 @@ More images can be imported the same way or uploaded by a client with
   (`token_file`, `image_dir`, `port`, `allow_job_image_load`, ...), never the
   token itself.
 
-To keep it running, a systemd unit like `pyro4/qick_pyro.service` with this
-command line works the same way.
+**The environment must be complete.** Loading an image needs `XILINX_XRT`,
+and `QickSoc` needs `BOARD`. They come from `/etc/environment` and
+`/etc/profile.d/*.sh`. A login shell has them; systemd, `sudo`, cron and
+`ssh BOARD COMMAND` do not. A server started without them runs, and then every
+load fails with `No Devices Found` (seen on a board). The server logs an error
+at start when either is not set.
+
+To keep it running, use the two files in `slab/board/`:
+
+    cp slab/board/qick-boardserver.sh /usr/local/sbin/ && chmod 755 /usr/local/sbin/qick-boardserver.sh
+    cp slab/board/qick-boardserver.service /etc/systemd/system/
+    # edit the ExecStart line: the options of this section
+    systemctl daemon-reload && systemctl enable --now qick-boardserver
+
+The script sources both places and then runs `python -m qick.boardserver` with
+the arguments it was given (`QICK_PYTHON` names another interpreter, e.g. of a
+virtual environment). A `restart` request keeps the environment. The files have
+been tested off the board only. `pyro4/qick_pyro.service`, for the stock Pyro
+server, reads `/etc/profile` only, not `/etc/environment`: do not copy its
+command line.
 
 ### Old Pyro clients on the same board (optional)
 
@@ -181,7 +239,8 @@ the results in `slab/NOTEBOOK.md`.
     `fetch` after reconnect resumes with no gap.
 11. **`idle_after: false`.** With a scope on a DAC output, a job that ends
     with a tone still playing and `idle_after: false` leaves it playing; the
-    next job (or an error, cancel or time limit) makes it idle.
+    next job makes it idle before its program starts (an error, cancel or time
+    limit makes it idle at once).
 
 ## 6. QICK box with RF cards (ZCU216, `qick_tprocv2_216_rfbv2`)
 
@@ -200,9 +259,10 @@ cards. For a systemd Pyro unit: `systemctl stop qick-pyro` and
 `systemctl disable qick-pyro` (or the unit's name on that box). The server's
 lock file only stops a second board server; the Pyro server does not check it.
 
-Every load of an RF image sets **all eight bias outputs to 0 V** (the library
-constructor does it). Anything biased from them must tolerate that, or the
-image's safe-state file must set the bias back (within its `limits`).
+A load of an RF image **keeps the bias outputs** where they are (0 V after a
+power cycle). Earlier versions of this server set all eight to 0 V at every
+load. If something relies on that, put the bias settings in the image's
+safe-state file, or start with `--soc-kwargs '{"bias_init": "zero"}'`.
 
 The RF code (`qick_lib/qick/boardserver/rf.py`, `LibraryRfHw`) has **not been
 run on a board**. It follows the library (`rfboard.py`, `drivers/hardware.py`)
@@ -270,3 +330,21 @@ An optional per-image safe state (`put_rf_safe`, or `import-image --rf-safe
 FILE` with `{"settings": [...], "settle_s": 0.2}`) is applied right after
 each load of that image; without one the server sets every RF-ADC attenuator
 to 27 dB and leaves the amplifiers off.
+
+## Lessons from the first install on a PYNQ 2.x board (2026-12-20)
+
+- The board's pip (20.x) can't resolve against the system packages. Install with
+  `pip install --no-deps --ignore-installed <wheel or checkout>` into a venv made
+  with `include-system-site-packages = true`, so pynq and xrfdc come from the system.
+- Start the server from cwd `/`. `/home/xilinx/pynq` on the default cwd shadows the
+  real `pynq` package.
+- The RISC-Q personality also needs `Pyro5` and `serpent` in the same venv. When you
+  unpack a RISC-Q bundle, keep the mtimes (`tar xzpf`): the driver re-extracts bit and
+  hwh from the xsa whenever the xsa is newer.
+- On PYNQ 3.x the board's `pynq` lives in a venv (`/usr/local/share/pynq-venv`), not in
+  the base Python, so `--system-site-packages` doesn't reach it. Add a `.pth` file in
+  the new venv's site-packages that points at the PYNQ venv's site-packages.
+- Commit 9f4510b1f has two bugs that break it on hardware, both fixed in 7c19df5c5 (see
+  CHANGES): the first acquire dropped the connection (numpy.uint32 from the tProc counter
+  in the JSON header), and every client `load_image` failed (no asyncio loop in the
+  connection thread). Don't install 9f4510b1f.
