@@ -67,6 +67,8 @@ def add_args(p):
     p.add_argument('--pi-amp', type=float, default=None, help='pi amplitude, if rabi is not run')
     p.add_argument('--half-amp', type=float, default=None, help='amplitude of the 90 degree pulse (default half of the pi amplitude; the step fine measures it)')
     p.add_argument('--drag-span', type=float, default=2.0, help='drag: scan of --drag-ns, this far to both sides, ns')
+    p.add_argument('--drag-pairs', type=int, nargs='+', default=[2, 8], metavar='N', help='drag: pairs of pi and -pi, one scan each, finer from scan to scan')
+    p.add_argument('--drag-points', type=int, default=7)
     p.add_argument('--sigma-ns', type=float, default=20.0)
     p.add_argument('--drag-ns', type=float, default=0.0, help='DRAG: the Q part is this times the slope of the I part')
     p.add_argument('--read-us', type=float, default=0.9, help='readout pulse')
@@ -672,8 +674,8 @@ def drag(q, a):
     is tilted out of the plane makes each pair a small turn about Y; amplitude errors cancel in a pair. The difference of the two rows is
     the sine of all pairs' turn. (From the equator, after a half pulse about X, the state would lie along Y and show nothing.)"""
     x0, span = q.drag_ns, a.drag_span
-    for n in (2, 8):
-        x, y, ye = np.linspace(x0 - span, x0 + span, 7), [], []
+    for n in a.drag_pairs:
+        x, y, ye, rows = np.linspace(x0 - span, x0 + span, a.drag_points), [], [], []
         for b in x:
             q.drag_ns = float(b)
             q.layout()
@@ -681,7 +683,10 @@ def drag(q, a):
             s, e = population(q, [q.row(p, pairs + [(q.gate(q.half, p), q.L, 1)]) for p in (90, 270)], a.avg[4], 'drag, %d pairs, %.2f ns' % (n, b))
             y.append(s[0] - s[1])
             ye.append(float(np.hypot(*e)))
-        x, y, ye = x, np.array(y), np.array(ye)
+            rows.append([b, *s, *e])
+        y, ye, dof = np.array(y), np.array(ye), max(len(x) - 2, 1)
+        q.res.store('%s_drag_%d_pairs' % (q.name, n), np.array(rows))               # DRAG in ns, excited fraction after the half pulse at 90 and at 270, errors
+        print('  %d pairs, DRAG in ns: difference (sum): ' % n + ', '.join('%.2f: %+.3f (%.3f)' % (b, u - v, u + v) for b, u, v, _, _ in rows))
         best = None                                                              # y = A sin(k (x - x0)), A = 1: k from a grid, then x0
         for k in np.linspace(-1.5, 1.5, 601) * np.pi / 2 / span:
             for c in np.linspace(x[0], x[-1], 81):
@@ -689,9 +694,9 @@ def drag(q, a):
                 if best is None or v < best[0]:
                     best = (v, k, c)
         v, k, c = best
-        x0, dx = float(c), float(np.sqrt(max(1.0, v / 5) / np.sum((k / ye) ** 2 * np.cos(k * (x - c)) ** 2)) if k else np.inf)
-        ok = np.isfinite(dx) and dx < span / 4 and v < 40 * 5
-        print('  %d pairs: no tilt at %.3f +- %.3f ns; %.2f degrees per pi pulse and ns (chi2 %.0f of 5)' % (n, x0, dx, np.degrees(k) / 2 / n, v))
+        x0, dx = float(c), float(np.sqrt(max(1.0, v / dof) / np.sum((k / ye) ** 2 * np.cos(k * (x - c)) ** 2)) if k else np.inf)
+        ok = np.isfinite(dx) and dx < span / 4 and v < 40 * dof
+        print('  %d pairs: no tilt at %.3f +- %.3f ns; %.2f degrees per pi pulse and ns (chi2 %.0f of %d)' % (n, x0, dx, np.degrees(k) / 2 / n, v, dof))
         if not ok:
             break
         q.phase_ns, span = np.degrees(k) / 2 / n, max(span / 4, 4 * dx)
