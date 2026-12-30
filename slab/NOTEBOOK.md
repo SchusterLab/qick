@@ -3099,3 +3099,6 @@ within 0.01 MHz of the planted frequency in 16 of 16 dry runs (three pulse stren
 - The converter IP silently ignores the sync setting unless tile 0 and block 0 of each tile are on. The generator switches them on, and the shell script now stops if a setting was not taken.
 - A bench with wrong versions of the clock tree (divider not aligned, clocks released too early, and so on) catches each of them. The library's error paths run against simulated converters.
 - Built for BF5 (`bf5-sync`, N = 36): both placements meet setup, hold and bus skew (WNS +0.000 and +0.009), and the core simulations pass with the new resets. Not on a board. Open points: section 5.1 of `slab/notes/qick2-phase.md`.
+
+2026-12-29 setup `bf5-trace`: `bf5` with an averager (time traces averaged on chip), a raw capture and tile sync. The first BF5 images left
+them out because the averager's table was in UltraRAM, of which 90 % is used; in block RAM (4096 entries, 24 blocks) everything fits (34 % of the block RAM).

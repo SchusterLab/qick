@@ -9,6 +9,7 @@ One file per experiment setup, in the ordinary configuration format (`python3 q2
 | `bf1-four-chips-4` | 4 chips, 4 qubits of each at a time | the same; tight. 16 readouts is the most with readout bits |
 | `bf1-two-chips` | 2 chips, all 6 qubits of each at once | the same; fits |
 | `bf5` | the 3D RAQM experiment: qubit, sidebands, coupler flux (four tones at once), manipulate modes, direct storage drive, one readout | ports from the setup's records; fits. N = 36 keeps the drives' images off the qubit and the modes (see the file) |
+| `bf5-trace` | the same with averaged time traces (4096 bins in up to 256 rows), a raw capture of 32768 samples and tile sync; it switches DAC 30 on, fed with zeros |
 | `raqm` | the planar device: qubit and buffer drives, coupler pump with its cancellation tone, one readout | draft: the roles are from the device design, **the ports, the readout's mixer and its LO are placeholders**: it has no board yet. The pump and its cancellation tone must be simultaneous and phase coherent |
 
 **One player per qubit.** Simultaneous benchmarking and T1, T2 or echo tracking need sequences that do not depend on each other, so each
