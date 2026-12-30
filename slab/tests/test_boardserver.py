@@ -1757,12 +1757,13 @@ def test_fabric_only_image_kind(board, tmp_path):
     assert c.submit(make_prog(c.get_config(refresh=True), reps=5, loop=2)).wait(10)['outcome'] == 'complete'
 
 
-def test_avtt_keep_loads_and_leaves_the_rail(board_factory):
+def test_avtt_keep_loads_and_leaves_the_rail(board_factory, caplog):
     b = board_factory(avtt=2.5, cfg={'dac_avtt_V': 2.5, 'dac_avtt_keep': True})
     b.images.add_bytes('vop', *_fake_pair(tag='vop', hwh_extra=VOP_PARAM), added_by='test')
     c = b.client()
     rec = c.load_image('vop')
     assert (rec['avtt_before'], rec['avtt_needed'], rec['avtt_after']) == (2.5, 3.0, 2.5)
+    assert 'the rail stays at' in caplog.text and 'after the load, the image needs' not in caplog.text
     assert c.load_image('fake-a')['avtt_after'] == 2.5
     for rail in (3.0, None):             # not at the pin, or unknown: not loaded
         b.backend.fake_avtt = rail

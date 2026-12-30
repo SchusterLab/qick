@@ -1333,7 +1333,8 @@ class BoardServer:
         if rfr is not None and rfr.get('after') is not None and not rfr['after'].get('ok'):
             log.error('load %s: RF safe state not confirmed: %s', load_id,
                       rfr['after'].get('problems') or rfr['after'].get('error'))
-        if avtt['avtt_needed'] is not None and avtt_after is not None and abs(avtt_after - avtt['avtt_needed']) > 0.1:
+        if avtt['avtt_needed'] is not None and avtt_after is not None and abs(avtt_after - avtt['avtt_needed']) > 0.1 and not (
+                self.cfg['dac_avtt_keep'] and kind == 'tproc' and abs(avtt_after - self.cfg['dac_avtt_V']) <= 0.1):
             log.error('load %s: DAC_AVTT is %.3f V after the load, the image needs %.1f V', load_id, avtt_after,
                       avtt['avtt_needed'])
         return rec
