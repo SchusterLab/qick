@@ -50,3 +50,18 @@ def test_refusals(image, tmp_path):
     assert rc != 0 and "above the limit" in out and "Traceback" not in out
     rc, out = dry(image, tmp_path, "--relax-us", "20")
     assert rc != 0 and "--relax-us: at least" in out
+
+
+def test_judge_of_a_real_run():
+    """The check of a run on hardware (a dry run does not reach it): a good run passes, a window at a wrong time is named."""
+    from types import SimpleNamespace
+    import numpy as np
+    sys.path.insert(0, BT)
+    import q2t29_lanes as LN
+    lst = dict(seq=np.zeros((1, 3), int), gap=np.array([0, 5000, 7000]))
+    lane = SimpleNamespace(name="q", tones=[dict(name="drive"), dict(name="read")], planned=lambda _: [6, 3])
+    rows = [dict(tag=0x4000 | i, A=100 + a, late=False, overlap=False) for i, a in enumerate((0, 2500, 6000))]
+    snaps = [[dict(pulses=6), dict(pulses=3)]]
+    assert LN.judge([lane], lst, [rows], snaps, [], LN.S1.END | 3, 0.55) == []
+    rows[2]["A"] += 1
+    assert LN.judge([lane], lst, [rows], snaps, [], LN.S1.END | 3, 0.55) == ["q: windows not at their times"]

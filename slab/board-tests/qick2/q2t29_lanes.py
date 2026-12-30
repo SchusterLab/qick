@@ -460,7 +460,7 @@ def judge(lanes, lst, rr, snaps, flags, mark, g):
     n, why = lst['seq'].shape[1], list(flags)
     if mark != S1.END | n:
         why.append('end mark 0x%08X' % mark)
-    t = np.concatenate([[0], np.cumsum(lst['gap'][1:])])
+    starts = np.concatenate([[0], np.cumsum(lst['gap'][1:])])
     for k, L in enumerate(lanes):
         r = rr[k]
         for t, s, want in zip(L.tones, snaps[k], L.planned(lst)):
@@ -471,7 +471,7 @@ def judge(lanes, lst, rr, snaps, flags, mark, g):
                 why.append('%s, tone %s played %d pulses, not %d' % (L.name, t['name'], s['pulses'], want))
         if [x['tag'] for x in r] != [0x4000 | i for i in range(n)]:
             why.append('%s: %d results, %d planned, or in another order' % (L.name, len(r), n))
-        elif any(2 * (x['A'] - r[0]['A']) != a for x, a in zip(r, t)) or any(x['late'] or x['overlap'] for x in r):
+        elif any(2 * (x['A'] - r[0]['A']) != a for x, a in zip(r, starts)) or any(x['late'] or x['overlap'] for x in r):
             why.append('%s: windows not at their times' % L.name)
     return why
 
