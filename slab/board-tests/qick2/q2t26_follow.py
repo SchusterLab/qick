@@ -47,9 +47,9 @@ def add_args(p):
     p.add_argument('--hold-us', type=float, default=1.0)
     p.add_argument('--level-us', type=float, default=3.0, help='answer: length of each level')
     p.add_argument('--loop', type=int, default=0)
-    p.add_argument('--drive-tone', default='drive')
-    p.add_argument('--read-tone', default='readout')
-    p.add_argument('--readout', type=int, default=0)
+    p.add_argument('--drive-tone', default=None, help="default: the tone named 'drive', else the first of the only drive channel; required with several drive channels")
+    p.add_argument('--read-tone', default=None, help='default: the only readout tone, or the last tone of the only channel')
+    p.add_argument('--readout', default=None, help='name or index (default: the only one, or the one with the name of the readout tone)')
     p.add_argument('--zone', type=int, default=None, choices=[1, 2])
     p.add_argument('--dac-att', type=float, nargs=2, default=[20.0, 20.0], metavar=('ATT1', 'ATT2'))
     p.add_argument('--adc-att', type=float, default=20.0)
@@ -90,17 +90,23 @@ def body(board, args, res):
     from qick.qick2 import follow as fo, top_emu
     from qick.qick2.player_emu import Fixed, Lookup, Slot, Tables
     q2, d = board.q2, board.desc
-    words = need(board, d.get('follow'), 's3_bits.hex')
+    words = need(board, d.get('follow'), 's3_bits.hex', 'readout that steers a level by itself (follow)')
     if args.freq_r is None:
         if not board.fake:
             raise Q.Abort('--freq-r is required on a board (the readout tone in MHz)')
         args.freq_r = 1000.0
     g = d['clocks']['G_MHz'] / 1000.0
-    td, tr, ro = q2.tone(args.drive_tone), q2.tone(args.read_tone), d['readouts'][args.readout]
+    td, tr = Q.pick_tones(d, args.drive_tone, args.read_tone)
+    ro = Q.pick_readout(d, args.readout, tr['name'])
+    board.will_drive([td, tr])
     if not board.fake:
         board.set_dac_card(tr['channel'], args.dac_att[0], args.dac_att[1], T1.filt(args.dac_filter))
-        board.set_ro_card(args.readout, args.adc_att, T1.filt(args.adc_filter))
+        if td['channel'] != tr['channel']:
+            board.set_dac_card(td['channel'], args.dac_att[0], args.dac_att[1], T1.filt(args.dac_filter))
+        board.set_ro_card(ro['index'], args.adc_att, T1.filt(args.adc_filter))
     board.dac_zone(tr['channel'], [args.freq_r], args.zone)
+    if td['channel'] != tr['channel']:
+        board.dac_zone(td['channel'], [args.freq_q], None)
     woff, nr = 2 * int(round(args.woff_ns * g / 2)), int(args.window_us * 1000 * g / 2)       # G; samples (R)
     if nr * 8 >= 1 << 24:
         raise Q.Abort('--window-us %g: a window has at most 2^24 ADC samples' % args.window_us)
@@ -109,11 +115,11 @@ def body(board, args, res):
     total = woff + 2 * nr + 400                                         # the readout tone's length, G
     setup_env(board, tr['index'], SEG * 16)
     setup_env(board, td['index'], 1024)
-    cfg, g0 = q2.player_cfg(), board.gain_word(args.amp)
+    cfg, dcfg, g0 = q2.player_cfg(tr['index']), q2.player_cfg(td['index']), board.gain_word(args.amp)
     word = q2.ro_word_for(q2.freq_word(args.freq_r))
     fr, fq = Q.pulse_freq_word(board, tr['index'], args.freq_r), Q.pulse_freq_word(board, td['index'], args.freq_q)
     level = max(8, int(round(args.level_us * 1000 * g / SEG)))           # pieces per level
-    steady, jumps, dr = Tables(cfg), Tables(cfg), Tables(cfg)
+    steady, jumps, dr = Tables(cfg), Tables(cfg), Tables(dcfg)
     steady.pulse(freq=fr, gain=Slot(0), env=0, dur=SEG * 16)
     steady.block([(0, 0)], length=SEG, reps=total // SEG + 1)
     nlev = total // (SEG * level) + 1
@@ -126,7 +132,7 @@ def body(board, args, res):
     # written since the block began, so a block spans two updates; the last one ends before the window does
     blk, SB = 4 * args.every, 1
     nb = min((2 * nr - 400) // blk - 3, 60)                              # two blocks each, with two targets: the player's target table has 256
-    idle = Tables(cfg)
+    idle = Tables(dcfg)
     idle.pulse(freq=fq, gain=0, env=0, dur=16)
     idle.block([(0, 0)], length=64)
     dr.pulse(freq=fq, gain=board.gain_word(args.play_amp), env=0, dur=16)
@@ -138,14 +144,14 @@ def body(board, args, res):
     period, lead = max(total, nlev * SEG * level) + 6000, 1800            # the last level may end after the window
 
     def params(n):
-        return [n, period, lead, args.seed, 1, woff, 0, 0, 0, 0, 1, woff + 400, 0, g0, g0, g0, g0, td['index'] | tr['index'] << 8 | args.readout << 16, 0]
+        return [n, period, lead, args.seed, 1, woff, 0, 0, 0, 0, 1, woff + 400, 0, g0, g0, g0, g0, td['index'] | tr['index'] << 8 | ro['index'] << 16, 0]
 
     def drive(c):
         return idle if c['state_bit'] is None else dr
 
     def emulate(n, c, read, trace=None, bits=None):
         em = top_emu.Q2Emu(d)
-        em.tables(td['index'], (cfg, drive(c)))
+        em.tables(td['index'], (dcfg, drive(c)))
         em.tables(tr['index'], (cfg, read))
         em.template(ro['name'], 0, word, 0, nr * 8 - 1, trace=1)
         em.result_bits(*((0, ctrl[1]) if args.dry_fault == 'bits' and bits is None else ctrl))

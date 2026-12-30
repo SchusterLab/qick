@@ -28,6 +28,7 @@ from q2t01_tone import filt
 
 
 def add_args(p):
+    p.add_argument('--channel', type=int, default=None, help='channel index (default 0; required with several drive channels)')
     p.add_argument('--program', default=None)
     p.add_argument('--freq-r', type=float, default=None, help='readout tone, MHz')
     p.add_argument('--amp-min', type=float, default=0.005)
@@ -55,8 +56,8 @@ def body(board, args, res):
     from qick.qick2 import player_drv as drv, top, top_emu
     from qick.qick2.player_emu import Slot
     q2, d = board.q2, board.desc
-    if d.get('conductor') is None or not d.get('averagers'):
-        raise Q.Skip('this image has no averager (readouts[].averager) or no conductor')
+    Q.need_image(board)
+    ch, t_read = Q.pick_channel(d, args.channel, None)
     if args.freq_r is None:
         if not board.fake:
             raise Q.Abort('--freq-r is required on a board (MHz)')
@@ -64,8 +65,9 @@ def body(board, args, res):
     if not (1 <= args.rows <= 16 and 1 <= args.reps <= 255 and 1 <= args.presum <= 16):
         raise Q.Abort('--rows 1..16, --reps 1..255, --presum 1..16')
     g = d['clocks']['G_MHz'] / 1000.0                 # G cycles per ns
-    ch = d['channels'][0]
-    t_read = d['tones'][ch['tones'][-1]]
+    if ch['index'] != 0:
+        raise Q.Abort('this program is built for channel 0 (DAC %s): --channel 0 is the only choice' % d['channels'][0]['dac'])
+    board.will_drive([t_read])
     av = d['averagers'][0]
     ro = d['readouts'][av['readout']]
     prog = args.program or os.path.join(args.image_dir, 's3_avg.hex')
@@ -151,7 +153,7 @@ def body(board, args, res):
 
     def predict():
         em = top_emu.Q2Emu(d)
-        em.tables(t_read['index'], (drv.default_cfg(), tr))
+        em.tables(t_read['index'], (q2.player_cfg(t_read['index']), tr))
         em.template(ro['name'], 0, pinc, 0, nsamp - 1, thr=never)
         em.template(ro['name'], 1, pinc, 0, nsamp - 1, thr=never, trace=1)
         em.averager(ro['name'], nbins, args.rows, args.presum, shift)

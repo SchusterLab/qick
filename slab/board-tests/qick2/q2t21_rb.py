@@ -287,7 +287,7 @@ def gate_settings(args):
 def drive_tables(board, st, args, plan, gates, env):
     """Pulses 0 .. 5: the gates. Per number of segments three blocks: open the sequence and wait, play it, end."""
     from qick.qick2.player_emu import Fixed, Tables
-    tb, addr, mem = Tables(board.q2.player_cfg()), {}, []
+    tb, addr, mem = Tables(board.q2.player_cfg(st.t_drv['index'])), {}, []
     for name in GATES:
         amp, ph, dr = gates[name]
         if dr not in addr:

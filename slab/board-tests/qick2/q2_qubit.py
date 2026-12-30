@@ -39,9 +39,11 @@ def add_common(p, reps=500, period_us=4500.0):
     p.add_argument('--program', default=None,
                    help='conductor program .hex (default: in the image directory, else built from firmware/qick2/sw '
                         'against the image\'s q2_build.h when the RISC-V GCC is on this host)')
-    p.add_argument('--drive-tone', default=None, help="drive tone (default: the tone named 'drive', else channel 0's first)")
+    p.add_argument('--drive-tone', default=None, help="drive tone (default: the tone named 'drive', else the first of the only drive channel; with several drive channels there is no default)")
     p.add_argument('--read-tone', default=None,
-                   help="readout tone (default: the tone named 'readout', else the last channel's last tone)")
+                   help="readout tone (default: the image's only readout tone, or the last tone of the only channel)")
+    p.add_argument('--readout', default=None,
+                   help='readout block, name or index (default: the only one, or the one with the name of the readout tone; tests with an averager use the averager\'s)')
     p.add_argument('--freq-q', type=float, default=None, help='qubit (drive) frequency, MHz')
     p.add_argument('--freq-r', type=float, default=None, help='readout frequency, MHz')
     p.add_argument('--amp-r', type=float, default=Q.DEFAULT_AMP, help='readout amplitude (default %(default)s)')
@@ -72,22 +74,8 @@ def add_common(p, reps=500, period_us=4500.0):
                    help='dry run only: anharmonicity of the planted transmon (MHz)')
 
 
-def pick_tones(d, drive, read):
-    """(drive tone, readout tone) descriptions: by name; defaults 'drive' / 'readout' when the image has
-    tones of those names, else channel 0's first tone and the last channel's last tone."""
-    by = dict((t['name'], t) for t in d['tones'])
-    out = []
-    for name, want, dflt in ((drive, 'drive', d['channels'][0]['tones'][0]),
-                             (read, 'readout', d['channels'][-1]['tones'][-1])):
-        if name is None:
-            out.append(by[want] if want in by else d['tones'][dflt])
-        elif name in by:
-            out.append(by[name])
-        else:
-            raise Q.Abort('tone %r is not in this image (tones: %s)' % (name, ', '.join(sorted(by))))
-    if out[0]['index'] == out[1]['index']:
-        raise Q.Abort('drive and readout are the same tone (%s): give --drive-tone and --read-tone' % out[0]['name'])
-    return out
+pick_tones = Q.pick_tones                # by name; defaults only where the image leaves no choice
+need_image = Q.need_image
 
 
 def has_ramps(tone):
@@ -195,10 +183,7 @@ class Setup:
 
     def __init__(self, board, args, res, need_avg=True, drive_freqs=()):
         q2, d = board.q2, board.desc
-        if d.get('conductor') is None or not d.get('readouts'):
-            raise Q.Skip('this image has no conductor or no readout')
-        if need_avg and not d.get('averagers'):
-            raise Q.Skip('this image has no averager (readouts[].averager)')
+        Q.need_image(board, need_avg)
         if args.freq_q is None or args.freq_r is None:
             if not board.fake:
                 raise Q.Abort('--freq-q and --freq-r are required on a board (MHz)')
@@ -222,7 +207,10 @@ class Setup:
             self.av = d['averagers'][0]
             self.ro = d['readouts'][self.av['readout']]
         else:
-            self.av, self.ro = None, d['readouts'][0]
+            self.av, self.ro = None, Q.pick_readout(d, args.readout, self.t_read['name'])
+        res.measure('readout', self.ro['name'])
+        print('  readout %s on ADC %s' % (self.ro['name'], self.ro['adc']))
+        board.will_drive([self.t_drv, self.t_read])
         self.rgain = board.gain_word(args.amp_r)
         self.pi_amp = args.pi_amp
         board.gain_word(args.pi_amp)

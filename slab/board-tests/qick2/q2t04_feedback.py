@@ -31,6 +31,7 @@ from q2t01_tone import filt
 
 def add_args(p):
     p.add_argument('--program', default=None)
+    p.add_argument('--channel', type=int, default=None, help='0, the channel the program is built for (required with several drive channels)')
     p.add_argument('--freq-r', type=float, nargs='+', default=None,
                    help='readout tone, MHz (a multi-tone readout block: up to its count of tones; the window takes the first)')
     p.add_argument('--freq-q', type=float, default=None, help='drive tone, MHz')
@@ -61,6 +62,7 @@ def body(board, args, res):
     q2, d = board.q2, board.desc
     if d.get('conductor') is None or not d.get('readouts'):
         raise Q.Skip('this image has no conductor or no readout (a step-3 image is needed)')
+    ch = Q.fixed_channel(board, args)
     if args.freq_r is None or args.freq_q is None:
         if not board.fake:
             raise Q.Abort('--freq-r and --freq-q are required on a board (MHz)')
@@ -68,8 +70,8 @@ def body(board, args, res):
     if not 1 <= args.rounds <= 255:
         raise Q.Abort('--rounds: 1 .. 255')
     g = d['clocks']['G_MHz'] / 1000.0                 # G cycles per ns
-    ch = d['channels'][0]
     t_drive, t_read = d['tones'][ch['tones'][0]], d['tones'][ch['tones'][-1]]
+    board.will_drive([t_drive, t_read])
     ro = d['readouts'][0]
     prog = args.program or os.path.join(args.image_dir, 's3_reset.hex')
     words = top.read_hex(prog)
@@ -150,8 +152,8 @@ def body(board, args, res):
         res.check('player %s: no late, overlap or lost-command flag' % tn['name'], not bad, bad, 'none')
     # prediction: the image's emulator with the measured bits
     em = top_emu.Q2Emu(d)
-    em.tables(t_read['index'], (drv.default_cfg(), tr))
-    em.tables(t_drive['index'], (drv.default_cfg(), tq))
+    em.tables(t_read['index'], (q2.player_cfg(t_read['index']), tr))
+    em.tables(t_drive['index'], (q2.player_cfg(t_drive['index']), tq))
     em.template(ro['name'], 0, pinc, 0, nsamp - 1, thr=thr)
     em.measure_with(lambda w: bits[w.seq] if w.seq < len(bits) else 0)
     pr = em.run_aligned(words, mode, st['mark'] if st['nmark'] else 1000, params=params)

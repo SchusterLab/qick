@@ -72,7 +72,7 @@ class Test(RS.Test):
         st, board, a = self.st, self.board, self.args
         env = QQ.drag_env(a.sigma_ns, st.fs, 0.0)
         n, slot = len(env) // 16, len(env) // 16 + 2
-        tb = Tables(board.q2.player_cfg())
+        tb = Tables(board.q2.player_cfg(st.t_drv['index']))
         tb.pulse(freq=st.fw_q, gain=board.gain_word(st.pi_amp), env=0, dur=len(env))
         for x in known:
             tb.pulse(freq=x[0], gain=board.gain_word(x[1]), env=0, dur=len(env))

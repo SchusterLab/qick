@@ -342,7 +342,7 @@ class Sweep:
                 self.p = saved
         em = top_emu.Q2Emu(self.desc)
         for t, tb in self.tables.items():
-            em.tables(t, (drv.default_cfg(), tb))
+            em.tables(t, (self.q2.player_cfg(t) if hasattr(self.q2, 'player_cfg') else drv.default_cfg(), tb))
         name = self.desc["readouts"][self.ro]["name"]
         for t, w in self.tpl.items():
             em.template(name, t, w, self.phase, self.nsamp - 1, thr=(1 << 47) - 1, trace=1)

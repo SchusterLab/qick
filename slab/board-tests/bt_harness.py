@@ -186,7 +186,8 @@ class Result:
         self.arrays[name] = a
         s = {'shape': list(a.shape), 'dtype': str(a.dtype)}
         if a.size and np.issubdtype(a.dtype, np.number):
-            s.update(min=float(np.min(a)), max=float(np.max(a)), mean=float(np.mean(a)))
+            b = np.abs(a) if np.iscomplexobj(a) else a
+            s.update(min=float(np.min(b)), max=float(np.max(b)), mean=float(np.mean(b)))
         self.raw[name] = s
 
     def plot(self, fn):
@@ -226,7 +227,7 @@ class Result:
                 for i, fn in enumerate(self.plot_fns):
                     fn(fig.add_subplot(len(self.plot_fns), 1, i + 1))
                 fig.suptitle('%s  %s  %s' % (self.test, image, self.status))
-                fig.tight_layout()
+                fig.tight_layout(rect=(0, 0, 1, 1 - 0.1 / len(self.plot_fns)))
                 fig.savefig(base + '.png', dpi=90)
                 plt.close(fig)
                 files['png'] = base + '.png'

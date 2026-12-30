@@ -98,6 +98,7 @@ def default_channel(d):
 
 def body(board, args, res):
     q2, d = board.q2, board.desc
+    board.need_capture('it compares the tone\'s phase between raw captures')
     if args.freq is None:
         if not board.fake:
             raise Q.Abort('--freq is required on a board (the tone frequency in MHz)')

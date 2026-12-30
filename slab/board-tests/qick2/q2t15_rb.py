@@ -766,6 +766,7 @@ def drive_tones(board, args, st):
         names = [st.t_drv['name']] + [x for x in names if x != st.t_drv['name']]
     fq = args.freq_qs or [args.freq_q]
     fq = list(fq) + [fq[-1]] * (len(names) - len(fq))
+    board.will_drive([by[nm] for nm in names])
     st.drive_list = [(by[nm], board.q2.freq_word(f_)) for nm, f_ in zip(names, fq)]
     if len(names) > MAXT:
         raise Q.Abort('--drive-tones: %d tones, s3_rbseq streams at most %d' % (len(names), MAXT))
@@ -1248,6 +1249,7 @@ def rate_part(board, args, res, st, words_rows, words_seq, table, index):
 
 
 def body(board, args, res):
+    QQ.need_image(board)
     st = QQ.Setup(board, args, res)
     if args.rate_only:
         args.parts = ['rate']

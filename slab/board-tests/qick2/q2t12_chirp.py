@@ -240,6 +240,7 @@ def ramp_plan(tone, fake, assume_ramps, res):
 
 
 def body(board, args, res):
+    QQ.need_image(board)
     if args.freq_q is None and board.fake:
         args.freq_q = 1500.0
     fq = args.freq_q or 0.0

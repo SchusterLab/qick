@@ -238,6 +238,7 @@ def rabi_part(board, args, res, st, words, beta):
 
 
 def body(board, args, res):
+    QQ.need_image(board)
     st = QQ.Setup(board, args, res)
     words = QQ.program(board, args, res, 's3_rows')
     beta = None

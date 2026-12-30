@@ -135,7 +135,7 @@ class Track:
         """rows: dicts kind ('ge', 'echo', 'hi': two half pulses, the second tau ns after the first; or a tuple of pi pulses), tau, phi (degrees),
         src ('fixed', 'tracked')."""
         from qick.qick2.player_emu import Fixed, Slot, Stop, Tables
-        tb, n, dur = Tables(self.board.q2.player_cfg()), self.slot, len(self.env)
+        tb, n, dur = Tables(self.board.q2.player_cfg(self.st.t_drv['index'])), self.slot, len(self.env)
         seen = {}
 
         def pulse(name, half=False, phi=0, src='fixed'):

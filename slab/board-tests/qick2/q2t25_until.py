@@ -149,7 +149,7 @@ class Until:
         n = len(env) // 16
         lines = dict(ge=(st.fw_q, st.pi_amp), ef=t.ef, fh=t.fh, hi=t.hi)
         self.names = [x for x in ('ge', 'ef', 'fh', 'hi') if lines[x]]
-        tb = self.drv = Tables(board.q2.player_cfg())
+        tb = self.drv = Tables(board.q2.player_cfg(st.t_drv['index']))
         for x in self.names:
             tb.pulse(freq=lines[x][0], gain=board.gain_word(lines[x][1]), env=0, dur=len(env))
         blk = lambda names, m: tb.block([(self.names.index(x), (i + m - len(names)) * (n + 2)) for i, x in enumerate(names)], length=m * (n + 2), next=Stop())       # noqa: E731
@@ -166,7 +166,7 @@ class Until:
         self.twice, self.soft = bool(conf) and 'confirm' in a.gentle_for, bool(conf) and 'check' in a.gentle_for
         if conf:
             self.rspace = max(self.rspace, RS.even(t.wend + 800))                # the next readout is sent after the decision
-            self.read = Tables(board.q2.player_cfg())
+            self.read = Tables(board.q2.player_cfg(st.t_read['index']))
             for w, x in ((st.f_r_gen, st.rgain), (conf['tone'], conf['gain'])):
                 self.read.block([(self.read.pulse(freq=w, gain=x, env=0, dur=st.nr), 0)], length=st.nr // 16, next=Stop())
         self.relax, self.lead = t.relax, t.lead

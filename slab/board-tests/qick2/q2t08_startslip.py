@@ -39,7 +39,7 @@ from q2t01_tone import filt
 
 
 def add_args(p):
-    p.add_argument('--channel', type=int, default=0)
+    p.add_argument('--channel', type=int, default=None, help='channel index (default 0; required with several drive channels, there --tone will do too)')
     p.add_argument('--tone', default=None, help="tone (default: the channel's first tone, a full-band generator)")
     p.add_argument('--capture', type=int, default=0)
     p.add_argument('--freq', type=float, default=None,
@@ -86,6 +86,7 @@ def wrap(x):
 def body(board, args, res):
     from qick.qick2 import player_drv as drv
     q2, d = board.q2, board.desc
+    board.need_capture()
     if args.freq is None:
         if not board.fake:
             raise Q.Abort('--freq is required on a board (MHz)')
@@ -103,9 +104,9 @@ def body(board, args, res):
     if args.freq > fs_dac / 2:
         res.note('--freq %.1f MHz is in the second Nyquist zone: the envelope holds its first-zone image '
                  '(%.1f MHz, the same samples) and the DAC is set to the second zone' % (args.freq, fs_dac - args.freq))
-    ch = d['channels'][args.channel]
-    tn = args.tone if args.tone is not None else ch['tones'][0]
-    tone = q2.tone(int(tn) if str(tn).isdigit() else tn)
+    ch, tone = Q.pick_channel(d, args.channel, args.tone, which=0)
+    args.channel = ch['index']
+    board.will_drive([tone])
     if tone.get('multi'):
         raise Q.Abort('tone %s is a multi-tone block: pick a full-band generator (--tone)' % tone['name'])
     cap = d['captures'][args.capture]

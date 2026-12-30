@@ -18,7 +18,7 @@ from q2t01_tone import filt, load_tone, capture_window, detect
 
 
 def add_args(p):
-    p.add_argument('--channel', type=int, default=0)
+    p.add_argument('--channel', type=int, default=None, help='channel index (default 0; required with several drive channels)')
     p.add_argument('--capture', type=int, default=0)
     p.add_argument('--freq1', type=float, default=None, help='first tone (drive), MHz')
     p.add_argument('--freq2', type=float, default=None, help='last tone (readout), MHz')
@@ -52,14 +52,17 @@ def run(board, tones, freqs, args, cap):
 
 def body(board, args, res):
     q2, d = board.q2, board.desc
+    board.need_capture()
+    ch, _ = Q.pick_channel(d, args.channel, None)
+    args.channel = ch['index']
     if args.freq1 is None or args.freq2 is None:
         if not board.fake:
             raise Q.Abort('--freq1 and --freq2 are required on a board (MHz)')
         args.freq1, args.freq2 = 700.0, 1100.0
-    ch = d['channels'][args.channel]
     if len(ch['tones']) < 2:
         raise Q.Skip('channel %s has one tone' % ch['name'])
     tones = [ch['tones'][0], ch['tones'][-1]]
+    board.will_drive([d['tones'][i] for i in tones])
     cap = d['captures'][args.capture]
     if args.pulses is None:
         args.pulses = Q.default_pulses(board, cap, args.pre_ns)

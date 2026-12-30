@@ -124,7 +124,7 @@ def drive_tables(board, st, rounds, decide, rspace, drag, fault=None, ef=None, f
     if np.abs(e.imag).max() > 32767:
         raise Q.Abort('--drag-ns: the quadrature part is beyond full scale')
     board.q2.load_envelope(st.t_drv['index'], np.round(e.real).astype(int), np.round(e.imag).astype(int))
-    tb = Tables(board.q2.player_cfg())
+    tb = Tables(board.q2.player_cfg(st.t_drv['index']))
     tb.pulse(freq=st.fw_q, gain=board.gain_word(st.pi_amp), env=0, dur=len(e))
     n = len(e) // 16
     if ef:
@@ -259,8 +259,7 @@ class Test:
         self.tpre = even((3 * (pi_g + 2) if self.ef else pi_g) + st.gap)
         self.rspace = even(self.decide + ((3 if self.fh else 2) * (pi_g + 2) if self.ef else pi_g) + st.gap)
         self.lead, self.relax = 2500, 2 * int(round(args.period_us * 1000 * g / 2))
-        if self.rspace < max(self.wend, read_g) + 8 or self.rspace < 1000:
-            raise Q.Abort('a round is too short: %d G' % self.rspace)
+        self.rspace = max(self.rspace, even(max(self.wend, read_g) + 8), 1000)       # the conductor needs 1000 G for a round
         if self.relax < max(self.wend, read_g) + self.lead + 2000:
             raise Q.Abort('--period-us is too short for the readout')
         self.latency = self.decide - self.wend

@@ -39,6 +39,7 @@ CTL = 200                                     # shuffled sequences for the patte
 
 def add_args(p):
     p.add_argument('--parts', nargs='+', default=list(PARTS), choices=PARTS)
+    p.add_argument('--tones', nargs='+', default=None, metavar='NAME', help='play, underrun, rate: ' + Q.TONES_HELP)
     p.add_argument('--gates', type=int, default=100000)
     p.add_argument('--step', type=int, default=2, help='play: G cycles per gate')
     p.add_argument('--shots', type=int, default=20)
@@ -47,7 +48,8 @@ def add_args(p):
     p.add_argument('--play-amp', type=float, default=0.001)
     p.add_argument('--freq', type=float, default=None, help='tone frequency, MHz (required on a board)')
     p.add_argument('--amp', type=float, default=Q.DEFAULT_AMP, help='pattern: amplitude, fraction of full scale')
-    p.add_argument('--channel', type=int, default=None, help='pattern: channel (default: the last one, the readout)')
+    p.add_argument('--channel', type=int, default=None, help='pattern: channel (default: the last one, the readout; required with several drive channels, or --tone)')
+    p.add_argument('--tone', default=None, help='pattern: tone (default: the last one of the channel)')
     p.add_argument('--capture', type=int, default=0)
     p.add_argument('--min-rate', type=float, default=5.7, help='rate: GB/s of all tones together')
     p.add_argument('--rate-records', type=int, default=40000)
@@ -70,11 +72,11 @@ def grid_stream(seq, step):
     return b''.join(S.segment(S.GRID8, step * len(s), s, step) for s in np.array_split(seq, n)), n
 
 
-def tables(board, freq_word, gain, dur, nseg, wait, shots, recovery=True):
+def tables(board, tone, freq_word, gain, dur, nseg, wait, shots, recovery=True):
     """Block 0 opens stream 0 and waits, block 1 plays it, block 2 ends the shot. Pulses 0..3: the gate
     at 0, 90, 180, 270 degrees."""
     from qick.qick2.player_emu import Fixed, Loop, Tables
-    tb = Tables(board.q2.player_cfg())
+    tb = Tables(board.q2.player_cfg(tone))
     for k in range(4):
         tb.pulse(freq=freq_word, phase=k << 30, gain=gain, env=0, dur=dur)
     rec = tb.pulse(freq=freq_word, phase=0x12345678, gain=gain, env=0, dur=dur)
@@ -101,6 +103,11 @@ def setup_env(board, tone, n=1024):
     board.q2.load_envelope(tone, env, np.zeros_like(env))
 
 
+def play_gain(board, tone):
+    """--play-amp for the tones that play, 0 for the others."""
+    return board.gain_word(board.args.play_amp) if tone in [t['index'] for t in board.args.on] else 0
+
+
 def play(board, args, res, st, short=False):
     q2, d = board.q2, board.desc
     name = 'underrun' if short else 'play'
@@ -115,7 +122,7 @@ def play(board, args, res, st, short=False):
             seq[args.gates // 2] = 255                # a grid slot without a gate
         data, nseg = grid_stream(seq, args.step)
         setup_env(board, i)
-        tbs[i] = tables(board, Q.pulse_freq_word(board, i, args.freq), board.gain_word(args.play_amp), 32, nseg, wait, shots)
+        tbs[i] = tables(board, i, Q.pulse_freq_word(board, i, args.freq), play_gain(board, i), 32, nseg, wait, shots)
         st.put(i, 0, data)
         nb += -(-len(data) // 1024) * shots
         q2.load_tables(i, tbs[i], stream=[1], opens={0: 0})
@@ -177,7 +184,7 @@ def rate(board, args, res, st):
         tb = Tables(q2.player_cfg(i))
         fw = Q.pulse_freq_word(board, i, args.freq)
         tb.pulse(gain=0, dur=0, load=True)
-        tb.pulse(freq=fw, phase=0, gain=board.gain_word(args.play_amp), env=0, dur=32)
+        tb.pulse(freq=fw, phase=0, gain=play_gain(board, i), env=0, dur=32)
         tb.block([], length=2000, next=Fixed(1))
         tb.block([], length=8, reps=len(segs), next=Fixed(2))
         tb.block([], length=16)
@@ -242,8 +249,9 @@ def tone_cycles(word, n, spg):
 
 def pattern(board, args, res, st):
     q2, d = board.q2, board.desc
-    ci = args.channel if args.channel is not None else len(d['channels']) - 1
-    tone = d['channels'][ci]['tones'][-1]
+    ch, tone = Q.pick_channel(d, args.channel, args.tone, default=len(d['channels']) - 1)
+    ci, tone = ch['index'], tone['index']
+    board.will_drive([d['tones'][tone]])
     cap = d['captures'][args.capture]
     fs, g = d['clocks']['adc_fs_MSps'], d['clocks']['G_MHz']
     spg = int(round(fs / g))                          # ADC samples per G cycle
@@ -259,7 +267,7 @@ def pattern(board, args, res, st):
         data, _ = grid_stream(seq.reshape(-1, 2)[:, ::-1].ravel(), st_)
     nenv = min(d['tones'][tone]['generator']['env_words'], st_)
     setup_env(board, tone, 16 * nenv)
-    tb = tables(board, Q.pulse_freq_word(board, tone, args.freq), board.gain_word(args.amp), 16 * nenv, nseg, args.wait, 1, recovery=False)
+    tb = tables(board, tone, Q.pulse_freq_word(board, tone, args.freq), board.gain_word(args.amp), 16 * nenv, nseg, args.wait, 1, recovery=False)
     st.put(tone, 1, data)
     q2.load_tables(tone, tb, stream=[1], opens={0: 1})
     nw = min(cap['words'], Q.SAFE['max_cap_words'])
@@ -321,10 +329,25 @@ def pattern(board, args, res, st):
         res.check('pattern: no late, stale or underrun flag', not (s['late'] or s['stale'] or s['underrun']), s['first'], 'none')
 
 
+def without_capture(board, parts, part):
+    """The parts this image can run: ``part`` needs a raw capture. Skip if it was the only one."""
+    if part not in parts or board.desc.get('captures'):
+        return parts
+    if list(parts) == [part]:
+        board.need_capture('part %s' % part)
+    board.res.note('this image has no raw ADC capture: part %s left out' % part)
+    print('  part %s left out: this image has no raw ADC capture' % part)
+    return [x for x in parts if x != part]
+
+
 def body(board, args, res):
     from qick.qick2 import stream_drv
     if not board.desc.get('stream'):
         raise Q.Skip('this image has no sequence streaming ([player] stream)')
+    args.parts = without_capture(board, args.parts, 'pattern')
+    if set(args.parts) - {'pattern'}:                                     # every player runs; only the named ones have an amplitude
+        args.on, silent = Q.pick_many(board.desc, args.tones)
+        board.will_drive(args.on, silent)
     if args.freq is None:
         if not board.fake:
             raise Q.Abort('--freq is required on a board (the tone frequency in MHz)')

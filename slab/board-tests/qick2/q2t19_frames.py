@@ -38,6 +38,7 @@ ORDER = [int(k) for k in np.random.default_rng(0).integers(0, 8, 4096)]      # f
 
 def add_args(p):
     p.add_argument('--parts', nargs='+', default=list(PARTS), choices=PARTS)
+    p.add_argument('--tones', nargs='+', default=None, metavar='NAME', help='digital: ' + Q.TONES_HELP)
     p.add_argument('--shots', type=int, default=20000)
     p.add_argument('--runs', type=int, default=3)
     p.add_argument('--play-amp', type=float, default=0.001)
@@ -46,7 +47,8 @@ def add_args(p):
     p.add_argument('--rate-shift', type=int, default=16, help='rates are 32-bit draws >> this')
     p.add_argument('--freq', type=float, default=None, help='tone frequency, MHz (required on a board)')
     p.add_argument('--amp', type=float, default=Q.DEFAULT_AMP, help='phase: amplitude, fraction of full scale')
-    p.add_argument('--channel', type=int, default=None, help='phase: channel (default: the last one, the readout)')
+    p.add_argument('--channel', type=int, default=None, help='phase: channel (default: the last one, the readout; required with several drive channels, or --tone)')
+    p.add_argument('--tone', default=None, help='phase: tone (default: the last one of the channel)')
     p.add_argument('--capture', type=int, default=0)
     p.add_argument('--marks', type=int, default=240)
     p.add_argument('--reps', type=int, default=200)
@@ -143,12 +145,15 @@ def emulate(board, words, par, tbs, streams, st, fault=None):
 def digital(board, args, res, st, words):
     q2, d = board.q2, board.desc
     g, nt = d['clocks']['G_MHz'] * 1e6, len(d['tones'])
+    on, silent = Q.pick_many(d, args.tones)
+    board.will_drive(on, silent)
+    on = {t['index'] for t in on}
     rng = np.random.default_rng(args.seed)
     shots = args.dry_shots if board.fake else args.shots
     tbs, streams, total = {}, {}, 0
     for i in range(nt):
         setup_env(board, i)
-        tbs[i], streams[i], n = tables(board, i, rng, board.gain_word(args.play_amp), 32)
+        tbs[i], streams[i], n = tables(board, i, rng, board.gain_word(args.play_amp) if i in on else 0, 32)
         st.put(i, 0, streams[i])
         total = max(total, n)
     period = max(total + 200, LEAD * nt + 400)
@@ -206,8 +211,9 @@ def score(z, phi):
 
 def phase(board, args, res, st, words):
     q2, d = board.q2, board.desc
-    ci = args.channel if args.channel is not None else len(d['channels']) - 1
-    tone, cap = d['channels'][ci]['tones'][-1], d['captures'][args.capture]
+    ch, tone = Q.pick_channel(d, args.channel, args.tone, default=len(d['channels']) - 1)
+    ci, tone, cap = ch['index'], tone['index'], d['captures'][args.capture]
+    board.will_drive([d['tones'][tone]], d['tones'][:tone])
     fs, g = d['clocks']['adc_fs_MSps'], d['clocks']['G_MHz']
     spg = int(round(fs / g))
     board.set_dac_card(ci, args.dac_att[0], args.dac_att[1], T1.filt(args.dac_filter))
@@ -297,7 +303,9 @@ def phase(board, args, res, st, words):
 def body(board, args, res):
     from qick.qick2 import stream_drv
     board.args = args
-    words = need(board, board.q2.has_frames() and board.desc.get('stream'), 's3_frames.hex')
+    words = need(board, board.q2.has_frames() and board.desc.get('stream'), 's3_frames.hex', 'phase frames with streaming')
+    from q2t17_stream import without_capture
+    args.parts = without_capture(board, args.parts, 'phase')
     if args.freq is None:
         if not board.fake:
             raise Q.Abort('--freq is required on a board (the tone frequency in MHz)')

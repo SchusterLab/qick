@@ -45,9 +45,9 @@ def add_args(p):
     p.add_argument('--window-ns', type=float, default=300.0)
     p.add_argument('--woff-ns', type=float, default=400.0, help='window start after its pulse starts (cable, converters)')
     p.add_argument('--pulse-ns', type=float, default=700.0)
-    p.add_argument('--drive-tone', default='drive')
-    p.add_argument('--read-tone', default='readout')
-    p.add_argument('--readout', type=int, default=0)
+    p.add_argument('--drive-tone', default=None, help="default: the tone named 'drive', else the first of the only drive channel; required with several drive channels")
+    p.add_argument('--read-tone', default=None, help='default: the only readout tone, or the last tone of the only channel')
+    p.add_argument('--readout', default=None, help='name or index (default: the only one, or the one with the name of the readout tone)')
     p.add_argument('--latency-tol', type=int, default=2, help='G cycles (2: which half of a readout clock the window ends in)')
     p.add_argument('--zone', type=int, default=None, choices=[1, 2])
     p.add_argument('--dac-att', type=float, nargs=2, default=[20.0, 20.0], metavar=('ATT1', 'ATT2'))
@@ -89,20 +89,26 @@ def body(board, args, res):
     from qick.qick2 import top_emu
     from qick.qick2.player_emu import Lookup, Slot, Tables
     q2, d = board.q2, board.desc
-    words = need(board, d.get('bits'), 's3_bits.hex')
+    words = need(board, d.get('bits'), 's3_bits.hex', 'wide decision bits ([player] bits)')
     if args.freq_r is None:
         if not board.fake:
             raise Q.Abort('--freq-r is required on a board (the readout tone in MHz)')
         args.freq_r = 1000.0
     g = d['clocks']['G_MHz'] / 1000.0
-    td, tr, ro = q2.tone(args.drive_tone), q2.tone(args.read_tone), d['readouts'][args.readout]
+    td, tr = Q.pick_tones(d, args.drive_tone, args.read_tone)
+    ro = Q.pick_readout(d, args.readout, tr['name'])
+    board.will_drive([td, tr])
     rounds = args.dry_rounds if board.fake else args.rounds
     if rounds * NW > min(ro['results'], 1023):
         raise Q.Abort('--rounds %d: the result FIFO holds %d windows' % (rounds, ro['results']))
     if not board.fake:
         board.set_dac_card(tr['channel'], args.dac_att[0], args.dac_att[1], T1.filt(args.dac_filter))
-        board.set_ro_card(args.readout, args.adc_att, T1.filt(args.adc_filter))
+        if td['channel'] != tr['channel']:
+            board.set_dac_card(td['channel'], args.dac_att[0], args.dac_att[1], T1.filt(args.dac_filter))
+        board.set_ro_card(ro['index'], args.adc_att, T1.filt(args.adc_filter))
     board.dac_zone(tr['channel'], [args.freq_r], args.zone)
+    if td['channel'] != tr['channel']:
+        board.dac_zone(td['channel'], [args.freq_q], None)
     nr, woff_ns, win_ns = Q.fit_readout(board, tr['index'], args.pulse_ns, args.woff_ns, args.window_ns, res)
     woff, win = 2 * int(round(woff_ns * g / 2)), 2 * int(round(win_ns * g / 2))        # G cycles, even
     space = max(nr // 16 + 8, win + 40)
@@ -110,8 +116,7 @@ def body(board, args, res):
     head = last + 200                                                    # the decision block's length
     setup_env(board, tr['index'], nr)
     setup_env(board, td['index'], 1024)
-    cfg = q2.player_cfg()
-    rd, dr = Tables(cfg), Tables(cfg)
+    rd, dr = Tables(q2.player_cfg(tr['index'])), Tables(q2.player_cfg(td['index']))
     fr = Q.pulse_freq_word(board, tr['index'], args.freq_r)
     for i in range(NW):
         rd.pulse(freq=fr, gain=Slot(i), env=0, dur=nr)
@@ -134,12 +139,12 @@ def body(board, args, res):
     def params(kind, dec, n, sd):
         """dec: the conditional pulse starts this many G cycles after the last window's end."""
         return [n, period, lead, sd, NW, woff, space, 0, 0, kind, 1, last + dec - head, 0, 0, top // 2, top, top // 2,
-                td['index'] | tr['index'] << 8 | args.readout << 16, 1]
+                td['index'] | tr['index'] << 8 | ro['index'] << 16, 1]
 
     def emulate(par, model, thr, slow=0, fault=None):
         em = top_emu.Q2Emu(d)
-        em.tables(td['index'], (cfg, dr))
-        em.tables(tr['index'], (cfg, rd))
+        em.tables(td['index'], (dr.cfg, dr))
+        em.tables(tr['index'], (rd.cfg, rd))
         em.template(ro['name'], 0, 0, 0, win * 4 - 1, thr=thr[0])
         em.threshold2(ro['name'], thr[1] if fault != 'second' else thr[0])
         em.result_bits(0 if fault == 'off' else ctrl[0], ctrl[1])

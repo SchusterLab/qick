@@ -28,7 +28,7 @@ import q2_harness as Q
 
 
 def add_args(p):
-    p.add_argument('--channel', type=int, default=0)
+    p.add_argument('--channel', type=int, default=None, help='channel index (default 0; required with several drive channels, there --tone will do too)')
     p.add_argument('--tone', default=None, help='tone name or index (default: the channel\'s last tone)')
     p.add_argument('--capture', type=int, default=0)
     p.add_argument('--freq', type=float, default=None, help='tone frequency, MHz (required on a board)')
@@ -92,13 +92,14 @@ def detect(board, res, name, x, t_cap, t_start, f_mhz, n_on_dac, at=None):
 
 def body(board, args, res):
     q2, d = board.q2, board.desc
+    board.need_capture()
+    ch, tone = Q.pick_channel(d, args.channel, args.tone)
+    args.channel, tone = ch['index'], tone['index']
     if args.freq is None:
         if not board.fake:
             raise Q.Abort('--freq is required on a board (the tone frequency in MHz)')
         args.freq = 1000.0
-    ch = d['channels'][args.channel]
-    tone = args.tone if args.tone is not None else ch['tones'][-1]
-    tone = q2.tone(int(tone) if str(tone).isdigit() else tone)['index']
+    board.will_drive([d['tones'][tone]])
     cap = d['captures'][args.capture]
     if args.pulses is None:
         args.pulses = Q.default_pulses(board, cap, args.pre_ns)

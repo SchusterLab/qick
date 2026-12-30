@@ -26,6 +26,7 @@ M = 8
 
 
 def add_args(p):
+    p.add_argument('--tones', nargs='+', default=None, metavar='NAME', help=Q.TONES_HELP)
     p.add_argument('--shots', type=int, default=20000)
     p.add_argument('--runs', type=int, default=3)
     p.add_argument('--step', type=int, default=2)
@@ -45,13 +46,15 @@ def xorshift(x):
     return (x ^ x << 5) & 0xFFFFFFFF
 
 
-def need(board, what, program):
+def need(board, what, program, option='sequence streaming'):
     """The conductor program's words; Skip if the image lacks the option or the program."""
     import os
     from qick.qick2 import top
     f = os.path.join(board.args.image_dir, program)
-    if not what or not os.path.exists(f):
-        raise Q.Skip('this image has no %s, or not the option it needs' % program)
+    if not what:
+        raise Q.Skip('this image has no %s, and this test needs it' % option)
+    if not os.path.exists(f):
+        raise Q.Skip('the program %s is not in the image directory' % program)
     return top.read_hex(f)
 
 
@@ -76,6 +79,9 @@ def body(board, args, res):
     from qick.qick2.player_emu import Fixed, Tables
     q2, d = board.q2, board.desc
     words = need(board, d.get('stream') and (d['conductor'] or {}).get('stream'), 's3_stream.hex')
+    on, silent = Q.pick_many(d, args.tones)
+    board.will_drive(on, silent)
+    on = {t['index'] for t in on}
     st = stream_drv.Streams(q2, mem=stream_drv.FakeMem() if board.fake else None)
     st.wait_memory()
     rng = np.random.default_rng(args.seed)
@@ -102,10 +108,10 @@ def body(board, args, res):
     tbs = []
     for t in d['tones']:
         setup_env(board, t['index'])
-        tb = Tables(q2.player_cfg())
+        tb = Tables(q2.player_cfg(t['index']))
         fw = Q.pulse_freq_word(board, t['index'], args.freq)
         for k in range(4):
-            tb.pulse(freq=fw, phase=k << 30, gain=board.gain_word(args.play_amp), env=0, dur=16 * args.step)
+            tb.pulse(freq=fw, phase=k << 30, gain=board.gain_word(args.play_amp) if t['index'] in on else 0, env=0, dur=16 * args.step)
         for s in (0, 1):
             tb.block([], length=args.head, next=Fixed(2 * s + 1))
             tb.block([], length=8, reps=1)

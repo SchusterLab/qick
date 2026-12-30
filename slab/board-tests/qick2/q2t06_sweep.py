@@ -56,8 +56,8 @@ def add_args(p):
     p.add_argument('--values', type=float, nargs='+', default=None, help='the rows (units: see --exp)')
     p.add_argument('--shots', type=int, default=1, help='shots per row in a row')
     p.add_argument('--reps', type=int, default=100, help='round-robin repetitions of the sweep')
-    p.add_argument('--drive-tone', default=None, help="drive tone by name (as in the description, e.g. 'q.drive'); default channel 0's first tone")
-    p.add_argument('--read-tone', default=None, help="readout tone by name; default channel 0's last tone")
+    p.add_argument('--drive-tone', default=None, help="drive tone by name (as in the description, e.g. 'q.drive'); default the one of the only drive channel")
+    p.add_argument('--read-tone', default=None, help="readout tone by name; default the only readout tone, or the last tone of the only channel")
     p.add_argument('--freq-q', type=float, default=None, help='drive frequency, MHz')
     p.add_argument('--freq-r', type=float, default=None, help='readout frequency, MHz')
     p.add_argument('--amp-q', type=float, default=0.01, help='drive amplitude (Ramsey: each pulse --amp-q / 2)')
@@ -147,19 +147,7 @@ def fake_response(board, args, kind, amp_q, env, g_per_ns):
     return fq['A'] * (amp_r / fq['amp_r']) * np.exp(0.7j) * z
 
 
-def pick_tones(d, drive, read):
-    """(drive tone, readout tone) descriptions: by name, else channel 0's first and last tones."""
-    by = dict((t['name'], t) for t in d['tones'])
-    ch = d['channels'][0]
-    out = []
-    for name, dflt in ((drive, ch['tones'][0]), (read, ch['tones'][-1])):
-        if name is None:
-            out.append(d['tones'][dflt])
-        elif name in by:
-            out.append(by[name])
-        else:
-            raise Q.Abort('tone %r is not in this image (tones: %s)' % (name, ', '.join(sorted(by))))
-    return out
+pick_tones = Q.pick_tones                # by name; defaults only where the image leaves no choice
 
 
 def run(board, args, res):
@@ -167,8 +155,7 @@ def run(board, args, res):
     per-row means), signal (principal axis), fit (the fit used), fits (all)."""
     from qick.qick2 import sweep as SW, top
     q2, d = board.q2, board.desc
-    if d.get('conductor') is None or not d.get('averagers'):
-        raise Q.Skip('this image has no averager (readouts[].averager) or no conductor')
+    Q.need_image(board)
     kind = EXPS[args.exp]
     if args.freq_q is None or args.freq_r is None:
         if not board.fake:
@@ -186,6 +173,7 @@ def run(board, args, res):
     t_drv, t_read = pick_tones(d, args.drive_tone, args.read_tone)
     res.measure('drive tone', t_drv['name'])
     res.measure('readout tone', t_read['name'])
+    board.will_drive([t_drv, t_read])
     av = d['averagers'][0]
     ro = d['readouts'][av['readout']]
     amp_q = args.amp_q / 2 if kind == 'ramsey' else args.amp_q

@@ -105,7 +105,8 @@ class _DriveTables:
         self.ro = ros[readout]["index"] if isinstance(readout, int) else next(r["index"] for r in ros
                                                                                  if r["name"] == readout)
         self.target = ros[self.ro]["target"] if "target" in ros[self.ro] else len(d["tones"]) + self.ro
-        self.cfg = q2.player_cfg() if hasattr(q2, "player_cfg") else drv.default_cfg()
+        # the two channels may have different numbers of phase frames
+        self.cfg, self.rcfg = [q2.player_cfg(t) if hasattr(q2, "player_cfg") else drv.default_cfg() for t in (self.tdrv, self.tro)]
         self.dtb = Tables(self.cfg)
         self.envs = {}            # name -> (address in words, samples (complex))
         self.env_top = 0          # next free word
@@ -155,7 +156,7 @@ class _DriveTables:
         n16 = 16 * len_g(ro_len)
         er = np.full(n16, 32767, dtype=np.int64) if ro_env is None else np.asarray(ro_env)
         q2.load_envelope(self.tro, np.round(np.real(er)).astype(np.int64), np.round(np.imag(er)).astype(np.int64))
-        self.rtb = drv.compile_pulses([dict(t=0, freq=readout_freq_word, gain=Slot(0), env=0, dur=ro_len)], cfg=self.cfg, reps=1, length=len_g(ro_len))
+        self.rtb = drv.compile_pulses([dict(t=0, freq=readout_freq_word, gain=Slot(0), env=0, dur=ro_len)], cfg=self.rcfg, reps=1, length=len_g(ro_len))
         q2.load_tables(self.tdrv, self.dtb)
         q2.load_tables(self.tro, self.rtb[0])
         self.ro_len = ro_len
@@ -164,7 +165,7 @@ class _DriveTables:
         from . import top_emu
         em = top_emu.Q2Emu(self.desc)
         em.tables(self.tdrv, (self.cfg, self.dtb))
-        em.tables(self.tro, (self.cfg, self.rtb[0]))
+        em.tables(self.tro, (self.rcfg, self.rtb[0]))
         return em
 
 

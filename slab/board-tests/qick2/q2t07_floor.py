@@ -55,7 +55,7 @@ PARTS = ('transfer', 'phase', 'freq', 'zone', 'decoder', 'dsa', 'options', 'raw'
 def add_args(p):
     p.add_argument('--parts', default='transfer', help='comma list of: ' + ', '.join(PARTS) + ' (or "all")')
     p.add_argument('--program', default=None, help='default: s3_sweep.hex in the image directory')
-    p.add_argument('--tone', default=None, help='tone under test (default: the first tone of channel 0)')
+    p.add_argument('--tone', default=None, help='tone under test (default: the first tone of channel 0; required with several drive channels)')
     p.add_argument('--freq', type=float, default=None, help='tone frequency, MHz (RF; any zone)')
     p.add_argument('--freqs', type=float, nargs='+', default=None, help='freq part: frequencies, MHz')
     p.add_argument('--gmax', type=int, default=256, help='largest gain word of the log grid')
@@ -114,16 +114,14 @@ class Floor:
         self.b, self.a, self.res = board, args, res
         self.q2, self.d = board.q2, board.desc
         d = self.d
-        if d.get('conductor') is None or not d.get('averagers'):
-            raise Q.Skip('this image has no averager (readouts[].averager) or no conductor')
-        ch = d['channels'][0]
+        Q.need_image(board)
+        ch, self.tone = Q.pick_channel(d, None, args.tone, which=0)
         self.ch = ch
-        tn = args.tone
-        self.tone = d['tones'][ch['tones'][0]] if tn is None else self.q2.tone(int(tn) if str(tn).isdigit() else tn)
         if self.tone.get('multi'):
             raise Q.Abort('tone %s is a multi-tone block: pick a single tone (--tone)' % self.tone['name'])
         others = [d['tones'][i] for i in ch['tones'] if i != self.tone['index']]
         self.other = next((t for t in others if not t.get('multi')), others[0] if others else self.tone)
+        board.will_drive([self.tone, self.other])
         self.av = d['averagers'][0]
         self.ro = d['readouts'][self.av['readout']]
         prog = args.program or os.path.join(args.image_dir, 's3_sweep.hex')
@@ -343,6 +341,7 @@ class Floor:
             self.res.note('no channel on a DC Out card: dc part skipped')
             return None
         ch = dcs[0]['index']
+        print('  will drive DAC %s too (channel %s, levels without a tone)' % (dcs[0]['dac'], dcs[0]['name']))
         if not self._need_options(ch):
             return None
         src = self.a.dc_source

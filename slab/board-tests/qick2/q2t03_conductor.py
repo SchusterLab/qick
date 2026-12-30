@@ -21,6 +21,7 @@ from q2t01_tone import filt
 
 def add_args(p):
     p.add_argument('--program', default=None)
+    p.add_argument('--channel', type=int, default=None, help='0, the channel the program is built for (required with several drive channels)')
     p.add_argument('--result', type=int, default=1, choices=[0, 1])
     p.add_argument('--freq1', type=float, default=None)
     p.add_argument('--freq2', type=float, default=None)
@@ -39,6 +40,8 @@ def body(board, args, res):
     q2, d = board.q2, board.desc
     if d.get('conductor') is None:
         raise Q.Skip('this image has no conductor')
+    board.need_capture()
+    ch = Q.fixed_channel(board, args)
     if args.freq1 is None or args.freq2 is None:
         if not board.fake:
             raise Q.Abort('--freq1 and --freq2 are required on a board (MHz)')
@@ -46,8 +49,8 @@ def body(board, args, res):
     prog = args.program or os.path.join(args.image_dir, 's2_test.hex')
     words = top.read_hex(prog)
     res.measure('program words', len(words))
-    ch = d['channels'][0]
     tones = [ch['tones'][0], ch['tones'][-1]]
+    board.will_drive([d['tones'][i] for i in tones])
     cap = d['captures'][0]
     if args.pulses is None:
         args.pulses = Q.default_pulses(board, cap, args.pre_ns)

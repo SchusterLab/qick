@@ -46,6 +46,7 @@ def add_args(p):
 def body(board, args, res):
     from qick.qick2.rows import Row, RowSweep, len_g
     from qick.qick2.player_emu import Bounds, Slot
+    QQ.need_image(board)
     if args.detune is None:
         args.detune = round(5.0 / (3 * args.t2_guess_us), 6)
         res.note('--detune %.6f MHz (5 fringes over the waits)' % args.detune)

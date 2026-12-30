@@ -110,6 +110,10 @@ def setup(board, args, res):
     c.sq = c.limits['starts'][st.t_drv['index']]
     c.wq = c.limits['windows'][st.ro['index']]
     c.results = sh.results_max
+    c.avg = any(a['readout'] == st.ro['index'] for a in board.desc.get('averagers', []))
+    if not c.avg and {'cmdq', 'long'} & set(args.parts):
+        res.note('this image has no on-chip averager: the conductor gate stream (s3_rbseq) of the parts cmdq and long is left out')
+        print('  the conductor gate stream of the parts cmdq and long is left out: this image has no on-chip averager')
     for av in board.desc.get('averagers', []):
         if av['readout'] == st.ro['index']:
             board.q2.avg_enable(av['name'], False)
@@ -353,7 +357,7 @@ def cmdq_part(board, args, res, c):
             res.check('cmdq: %d windows: results = min(k, depth)' % k, o['nres'] == min(k, wq), o['nres'], min(k, wq))
     res.measure('cmdq: PS window bursts (k, dropped, results)', [[o['k'], o.get('dropped'), o['nres']] for o in wrows])
     # the conductor ahead of a slow stream: pace at the depth, then at twice it
-    for sqx, expect in ((sq, False), (2 * sq, True)):
+    for sqx, expect in ((sq, False), (2 * sq, True)) if c.avg else ():
         rs, rows_s, words = stream_sweep(board, args, c, 300, 300, 1, sq=sqx)
         o = stream_run(board, c, rs, words)
         res.check('cmdq: conductor stream (gap 300 G, it runs ahead) paced at %d with a queue of %d: DONE' % (sqx, sq),
@@ -429,6 +433,8 @@ def long_part(board, args, res, c, edge):
                 [nrun, nres, round(rate, 1)])
     res.check('long: repeated readouts for %.0f s: every result, no flag' % half, not bad, bad[:3], 'none')
     print('  long: readouts: %d runs, %d results, %s' % (nrun, nres, 'clean' if not bad else 'FLAGS %s' % bad[:3]))
+    if not c.avg:
+        return
     # drive: the conductor streaming at the smallest gap without a late start (q2t15's pace)
     import q2t15_rb as RB
     table, index = RB.clifford_table()

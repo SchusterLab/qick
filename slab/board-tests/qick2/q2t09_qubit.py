@@ -130,6 +130,7 @@ def plan_step(step, args, st, limit):
 
 
 def body(board, args, res):
+    Q.need_image(board)
     seq = args.sequence or (['rspec', 'qspec', 'rabi', 't1', 'ramsey'] if args.qspec else ['rspec', 'rabi', 't1', 'ramsey'])
     if args.freq_q is None or args.freq_r is None:
         if not board.fake:

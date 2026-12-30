@@ -217,6 +217,134 @@ def read_avtt():
         return None
 
 
+# ---- which tones a test plays
+def is_readout_tone(d, t):
+    """A tone for the readout by its name or its channel's ('readout', 'readout.tone', 'q0.ro')."""
+    return bool({'readout', 'ro'} & set(t['name'].split('.'))) or d['channels'][t['channel']]['name'] == 'readout'
+
+
+def drive_channels(d):
+    """The channels that play something other than a readout tone or a bias level."""
+    return [c for c in d['channels'] if any(not is_readout_tone(d, d['tones'][i]) and d['tones'][i]['name'].split('.')[-1] != 'bias' for i in c['tones'])]
+
+
+def several_drives(d):
+    """More than one drive channel: a test must then be told what to play, so that no DAC is driven by a default."""
+    return len(drive_channels(d)) > 1
+
+
+def channel_list(d):
+    return '; '.join('channel %d = DAC %s: %s' % (c['index'], c['dac'], ', '.join(d['tones'][i]['name'] for i in c['tones'])) for c in d['channels'])
+
+
+def find_tone(d, x):
+    """A tone's description by name or index."""
+    for t in d['tones']:
+        if t['name'] == x or str(t['index']) == str(x):
+            return t
+    raise Abort('tone %r is not in this image (tones: %s)' % (x, ', '.join(sorted(t['name'] for t in d['tones']))))
+
+
+def pick_tones(d, drive, read):
+    """(drive tone, readout tone) descriptions, from the names given or None. Defaults only where the image leaves no choice:
+    drive: the tone 'drive', else the first one of the only drive channel; readout: the only readout tone, else (one channel) its last
+    tone. With several drive channels the drive must be given, and the readout too if the image has no tone named for it."""
+    if several_drives(d) and drive is None:
+        raise Abort('this image has several drive channels: give --drive-tone (and --read-tone if it has no tone of its own for the readout). %s' % channel_list(d))
+    ros = [t for t in d['tones'] if is_readout_tone(d, t)]
+    if drive is not None:
+        a = find_tone(d, drive)
+    else:
+        ts = [d['tones'][i] for i in (drive_channels(d) or d['channels'])[0]['tones']]
+        a = next((t for t in ts if t['name'] == 'drive'), ts[0])
+    if read is not None:
+        b = find_tone(d, read)
+    elif len(ros) == 1:
+        b = ros[0]
+    elif any(t['name'] == 'readout' for t in ros):
+        b = next(t for t in ros if t['name'] == 'readout')
+    elif not several_drives(d):
+        b = d['tones'][d['channels'][-1]['tones'][-1]]
+    else:
+        raise Abort('this image has no tone of its own for the readout: give --read-tone. %s' % channel_list(d))
+    if a['index'] == b['index']:
+        raise Abort('drive and readout are the same tone (%s): this test needs two players. Give --drive-tone and --read-tone; where one player '
+                    'plays the gates and the readout, two tones of one DAC will do' % a['name'])
+    return a, b
+
+
+def pick_channel(d, channel, tone, default=0, which=-1):
+    """(channel, tone) descriptions of a test that plays one tone, from --channel (index or None) and --tone (name, index or None).
+    Without both: channel ``default``, unless the image has several drive channels. ``which``: the channel's first (0) or last (-1) tone."""
+    if tone is not None:
+        t = find_tone(d, tone)
+        if channel is not None and t['channel'] != channel:
+            raise Abort('tone %s is on channel %d, not %d' % (t['name'], t['channel'], channel))
+        return d['channels'][t['channel']], t
+    if channel is None:
+        if several_drives(d):
+            raise Abort('this image has several drive channels: say which one to play with --channel or --tone. %s' % channel_list(d))
+        channel = default
+    if not -len(d['channels']) <= channel < len(d['channels']):
+        raise Abort('no channel %d. %s' % (channel, channel_list(d)))
+    c = d['channels'][channel]
+    return c, d['tones'][c['tones'][which]]
+
+
+def fixed_channel(board, args):
+    """The program is built for channel 0: with several drive channels the user has to say so."""
+    d = board.desc
+    if len(d['channels'][0]['tones']) < 2:
+        raise Skip('this program plays two tones of channel 0, and channel 0 (DAC %s) has only one' % d['channels'][0]['dac'])
+    ch, _ = pick_channel(d, args.channel, None)
+    if ch['index'] != 0:
+        raise Abort('this program is built for channel 0 (DAC %s): --channel 0 is the only choice' % d['channels'][0]['dac'])
+    return ch
+
+
+def pick_many(d, names):
+    """The tones that play in a test of all players: --tones all, none, or names. Returns (playing, silent): the silent ones' players
+    run too, at amplitude 0. Default: all, unless the image has several drive channels."""
+    if names is None:
+        if several_drives(d):
+            raise Abort('this test runs every player, and this image has several drive channels: give --tones all, or the names of those that may play '
+                        '(the others run at amplitude 0), or --tones none. %s' % channel_list(d))
+        names = ['all']
+    on = list(d['tones']) if names == ['all'] else [] if names == ['none'] else [find_tone(d, x) for x in names]
+    ks = {t['index'] for t in on}
+    return on, [t for t in d['tones'] if t['index'] not in ks]
+
+
+TONES_HELP = 'the tones that play: all, none or names (default all; required with several drive channels). The other players run at amplitude 0'
+
+
+def pick_readout(d, x, near=None):
+    """The readout ``x`` (name or index). Default: the only one, or the one whose name belongs to the tone ``near`` (chip1.q0: chip1.r0), or
+    one with the first part of its name (chip1), or readout 0."""
+    ros = d['readouts']
+    if x is not None:
+        for r in ros:
+            if r['name'] == x or str(r['index']) == str(x):
+                return r
+        raise Abort('readout %r is not in this image (readouts: %s)' % (x, ', '.join(r['name'] for r in ros)))
+    if near is not None and '.' in near:
+        a, b = near.split('.', 1)
+        for ok in (lambda n: n == '%s.r%s' % (a, b.lstrip('q')), lambda n: n.split('.')[0] == a):
+            for r in ros:
+                if '.' in r['name'] and ok(r['name']):
+                    return r
+    return ros[0]
+
+
+def need_image(board, avg=True):
+    """Skip on an image without a conductor, a readout or (avg) an on-chip averager."""
+    d = board.desc
+    if d.get('conductor') is None or not d.get('readouts'):
+        raise Skip('this image has no conductor or no readout')
+    if avg and not d.get('averagers'):
+        raise Skip('this image has no on-chip averager (readouts[].averager), and this test needs one')
+
+
 class Q2Board:
     """The loaded QICK II image and the guard rails."""
 
@@ -262,6 +390,9 @@ class Q2Board:
             res.firmware['load'] = dict(plan)
             self._construct(plan)
             res.measure('DAC_AVTT after load', read_avtt(), 'V')
+        # said by the user which tone or channel? (asked now: a test may fill in a default later)
+        self.given = any(getattr(args, x, None) is not None for x in ('tone', 'channel', 'tones', 'drive_tone', 'read_tone'))
+        self._guard()
         self.verify()
         # what one register access costs from this host (on the board about 90 us): leads follow it
         self.io = self.q2.io_cost()
@@ -294,8 +425,50 @@ class Q2Board:
         else:
             self.soc = None
             self._construct(dict(action='download', bit=None, why='reload'))
+        self._guard()
         self.verify()
         self.io = self.q2.io_cost()
+
+    # ---- what this test may drive
+    def need_capture(self, what='it looks at the tone in the raw samples'):
+        """Skip on an image without a raw ADC capture."""
+        if not self.desc.get('captures'):
+            raise Skip('this image has no raw ADC capture, and this test needs one (%s)' % what)
+
+    def will_drive(self, tones, silent=(), named=True):
+        """Print and record the DACs this test drives, before it does. Every other player is held: a held player plays nothing,
+        whatever its tables hold and whatever is sent to it. ``silent``: players that run at amplitude 0."""
+        d = self.desc
+        old, self.driven = getattr(self, 'driven', None), dict(getattr(self, 'driven', None) or {})
+        for t in tones:
+            x = self.driven.setdefault(d['channels'][t['channel']]['dac'], [])
+            if t['name'] not in x:
+                self.driven[d['channels'][t['channel']]['dac']] = x + [t['name']]
+        self.named = named
+        self.playing = getattr(self, 'playing', set()) | {t['index'] for t in list(tones) + list(silent)}
+        for t in d['tones']:
+            if t['index'] not in self.playing:
+                self.q2.player(t['index']).hold(True)
+        if self.driven != old:
+            txt = '; '.join('DAC %s (%s)' % (k, ', '.join(v)) for k, v in self.driven.items()) or 'no DAC'
+            print('  will drive %s%s' % (txt, '; %d other players run at amplitude 0' % len(silent) if silent else ''), flush=True)
+            self.res.measure('DACs driven', txt)
+
+    def _guard(self):
+        """Tables (which release a player) go only to tones that will_drive() has named. A test that names none may play what its arguments
+        name, or anything where there is one drive channel."""
+        q2 = self.q2
+        load = q2.load_tables
+
+        def load_tables(tone, *a, **k):
+            t = q2.tone(tone)
+            if t['index'] not in getattr(self, 'playing', ()):          # the test named others, or none
+                if getattr(self, 'named', False) or (several_drives(self.desc) and not self.given):
+                    raise Abort('tone %s (DAC %s) was not named for this test: nothing is played there. %s' % (
+                        t['name'], self.desc['channels'][t['channel']]['dac'], channel_list(self.desc)))
+                self.will_drive([t], named=False)
+            return load(tone, *a, **k)
+        q2.load_tables = load_tables
 
     def restart_tiles(self, dac_tiles=(), adc_tiles=()):
         """StartUp of these RF-DAC and RF-ADC tiles (no fabric reload): re-locks their PLLs and
