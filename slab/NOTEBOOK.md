@@ -3070,3 +3070,18 @@ The branch has `lab/qick2-stream` merged, so the qubit tests run on the 16-chann
 ## 2026-12-29 No amplitude limits
 
 - The lab head: no amplitude can damage the sample or the electronics. The board tests had default limits (0.05 of full scale, 30 dB of output attenuation, 0.22 for the readout); they are gone. The DAC supply rule (2.5 V in 20 mA mode) is a separate matter and stays.
+
+## 2026-12-29 Board tests for images without raw capture and averager (`lab/qick2-cal`)
+
+- The images `bf5` and `bf1-four-chips` have neither. Before: 6 tests stopped with a traceback on both, others because the channels of `bf5` have different numbers of phase frames, and several would have
+  played on channel 0 by default. Now every test runs or says in one sentence what is missing, and with several drive channels it plays only on tones that were named (a guard under
+  `load_tables`, not only in each test).
+- `q2t30_cal`: level, readout and qubit frequency, pi amplitude, Ramsey, T1, single shots, from one I + jQ per shot. `s3_cal.c` takes rows of drive block, readout block, template and delay. Up to 1000 shots
+  per run (the result memory holds 1024), 16 frequencies per run (templates).
+- Qubit frequency scan: with a coherent 5 us pulse and 0.5 MHz steps the fitted centre was 0.24 MHz off, with an error of 0.03 to 0.05: the power-broadened line is not a Lorentzian and has only a few points. A second,
+  finer scan at a quarter of the amplitude follows now; then the centre is right within 0.04 MHz.
+- Dry runs on the delivered files, planted values against found: `bf5` f_r +0.350 MHz: 0.356(7), f_q +3.3000: 3.2989(10), pi amplitude 0.230: 0.2298(5), T2* 12 us: 12.0(9), T1 40 us: 41.0(1.7).
+  `bf1-four-chips`, two qubits: all planted values back too. Six and three other seeds pass. A start to the wrong player, late commands and exchanged qubits are seen.
+- The sign of the Ramsey correction (qubit = drive + detuning - fringe) rests on the simulated qubit's phase convention, as in `q2t29_lanes`. On a board: run `ramsey` twice, the second time the offset must be near zero.
+- `q2t28_track` (part lock) can fail in a dry run: the planted frequency wander is averaged over few runs, and the limit is tight (1 of 3 seeds; without wander it passes). Not caused by these images.
+- Not on a board.

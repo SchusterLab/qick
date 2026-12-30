@@ -84,7 +84,37 @@ Arguments every script shares (since the first board run):
 | `q2t25_until.py --image DIR --freq-q FQ --freq-r FR --pi-amp A [--ef-freq F --ef-amp AE] [--fh-freq F --fh-amp A] [--hi-freq F --hi-amp A] [--confirm-freq F --confirm-turn DEG] [--g-sigma 0 1] [--random]` | readout bits to the players (second threshold); `sw/s3_until.c` | reset by reading until the qubit is clearly in g, decided by the conductor: clear g ends the rounds, clear e gets pulses (in turn or drawn), anything between is read again. Rounds needed, e cloud in the readouts after it, and what the reset left, from rest, e, f and h | BF1 wiring |
 | `q2t27_qutrit.py --image DIR --freq-q FQ --freq-r FR --pi-amp A --ef-freq F --ef-amp AE --t1-us T --t2-us T [--tune ge_ge ge_ef ef_ge ef_ef amp_ge amp_ef] [--light-shift A B C D]` | Randomized benchmarking of a qutrit (g, e, f): 216 Cliffords as half pulses on two transitions, streamed one record per pulse, phases in two hardware frames. `--tune` finds the light-shift phases and amplitudes together first |
 | `q2t28_track.py --image DIR --freq-q FQ --freq-r FR --pi-amp A --ef-freq F --ef-amp AE [--fh-freq .. --fh-amp .. --hi-freq .. --hi-amp ..] [--stages levels slope lock noise freq split parity steer]` | conductor program `sw/s3_track.c` | the conductor follows the qubit's frequency (Ramsey probes) and its charge parity (Ramsey between two high levels) shot by shot and sets the next pulse's frequency; planted frequency error, contrast tracked against fixed, parity jump rate, drive steered by the parity | BF1 wiring |
-| `q2t29_lanes.py --image DIR --lanes FILE.json [--only NAME ..] [--exp t1 ramsey echo rb] [--slice-min M]` | conductor program `sw/s3_lanes.c`; images where one player plays a qubit's gates and readout (`setups/bf1-four-chips.toml`) | many qubits at the same time, each with its own random order of benchmarking, T1, Ramsey and echo sequences; followed in time | not yet on a board |
+| `q2t29_lanes.py --image DIR --lanes FILE.json [--only NAME ..] [--exp t1 ramsey echo rb] [--slice-min M]` | conductor program `sw/s3_lanes.c`; one player for a qubit's gates and readout, or a tone of its own for the readout (`setups/bf5.toml`; `setups/bf1-four-chips.toml`) | many qubits at the same time, each with its own random order of benchmarking, T1, Ramsey and echo sequences; followed in time | not yet on a board |
+| `q2t30_cal.py --image DIR --drive-tone T --freq-q FQ --freq-r FR [--steps level rspec qspec rabi ramsey t1 shots] [--lanes FILE] [--write-lanes FILE]` | conductor and a readout; no raw capture, no averager; `sw/s3_cal.c` | calibrates a qubit from nothing out of the readouts' integrated results: received level and noise (tone on and off), readout and qubit frequency, pi amplitude, exact frequency and T2*, T1, single-shot angle, threshold and fidelity. Each step hands its value to the next. Dry run only |
+
+## Images with many tones, no raw capture and no averager
+
+`setups/bf5.toml` (gates on `qubit.drive`, the readout pulse on `readout.tone`) and `setups/bf1-four-chips.toml` (one player per qubit for gates and readout).
+
+- **No DAC is driven by default.** With more than one drive channel a test stops until it is told what to play: `--drive-tone` and `--read-tone`, `--tone` or `--channel`; the tests
+  that run every player (`q2t17`, `q2t18`, `q2t19`) take `--tones NAME .. | all | none`, and run the others at amplitude 0. The line `will drive DAC ..` comes before anything plays, and every
+  player that is not named is held. With one drive channel the old defaults stay.
+- Skipped, with the reason: `q2t01`, `q2t02`, `q2t03`, `q2t08`, `q2t10` (raw capture); `q2t05`, `q2t06`, `q2t07`, `q2t09`, `q2t11`, `q2t12`, `q2t13`, `q2t15` (averager); `q2t26` (follow). `q2t17` leaves its
+  part `pattern` out, `q2t19` its part `phase`, `q2t16` the gate stream.
+- The programs of `q2t03`, `q2t04` and `q2t05` are built for channel 0 (`--channel 0`).
+- Where one player plays gates and readout, the tests with two players (`q2t14`, `q2t16`, `q2t20` to `q2t28`) take two tones of the same DAC, for example `--drive-tone chip1.q0 --read-tone chip1.q1`.
+- `q2t23` and `q2t25` need a window that fits the readout tone: `--window-ns 500 --woff-ns 220` with 512 envelope words.
+
+A readout tone of its own, first the level and the readout frequency (only the readout's DAC is driven), then the qubit:
+
+    q2t30_cal.py --image IMG --steps level rspec --freq-r FR --amp-r 0.04
+    q2t30_cal.py --image IMG --steps level --freq-r FR --level-amps 0.02 0.05 0.1 --level-ref DBFS AMP
+    q2t30_cal.py --image IMG --drive-tone qubit.drive --freq-q FQ --freq-r FR --t1-us T1 --write-lanes lanes.json
+    q2t29_lanes.py --image IMG --lanes lanes.json
+
+One player per qubit, several qubits one after the other (`start.json`: `{"lanes": [{"name": "c1q0", "tone": "chip1.q0", "readout": "chip1.r0", "f_q": .., "f_r": .., "read_us": 2.0,
+"window_ns": 1500}, ..]}`; what is missing comes from the arguments):
+
+    q2t30_cal.py --image IMG --lanes start.json --only c1q0 c1q1 --write-lanes lanes.json
+
+`level` prints |I + jQ| per sample, the tone's amplitude at the ADC in LSB (|I + jQ| = 32 x amplitude x samples) and as a fraction of full scale (32768), and the noise. `--write-lanes` keeps the
+other lanes of the file; it writes a guess for T2 echo (`t2e_guess`).
+
 
 Example (step 1 on the fridge, attenuations at the script defaults, 0.02 of full scale):
 
