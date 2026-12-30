@@ -1075,7 +1075,7 @@ class QickSoc(Overlay, QickConfig):
         return base_new(cls) if base_new is object.__new__ else base_new(cls, *args, **kwargs)
 
     # Constructor.
-    def __init__(self, bitfile=None, download=True, no_tproc=False, no_rf=False, force_init_clks=False, clk_output=None, external_clk=None, dac_sample_rates=None, adc_sample_rates=None, rfbox=None, **kwargs):
+    def __init__(self, bitfile=None, download=True, no_tproc=False, no_rf=False, force_init_clks=False, clk_output=None, external_clk=None, dac_sample_rates=None, adc_sample_rates=None, rfbox=None, keep_avtt=False, **kwargs):
         # rfbox (lab fork): options for QICK-box detection, used by qick.qickbox.QickBoxSoc; ignored here
         if bitfile is None:
             bitfile = bitfile_path()
@@ -1139,6 +1139,9 @@ class QickSoc(Overlay, QickConfig):
             logger.info("DAC_AVTT=%.3f V, the bitfile we're about to load needs %.3f V" % (avtt_now, avtt_needed))
             if min(abs(avtt_now - 2.5), abs(avtt_now - 3.0)) > 0.1:
                 raise RuntimeError('DAC_AVTT should be 2.5 or 3.0 V, but it is %f' % (avtt_now))
+            if keep_avtt and avtt_needed > avtt_now + 0.1:
+                logger.warning('keep_avtt: DAC_AVTT stays at %.3f V, though the DAC output mode %s asks for %.1f V' % (avtt_now, rf_cfg['dac_power'], avtt_needed))
+                avtt_needed = avtt_now
             if avtt_needed < avtt_now - 0.1:
                 logger.info('lowering DAC_AVTT before loading bitfile')
                 print('setting DAC_AVTT to %.1f V' % (avtt_needed))

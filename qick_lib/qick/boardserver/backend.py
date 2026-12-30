@@ -186,6 +186,10 @@ class QickSocBackend:
     def soccfg(self):
         return None if self.soc is None else self.soc.get_cfg()
 
+    def keep_avtt(self):
+        """From now on no load raises DAC_AVTT (QickSoc's keep_avtt; the server's dac_avtt_keep)."""
+        self.soc_kwargs['keep_avtt'] = True
+
     def read_avtt(self):
         return self._read_avtt()
 
@@ -1022,7 +1026,9 @@ class FakeBackend(QickSocBackend):
         rec = super().load_image(bit_path, hwh_path, rf_policy=rf_policy)
         if self.fake_avtt is not None:
             from .images import avtt_needed
-            self.fake_avtt = avtt_needed(hwh_path)
+            need = avtt_needed(hwh_path)
+            if not (self.soc_kwargs.get('keep_avtt') and need > self.fake_avtt):
+                self.fake_avtt = need
         return rec
 
     def _make_rf(self, soc):

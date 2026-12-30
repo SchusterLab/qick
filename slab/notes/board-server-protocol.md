@@ -656,6 +656,11 @@ read) and:
   `dac_avtt_V`, command line `--dac-avtt 2.5`) and the image needs another
   value (|difference| > 0.1 V). `allow_avtt` does not override a pin. The pin
   is checked even when the rail cannot be read.
+- with `dac_avtt_keep` (command line `--keep-dac-avtt`, needs the pin) a tproc
+  image that asks for a higher rail than the pin is loaded and the rail is left
+  where it is (`QickSoc(keep_avtt=True)`; `avtt_needed` still says what the image
+  asked for). Refused with `avtt_pinned` if the rail cannot be read or is not at
+  the pin. `welcome.capabilities.dac_avtt_keep` says whether it is on.
 - refuses with `avtt_change` when the image needs another value than the rail
   has now, unless the request has `allow_avtt: true` (then `QickSoc` changes
   the rail as part of the load, as it always did). A fabric-only image

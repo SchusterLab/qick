@@ -167,6 +167,7 @@ DEFAULTS = {
     # DAC_AVTT: pin the rail (volts, e.g. 2.5 where the external chain is calibrated at
     # 2.5 V); an image that needs another value is never loaded. None: no pin.
     'dac_avtt_V': None,
+    'dac_avtt_keep': False,    # with dac_avtt_V: load a tproc image that asks for a higher rail, and leave the rail
     # run entries: where the per-run output directories go (None: <tmp>/qick-boardserver-runs),
     # how many finished run directories to keep, and the cap on output bytes sent per run
     'run_dir': None,
@@ -412,6 +413,10 @@ class BoardServer:
         pin = self.cfg['dac_avtt_V']
         if pin is not None and (isinstance(pin, bool) or not isinstance(pin, (int, float)) or not 0 < pin < 5):
             raise ValueError('dac_avtt_V must be a voltage (e.g. 2.5) or null')
+        if not isinstance(self.cfg['dac_avtt_keep'], bool) or (self.cfg['dac_avtt_keep'] and pin is None):
+            raise ValueError('dac_avtt_keep must be true or false, and needs dac_avtt_V')
+        if self.cfg['dac_avtt_keep']:
+            self.backend.keep_avtt()
         self.allow = load_allow_list(self.cfg['call_allow_file'])
         self.call_counts = {'read': 0, 'change': 0, 'refused': 0, 'failed': 0}
         self.active_run = None     # the run in progress (one at a time; it holds the board exclusively)
@@ -677,7 +682,8 @@ class BoardServer:
                 'run': True,
                 'call': True,
                 'avtt_check': True,
-                'dac_avtt_V': self.cfg['dac_avtt_V']}
+                'dac_avtt_V': self.cfg['dac_avtt_V'],
+                'dac_avtt_keep': self.cfg['dac_avtt_keep']}
 
     def _rf_limits(self):
         """The limits table of the loaded image's safe-state file, or None."""
@@ -1204,7 +1210,14 @@ class BoardServer:
         now = self._read_avtt()
         pin = self.cfg['dac_avtt_V']
         code = msg = None
-        if needed is not None and pin is not None and abs(needed - pin) > 0.1:
+        keep = self.cfg['dac_avtt_keep'] and not fabric and needed is not None and needed > pin + 0.1
+        if keep and (now is None or abs(now - pin) > 0.1):
+            code = 'avtt_pinned'
+            msg = ('image %s asks for DAC_AVTT %.1f V and dac_avtt_keep would load it at %.2f V, but the rail %s; not loaded'
+                   % (meta['name'], needed, pin, 'cannot be read' if now is None else 'is %.3f V' % now))
+        elif keep:
+            log.warning('image %s asks for DAC_AVTT %.1f V; dac_avtt_keep: the rail stays at %.3f V', meta['name'], needed, now)
+        elif needed is not None and pin is not None and abs(needed - pin) > 0.1:
             code = 'avtt_pinned'
             msg = ('image %s needs DAC_AVTT %.1f V, but this server pins the rail at %.2f V (dac_avtt_V); not loaded'
                    % (meta['name'], needed, pin))

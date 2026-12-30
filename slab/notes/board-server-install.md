@@ -95,6 +95,11 @@ none of these (`--kind tproc` is the default). For anything else:
   `--allow-avtt-at-start` allows it for `--load`. The rail is read with
   `qick.board_utils.read_dac_avtt()` (needs `BOARD` set, as for `QickSoc`);
   if it cannot be read only the pin is checked. Config file: `dac_avtt_V`.
+- `--keep-dac-avtt` (with `--dac-avtt`; config file `dac_avtt_keep`): a tProc image
+  that asks for a higher rail is loaded and the rail stays at the pin
+  (`QickSoc(keep_avtt=True)`). For a board that has always run such an image at
+  2.5 V. Refused if the rail can't be read or is not at the pin. Fabric-only
+  images follow the pin as before.
 - `run_dir` (config file; default `<tmp>/qick-boardserver-runs`) holds the
   output directories of `run` requests, the last 20 kept (`run_keep`).
 - `call_allow_file` (config file) replaces the `call` allow-list shipped in

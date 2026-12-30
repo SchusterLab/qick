@@ -59,6 +59,8 @@ def _serve(argv):
     ap.add_argument('--dac-avtt', type=float, default=None, metavar='VOLTS',
                     help='pin DAC_AVTT: never load an image that needs another rail (e.g. 2.5 where the external '
                          'chain is calibrated at 2.5 V)')
+    ap.add_argument('--keep-dac-avtt', action='store_true',
+                    help='with --dac-avtt: load an image that asks for a higher rail, but leave the rail where it is')
     ap.add_argument('--allow-avtt-at-start', action='store_true',
                     help='let --load change DAC_AVTT (default: refused like a load_image without allow_avtt)')
     ap.add_argument('--no-rf-safe-on-load', action='store_true',
@@ -116,6 +118,8 @@ def _serve(argv):
         cfg['rf_safe_on_load'] = False
     if a.dac_avtt is not None:
         cfg['dac_avtt_V'] = a.dac_avtt
+    if a.keep_dac_avtt:
+        cfg['dac_avtt_keep'] = True
     if a.allow_avtt_at_start:
         cfg['allow_avtt_at_start'] = True
     if a.max_queue_mb is not None:
@@ -172,7 +176,8 @@ def _serve(argv):
 
     allow_avtt_at_start = bool(cfg.pop('allow_avtt_at_start', False))
     if cfg.get('dac_avtt_V') is not None:
-        log.info('DAC_AVTT pinned at %.2f V: images that need another rail are refused', cfg['dac_avtt_V'])
+        log.info('DAC_AVTT pinned at %.2f V: images that need another rail are %s', cfg['dac_avtt_V'],
+                 'loaded without changing it' if cfg.get('dac_avtt_keep') else 'refused')
     server_cfg = {k: v for k, v in cfg.items() if k not in ('token_file', 'image_dir', 'soc_kwargs', 'soc_class')}
     try:
         srv = BoardServer(backend, images, server_cfg, tokens=tokens)

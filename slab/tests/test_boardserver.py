@@ -1757,6 +1757,22 @@ def test_fabric_only_image_kind(board, tmp_path):
     assert c.submit(make_prog(c.get_config(refresh=True), reps=5, loop=2)).wait(10)['outcome'] == 'complete'
 
 
+def test_avtt_keep_loads_and_leaves_the_rail(board_factory):
+    b = board_factory(avtt=2.5, cfg={'dac_avtt_V': 2.5, 'dac_avtt_keep': True})
+    b.images.add_bytes('vop', *_fake_pair(tag='vop', hwh_extra=VOP_PARAM), added_by='test')
+    c = b.client()
+    rec = c.load_image('vop')
+    assert (rec['avtt_before'], rec['avtt_needed'], rec['avtt_after']) == (2.5, 3.0, 2.5)
+    assert c.load_image('fake-a')['avtt_after'] == 2.5
+    for rail in (3.0, None):             # not at the pin, or unknown: not loaded
+        b.backend.fake_avtt = rail
+        with pytest.raises(BoardError) as e:
+            c.load_image('vop', allow_avtt=True)
+        assert e.value.code == 'avtt_pinned' and c.current_image()['name'] == 'fake-a'
+    with pytest.raises(ValueError):
+        BoardServer(FakeBackend(), None, {'dac_avtt_keep': True, 'insecure_fake': True})
+
+
 def test_fabric_only_load_never_changes_avtt(board_factory):
     b = board_factory(avtt=2.5)
     b.images.add_bytes('q2v', *_fake_pair(tag='q2v', hwh_extra=VOP_PARAM), added_by='t', kind='qick2')
