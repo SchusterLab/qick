@@ -471,6 +471,8 @@ def main():
     nd, na = len(P["dac_blocks"]), len(P["adc_blocks"])
     conv = "".join(f", .dac{d}_tdata(dac[{k}])" for k, d in enumerate(P["dac_blocks"]))
     conv += "".join(f", .adc{a}_tdata(adc[{k}])" for k, a in enumerate(P["adc_blocks"]))
+    if schema.tile_sync(c):      # the clock tree is not in q2_core: running from the start
+        conv += ", .clk_ok(aresetn), .blk_rstn(aresetn), .clk_status(16'h011F), .clk_rst_req()"
     probes = []
     if strm is not None:
         conv += (", .mclk(mclk), .mresetn(mresetn), .mcalib(mcalib), .str_araddr(str_araddr), .str_arvalid(str_arvalid), "

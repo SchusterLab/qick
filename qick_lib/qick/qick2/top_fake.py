@@ -13,6 +13,37 @@ import numpy as np
 from . import top
 
 
+class FakeConverters:
+    """The RF converters as qick2.tilesync sees them. A tile's latency is a new random one at each restart and the
+    target after a sync; ``delay[kind, tile]`` is the present one, in samples. ``fail``: {kind: status} of the sync."""
+
+    def __init__(self, seed=1):
+        self.rng = np.random.default_rng(seed)
+        self.delay = {(k, t): self._new() for k in ('dac', 'adc') for t in range(4)}
+        self.fail, self.unlocked, self.calls = {}, set(), []
+
+    def _new(self):
+        return int(self.rng.integers(200, 264))
+
+    def restart(self, kind, tile):
+        self.calls.append(('restart', kind, tile))
+        self.delay[kind, tile] = self._new()
+
+    def locked(self):
+        return {k: {t: (k, t) not in self.unlocked for t in range(4)} for k in ('dac', 'adc')}
+
+    def sync(self, kind, tiles, ref, target):
+        self.calls.append(('sync', kind, tuple(tiles), ref, target))
+        lat = [self.delay[kind, t] if t in tiles else 0 for t in range(4)]
+        st = self.fail.get(kind, 0) or (8192 if ref not in tiles else 32 if 0 <= target < max(lat) else 0)
+        if st:
+            return st, 0, [0] * 4, [0] * 4
+        to = target if target >= 0 else max(lat)
+        for t in tiles:
+            self.delay[kind, t] = to
+        return 0, 15, [to - lat[t] if t in tiles else 0 for t in range(4)], lat
+
+
 class FakeWindow:
     def __init__(self, desc, seed=1, noise_lsb=4.0):
         self.desc = desc
@@ -39,6 +70,8 @@ class FakeWindow:
         self.avg = {}             # per averager: registers, rows' window counts
         self.dacopt = {}          # per channel: q2_dacopt registers (written values; APPLY counts)
         self.bits = {}            # q2_bits registers
+        self.clk_fault = None     # q2_clkregs ([clocks] tile_sync): no_pl_clk, no_sysref, no_lock, slip or lost
+        self.clk = dict(locks=1, note={})
         self.planted = {}         # per averager: per-row mean bin value (complex), see plant_rows
 
     def plant_rows(self, av, means):
@@ -115,6 +148,10 @@ class FakeWindow:
             return 0
         if t == 'q2_bits':
             return {top.BITS_REGS['ID']: top.BITS_ID, top.BITS_REGS['STATUS']: 0}.get(o, self.bits.get(o, 0))
+        if t == 'q2_clkregs':
+            from . import tilesync as TS
+            st = {None: 0x1F, 'no_pl_clk': 0x00, 'no_sysref': 0x10, 'no_lock': 0x1C, 'slip': 0x3F, 'lost': 0x5F}[self.clk_fault]
+            return {TS.CLK_REGS['ID']: TS.CLK_ID, TS.CLK_REGS['STATUS']: st | self.clk['locks'] << 8}.get(o, self.clk['note'].get(o, 0))
         if t == 'q2_stream':                  # stream_drv.REGS; READY: every tone (no player runs here)
             return {0x00: 0x51325354, 0x04: 0x01101000 | len(self.desc['tones']), 0x08: 1,
                     0x0C: (1 << len(self.desc['tones'])) - 1, 0x1C: self.str_bursts}.get(o, 0)
@@ -156,6 +193,11 @@ class FakeWindow:
             self.page[r['capture']] = value
         if r['type'] == 'q2_bits':
             self.bits[o] = value
+        if r['type'] == 'q2_clkregs':
+            if o >= 0x40:
+                self.clk['note'][o] = value
+            elif o == 0x08 and value & 1:
+                self.clk['locks'] = (self.clk['locks'] + 1) & 0xFF
         if r['type'] == 'q2_stream':
             self.str_reg[o] = value
             if o == 0x18:

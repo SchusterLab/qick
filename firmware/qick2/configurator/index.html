@@ -43,6 +43,7 @@ const kill=(f,what)=>el('button',{className:'x',textContent:'Remove',title:what,
 function draw(){C.player??={};C.clocks??={};C.rf_board??={};
  const g=$('#global');g.replaceChildren(
   field('Name',C,'name'),field('Clock N',C.clocks,'N',{type:'number',def:39,min:30,max:39,tip:doc('clocks.N')}),
+  field('Same path delay after every load (N = 36)',C.clocks,'tile_sync',{type:'checkbox',tip:doc('clocks.tile_sync')}),
   field('RF board (QICK box)',C.rf_board,'present',{type:'checkbox',def:true,tip:doc('rf_board.present')}),
   field('DAC power',C,'dac_power',{choices:['20mA','VOP'],def:'20mA',tip:doc('dac_power')}),
   field('Long sequences from memory',C.player,'stream',{type:'checkbox',tip:doc('player.stream'),then:x=>{if(C.conductor)C.conductor.stream=x}}),

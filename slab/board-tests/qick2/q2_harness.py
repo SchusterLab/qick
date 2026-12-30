@@ -363,6 +363,7 @@ class Q2Board:
             self.window = top_fake.FakeWindow(self.desc)
             self.soc = None
             self.q2 = top.Qick2Core(self.window, self.desc)
+            self._fake_sync(1)
             res.note('DRY RUN: QICK II window simulated by qick.qick2.top_fake (numbers are not measurements)')
         else:
             for key in ('bit', 'hwh'):
@@ -409,6 +410,8 @@ class Q2Board:
         kw = dict(download=False, rfbox={'restart_adc': False}) if attach else {}
         self.soc = top.Qick2Soc(plan['bit'] if attach else self.files['bit'], description=self.files['desc'], **kw)
         self.q2 = self.soc.q2
+        self.sync = self.soc.tile_sync
+        self._note_sync()
         self.res.measure('bitstream', 'attached (no download; converter tiles not restarted)' if attach else
                          'downloaded (fabric reconfigured, every converter tile restarted)')
         self.res.measure('%s seconds' % ('attach' if attach else 'download'), round(time.time() - t0, 2), 's')
@@ -422,6 +425,7 @@ class Q2Board:
             self._fake_loads = getattr(self, '_fake_loads', 0) + 1
             self.window = top_fake.FakeWindow(self.desc, seed=1 + self._fake_loads)
             self.q2 = self.top.Qick2Core(self.window, self.desc)
+            self._fake_sync(1 + self._fake_loads)
         else:
             self.soc = None
             self._construct(dict(action='download', bit=None, why='reload'))
@@ -470,10 +474,38 @@ class Q2Board:
             return load(tone, *a, **k)
         q2.load_tables = load_tables
 
+    def _fake_sync(self, seed):
+        """Dry run of an image with [clocks] tile_sync: simulated converters, the library's own sync."""
+        self.sync = None
+        if self.desc['rfdc'].get('mts'):
+            from qick.qick2 import tilesync, top_fake
+            self.sync = tilesync.TileSync(self.q2, top_fake.FakeConverters(seed))
+            self.sync.run(reset=True, why='load')
+            self._note_sync()
+
+    def _note_sync(self):
+        """The last tile sync into the result (nothing for an image without it)."""
+        if self.sync is None:
+            return
+        r = self.sync.record
+        self._syncs = getattr(self, '_syncs', []) + [r]
+        self.res.firmware['tile_sync'] = self._syncs
+        for k in ('dac', 'adc'):
+            if k in r:
+                self.res.measure('tile sync %d (%s), %s latency by tile, offset, target' % (len(self._syncs), r['why'], k.upper()),
+                                 [r[k]['latency'], r[k]['offset'], r[k]['target']], 'samples')
+        if len(self._syncs) == 1 and any(r[k]['target'] < 0 for k in ('dac', 'adc') if k in r):
+            self.res.note('tile sync without fixed target latencies (rfdc.mts.target_latency in the description is -1): the '
+                          'driver takes the largest latency it finds, which can differ from one load to the next')
+
     def restart_tiles(self, dac_tiles=(), adc_tiles=()):
         """StartUp of these RF-DAC and RF-ADC tiles (no fabric reload): re-locks their PLLs and
         restarts their clock dividers and FIFOs, which without multi-tile sync can change their
-        latency. Nothing in the dry run."""
+        latency. An image with tile sync is synced again afterwards. Otherwise nothing in the dry run."""
+        if self.sync is not None:
+            self.sync.restart_tiles(dac=dac_tiles, adc=adc_tiles)
+            self._note_sync()
+            return
         if self.fake:
             return
         for kind, tiles in (('dac', dac_tiles), ('adc', adc_tiles)):

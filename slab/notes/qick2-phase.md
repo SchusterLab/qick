@@ -146,6 +146,45 @@ Risks overall: SYSREF capture windows (MTS reports marker delays and can fail wi
 error), the LMK configuration, option (B)'s timing closure. None of these touch the
 generator, readout or conductor RTL.
 
+### 5.1 Decided 2026-12-29: option (B), as an option of the build
+
+Source: the collaboration's ZCU216 designs with tile sync (`firmware/Top/216/tpv2_xcom_async_mc3_mts` and its two-board sibling, `mts_clk_div`), which
+take the fabric clocks from the clock chip and stay aligned across sync runs and reboots by their README. Why (B): in (A) nothing ties the tile's output
+divider to SYSREF, so the sync could succeed and the fabric still move by whole clocks.
+
+- **Option** `[clocks] tile_sync = true`, default false: an image without it is byte for byte what it is today (same configuration hash).
+- **Pins** (that design's `ios.xdc`): PL_SYSREF p E11, PL_CLK p E10, LVDS_25. PL_CLK 122.88 MHz, PL_SYSREF 7.68 MHz, both from the LMK04828 as the library programs it.
+- **Clocks:** PL_CLK / 4 on a SYSREF edge = 30.72 MHz, then one MMCM with M = N: VCO 30.72 N, / 2 = G, / 4 = R. **Only for N = 36 and 40** (corrected when it was built, see
+  below). Both outputs through plain buffers in one clock-delay group. Not a BUFGCE_DIV by 2 from G: its phase after lock would be free.
+- **SYSREF in the fabric:** sampled in PL_CLK, then registered in G (`user_sysref_dac`) and in R (`user_sysref_adc`).
+- **Converters:** `Multi_Tile_Sync` on every DAC and ADC tile in use; reference tile 2. The IP also needs tile 0 and block 0 of every tile (see below).
+- **Software:** after the load: clock tree locked, then the sync with a target latency per type; first run with -1, then fixed targets stored in the
+  description. Latencies and offsets go into the result of every test. A failed sync is an error, never a warning.
+- **Not known until a board run:** whether the clock chip's present configuration sends SYSREF continuously; the latency targets; the timing with the MMCM's jitter.
+  Measured by `q2t10_phase --reloads --restart-tiles --require-reproducible`.
+
+**Built 2026-12-29** (`lab/qick2-sync`; simulated and elaborated, not synthesised, not on a board):
+
+- **N has to be a multiple of 4.** G = N/2 and R = N/4 times the MMCM's 30.72 MHz input. When these are not whole numbers the MMCM can lock in several phases: for N = 35 two of G
+  and four of R, for N = 38 two of R. Which one depends on how long the lock takes. The plan above said "all ratios are integers", which is true only against 7.68 MHz, and that is below the MMCM's
+  lowest input. The simulation shows both cases. The configuration refuses N = 35, 37, 38 and 39; an image with one of these N has to move to 36 or 40, or needs another clock tree (N = 38: divide by 8).
+- **What the converter IP accepts** (tried with the IP): it ignores `Multi_Tile_Sync`, with only a warning, unless tile 0 of the same kind is on, and for every tile whose block 0 is off. With
+  `tile_sync` the generator switches these on as fillers. On `bf5` that is DAC 30 (fed zeros) and ADC 00 and 10. The shell script stops if the IP did not take a setting.
+- **`q2_sysref_div`**: the divider starts at a fixed place after a SYSREF edge and does not look at SYSREF again, except to check that every later edge comes at the same phase (`slip`).
+- **`q2_clktree`**: the MMCM also gives 30.72 MHz (C). SYSREF goes PL_CLK to C to G and R. The first step has 16 ns to spare on both sides; the others are ordinary timed paths. Sampling it directly
+  from PL_CLK in G would leave half a G period, and could move by one clock with temperature.
+- **Resets:** G and R wait until the MMCM has been locked for 128 AXI clocks. The AXI side of all blocks and the memory side of the streams are reset with them, so no handshake is left half done.
+- **Registers** (`q2_clkregs`, region 6): lock, divider started, SYSREF and PL_CLK present, slip, lock lost; restart of the clocks; 16 words where the library keeps the result of the last sync.
+- **Clock names:** `gclk`, `rclk`, `sysclk_c` and `pl_clk`, set in the constraints. The scripts that place and route by hand name `RFDAC0_CLK`: for these images it has to be `gclk`.
+- **Library** (`qick.qick2.tilesync`): after a load `Qick2Soc` restarts the clocks and all tiles, checks lock, SYSREF and the G frequency, then syncs DACs and ADCs. Every failure is a
+  `TileSyncError`. A process that attaches finds the record of the sync and leaves the converters alone. After any tile restart: `soc.tile_sync.restart_tiles(...)`. The target latencies are in
+  the description (`rfdc.mts.target_latency`); for new images in `board.SYNC_TARGETS`.
+- **While the targets are -1** the driver takes the largest latency it finds, so the phase may still change from load to load. Fix the targets before judging `--require-reproducible`.
+
+**Still unknown:** whether the clock chip sends SYSREF and PL_CLK to these pins as it is programmed now; where the SYSREF edge lies against PL_CLK at the pins (`slip` shows a bad place);
+whether the driver on the board has the sync functions and the structure of `xrfdc_cdefs.h`; the latency targets; timing with the MMCM's jitter (margins of G are small);
+whether the clock pins need `CLOCK_DEDICATED_ROUTE FALSE` on more nets. `bf5` has no raw capture, which `q2t10_phase` needs: add one, or measure with the readout.
+
 ## 6. Fix, step 3 (config only, no new RTL): a per-run loopback reference
 
 If MTS is delayed: add a second channel on a spare block of DAC tile 0 and a second readout on a

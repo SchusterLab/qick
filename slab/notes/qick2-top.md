@@ -62,6 +62,7 @@ Fields (`q2.py schema` prints this list with defaults):
 |---|---|
 | `name` | build name, lower case, digits, `-` |
 | `clocks.N` | tile PLL divider of the integer plan (35..40); B = 7.68 N MHz, DAC 32 B, ADC 8 B, G = 2 B, R = B. 39 is the measured point |
+| `clocks.tile_sync` | RF converter multi-tile sync, default false: fabric clocks from the clock chip, every converter tile aligned to SYSREF after each load (`qick2-phase.md` section 5.1); N = 36 or 40 |
 | `rf_board.present`, `dac_slots`, `adc_slots` | the QICK box and the card in each slot |
 | `channels[]`: `name`, `dac`, `kind`, `tones[]` | a DAC; `kind` full-band (built) or band-limited / multi-tone (designed, refused with a hint) |
 | `tones[]`: `name`, `envelope_words`, `kind`, `count`, `sets`, `band` | one tone player + one full-band generator; 4096-word envelope (8 UltraRAM). `kind = "multi"`: one player and `count` tones (2..16) from a table of `sets` (see "Multi-tone block"); `band = "limited"`: the tones summed at baseband, within ±430 MHz of the set's centre (see "Band-limited multi-tone block"); its envelope keeps two lanes per word in block RAM at any depth (4096 words: 8 RAMB36, no UltraRAM) |

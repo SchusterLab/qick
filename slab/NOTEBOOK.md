@@ -3090,3 +3090,12 @@ The branch has `lab/qick2-stream` merged, so the qubit tests run on the 16-chann
 resonance) came back 0.25 MHz off with an error bar of 0.03, and for some seeds saw no line at all. It now has twice
 the points, and a third scan at 1/16 of the amplitude follows, also when the second saw nothing. The third scan is
 within 0.01 MHz of the planted frequency in 16 of 16 dry runs (three pulse strengths). Not run on a board.
+
+## 2026-12-29 Tile sync as a build option (`lab/qick2-sync`)
+
+- `[clocks] tile_sync = true`: G and R come from the clock chip through a divider that starts on SYSREF and one MMCM, and the library aligns all converter tiles to the same SYSREF after every load. Without
+  the option all 39 configurations generate the same files as before, byte for byte.
+- The simulation found a mistake in the plan: with N = 35, 37 or 39 the MMCM locks in one of two phases of G and four of R, with 38 in two of R. Only N = 36 and 40 have a single one, so the option refuses the others.
+- The converter IP silently ignores the sync setting unless tile 0 and block 0 of each tile are on. The generator switches them on, and the shell script now stops if a setting was not taken.
+- A bench with wrong versions of the clock tree (divider not aligned, clocks released too early, and so on) catches each of them. The library's error paths run against simulated converters.
+- Built for BF5 (`bf5-sync`, N = 36): both placements meet setup, hold and bus skew (WNS +0.000 and +0.009), and the core simulations pass with the new resets. Not on a board. Open points: section 5.1 of `slab/notes/qick2-phase.md`.

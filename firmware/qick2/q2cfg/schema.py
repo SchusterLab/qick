@@ -51,6 +51,7 @@ SCHEMA = {
     "board": dict(type="str", default="zcu216-rfbv2", choices=BOARDS, doc="the hardware: ZCU216 with the QICK-box RF board v2"),
     "clocks.plan": dict(type="str", default="integer", choices=("integer",), doc="clock plan (slab/notes/clock-plan.md); only the integer plan"),
     "clocks.N": dict(type="int", default=39, doc="tile PLL feedback divider: B = 7.68 N MHz, DAC 32 B, ADC 8 B, generator clock G = 2 B, readout clock R = B. 39: DAC 9584.64 MS/s, G 599.04 MHz (the measured blocks' clock)"),
+    "clocks.tile_sync": dict(type="bool", default=False, doc="RF converter multi-tile sync (slab/notes/qick2-phase.md, section 5.1): the fabric clocks come from the clock chip (PL_CLK / 4 on a SYSREF edge, one MMCM) instead of a DAC tile, and the library aligns every tile in use to SYSREF after each load, so the path delay is meant to be the same after every load. Needs N = 36 or 40 (with another N the MMCM locks in one of several phases). Left out of the normalized configuration when false, so existing configurations keep their hash"),
     "rf_board.present": dict(type="bool", default=True, doc="the RF board (QICK box) is fitted; its control (SPI, GPIO) and output gate are built in"),
     "rf_board.dac_slots": dict(type="list", default=["rf_out", "dc_out", "rf_out", "none"], doc="card per DAC slot 0-3: rf_out, dc_out, balun_out, none (DAC tile t feeds slot t)"),
     "rf_board.adc_slots": dict(type="list", default=["rf_in", "none", "rf_in", "rf_in"], doc="card per ADC slot 0-3: rf_in, dc_in, balun_in, none (ADC tiles 1, 2 feed slots 0-3)"),
@@ -284,6 +285,14 @@ def player_pipe(c):
     return (c.get("player") or {}).get("pipe", 12)
 
 
+TILE_SYNC_N = (36, 40)       # multiples of 4: G and R then make whole cycles in one of the MMCM's 30.72 MHz input
+
+
+def tile_sync(c):
+    """[clocks] tile_sync: fabric clocks from the clock chip, converter tiles aligned to SYSREF."""
+    return c["clocks"].get("tile_sync") is True
+
+
 def normalize(raw):
     """Defaults filled in, every field checked. Returns (config, warnings); raises ConfigErrors."""
     p, w = [], []          # problems, warnings
@@ -394,7 +403,7 @@ def normalize(raw):
 
     # clocks
     ck = c.setdefault("clocks", {})
-    _unknown(ck, {"plan", "N"}, "clocks", p)
+    _unknown(ck, {"plan", "N", "tile_sync"}, "clocks", p)
     ck.setdefault("plan", "integer")
     ck.setdefault("N", 39)
     if ck["plan"] != "integer":
@@ -408,6 +417,14 @@ def normalize(raw):
         if plan["G_MHz"] > 599.04 + 1e-6:
             w.append(f"clocks.N = {N}: generator clock {plan['G_MHz']:.2f} MHz is above 599.04 MHz, where the "
                      "generator, player and conductor were measured; timing will probably not close.")
+    if not isinstance(ck.get("tile_sync", False), bool):
+        p.append(f"clocks.tile_sync = {ck['tile_sync']!r}: true or false.")
+    elif not ck.get("tile_sync"):
+        ck.pop("tile_sync", None)                    # the default stays out of the hash
+    elif N not in TILE_SYNC_N:
+        p.append(f"clocks.tile_sync: needs clocks.N = {' or '.join(map(str, TILE_SYNC_N))}, not {N!r}. G = N/2 and R = N/4 "
+                 "times the 30.72 MHz that the MMCM locks to: when these are not whole numbers it locks in one of 2 or 4 "
+                 "phases, a new one each time (slab/notes/qick2-phase.md, section 5.1).")
 
     # RF board
     rb = c.setdefault("rf_board", {})
