@@ -352,8 +352,14 @@ def test_readout_scan_two_levels(image, tmp_path):
 
 
 @needs_gcc
-@pytest.mark.parametrize("args,what", [(["--windows-ns", "3500", "20000"], "do not fit the readout tone"),
-                                       (["--amps-r", "0.1", "0.3", "--max-amp-r", "0.22"], "above the readout limit")])
+def test_readout_scan_with_a_pulse_in_pieces(image, tmp_path):
+    """20 us of readout are longer than the envelope memory: the pulse is played in pieces."""
+    rc, _, _, out = dry(image, tmp_path, "q2t23_readout", "--windows-ns", "3500", "20000")
+    assert rc == 0 and "do not fit" not in out, out[-3000:]
+
+
+@needs_gcc
+@pytest.mark.parametrize("args,what", [(["--amps-r", "0.1", "0.3", "--max-amp-r", "0.22"], "above the readout limit")])
 def test_readout_scan_refuses(image, tmp_path, args, what):
     rc, _, _, out = dry(image, tmp_path, "q2t23_readout", *args)
     assert rc == 3 and what in out, out[-3000:]
