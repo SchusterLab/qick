@@ -882,7 +882,7 @@ BOARD_SIDE = ['qick_lib/qick/boardserver/protocol.py', 'qick_lib/qick/boardserve
               'qick_lib/qick/boardserver/backend.py', 'qick_lib/qick/boardserver/__main__.py',
               'qick_lib/qick/boardserver/__init__.py', 'qick_lib/qick/boardserver/client.py',
               'qick_lib/qick/boardserver/rf.py', 'qick_lib/qick/rfbox.py', 'qick_lib/qick/rfbox_fake.py',
-              'qick_lib/qick/streamer.py', 'qick_lib/qick/drivers/tproc.py', 'qick_lib/qick/helpers.py']
+              'qick_lib/qick/boardserver/pyrofront.py', 'qick_lib/qick/streamer.py', 'qick_lib/qick/drivers/tproc.py', 'qick_lib/qick/helpers.py']
 
 
 @pytest.mark.parametrize('path', BOARD_SIDE)
@@ -921,6 +921,9 @@ def test_board_side_imports_only_stdlib_and_numpy():
                     continue
                 # pynq (tproc.py through qick.ip) and xrfdc (rf.py, the ADC flags) come with the
                 # board's PYNQ image; QickSoc itself needs both
+                # Pyro4 and psutil: only the Pyro front, which is only imported when it is on
+                if path.endswith('pyrofront.py') and n in ('Pyro4', 'psutil'):
+                    continue
                 assert n in ('pynq', 'xrfdc'), '%s imports %s' % (path, n)
 
 

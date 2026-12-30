@@ -30,6 +30,12 @@ class DataStreamer():
     #WORKERTYPE = Process
     WORKERTYPE = Thread
 
+    # Lab fork: a program that serves the soc to several threads (the board server's Pyro front) sets these on the
+    # instance. lock: held around every hardware access of the readout loop; poll_interval: seconds to sleep between
+    # counter reads that found nothing new. The defaults are upstream's behaviour (no lock, no sleep).
+    lock = None
+    poll_interval = 0.0
+
     def __init__(self, soc):
         self.soc = soc
 
@@ -102,7 +108,8 @@ class DataStreamer():
                 # the drain loop itself is iter_accumulated() (shared with the board server);
                 # this thread keeps its old behaviour of failing on a ring overrun
                 for item in iter_accumulated(self.soc, total_shots, counter_addr, ch_list,
-                                             reads_per_count, stride=stride, stop_flag=self.stop_flag):
+                                             reads_per_count, stride=stride, stop_flag=self.stop_flag,
+                                             poll_interval=self.poll_interval, lock=self.lock):
                     if item[0] == 'stopped':
                         print("streamer loop: got stop flag")
                     elif item[0] == 'overrun':
@@ -124,10 +131,14 @@ class DataStreamer():
                 # put dummy data in the data queue, to trigger a poll_data read
                 self.data_queue.put((0, (None, None)))
             finally:
-                # we should set the done flag regardless of whether we completed readout, used the stop flag, or errored out
-                self.done_flag.set()
                 # set tproc for internal start so we don't run the program repeatedly (this also clears the internal-start register)
-                self.soc.start_src("internal")
+                # (lab fork: before the done flag, so that nothing of this readout touches the board after "done")
+                try:
+                    with self.lock or _NullLock():
+                        self.soc.start_src("internal")
+                finally:
+                    # we should set the done flag regardless of whether we completed readout, used the stop flag, or errored out
+                    self.done_flag.set()
 
 
 def _overwritten_before(counter, reads_per_shot, maxlens):

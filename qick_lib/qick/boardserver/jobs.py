@@ -122,6 +122,8 @@ class JobManager:
         self.loading = False
         self.held = False                   # True: start no new job (operator pause; tests)
         self.exec_lock = threading.Lock()   # held while a job runs or an image loads
+        self.foreign = None                 # whoever else uses the board (the Pyro front's session): .refusal()
+        self.runs_started = 0
         self._n = 0
         self._listeners = []
         self.last_error = None
@@ -153,6 +155,7 @@ class JobManager:
 
     def submit(self, kind, owner_label, ref, prog_hash, progdict, prog, prog_gen, run, limits, layout):
         with self.lock:
+            self.check_foreign()
             if len(self.queue) >= self.max_queued_jobs:
                 raise RequestError('limit_exceeded', 'queue holds %d jobs already' % len(self.queue),
                                    limit='max_queued_jobs')
@@ -205,6 +208,35 @@ class JobManager:
         with self.lock:
             return self.running is not None, list(self.queue)
 
+    # --- another user of the board (the Pyro front) ------------------------
+
+    def check_foreign(self):
+        """Refuse (board_in_use) while something other than the job queue uses the board."""
+        with self.lock:
+            if self.foreign is not None:
+                raise self.foreign.refusal()
+
+    def set_foreign(self, holder):
+        """Give the board to `holder` (refusal() -> the RequestError other users get), or raise RequestError
+        when a job runs or is queued or an image loads. While it is set no job is accepted or started and no image
+        is loaded."""
+        with self.lock:
+            self.check_foreign()
+            if self._shutdown:
+                raise RequestError('board_in_use', 'the board server is shutting down')
+            if self.loading:
+                raise RequestError('board_loading', 'an image load is in progress')
+            j = self.running or (self.queue[0] if self.queue else None)
+            if j is not None:
+                raise RequestError('job_running', 'job %s (%s, ref %r) of the board server is %s'
+                                   % (j.id, j.owner_label, j.ref, j.state), job=j.id, submitter=j.owner_label, ref=j.ref)
+            self.foreign = holder
+
+    def clear_foreign(self):
+        with self.lock:
+            self.foreign = None
+            self.cond.notify_all()
+
     # --- exclusive board access (image loads) ----------------------------
 
     def begin_exclusive(self, force, cancel_reason='image_load'):
@@ -214,6 +246,7 @@ class JobManager:
         with self.lock:
             if self.loading:
                 raise RequestError('board_loading', 'an image load is already in progress')
+            self.check_foreign()
             if self.running is not None:
                 j = self.running
                 raise RequestError('job_running', 'job %s (%s, ref %r) is running; cancel it first' %
@@ -272,7 +305,8 @@ class JobManager:
     def _runner(self):
         while True:
             with self.lock:
-                while not self._shutdown and (not self.queue or self.loading or self.held):
+                while not self._shutdown and (not self.queue or self.loading or self.held
+                                                  or self.foreign is not None):
                     self.cond.wait(1.0)
                     self._expire()
                 if self._shutdown:
@@ -280,6 +314,7 @@ class JobManager:
                 job = self.queue.popleft()
                 self.running = job
                 job.state = 'running'
+                self.runs_started += 1
                 job.times['started'] = self.clock()
             self._notify()
             with self.exec_lock:

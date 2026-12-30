@@ -23,6 +23,7 @@ job and drain logic are the same code; only the QickSoc/pynq layer is simulated.
 """
 import json
 import os
+import queue
 import threading
 import time
 import traceback
@@ -33,7 +34,7 @@ import numpy as np
 
 from ..helpers import NpEncoder, tproc_queue_overflow_message
 from ..qick_asm import QickConfig
-from ..streamer import iter_accumulated
+from ..streamer import DataStreamer, iter_accumulated
 from .. import get_version
 
 
@@ -243,6 +244,8 @@ class QickSocBackend:
     def make_program(self, progdict):
         if self.soc is None:
             raise ProgramError('no image loaded')
+        if not self.soc.get_cfg().get('tprocs'):
+            raise ProgramError('the loaded image has no tProc: it cannot run a QICK program')
         tproc_type = self.soc['tprocs'][0]['type']
         if tproc_type == 'qick_processor':
             from ..asm_v2 import AcquireProgramV2 as Prog
@@ -417,8 +420,9 @@ class QickSocBackend:
             return {'image_loaded': False}
         soc = self.soc
         st = {'image_loaded': True, 'board': soc['board'], 'fw_timestamp': soc['fw_timestamp']}
-        tp = {'type': soc['tprocs'][0]['type'], 'revision': soc['tprocs'][0].get('revision')}
-        tproc = getattr(soc, 'tproc', None)
+        tpcfg = (soc.get_cfg().get('tprocs') or [{}])[0]      # an image may have no tProc
+        tp = {'type': tpcfg.get('type'), 'revision': tpcfg.get('revision')}
+        tproc = getattr(soc, 'tproc', None) if tpcfg else None
         with self.hw_lock:
             if tproc is not None and hasattr(tproc, 'get_status'):
                 for name, fn in [('status', 'get_status'), ('axi_regs', 'get_axi_regs'), ('debug', 'get_debug')]:
@@ -427,7 +431,7 @@ class QickSocBackend:
                     except Exception as e:
                         tp[name] = {'error': '%s: %s' % (type(e).__name__, e)}
                 try:
-                    tp['queue_flags'] = {'supported': bool(soc['tprocs'][0].get('queue_flags', False)),
+                    tp['queue_flags'] = {'supported': bool(tpcfg.get('queue_flags', False)),
                                          'lost': tproc.get_queue_overflows()}
                 except Exception as e:
                     tp['queue_flags'] = {'error': '%s: %s' % (type(e).__name__, e)}
@@ -481,13 +485,29 @@ class _FakeTproc:
     def get_queue_overflows(self):
         return list(self.soc.fake_current_queue_error())
 
+    def start(self):
+        self.soc.fake_start()
+
+    def stop(self):
+        self.soc.stop_tproc()
+
+    def reset(self):
+        self.soc.clear_tproc_counter(1)
+
+    def start_src(self, src):
+        self.soc.start_src(src)
+
+    def get_start_src(self):
+        return self.soc._start_src
+
     def get_axi_regs(self):
         regs = dict(self.regs)
         regs['axi_r_dt1'] = self.soc.get_tproc_counter(1)
         return regs
 
     def get_status(self):
-        running = self.soc._running and self.soc._count_now() < self.soc._total
+        soc = self.soc
+        running = soc._running and (soc._total is None or soc._count_now() < soc._total)
         return {'raw': 0, 'core_state': 'C_RUN' if running else 'C_STOP', 'time_state': 'T_RUN',
                 'fake': True}
 
@@ -509,7 +529,14 @@ class FakeSoc(QickConfig):
       queue_error        {'round': r, 'queues': ['data']}: queue flags set after round r
       exception_at_shot  raise RuntimeError in get_accumulated once this shot is reached
     Any other QickSoc method called by the program (load_envelope, set_nyquist, ...) is
-    accepted and recorded in self.calls.
+    accepted and recorded in self.calls (FAKE_RECORDED: real methods, so that Pyro, which
+    looks at the class, exposes them; anything else through __getattr__).
+
+    It can also be driven by the library's own acquire (as an old Pyro client does):
+    start_readout and poll_data work over a real DataStreamer, and rounds are counted at
+    prepare_round since the last load_bin_program. In a decimated or run_rounds round
+    driven that way nobody tells the fake how many shots there are: the counter then
+    runs on, and the accumulated buffer reads as if it had not wrapped.
     """
     TPROC_VERSION = 2
 
@@ -518,17 +545,28 @@ class FakeSoc(QickConfig):
         cfg['sw_version'] = get_version()
         super().__init__(cfg)
         self.calls = []
-        self.tproc = _FakeTproc(self)
+        self._tproc = _FakeTproc(self)
         self.defaults = {'shot_rate': 1e5, 'read_delay_s': 0.0, 'queue_error': None, 'exception_at_shot': None}
         self.defaults.update(inject)
         self.inject = dict(self.defaults)
         self._start_src = 'internal'
         self._running = False
         self._t0 = 0.0
-        self._total = 0
+        self._total = None      # shots in this round; None: not told
         self._round = 0
         self._reads = {}
         self._queue_error_now = []
+        self._streamer = DataStreamer(self)
+        self.autoproxy = [self._streamer, self._tproc]
+
+    # properties, as in QickSoc (Pyro only exposes attributes that are)
+    @property
+    def tproc(self):
+        return self._tproc
+
+    @property
+    def streamer(self):
+        return self._streamer
 
     def __getattr__(self, name):
         if name.startswith('_'):
@@ -562,6 +600,9 @@ class FakeSoc(QickConfig):
 
     def start_tproc(self):
         self.calls.append('start_tproc')
+        self.fake_start()
+
+    def fake_start(self):
         self._running = True
         self._t0 = time.monotonic()
 
@@ -582,7 +623,16 @@ class FakeSoc(QickConfig):
         if not self._running:
             return 0
         n = int((time.monotonic() - self._t0) * float(self.inject['shot_rate']))
-        return min(n, self._total)
+        return n if self._total is None else min(n, self._total)
+
+    def load_bin_program(self, binprog, load_mem=True):
+        self.calls.append('load_bin_program')
+        self._round = -1            # the next prepare_round is round 0
+
+    def check_tproc_queues(self):
+        names = self.tproc.get_queue_overflows()
+        if names:
+            raise RuntimeError(tproc_queue_overflow_message(names))
 
     def get_tproc_counter(self, addr):
         # like tProc v2: holds its last value until the next reset
@@ -604,7 +654,8 @@ class FakeSoc(QickConfig):
             raise RuntimeError('fake board: injected exception at shot %d' % exc)
         slots = (address + np.arange(length)) % maxlen
         # the newest point each slot holds: q = slot + maxlen*k, q < written
-        k = (written - 1 - slots) // maxlen
+        # (shots of the round unknown: the counter runs on, so take the ring's first lap)
+        k = (written - 1 - slots) // maxlen if self._total is not None else 0
         q = slots + maxlen * k
         w = (self.weights or {}).get(ch)
         if w is not None and self['readouts'][ch].get('has_weights'):
@@ -636,6 +687,51 @@ class FakeSoc(QickConfig):
             x = fake_weighted(x, w[np.arange(length) % n]).astype(np.int32)
         return x
 
+    # --- the streamer (QickSoc.start_readout / poll_data, copied from qick.py, which needs pynq to import) ---
+    def start_readout(self, total_shots, counter_addr=1, ch_list=None, reads_per_shot=1, stride=None):
+        self.calls.append('start_readout')
+        if ch_list is None:
+            ch_list = [0, 1]
+        if isinstance(reads_per_shot, int):
+            reads_per_shot = [reads_per_shot] * len(ch_list)
+        streamer = self.streamer
+        if not streamer.readout_worker.is_alive():
+            streamer.start_worker()
+        if streamer.readout_running():
+            self.stop_tproc()
+            streamer.stop_readout()
+            streamer.done_flag.wait()
+            streamer.data_queue.put((0, None))
+            time.sleep(0.1)
+        streamer.stop_flag.clear()
+        if streamer.data_available():
+            self.poll_data(totaltime=-1, timeout=0.1)
+        streamer.total_count = total_shots
+        streamer.count = 0
+        self._total = total_shots
+        self._reads = dict(zip(ch_list, reads_per_shot))
+        streamer.done_flag.clear()
+        streamer.job_queue.put((total_shots, counter_addr, ch_list, reads_per_shot, stride))
+
+    def poll_data(self, totaltime=0.1, timeout=None):
+        streamer = self.streamer
+        time_end = time.time() + totaltime
+        new_data = []
+        while (totaltime < 0) or (streamer.count < streamer.total_count and time.time() < time_end):
+            try:
+                raise RuntimeError("exception in readout loop") from streamer.error_queue.get(block=False)
+            except queue.Empty:
+                pass
+            try:
+                length, data = streamer.data_queue.get(block=True, timeout=timeout)
+                if streamer.stop_flag.is_set() or data is None:
+                    break
+                streamer.count += length
+                new_data.append((length, data))
+            except queue.Empty:
+                break
+        return new_data
+
     # --- weights ---
     weights = None
 
@@ -650,6 +746,8 @@ class FakeSoc(QickConfig):
 
     def prepare_round(self):
         self.calls.append('prepare_round')
+        self._round += 1
+        self._total = None          # until start_readout or fake_round_info says
         if self.fake_rf is not None:
             # like RFQickSoc216V1.prepare_round: clear_interrupts(error_on_interrupt=True)
             raised = {}
@@ -659,6 +757,27 @@ class FakeSoc(QickConfig):
                     raised[name] = hex(w)
             if raised:
                 raise FakeADCInterruptError('fake board: ADC interrupts raised: %s' % raised)
+
+
+# QickSoc's other public methods: FakeSoc accepts and records them (a test compares the list with qick.py)
+FAKE_RECORDED = (
+    'map_signal_paths', 'config_clocks', 'set_all_clks', 'pl_reset', 'get_sample_rates', 'valid_sample_rates',
+    'round_sample_rate', 'configure_readout', 'config_avg', 'config_buf', 'enable_buf', 'load_envelope', 'set_nyquist',
+    'set_mixer_freq', 'set_adc_attenuator', 'get_adc_attenuator', 'freeze_adc_cals', 'unfreeze_adc_cals',
+    'clear_interrupts', 'config_mux_gen', 'config_mux_readout', 'set_iq', 'reload_mem', 'load_mem', 'read_mem',
+    'cleanup_round', 'clear_ddr4', 'get_ddr4', 'arm_ddr4', 'arm_mr', 'get_mr', 'tt_arm', 'tt_disarm', 'tt_readmem',
+    'tt_reset', 'tt_config')
+
+
+def _recorded(name):
+    def method(self, *args, **kwargs):
+        self.calls.append(name)
+    method.__name__ = name
+    return method
+
+
+for _name in FAKE_RECORDED:
+    setattr(FakeSoc, _name, _recorded(_name))
 
 
 class FakeADCInterruptError(Exception):

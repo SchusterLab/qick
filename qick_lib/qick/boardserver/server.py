@@ -116,6 +116,15 @@ DEFAULTS = {
     # before a load, safe state after it (rf.py). Off only by a deliberate setting.
     'rf_safe_on_load': True,
     'rf_settle_s': 0.2,
+    # the Pyro compatibility front (pyrofront.py): off unless pyro_name is set
+    'pyro_name': None,
+    'pyro_ns_host': 'localhost',
+    'pyro_ns_port': 8888,
+    'pyro_host': None,          # address to listen on; default: chosen as qick.pyro.start_server does
+    'pyro_iface': None,         # network interface to listen on instead
+    'pyro_port': 0,             # 0: any free port, as the stock server
+    'pyro_idle_s': 60.0,        # a Pyro client that made no call for this long gives the board up
+    'pyro_share': False,        # True: Pyro clients at different addresses may use the board together (as stock)
 }
 
 
@@ -309,6 +318,10 @@ class BoardServer:
         self._ncid = 0
         self.jobs = JobManager(backend, self.clock, max_queue_bytes=self.cfg['max_queue_bytes'],
                                prepare_image=self._prepare_job_image, log=log)
+        self.pyro = None
+        if self.cfg['pyro_name']:
+            from .pyrofront import PyroFront    # needs Pyro4, only then
+            self.pyro = PyroFront(self)
         self.listener = None
         self.lockf = None
         self._accept_thread = None
@@ -335,12 +348,19 @@ class BoardServer:
         log.info('board server listening on %s:%d (protocol %d, fake=%s)', self.cfg['host'], self.address[1],
                  P.PROTOCOL_VERSION, getattr(self.backend, 'is_fake', False))
 
+    def start_pyro(self):
+        """Start the Pyro front, if configured. Called after the start image was loaded."""
+        if self.pyro is not None:
+            self.pyro.start()
+
     @property
     def address(self):
         return self.listener.getsockname()
 
     def stop(self):
         self._stopping.set()
+        if self.pyro is not None:
+            self.pyro.stop()
         self.jobs.shutdown()
         if self.listener is not None:
             try:
@@ -473,7 +493,6 @@ class BoardServer:
         conn.authed = True
         log.info('connection %s: %s authenticated as %s', conn.id, conn.label, conn.role)
         cfg = self.backend.soccfg
-        tp = cfg['tprocs'][0] if cfg else {}
         conn.reply(req, 'welcome',
                    protocol=P.PROTOCOL_VERSION, qick_version=get_version(), server_code_hash=self.code_hash,
                    session=conn.id, role=conn.role, insecure=bool(self.cfg['insecure_fake']),
@@ -493,7 +512,7 @@ class BoardServer:
         """What the server and the loaded image offer now (changes with every load:
         sent in welcome, config, state and image_loaded)."""
         cfg = self.backend.soccfg
-        tp = cfg['tprocs'][0] if cfg else {}
+        tp = ((cfg or {}).get('tprocs') or [{}])[0]
         ros = (cfg or {}).get('readouts', [])
         return {'job_kinds': ['qick_prog'], 'modes': ['acc', 'dec'], 'reduce': False,
                 'image_store': self.images is not None,
@@ -531,7 +550,12 @@ class BoardServer:
                    capabilities=self._capabilities())
 
     def h_get_state(self, conn, req, body):
-        st = self.backend.get_state() if self.backend.soccfg is not None else {'image_loaded': False}
+        if self.backend.soccfg is None:
+            st = {'image_loaded': False}
+        elif self.pyro is not None:
+            st = self.pyro.get_state()      # reads no register while a Pyro client uses the board
+        else:
+            st = self.backend.get_state()
         st.update({'image': self._image_summary(), 'loading': self.loading_info,
                    'outputs_idle_at': self.jobs.outputs_idle_at, 'last_idle': self.jobs.last_idle,
                    'monotonic': self.clock()})
@@ -557,7 +581,8 @@ class BoardServer:
                    uptime_s=self.clock(),
                    memory={'queued_bytes': self.jobs.total_queued_bytes(), 'bound': self.cfg['max_queue_bytes']},
                    last_error=self.jobs.last_error, outputs_idle_at=self.jobs.outputs_idle_at,
-                   image=self._image_summary(), loading=self.loading_info)
+                   image=self._image_summary(), loading=self.loading_info,
+                   **({} if self.pyro is None else {'pyro': self.pyro.status()}))
 
     # --- programs and jobs ---
 
@@ -655,6 +680,7 @@ class BoardServer:
         return meta
 
     def h_submit(self, conn, req, body):
+        self.jobs.check_foreign()       # (and again, atomically, in jobs.submit)
         kind = req.get('kind', 'qick_prog')
         if kind != 'qick_prog':
             raise RequestError('unsupported', 'job kind %r not supported (version 1: qick_prog)' % (kind,),
@@ -763,6 +789,7 @@ class BoardServer:
     def h_rf_get(self, conn, req, body):
         self._need_image()
         self._need_rf()
+        self.jobs.check_foreign()
         conn.reply(req, 'rf', rf=self.backend.rf_get(), image=self._image_summary())
 
     def h_rf_set(self, conn, req, body):
@@ -800,6 +827,7 @@ class BoardServer:
         with self.jobs.lock:
             if self.jobs.loading:
                 raise RequestError('board_loading', 'an image load is in progress')
+            self.jobs.check_foreign()
             j = self.jobs.running
             if j is not None and j.owner_label != conn.label:
                 raise RequestError('job_running', 'job %s (%s, ref %r) of another client is running'
@@ -960,6 +988,8 @@ class BoardServer:
                                       'requested_by': label, 't': t_req, 'error': '%s: %s' % (type(e).__name__, e),
                                       'load_id': load_id, 'previous': previous}
                 self.load_history.append(self.current_image)
+                if self.pyro is not None:
+                    self.pyro.image_changed()
                 log.error('load %s: loading image %s failed: %s', load_id, meta['name'], e)
                 raise RequestError('image_load_failed', 'loading %s failed: %s: %s' % (meta['name'], type(e).__name__, e),
                                    traceback=tb, image=meta['hash'], load_id=load_id, previous=previous)
@@ -979,6 +1009,8 @@ class BoardServer:
                'load_id': load_id, 'previous': previous}
         self.current_image = rec
         self.load_history.append({k: v for k, v in rec.items() if k != 'soccfg'})
+        if self.pyro is not None:
+            self.pyro.image_changed()
         rfr = reset.get('rf')
         log.info('load %s: image %s loaded in %.2f s for %s (previous %s; clocks reprogrammed: %s; RF: %s)',
                  load_id, meta['name'], res['duration_s'], label, (previous or {}).get('name'),

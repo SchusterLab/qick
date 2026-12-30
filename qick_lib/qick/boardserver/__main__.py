@@ -43,6 +43,19 @@ def _serve(argv):
                          'rfb_control block)')
     ap.add_argument('--no-rf-safe-on-load', action='store_true',
                     help='do NOT switch readout amplifiers off before a load and apply the RF safe state after it')
+    g = ap.add_argument_group('Pyro front', 'also serve the loaded soc to old Pyro4 clients (needs Pyro4; anyone who '
+                              'reaches its port can run any code in this process, as with the stock Pyro server)')
+    g.add_argument('--pyro-name', default=None, help='turn the front on: the name to register, e.g. myqick')
+    g.add_argument('--pyro-ns-host', default=None, help='host of the Pyro4 name server (default localhost)')
+    g.add_argument('--pyro-ns-port', type=int, default=None, help='port of the name server (default 8888)')
+    g.add_argument('--pyro-host', default=None, help='own address to listen on and advertise (default: the one that '
+                   'faces the name server; if that is loopback, the one of eth0)')
+    g.add_argument('--pyro-iface', default=None, help='listen on the address of this network interface instead')
+    g.add_argument('--pyro-port', type=int, default=None, help='port to listen on (default: any free one)')
+    g.add_argument('--pyro-idle-s', type=float, default=None,
+                   help='a Pyro client that made no call for this many seconds gives the board up (default 60)')
+    g.add_argument('--pyro-share', action='store_true', default=None,
+                   help='let Pyro clients at different addresses use the board at the same time, as the stock server does')
     ap.add_argument('--fake', action='store_true', help='fake board (no hardware); creates fake images if needed')
     ap.add_argument('--insecure-fake', action='store_true', help='with --fake only: accept any client, no token')
     ap.add_argument('--log-file', default=None)
@@ -56,7 +69,8 @@ def _serve(argv):
     if 'token' in cfg:
         sys.exit('refusing to start: the config file contains "token"; put tokens in a token file (token_file)')
     for key in ('host', 'port', 'token_file', 'image_dir', 'lock_file', 'allow_job_image_load', 'soc_kwargs',
-                'log_file', 'soc_class'):
+                'log_file', 'soc_class', 'pyro_name', 'pyro_ns_host', 'pyro_ns_port', 'pyro_host', 'pyro_iface',
+                'pyro_port', 'pyro_idle_s', 'pyro_share'):
         v = getattr(a, key)
         if v is not None:
             cfg[key] = v
@@ -112,7 +126,12 @@ def _serve(argv):
         log.warning('RF safe procedure around image loads is OFF (--no-rf-safe-on-load)')
 
     server_cfg = {k: v for k, v in cfg.items() if k not in ('token_file', 'image_dir', 'soc_kwargs', 'soc_class')}
-    srv = BoardServer(backend, images, server_cfg, tokens=tokens)
+    try:
+        srv = BoardServer(backend, images, server_cfg, tokens=tokens)
+    except (ImportError, ValueError) as e:
+        if not cfg.get('pyro_name'):
+            raise
+        sys.exit('refusing to start: %s' % e)
     srv.start()
     try:
         if a.load:
@@ -123,6 +142,7 @@ def _serve(argv):
             log.info('no image loaded; clients must load_image before running jobs')
     except Exception:
         log.exception('could not load the start image; the server runs without one')
+    srv.start_pyro()
     print('qick.boardserver ready on port %d' % srv.address[1], flush=True)
 
     stop = threading.Event()
