@@ -131,6 +131,13 @@ def test_calibrate_with_a_readout_tone(images, tmp_path):
     assert rc == 0 and out.count("ok    emulator") == 3 and out.count("comes back") == 5, out[-4000:]
 
 
+def test_a_drive_line_that_saturates(images, tmp_path):
+    """The wide amplitude scan gives too large a pi pulse; the scan over the first maximum finds the planted one."""
+    rc, out = dry(images, tmp_path, A, "q2t30_cal", "--drive-tone", "qubit.drive", "--freq-q", "3100", "--freq-r", "750", "--pi-amp", "0.15",
+                  "--rabi-max", "0.6", "--fake-compress", "0.03", "--steps", "level", "rspec", "qspec", "rabi", *FEW)
+    assert rc == 0 and "the drive line is not linear" in out and out.count("planted pi_amp comes back") >= 1, out[-4000:]
+
+
 def test_level_drives_the_readout_only(images, tmp_path):
     rc, out = dry(images, tmp_path, A, "q2t30_cal", "--steps", "level", "rspec", "--level-ref", "-40", "0.1")
     assert rc == 0 and "will drive DAC 31 (readout.tone)\n" in out and "dB against the reference" in out, out[-3000:]

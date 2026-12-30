@@ -10,7 +10,7 @@ Steps (--steps, in this order; each prints the value to use next and hands it to
           sample. --level-ref DBFS AMP: the difference to a reference that received DBFS at amplitude AMP
   rspec   readout frequency scan over --rspec-span; a resonance on a background with the line's delay
   qspec   qubit frequency scan over --qspec-span with a flat pulse of --qspec-us and --qspec-amp; then the line itself, finer, at 1/4 and 1/16 of the amplitude
-  rabi    amplitude scan 0 .. --rabi-max of one Gaussian pulse (4 sigma long, --sigma-ns, DRAG with --drag-ns)
+  rabi    amplitude scan 0 .. --rabi-max of one Gaussian pulse (4 sigma long, --sigma-ns, DRAG with --drag-ns), then again over the first maximum
   ramsey  two half pulses, the second one's phase advancing at --detune: the exact frequency, T2*
   t1      pi pulse and wait
   shots   single shots prepared in g and e: rotation angle, threshold, histograms, fidelity; then again with the angle and the threshold in the
@@ -94,6 +94,7 @@ def add_args(p):
     p.add_argument('--dac-filter', default='bypass')
     p.add_argument('--adc-filter', default='bypass')
     p.add_argument('--seed', type=int, default=30)
+    p.add_argument('--fake-compress', type=float, default=0.0, help='dry run: the drive line saturates, rotation ~ a / (1 + this x (a / pi amplitude)^2); BF5: about 0.015')
     p.add_argument('--dry-fault', default=None, choices=['tone', 'late', 'swap'])
 
 
@@ -368,6 +369,10 @@ class Fake:
     def line(self, row, drive, read, w, t_read):
         """(P(e) at the readout's start, I + jQ of the window with the qubit in g, in e, decay time in windows)."""
         q, t = self.q, self.true
+        k = q.args.fake_compress
+        if k and drive:                                                          # an amplifier that saturates; the planted pi amplitude stays
+            full = t.pi * 32767.0
+            drive = [dict(e, gain=int(round(e['gain'] * (1 + k) / (1 + k * (e['gain'] / full) ** 2)))) for e in drive]
         pe = self.sim.run(drive, t_read) if drive else 0.02
         z = []
         a0, spg = w.T + 0.0, q.fs_adc / 1e3 / q.g                                # samples per G cycle
@@ -579,16 +584,26 @@ def qspec(q, a):
 
 
 def rabi(q, a):
+    """The amplitude scan, then again only over the first maximum until the pi amplitude stays: with a drive line that saturates, the
+    turns further out are longer, and one cosine through all of them gives too large a pi pulse (BF5: 15 %)."""
     top = a.rabi_max or (2.5 * q.pi_amp if q.pi_amp else 0.8)
-    x = np.linspace(0, top, a.points[2])
-    z, _ = q.acquire([q.row(v, [(q.gate(v), q.L, 1)]) for v in x], a.avg[3], 'rabi')
-    keep(q, 'rabi', x, z)
-    y, err = axis(z)
-    fit = F.rabi_amp(x, y, err)
-    draw(q, 'rabi', x, y, err, 'amplitude (of full scale)', fit.get('_model'), fit['params'].get('pi_amplitude', [None])[0])
-    if not found(q, 'rabi', fit, 'an oscillation'):
-        return False
-    use(q, 'rabi', 'pi_amp', *fit['params']['pi_amplitude'], planted=q.fake and q.fake.true.pi, tol=0.02 * (q.fake.true.pi if q.fake else 0))
+    old, known = None, q.fake and q.fake.true.pi
+    for name in ('rabi', 'rabi_fine', 'rabi_fine2'):
+        x = np.linspace(0, top, a.points[2])
+        z, _ = q.acquire([q.row(v, [(q.gate(v), q.L, 1)]) for v in x], a.avg[3], name)
+        keep(q, name, x, z)
+        y, err = axis(z)
+        fit = F.rabi_amp(x, y, err)
+        draw(q, name, x, y, err, 'amplitude (of full scale)', fit.get('_model'), fit['params'].get('pi_amplitude', [None])[0])
+        if not found(q, name, fit, 'an oscillation'):
+            return False
+        pi, dpi = fit['params']['pi_amplitude']
+        use(q, name, 'pi_amp', pi, dpi, planted=known if name != 'rabi' else None, tol=0.02 * (known or 0))
+        if old is not None and abs(pi / old - 1) < 0.03:
+            break
+        if old is not None and name == 'rabi_fine' and abs(pi / old - 1) > 0.05:
+            q.res.note('%s: the pi amplitude of the wide scan was %.1f %% off: the drive line is not linear' % (q.name, 100 * (old / pi - 1)))
+        old, top = pi, 1.4 * pi
     return True
 
 
