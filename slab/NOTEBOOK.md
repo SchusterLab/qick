@@ -3085,3 +3085,8 @@ The branch has `lab/qick2-stream` merged, so the qubit tests run on the 16-chann
 - The sign of the Ramsey correction (qubit = drive + detuning - fringe) rests on the simulated qubit's phase convention, as in `q2t29_lanes`. On a board: run `ramsey` twice, the second time the offset must be near zero.
 - `q2t28_track` (part lock) can fail in a dry run: the planted frequency wander is averaged over few runs, and the limit is tight (1 of 3 seeds; without wander it passes). Not caused by these images.
 - Not on a board.
+
+2026-12-29 q2t30_cal: with the pulse values expected on BF5 the finer qubit scan (step 0.45 MHz, about three turns on
+resonance) came back 0.25 MHz off with an error bar of 0.03, and for some seeds saw no line at all. It now has twice
+the points, and a third scan at 1/16 of the amplitude follows, also when the second saw nothing. The third scan is
+within 0.01 MHz of the planted frequency in 16 of 16 dry runs (three pulse strengths). Not run on a board.

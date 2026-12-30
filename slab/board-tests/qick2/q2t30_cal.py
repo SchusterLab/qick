@@ -9,7 +9,7 @@ Steps (--steps, in this order; each prints the value to use next and hands it to
   level   the readout tone at --level-amps, and off: received level (|I + jQ| per sample, in ADC LSB and as a fraction of full scale), noise per
           sample. --level-ref DBFS AMP: the difference to a reference that received DBFS at amplitude AMP
   rspec   readout frequency scan over --rspec-span; a resonance on a background with the line's delay
-  qspec   qubit frequency scan over --qspec-span with a flat pulse of --qspec-us and --qspec-amp; then the line itself, finer, at a quarter of the amplitude
+  qspec   qubit frequency scan over --qspec-span with a flat pulse of --qspec-us and --qspec-amp; then the line itself, finer, at 1/4 and 1/16 of the amplitude
   rabi    amplitude scan 0 .. --rabi-max of one Gaussian pulse (4 sigma long, --sigma-ns, DRAG with --drag-ns)
   ramsey  two half pulses, the second one's phase advancing at --detune: the exact frequency, T2*
   t1      pi pulse and wait
@@ -549,13 +549,16 @@ def axis(z):
 
 def qspec(q, a):
     n, piece = q.pieces(a.qspec_us, q.flat)
-    fit = None
-    for name, span, amp, pts in (('qspec', a.qspec_span, a.qspec_amp, a.points[1]), ('qspec_fine', None, a.qspec_amp / 4, 41)):
+    fit = seen = None
+    for name, span, amp, pts in (('qspec', a.qspec_span, a.qspec_amp, a.points[1]), ('qspec_fine', None, a.qspec_amp / 4, 81),
+                                 ('qspec_narrow', None, a.qspec_amp / 16, 81)):
         if span is None:                                                         # the line itself, with less power
-            span = 8 * max(fit['params']['fwhm'][0] / 2, a.qspec_span / (a.points[1] - 1))
+            # (a line narrower than the step, or driven through several turns, gives a wrong centre: hence the third scan)
+            span = 8 * max(seen['params']['fwhm'][0] / 2, step)
+        step = span / (pts - 1)
         f = q.f_q + np.linspace(-0.5, 0.5, pts) * span
         p = dict(phase=0, gain=q.board.gain_word(amp), env=q.L, dur=16 * piece, frame=0)
-        print('  pulse of %.2f us at amplitude %g (gain word %d), step %.3f MHz' % (n * piece / q.g / 1e3, amp, p['gain'], span / (pts - 1)))
+        print('  pulse of %.2f us at amplitude %g (gain word %d), step %.3f MHz' % (n * piece / q.g / 1e3, amp, p['gain'], step))
         z, _ = q.acquire([q.row(x, [(dict(p, freq=q.board.q2.freq_word(x)), piece, n)]) for x in f], a.avg[2], name)
         keep(q, name, f, z)
         y, err = axis(z)
@@ -566,10 +569,12 @@ def qspec(q, a):
                 print('  no line: a wider --qspec-span, a stronger --qspec-amp (also if the line is narrower than the step), or more --avg')
                 return False
         elif not (fit['ok'] and fit['significant']):
-            q.res.note('%s: the line is not seen at a quarter of --qspec-amp: its frequency comes from the wide scan' % q.name)
-            break
+            q.res.note('%s: the line is not seen at amplitude %g: its frequency comes from the scan before' % (q.name, amp))
+            continue                                                             # (a pulse of a whole number of turns shows nothing: less power may)
+        seen = fit
         c, dc = fit['params']['center']
-        use(q, name, 'f_q', c, dc, 'MHz', q.fake and name == 'qspec_fine' and q.fake.true.f_q or None, 0.05)
+        use(q, name, 'f_q', c, dc, 'MHz', q.fake and name != 'qspec' and q.fake.true.f_q or None,
+            0.05 if name == 'qspec_narrow' else step)
     return True
 
 
