@@ -351,6 +351,8 @@ class PyroFront(object):
 
     def _unsuitable(self, soc):
         """Why a stock QICK client cannot use this soc, or None."""
+        if soc is None and (self.server.current_image or {}).get('state') == 'loaded':
+            return '%s: it has no QickSoc (not a QICK image)' % self._image_text()
         if soc is None:
             return '%s: load one with a board server client' % self._image_text()
         cfg = soc.get_cfg()
