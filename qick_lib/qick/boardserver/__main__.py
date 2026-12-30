@@ -125,6 +125,13 @@ def _serve(argv):
     if a.max_queue_mb is not None:
         cfg['max_queue_bytes'] = int(a.max_queue_mb * (1 << 20))
 
+    # the config file decides the start image: a start script owned by root then never has to change
+    start_image = cfg.pop('start_image', None)
+    if start_image is not None:
+        if not isinstance(start_image, str):
+            sys.exit('start_image in the config file must be the name of an image')
+        a.load, a.attach = start_image, None
+
     handlers = [logging.StreamHandler()]
     if cfg.get('log_file'):
         handlers.append(logging.FileHandler(cfg.pop('log_file')))

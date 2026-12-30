@@ -79,6 +79,8 @@ none of these (`--kind tproc` is the default). For anything else:
 
 - `--load NAME` programs the FPGA with that image at start (a full
   `QickSoc(bitfile=...)`).
+  `start_image` in the `--config` file replaces `--load` and `--attach`, so the
+  start image can be changed without touching a start script owned by root.
 - `--attach NAME` instead constructs `QickSoc(..., download=False)`, assuming
   the FPGA already runs that image; `current_image` then says "unknown, loaded
   before server start" because it cannot be checked.

@@ -2458,3 +2458,25 @@ def test_start_script_sources_the_environment(tmp_path):
     out = subprocess.run(['/bin/bash', str(sh), '--port', '1', '--soc-kwargs', '{"a": 1}'], capture_output=True, text=True,
                          env={'QICK_PYTHON': str(py), 'PATH': '/usr/bin:/bin'})
     assert out.stdout.strip() == '/usr|ZCU216|0|-m qick.boardserver --port 1 --soc-kwargs {"a": 1}|6', out.stderr
+
+
+@pytest.mark.parametrize('name,want', [('fake-b', 'image fake-b loaded'), (5, 'must be the name of an image')])
+def test_start_image_of_the_config_file_wins(tmp_path, name, want):
+    import subprocess
+    import sys
+    import time
+    cfg, out = tmp_path / 'c.json', tmp_path / 'log'
+    cfg.write_text(json.dumps({'image_dir': str(tmp_path / 'img'), 'lock_file': str(tmp_path / 'lock'), 'port': 0,
+                               'host': '127.0.0.1', 'start_image': name}))
+    with open(out, 'w') as f:
+        p = subprocess.Popen([sys.executable, '-u', '-m', 'qick.boardserver', '--fake', '--insecure-fake', '--config',
+                              str(cfg), '--load', 'fake-a'], stdout=f, stderr=subprocess.STDOUT)
+    try:
+        end = time.time() + 30
+        while time.time() < end and want not in out.read_text() and p.poll() is None:
+            time.sleep(0.1)
+        p.poll()
+        assert want in out.read_text() and 'image fake-a loaded' not in out.read_text()
+    finally:
+        p.kill()
+        p.wait()
