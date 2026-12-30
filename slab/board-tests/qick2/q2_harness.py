@@ -302,6 +302,15 @@ def fixed_channel(board, args):
     return ch
 
 
+def read_lanes(arg):
+    """The lanes of --lanes: a file, or its content as text (a run through the board server or labdev has no file to give)."""
+    arg = str(arg)
+    if arg.lstrip().startswith('{'):
+        return json.loads(arg)['lanes']
+    with open(arg) as f:
+        return json.load(f)['lanes']
+
+
 def pick_many(d, names):
     """The tones that play in a test of all players: --tones all, none, or names. Returns (playing, silent): the silent ones' players
     run too, at amplitude 0. Default: all, unless the image has several drive channels."""

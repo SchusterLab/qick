@@ -51,7 +51,7 @@ VALUES = ('f_q', 'pi_amp', 'sigma_ns', 'drag_ns', 'f_r', 'amp_r', 'read_us', 'wo
 def add_args(p):
     p.add_argument('--steps', nargs='+', default=list(STEPS), choices=STEPS)
     p.add_argument('--keep-going', action='store_true', help='go on with a qubit after a step that found nothing')
-    p.add_argument('--lanes', default=None, help='JSON file of q2t29_lanes: qubits with starting values')
+    p.add_argument('--lanes', default=None, help='qubits with starting values, as for q2t29_lanes: a JSON file, or the JSON text itself')
     p.add_argument('--only', nargs='+', default=None, metavar='NAME', help='only these of the file')
     p.add_argument('--write-lanes', default=None, metavar='FILE', help='write the results as lanes for q2t29_lanes')
     p.add_argument('--name', default='q', help='name of the qubit')
@@ -716,7 +716,7 @@ def choose(board, args):
     d = board.desc
     drives = any(s in NEED_DRIVE for s in args.steps)
     if args.lanes:
-        specs = json.load(open(args.lanes))['lanes']
+        specs = Q.read_lanes(args.lanes)
         if args.only:
             miss = set(args.only) - {s.get('name') for s in specs}
             if miss:
@@ -796,6 +796,10 @@ def body(board, args, res):
                 break
         q.run.finish()
         res.measure('%s: values to use next' % q.name, q.log)
+        out, miss = lane(q, q.spec, board.desc)
+        if not miss:                 # for the next job, which cannot read a file of this one
+            res.measure('%s: lane for q2t29_lanes' % q.name, out)
+            print('  %s, as --lanes of q2t29_lanes: %s' % (q.name, json.dumps(dict(lanes=[out]), default=float)))
         flags = dict(f_q='--freq-q %.6f', f_r='--freq-r %.6f', pi_amp='--pi-amp %.5f', t1_us='--t1-us %.1f')
         if q.log:
             print('  %s, for the next command: %s' % (q.name, ' '.join(flags[k] % q.log[k] for k in flags if k in q.log)))

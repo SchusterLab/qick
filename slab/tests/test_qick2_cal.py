@@ -125,7 +125,9 @@ def test_calibrate_with_a_readout_tone(images, tmp_path):
     assert rc == 0 and out.count("comes back") >= 7 and "will drive DAC 22 (qubit.drive); DAC 31 (readout.tone)\n" in out, out[-4000:]
     x, = json.load(open(str(lanes)))["lanes"]
     assert x["read_tone"] == "readout.tone" and abs(x["f_q"] - 3103.3) < 0.01 and x["t2e_guess"]
-    rc, out = dry(images, tmp_path, A, "q2t29_lanes", "--lanes", lanes)
+    text, = [v.split("q2t29_lanes: ", 1)[1] for v in out.splitlines() if "as --lanes of q2t29_lanes" in v]
+    assert json.loads(text)["lanes"] == [x]                              # printed too: the next job gives it as text
+    rc, out = dry(images, tmp_path, A, "q2t29_lanes", "--lanes", text)
     assert rc == 0 and out.count("ok    emulator") == 3 and out.count("comes back") == 5, out[-4000:]
 
 

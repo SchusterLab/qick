@@ -46,7 +46,7 @@ X180, X90 = GATES.index('x180'), GATES.index('x90')
 
 
 def add_args(p):
-    p.add_argument('--lanes', required=True, help='JSON file: the qubits')
+    p.add_argument('--lanes', required=True, help='the qubits: a JSON file, or the JSON text itself')
     p.add_argument('--only', nargs='+', default=None, metavar='NAME', help='only these lanes')
     p.add_argument('--exp', nargs='+', default=['t1', 'ramsey', 'echo', 'rb'], choices=['t1', 'ramsey', 'echo', 'rb'])
     p.add_argument('--points', type=int, nargs=4, default=[12, 24, 10, 7], metavar=('T1', 'RAMSEY', 'ECHO', 'RB'))
@@ -507,7 +507,7 @@ def body(board, args, res):
     q2, d = board.q2, board.desc
     if not d.get('stream') or not (d.get('conductor') or {}).get('stream'):
         raise Q.Skip('this image has no streams from the conductor ([player] stream, [conductor] stream)')
-    specs = json.load(open(args.lanes))['lanes']
+    specs = Q.read_lanes(args.lanes)
     if args.only:
         specs = [s for s in specs if s.get('name') in args.only]
     if not 1 <= len(specs) <= 16 or not 10 <= args.shots_run <= 1000:
