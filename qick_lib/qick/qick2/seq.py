@@ -28,6 +28,7 @@ from .player_emu import Fixed, Tables                                           
 EVENTS = 4096                     # byte offset of the event list in the conductor's RAM (s3_seq.c Q2_EVENTS)
 PARAMS = 2048                     # the RAM's end that is not ours (parameters, stack)
 LEAD = 3000                       # G cycles an event is sent before its time
+SEND = 300                        # G cycles the conductor needs to send a window (measured on BF5: about 240)
 DECIDE = 600                      # G cycles from the end of a reset's window to its pulse, at least
 JOIN = 1200                       # pulses of a tone closer than this are one block of the player
 RESULTS = 1000                    # windows of one run: the readout's memory holds 1024
@@ -395,8 +396,11 @@ class Compiler:
         for p in ro.get('with') or []:
             end = max(end, play(self.tone(p['gen']), p, ref + self.cyc(float(v(p['at'])))))
         period = 2 * int(np.ceil((end + float(self.cfg.get('relax') or 0) * g) / 2)) + 200
+        lead = max(LEAD, 2000 + SEND * nw) if 1 < nw <= self.adc.get('window_queue', 4) else LEAD
+        if lead > LEAD:                                                          # sent early enough, and a shot's windows only once the last one's have run
+            period = max(period, 2 * (max(int(np.ceil(x['t'] + x['length'])) for x in wins) // 2) + lead + 1000)
         self._check(pulses, decide, wins)
-        return dict(pulses=pulses, decide=decide, wins=wins, period=period, played=played, tags=tags,
+        return dict(lead=lead, pulses=pulses, decide=decide, wins=wins, period=period, played=played, tags=tags,
                     win_t=[(w['t'] - ref) / g for w in wins[-nw:]], win_length=wins[-1]['length'] / g)
 
     def _check(self, pulses, decide, wins):
@@ -490,7 +494,7 @@ class Chunk:
         return self
 
     def params(self, passes):
-        return [passes * len(self.rows), LEAD, len(self.rows)]
+        return [passes * len(self.rows), max(r['lead'] for r in self.rows), len(self.rows)]
 
     def expected(self, passes):
         """(tags, window times after the first one's (G), pulses per tone without the resets', reset pulses [(window, tone, pulses)], seconds)."""
