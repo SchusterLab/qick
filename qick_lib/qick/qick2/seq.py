@@ -11,7 +11,7 @@ Differences from a tProc image:
   * the Nyquist zone follows from the frequency ('nqz' is not used), there is no digital mixer;
   * 'flat_top' (length in all, sigma, nsigma): gain is the amplitude of the flat part and the top of the ramps, as for every other pulse here
     (a tProc image plays the flat part at half its gain register). Its length may be swept, not its ramps;
-  * a pulse may have 'drag' (ns): Q = drag x dI/dt, for 'gauss';
+  * a pulse may have 'drag' (ns): Q = drag x dI/dt, for 'gauss' and for the ramps of 'flat_top';
   * shots are always on the scale of the averages (shots_correction 1, 0, 0);
   * 'decimated' (a trace of the final readout's window): the bins are readout windows one right after the other, as many per shot as the readout
     queues, moved along the window from shot to shot; so an averaged trace of N bins takes N / 16 times the shots. The bins are as short as
@@ -186,14 +186,16 @@ class Compiler:
                 return y + 1j * (drag * 1e-3 * self.fs) * (-x / si ** 2) * y
             return self.shape(t, ('gauss', sig, ns, drag), make)
         if st == 'flat_top':                                                     # the two ramps, one after the other: the halves of a gaussian
-            if any(isinstance(s.get(k), dict) for k in ('sigma', 'nsigma')):
-                raise Unsupported('QICK II backend: a swept sigma is not made (one job per value)')
-            sig, ns = float(s['sigma']), float(s.get('nsigma', 4))
+            if any(isinstance(s.get(k), dict) for k in ('sigma', 'nsigma', 'drag')):
+                raise Unsupported('QICK II backend: a swept sigma or drag is not made (one job per value)')
+            sig, ns, drag = float(s['sigma']), float(s.get('nsigma', 4)), float(s.get('drag') or 0.0)
 
             def make():
                 n = max(1, int(round(sig * ns * self.g / 2))) * 32
-                return 32767 * np.exp(-(np.arange(n) - (n / 2 - 0.5)) ** 2 / (2 * (sig * self.fs) ** 2))
-            return self.shape(t, ('ramps', sig, ns), make)
+                x, si = np.arange(n) - (n / 2 - 0.5), sig * self.fs
+                y = 32767 * np.exp(-x ** 2 / (2 * si ** 2))
+                return y + 1j * (drag * 1e-3 * self.fs) * (-x / si ** 2) * y       # (0 at the top: no step to the flat part)
+            return self.shape(t, ('ramps', sig, ns, drag), make)
         if isinstance(s.get('length'), dict):
             raise Unsupported('QICK II backend: a swept length of a %s pulse is not made' % st)
         n = max(1, self.cyc(float(s['length']))) * 16

@@ -296,3 +296,18 @@ def test_flat_top(images):
         assert abs(y[0] / 32767 - np.exp(-4.5)) < 0.01
     with pytest.raises(ValueError, match="no flat part"):
         seq.Compiler(desc, dict(ro=RO, seq=[dict(p, length=0.02)], reps=1, relax=5)).row(0)
+
+
+def test_flat_top_with_drag(images):
+    """The ramps carry Q = drag x dI/dt, the flat part none, and nothing jumps where they meet."""
+    from qick.qick2 import seq
+    desc = json.load(open(next(os.path.join(images[A], f) for f in os.listdir(images[A]) if f.endswith(".q2.json"))))
+    c = seq.Compiler(desc, dict(ro=RO, seq=[dict(type="pulse", name="s", gen="coupler.a", style="flat_top", freq=868.68, gain=0.1, sigma=0.005, nsigma=6, length=0.2, drag=-0.8)], reps=1, relax=5))
+    r = c.row(0)
+    k = next(t["index"] for t in desc["tones"] if t["name"] == "coupler.a")
+    env = np.concatenate(c.env[k]["data"])
+    y = np.concatenate([env[16 * x["env"]:16 * x["env"] + x["dur"]] for t, _, x in r["pulses"] if t == k])
+    want = -0.8e-3 * c.fs * np.gradient(y.real)
+    assert np.abs(y.imag[1:-1] - want[1:-1]).max() < 60 and np.abs(y.imag).max() > 2500 and np.abs(np.diff(y.imag)).max() < 200
+    up = 16 * int(round(0.015 * c.g))
+    assert np.all(y.imag[up:-up] == 0) and np.allclose(y.imag, -y.imag[::-1])
