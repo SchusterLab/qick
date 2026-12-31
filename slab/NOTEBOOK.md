@@ -3353,3 +3353,12 @@ So on hardware the new generator's case rests on what it costs and enables (fewe
 
 - `qick.qick2.seq`: pulse style `flat_top` (length in all, may be swept; Gaussian ramps; `drag` in ns on the ramps only, zero on the flat part). Gain is the amplitude of the flat part.
 - Used on BF5 for photon transfer between qubit, cavity and storage: frequencies and lengths as with the stock firmware; no fault in any run. Numbers stay in the lab's notebook.
+
+## 2026-12-31 Trains at real amplitude on BF5
+
+- `train` items in `qick.qick2.seq`: a tone's pulses in a given order, one per slot, each adding its row of a phase matrix to the phase frames. One cycle is one block with a repeat count, so thousands of cycles fit;
+  frame 0 is set back to zero afterwards (other pulses of the tone inherited its phase before). `at` starts a train on another tone at the same time.
+- On the device: two storages in turn at 80 and 43 ns a pulse, up to 4032 pulses; palindrome and a drawn order; two and three storages at once. No late, lost or stale pulse in any run. Numbers stay in the lab's notebook.
+- A train that is turned round every n cycles (180 degrees added, order reversed) cancels a wrong amplitude but not a wrong phase step, so it is the sensitive test for the phase steps.
+- `q2t29_lanes`: `gap_ns` (a rest after every gate), `half_only` (no 180 degree gates), `pi_phase_deg`. On a line that saturates, a short pi pulse has another phase than the half pi pulses. Trains of only one kind do not show it;
+  half pi, n x [pi, -half pi, -half pi], half pi with a swept phase does (the fringe moves by twice the offset per block).
