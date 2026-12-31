@@ -227,3 +227,10 @@ def test_a_wrong_edge_is_seen(image, monkeypatch, tmp_path):
     tb.pulses[0].dur -= 16
     tb.pulses[0].gain = 1
     assert pins() != want
+
+
+def test_the_scope_test_runs_dry(image, tmp_path):
+    r, out = dry(image["images"], tmp_path, IMG, "q2t31_trig", "--tone", "readout.tone", "--freq", "750")
+    assert r == 0 and "Traceback" not in out and "will drive DAC" in out, out[-3000:]
+    r, out = dry(image["images"], tmp_path, IMG, "q2t31_trig", "--trig", "gate", "--pins", "PMOD1_3")
+    assert r == 0 and "Traceback" not in out and "will drive no DAC" in out, out[-3000:]

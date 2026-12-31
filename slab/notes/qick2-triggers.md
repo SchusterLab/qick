@@ -1,7 +1,7 @@
 # Trigger outputs in QICK II
 
-Digital outputs on the ZCU216's PMOD connectors, timed by the same players as the pulses. Simulated and placed and routed out of
-context; **not yet built into a full image and not measured on a board**.
+Digital outputs on the ZCU216's PMOD connectors, timed by the same players as the pulses. Simulated, and built into a full image for BF5
+(`setups/bf5-trig.toml`, UID 0xB10FFDBC, timing met: WNS +0.017 ns); **not measured on a board** (`q2t31_trig.py` is the scope test).
 
 ## What it does
 
