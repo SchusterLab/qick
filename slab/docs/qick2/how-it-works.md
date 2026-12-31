@@ -56,6 +56,10 @@ A readout integrates **windows**. Each window follows one of 16 templates: frequ
 - A **trace** (the signal along the window) is made of short windows one right after the other. A shot holds as many as the queue takes, and they move along from shot to shot. Sequence descriptions always work this way. An image with an averager can also store and average whole traces on the chip; board tests and programs of your own can use that.
 - Several readouts can listen to one ADC, one for each tone that is multiplexed.
 
+## Trigger outputs
+
+A trigger output is a player with pins in place of its generator. A record says which of up to 8 pins are high and for how long, in steps of one G cycle. So triggers have blocks, loops, slots and branches exactly as pulses do, and a trigger and a pulse with the same time leave the logic in the same cycle. The converter adds its own delay to the pulse; how much has not been measured yet.
+
 ## Conductor
 
 The conductor is a RISC-V processor (RV32IM) with 16 KB of memory. It runs C compiled with an ordinary compiler. The hardware appears as registers behind one header, `qick2.h`.

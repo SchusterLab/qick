@@ -1,0 +1,49 @@
+# Core bench configuration of the trigger outputs (firmware/qick2/sim/run_core.py, case "trig";
+# slab/notes/qick2-triggers.md): one drive and one readout tone, one readout, two trigger outputs, one pin active low.
+# The blocks are those of setups/bf5.toml, without the memory stream. Not built.
+name = "t1-triggers"
+description = "core bench of the trigger outputs: two tones, one readout, two trigger outputs"
+dac_power = "20mA"
+
+[player]
+slim = true
+frames = true
+bits = true
+
+[generator]
+pipe_out = 1
+
+[clocks]
+N = 36
+
+[rf_board]
+present = false
+
+[[channels]]
+name = "q"
+dac = "12"
+  [[channels.tones]]
+  name = "drive"
+  envelope_words = 1024
+
+  [[channels.tones]]
+  name = "readout"
+  envelope_words = 1024
+
+[[readouts]]
+name = "ro0"
+adc = "20"
+window_queue = 16
+
+[[triggers]]
+name = "trig0"
+pins = ["PMOD0_0", "PMOD0_1", "PMOD0_2"]
+
+[[triggers]]
+name = "gate"
+pins = ["PMOD0_3", "PMOD0_4"]
+invert = ["PMOD0_4"]
+
+[conductor]
+memory_kb = 16
+cmd_slice = true

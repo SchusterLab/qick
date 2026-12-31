@@ -394,7 +394,7 @@ def main():
     # Q2_CASES=loop,ro,...: only these cases after the players' own (a long run can be split and its parts run side
     # by side; "sweep" needs "avg", "race" brings "ro" along, whose templates it uses, "cstream" and "frames" bring "stream")
     cases = [x for x in os.environ.get("Q2_CASES", "").split(",") if x]
-    known = ("stream", "ro", "cond", "loop", "avg", "sweep", "cstream", "frames", "bits", "follow", "race")
+    known = ("stream", "ro", "cond", "loop", "avg", "sweep", "cstream", "frames", "bits", "follow", "trig", "race")
     if set(cases) - set(known) or ("sweep" in cases and "avg" not in cases):
         sys.exit(f"Q2_CASES: {cases}; known: {', '.join(known)} (sweep needs avg)")
     if cases:
@@ -431,7 +431,7 @@ def main():
     if schema.cond_stream(c) and not only and on("cstream"):
         cst = cstream_phase(c, P, v, reg, gdir, strm)
     frm = None
-    if schema.player_frames(c) and not only and on("frames"):
+    if schema.player_frames(c) and strm is not None and not only and on("frames"):
         frm = frames_phase(c, P, v, reg, gdir, strm)
     btp = None
     if schema.player_bits(c) and c.get("conductor") and not only and on("bits"):
@@ -439,6 +439,9 @@ def main():
     fol = None
     if schema.follow_loops(c) and on("follow"):
         fol = follow_phase(c, P, v, reg)
+    trg = None
+    if P["triggers"] and on("trig"):
+        trg = trig_phase(c, P, v, reg, gdir, len(pushed[0]))
     if strm is not None:
         with open(os.path.join(v.work, "smem.hex"), "w") as f:
             for b, d in strm["img"].items():
@@ -548,6 +551,12 @@ def main():
                           f"force {ip}.bt_data = {pl}.bt_we ? {pl}.wd : bsh{i}[{ip}.cmd_blk] ^ 1; end")
         if neg == "nobypass":
             probes.append(f"initial force {ip}.bwy1 = 1'b0;")
+    for t in P["triggers"]:
+        i = t["index"]
+        conv += f", .trig{i}_pin()"
+        probes.append(f"logic [{len(t['pins']) - 1}:0] tp{i} = 'x; logic tarrv{i} = 1'b0; always @(posedge gclk) begin tp{i} <= u_core.trig{i}_pin; "
+                      f"if (u_core.trig{i}_pin !== tp{i}) $fdisplay(fo, \"pin {i} %0d %b\", `T_PLAYER, u_core.trig{i}_pin); "
+                      f"tarrv{i} <= u_core.u_tplayer{i}.c1.v; if (tarrv{i}) $fdisplay(fo, \"tarr {i} %0d\", u_core.u_tplayer{i}.t_now); end")
     if c.get("conductor"):
         u = "u_core.u_cond"
         cclk = "rclk" if c["conductor"].get("clock") == "G/2" else "gclk"
@@ -603,9 +612,16 @@ def main():
               f"-testplusarg ADCHI={adchi} -testplusarg LOOP={loopflag} > xsim.log 2>&1 || {{ tail xsim.log; exit 1; }}")
     with open(os.path.join(work, "sim.sh"), "w") as f:
         f.write(script + "\n")
+    neg = os.environ.get("Q2_TRIG_NEG")
+    if neg and neg != "emulator":                                               # wrong on purpose (trig_check must fail): TRIG_NEG below
+        fn, a, b_ = TRIG_NEG[neg]
+        fn = os.path.join(gdir, fn.replace("CORE", n))
+        txt = open(fn).read()
+        assert txt.count(a) >= 1, (neg, a)
+        open(fn, "w").write(txt.replace(a, b_))
     if "--nosim" not in sys.argv:
         subprocess.run(["nice", "-n", "15", VSH, "bash", os.path.join(work, "sim.sh")], check=True)
-    return check(c, P, desc, work, v, progs, pushed, envs, starts, T_CAP, cond, ro, loop, tzj, avg, swp, strm, cst, frm, btp, fol)
+    return check(c, P, desc, work, v, progs, pushed, envs, starts, T_CAP, cond, ro, loop, tzj, avg, swp, strm, cst, frm, btp, fol, trg)
 
 
 RO_QD = 4
@@ -1214,6 +1230,252 @@ def follow_check(c, P, g, reads, fo, envs, fails):
     if not ok:
         fails.append("follow: loops, counters or flags")
     dac_phase(c, P, g, hi, ch, "follow: the drive steered and answered by the readout", fails)
+
+
+# ---------------------------------------------------------------- trigger outputs ([[triggers]])
+TRG = dict(T=9000, slots=(5, 3), bit=3, wait=3000)       # wait: the length of the block in which the result bit arrives
+TRIG_NEG = dict(      # Q2_TRIG_NEG=<key>: the change to the generated or copied RTL
+    late=("q2_core_CORE.sv", ".DLY(", ".DLY(1 + "),                                       # pins one clock late
+    glitch=("src/q2_dig.sv", "   end else\n      last <= left == 16'd1;",
+            "   end else begin\n      last <= left == 16'd1; if (left == 16'd1) lv <= '0; end"),   # low in a record's last clock
+    pins=("src/q2_dig.sv", "s_wave_tdata[96 +: NP]", "{s_wave_tdata[96 +: NP-1], s_wave_tdata[96 + NP - 1]}"))   # pins turned by one
+
+
+def trig_tables(t):
+    """Block 0: records of 1 to 5 clocks right after one another, a pattern from slot 0, a length that is no whole
+    clock, gaps; three times, then block 1, which branches on result bit 3: block 2 or block 3. Block 4: one clock on, one off, and
+    forty records of one clock back to back."""
+    full = (1 << len(t["pins"])) - 1
+    tb = Tables(drv.default_cfg())
+    p = [tb.pulse(gain=g & full, dur=d) for g, d in ((1, 16), (2, 16), (3, 48), (7, 32), (4 | 1, 100), (0, 16))]
+    sl = tb.pulse(gain=Slot(0), dur=80)
+    tb.block([(p[0], 0), (p[1], 1), (p[2], 2), (sl, 5), (p[3], 10), (p[0], 20), (p[4], 30)], length=40, reps=3, next=Fixed(1))
+    tb.block([], length=TRG["wait"], next=Lookup((TRG["bit"],), (2, 3)))
+    tb.block([(p[2], 0)], length=40, next=Fixed(4))
+    tb.block([(p[3], 0), (p[1], 6)], length=40, next=Fixed(4))
+    one = [tb.pulse(gain=k & full, dur=16) for k in range(8)]
+    tb.block([(p[0], 2 * j) for j in range(8)] + [(one[(3 * j + j // 7) % 8], 20 + j) for j in range(40)], length=70)
+    return tb
+
+
+def trig_seq():
+    """A sequence as an experiment gives it (qick.qick2.seq): triggers before, over and after pulses, one swept, two on one
+    output that overlap, one that counts from the final readout, a gate that stays on past the shot's last pulse."""
+    ro, t0, t1 = DESC["readouts"][0]["name"], DESC["triggers"][0], DESC["triggers"][-1]
+    return dict(ro=dict(gen=DESC["tones"][1]["name"], ch=ro, freq=600.0, gain=0.5, length=0.2, trig_offset=0.1, windows=2,
+                        **{"with": [dict(type="trigger", out=t0["name"], pins=[1], length=0.1, at=-0.05)]}),
+                seq=[dict(type="delay", t=0.3),
+                     dict(type="trigger", out=t0["name"], pins=[t0["pins"][0]], length=0.05, at=-0.2),
+                     dict(type="pulse", name="a", gen=DESC["tones"][0]["name"], style="const", freq=1800.0, gain=0.4, length=0.1),
+                     dict(type="trigger", out=t0["name"], pins=[0, 1], length={"sweep": [0.02, 0.2]}),
+                     dict(type="trigger", out=t0["name"], pins=[0], length=0.1, at={"sweep": [0.05, 0.15]}),
+                     dict(type="trigger", out=t1["name"], length=2.0, at=0.01),
+                     dict(type="delay", t=0.2)],
+                steps=3, reps=1, relax=0.5)
+
+
+def trig_phase(c, P, v, reg, gdir, npush):
+    """Case "trig": (a) tables and commands through the registers and the software port, with tone 0 playing at the same player
+    time; the pins forced and inverted; (b) with a conductor and a readout: a sequence compiled by qick.qick2.seq, played by the
+    program every experiment uses (slab/board-tests/qick2/sw/s3_seq.c)."""
+    from qick.qick2 import trig, seq, top
+    out = dict(tabs=[], cmds=[])
+    v.mark("trig_load")
+    if c.get("conductor"):
+        v.w(reg["cond"] + 0x00, 0)
+
+    def load(region, tb, ledger):
+        v.w(region + drv.CTRL, 1)
+        for kind, off, val in (drv.load_ops(tb, ledger=True) if ledger else drv.load_ops(tb)):
+            if kind == "w":
+                v.w(region + off, val)
+            else:
+                v.p(region + drv.STATUS, 0, 0)
+        v.w(region + drv.CTRL, 0)
+    for t in P["triggers"]:
+        tb = trig_tables(t)
+        out["tabs"].append(tb)
+        load(reg[f"tplayer{t['index']}"], tb, False)
+        for off in ("ID", "INFO", "INVERT", "FORCE", "STATUS"):
+            v.r(reg[f"dig{t['index']}"] + trig.REGS[off])
+    tb0 = Tables(drv.default_cfg(ledger=FRAMES_ON))
+    tb0.pulse(freq=0x0A3D70A4, gain=30000, env=0, dur=4 * L)
+    tb0.block([(0, 0)], length=20)
+    out["tone"] = tb0
+    load(reg["player0"], tb0, FRAMES_ON)
+    v.w(reg["sys"] + 0x10, 1)
+    v.g(400)
+    v.mark("trig_run")
+    T = TRG["T"]
+    out["words"] = {}
+    for t in P["triggers"]:
+        k = t["index"]
+        out["words"][k] = [drv.cmd_slot(0, TRG["slots"][k % 2]), drv.cmd_start_at(0, T), drv.cmd_bits(1 << TRG["bit"], (k % 2) << TRG["bit"])]
+    tg = {t["index"]: t["target"] for t in P["triggers"]}
+    # the result bits go once the blocks that branch on them have begun (a bit written before its block is stale)
+    for i, w in ([(tg[k], w) for k, ws in out["words"].items() for w in ws[:2]] + [(0, drv.cmd_start_at(0, T)), (0, None)]
+                 + [(tg[k], ws[2]) for k, ws in out["words"].items()]):
+        if w is None:
+            v.g(T + 300)
+            continue
+        for k in range(6):
+            v.w(reg["cmd"] + 4 * k, (w >> (32 * k)) & 0xFFFFFFFF)
+        v.w(reg["cmd"] + 0x18, i)
+        v.w(reg["cmd"] + 0x1C, 1)
+    out["cmds"] = [(0, drv.cmd_start_at(0, T))]
+    v.p(reg["cmd"] + 0x20, 2, 1)
+    v.g(T + TRG["wait"] + 600)
+    v.mark("trig_done")
+    for t in P["triggers"]:
+        r = reg[f"tplayer{t['index']}"]
+        v.w(r + drv.SNAP, 1)
+        v.p(r + drv.STATUS, 1, 0)
+        for x in (drv.FLAGS, drv.NPULSE):
+            v.r(r + x)
+    d0 = reg["dig0"]
+    np0 = len(P["triggers"][0]["pins"])
+    v.w(d0 + trig.REGS["FORCE"], 3 | 1 << 16)                       # pin 0 high, pin 1 low
+    v.w(d0 + trig.REGS["INVERT"], 1 << (np0 - 1))                    # the last pin active low
+    v.n(20)
+    v.r(d0 + trig.REGS["STATUS"])
+    v.w(d0 + trig.REGS["FORCE"], 0)
+    v.w(d0 + trig.REGS["INVERT"], P["triggers"][0]["inv"])
+    v.n(20)
+    v.r(d0 + trig.REGS["STATUS"])
+    if not (c.get("conductor") and P["readouts"]) or os.environ.get("Q2_TRIG_NEG"):
+        return out
+    # (b) the envelopes are kept short (32 words) so that their load does not take the bench's time
+    d = copy.deepcopy(DESC)
+    for t in d["tones"]:
+        t["generator"]["env_words"] = 32
+    q2 = top.Qick2Core(None, d)
+    plan = seq.Plan(d, trig_seq(), q2.player_cfg)
+    ch = plan.chunks[0]
+    assert len(plan.chunks) == 1 and len(plan.trigs) == min(2, len(P["triggers"]))
+    kb = c["conductor"]["memory_kb"]
+    prefix = os.path.join(v.work, "s3_seq")
+    subprocess.run([os.path.join(Q2, "sw", "build.sh"), prefix, os.path.join(REPO, "slab", "board-tests", "qick2", "sw", "s3_seq.c"), str(kb), f"-I{gdir}"], check=True)
+    words = [int(x, 16) for x in open(prefix + ".hex").read().split()]
+    words = words + [0] * (seq.EVENTS // 4 - len(words)) + ch.events
+    v.mark("tseq_load")
+    for t, e in plan.envelopes.items():
+        v.w(reg[f"gen{t}"] + 0x00, 0)
+        v.w(reg[f"gen{t}"] + 0x04, 1)
+        for x in e:
+            v.w(reg[f"env{t}"], ((int(round(x.imag)) & 0xFFFF) << 16) | (int(round(x.real)) & 0xFFFF))
+        v.w(reg[f"gen{t}"] + 0x04, 0)
+    for i, tb in ch.tables.items():
+        load(reg[f"player{i}"] if i < len(P["tones"]) else reg[f"tplayer{i - P['triggers'][0]['target']}"], tb, FRAMES_ON and i < len(P["tones"]))
+    for i, (pinc, phase, ns, thr, wen) in enumerate(ch.templates):
+        ro_template(v, reg["ro0"], i, pinc, phase, ns - 1, thr=thr)
+    load_program(v, reg["cond"], words, ch.params(1), kb * 1024)
+    v.mark("tseq_run")
+    v.w(reg["cond"] + 0x00, 1)
+    v.p(reg["cond"] + 0x04, 1, 1)
+    v.n(2500)
+    v.mark("tseq_done")
+    for t in P["triggers"]:
+        r = reg[f"tplayer{t['index']}"]
+        v.w(r + drv.SNAP, 1)
+        v.p(r + drv.STATUS, 1, 0)
+        for x in (drv.FLAGS, drv.NPULSE):
+            v.r(r + x)
+    out.update(plan=plan, prog=words)
+    return out
+
+
+def trig_check(c, P, g, reads, trg, envs, arr_all, fails):
+    """The pins' changes, cycle for cycle, against the emulator; the DAC word of the same player time in the same cycle."""
+    from qick.qick2 import trig, top_emu
+    lat, off = DESC["timing"]["dac_latency"], DESC["timing"]["player_time_offset"]
+    bad = [x for x in g.get("pin", []) if "x" in x[2].lower() and x[3] > 0]
+    first = {k: next(x for x in g["pin"] if x[0] == k) for k in range(len(P["triggers"]))}
+    idle0 = all(first[t["index"]][2] == format(t["inv"], "0%db" % len(t["pins"])) for t in P["triggers"])
+    print(f"trig: pins idle from the first clock on: {'ok' if idle0 else 'FAIL'}; unknown levels: {len(bad)}")
+    if not idle0 or bad:
+        fails.append("trig: idle levels")
+    rr = [x for _, x in reads("trig_load")]
+    ok = True
+    for t in P["triggers"]:
+        x = rr[5 * t["index"]:5 * t["index"] + 5]
+        ok &= x == [trig.DIG_ID, len(t["pins"]) | DESC["triggers"][t["index"]]["delay_clocks"] << 8, t["inv"], 0, t["inv"]]
+    rr = [x for _, x in reads("trig_done")]
+    np0, inv0 = len(P["triggers"][0]["pins"]), P["triggers"][0]["inv"]
+    ok &= rr[-2] == (1 | 1 << (np0 - 1) if np0 > 2 else rr[-2]) and rr[-1] == inv0
+    print(f"trig: registers of the pins' block, forced and inverted levels: {'ok' if ok else 'FAIL'}")
+    if not ok:
+        fails.append("trig: registers")
+
+    def pins(mark0, mark1, k):
+        lo, hi = g["marks"].index(mark0) + 1, g["marks"].index(mark1) + 1
+        return [(int(t), int(x, 2)) for i, t, x, m in g["pin"] if i == k and lo <= m < hi]
+
+    def compare(what, got, want):
+        o = got == want and len(want) > 0
+        j = next((j for j, (a, b) in enumerate(zip(got, want)) if a != b), min(len(got), len(want)))
+        print(f"trig: {what}: {len(got)} changes of the pins, times and levels equal to the emulator's: {'ok' if o else 'FAIL'}"
+              + ("" if o else f"; first difference at {j}: {got[j:j + 2]}, want {want[j:j + 2]}"))
+        if not o:
+            fails.append("trig: " + what)
+    lo = g["marks"].index("trig_run") + 1
+    T = TRG["T"]
+    if os.environ.get("Q2_TRIG_NEG") == "emulator":
+        lat += 1                                                    # a wrong prediction
+    for t in P["triggers"]:
+        k = t["index"]
+        arr = [int(x[1]) for x in g["tarr"] if x[0] == k and x[3] == lo]
+        res = Player(trg["tabs"][k]).run(T + TRG["wait"] + 500 - arr[0] + 10, drv.cmd_inputs(list(zip(arr, trg["words"][k])), trg["tabs"][k].cfg, arr[0] - 10))
+        res.t0 = arr[0] - 10
+        want = [(x + lat, lv) for x, lv in trig.edges(trig.records(res), len(t["pins"]), t["inv"])]
+        compare(f"{t['name']}, tables and software commands", pins("trig_run", "trig_done", k), want)
+        fl, npl = rr[2 * k:2 * k + 2]
+        o = fl & 0xFF == 0 and npl == len(res.pulses) and not res.flags.any()
+        print(f"trig: {t['name']}: flags 0x{fl:X}, pulses {npl} (emulator {len(res.pulses)}): {'ok' if o else 'FAIL'}")
+        if not o:
+            fails.append(f"trig: flags of {t['name']}")
+    dk = P["dac_blocks"].index(c["channels"][0]["dac"])
+    dac = g["dac_ep"][g["ep_of_mark"][lo]].get(dk, {})
+    d0 = min((t for t in dac if t >= T), default=None)
+    p0 = pins("trig_run", "trig_done", 0)[0][0]
+    print(f"trig: a pulse and a trigger for player time {T}: first DAC word at +{None if d0 is None else d0 - T}, pin at +{p0 - T}: {'ok, same clock' if d0 == p0 else 'FAIL'}")
+    if d0 != p0:
+        fails.append("trig: pin and DAC word not in the same clock")
+    if "plan" not in trg:
+        return
+    lo, hi = g["marks"].index("tseq_run") + 1, g["marks"].index("tseq_done") + 1
+    ch = trg["plan"].chunks[0]
+    em = top_emu.Q2Emu(DESC)
+    for i, tb in ch.tables.items():
+        em.tables(i, (tb.cfg, tb))
+    for i, (pinc, phase, ns, thr, wen) in enumerate(ch.templates):
+        em.template(P["readouts"][0]["name"], i, pinc, phase, ns - 1, thr=thr)
+    em.measure_with(lambda w: 0)
+    mk = [m for m, k in zip(g["cmark"], g["cmark_m"]) if lo <= k < hi]
+    r = em.run_aligned(trg["prog"], 0, mk[0], params=ch.params(1), until=mk[0] + sum(x["period"] for x in ch.rows) + 4000)
+    for t in P["triggers"]:
+        ev = {}
+        for b, x in enumerate(t["pins"]):
+            for tm, lv in r.pins.get(x, []):
+                ev.setdefault(tm, []).append((b, lv))
+        want, cur = [], t["inv"]
+        for tm in sorted(ev):
+            for b, lv in ev[tm]:
+                cur = cur & ~(1 << b) | lv << b
+            want.append((tm + off + lat - DESC["timing"]["dac_latency"], cur))
+        compare(f"{t['name']}, a sequence of seq.py played by the conductor", pins("tseq_run", "tseq_done", t["index"]), want)
+        # and against the description itself, without the player model
+        direct, at = [], mk[0]
+        for x in ch.rows:
+            direct += [(at + a, p["dur"] // 16, p["gain"]) for i, a, p in x["pulses"] if i == t["target"]]
+            at += x["period"]
+        o = [(a + off + lat, lv) for a, lv in trig.edges(sorted(direct), len(t["pins"]), t["inv"])] == want
+        print(f"trig: {t['name']}: the emulator's edges are the plan's: {'ok' if o else 'FAIL'}")
+        if not o:
+            fails.append("trig: plan and emulator")
+    fl = [x & 0xFF for _, x in reads("tseq_done")[0::2]]
+    print(f"trig: player flags after the sequence {fl}: {'ok' if not any(fl) else 'FAIL'}")
+    if any(fl):
+        fails.append("trig: flags after the sequence")
 
 
 def stream_check(c, P, g, reads, strm, envs, arr_all, pushed, fails):
@@ -2513,15 +2775,17 @@ def parse(path):
         elif f[0] == "dac":
             # g["dac"]: up to the averaging phase, whose time zero restarts the player times (its words
             # must not land in the earlier phases' checks); dac_ep: per time epoch
-            if "avg_load" not in g["marks"]:
+            if "avg_load" not in g["marks"] and "trig_load" not in g["marks"]:        # (the trigger case restarts them too)
                 g["dac"].setdefault(int(f[1]), {})[int(f[2])] = int(f[3], 16)
             g["dac_ep"][-1].setdefault(int(f[1]), {})[int(f[2])] = int(f[3], 16)
         elif f[0] == "adc":
             # g["adc"]: up to the sweep case, whose time zero restarts the system time over the
             # times of the readout and loop cases (adc_ep: per time epoch)
-            if "sweep_load" not in g["marks"]:
+            if "sweep_load" not in g["marks"] and "trig_load" not in g["marks"]:
                 g["adc"].setdefault(int(f[1]), {})[int(f[2])] = int(f[3], 16)
             g["adc_ep"][-1].setdefault(int(f[1]), {})[int(f[2])] = int(f[3], 16)   # per time epoch (time zeros)
+        elif f[0] in ("pin", "tarr"):
+            g.setdefault(f[0], []).append((int(f[1]), f[2], f[3] if f[0] == "pin" else "", len(g["marks"])))
         elif f[0] == "bw":
             g.setdefault("bw", []).append((int(f[1]), int(f[2]), int(f[3]), int(f[4])))
             g.setdefault("bw_m", []).append(len(g["marks"]))
@@ -2628,7 +2892,7 @@ def tone_exps(res, t0, env, nclk, i):
 
 
 def check(c, P, desc, work, v, progs, pushed, envs, starts, T_CAP, cond=None, ro=None, loop=None, tzj=None, avg=None,
-          swp=None, strm=None, cst=None, frm=None, btp=None, fol=None):
+          swp=None, strm=None, cst=None, frm=None, btp=None, fol=None, trg=None):
     g = parse(os.path.join(work, "out.txt"))
     g["gdir"] = os.path.join(work, "gen")
     fails = []
@@ -2673,7 +2937,7 @@ def check(c, P, desc, work, v, progs, pushed, envs, starts, T_CAP, cond=None, ro
         if not ok:
             fails.append(f"register 0x{a:06X}")
     info = rs.get(reg["cmd"] + 0x28)
-    ntt = len(P["tones"]) + len(P["readouts"])
+    ntt = len(P["tones"]) + len(P["readouts"]) + len(P["triggers"])
     print(f"cmd INFO targets = {info & 0xFF}: {'ok' if (info & 0xFF) == ntt else 'FAIL'}")
     if (info & 0xFF) != ntt:
         fails.append("cmd INFO")
@@ -2694,7 +2958,7 @@ def check(c, P, desc, work, v, progs, pushed, envs, starts, T_CAP, cond=None, ro
     # 3. DAC words per case and channel
     arr_all = {i: list(g["arr"].get(i, [])) for i in pushed}
     for i in pushed:
-        ncw = sum(1 for tg, _ in g["cpush"] if tg == i) + sum(1 for k, _ in (fol or {}).get("cmds", ()) if k == i)     # (its pushes are last)
+        ncw = sum(1 for tg, _ in g["cpush"] if tg == i) + sum(1 for x in (fol, trg) for k, _ in (x or {}).get("cmds", ()) if k == i)     # (their pushes are last)
         if len(arr_all[i]) != len(pushed[i]) + ncw:
             fails.append(f"tone {i}: {len(arr_all[i])} arrivals for {len(pushed[i])} + {ncw} words")
             print(f"tone {i}: {len(arr_all[i])} arrivals for {len(pushed[i])} + {ncw} words: FAIL")
@@ -2831,6 +3095,8 @@ def check(c, P, desc, work, v, progs, pushed, envs, starts, T_CAP, cond=None, ro
         bits_check(c, P, g, reads, btp, envs, fails)
     if fol is not None:
         follow_check(c, P, g, reads, fol, envs, fails)
+    if trg is not None:
+        trig_check(c, P, g, reads, trg, envs, arr_all, fails)
     if tzj is not None:
         tz_check(P, g, reads, tzj, fails)
     if g["delta"]:

@@ -3316,6 +3316,24 @@ So on hardware the new generator's case rests on what it costs and enables (fewe
 - The examples run in the emulator and are tests (`slab/tests/test_qick2_docs.py`), with the page build and its links.
 
 
+## 2026-12-30 Trigger outputs in QICK II
+
+- A trigger output is a tone player with pins in place of the generator, so triggers have blocks, loops, slots, branches and flags without a second
+  scheduler. Note: `slab/notes/qick2-triggers.md`.
+- The pins change in the clock in which a DAC word of the same player time leaves the core. What the RF-DAC adds after that is not measured.
+- Output registers in the I/O blocks would have had 0.03 ns between pins instead of 0.23 ns, and setup timing passed; only the pulse-width report
+  showed that these banks need a clock period of 8 ns or more. Worth reading that report for any output at G.
+- A branch in a player needs its result bit written after its block began. A bit written earlier counts as stale (as designed); the first version
+  of the bench had it wrong.
+- Next: a full build and a scope: offset to a DAC pulse, jitter, rise time.
+
+## 2026-12-30 Readout windows from a player (experiment)
+
+- A slim player's records, turned into window commands, play blocks of windows without the conductor: zero gap, down to every even G cycle, sums equal to one long
+  window. This needs a second word port into the readout; through the conductor's port windows shorter than 3 clocks are lost in long series.
+- The price is a player per readout: 1852 to about 6100 LUT. Stripping what windows do not use saves 3 % of the player: the sequencer is what costs.
+- Recommendation: keep the conductor's windows; for traces, try a repeat count in the window command (not built). `slab/notes/qick2-readout-player.md`.
+
 ## 2026-12-30 The simulated transmon had the wrong sign of DRAG
 
 - `q2_qubit.QubitSim` put the drive's complex amplitude on a^+ where the DAC's wave, Re[z exp(+j w t)], belongs on a. That is a transmon with the opposite anharmonicity: its ideal DRAG came out as

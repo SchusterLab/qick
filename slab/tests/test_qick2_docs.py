@@ -61,5 +61,6 @@ def test_the_small_configuration_passes(tmp_path):
     from q2cfg import schema
     text = open(os.path.join(DOCS, "configuration.md")).read().split("## A small example")[1].split("Complete files")[0]
     f = tmp_path / "small.toml"
-    f.write_text(re.sub(r"(?m)^    ", "", text))
-    schema.normalize(schema.load(str(f)))
+    f.write_text("\n".join(re.findall(r"(?m)^    (.*)$", text)))                 # both blocks: with the trigger output
+    c, _ = schema.normalize(schema.load(str(f)))
+    assert len(c["triggers"]) == 1

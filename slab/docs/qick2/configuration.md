@@ -38,6 +38,12 @@ An image is described by one text file: which outputs, how many tones on each, w
     adc = "20"
     window_queue = 16
 
+Trigger outputs, if wanted (the pins are numbered as the stock image's triggers):
+
+    [[triggers]]
+    name = "trig"
+    pins = ["PMOD0_0", "PMOD0_1"]
+
 Complete files for real setups are in `firmware/qick2/setups`.
 
 ## From file to image
@@ -64,6 +70,7 @@ Of the chip (425,000 LUT, 80 UltraRAM), for the ten tones and one readout of `se
 | a tone: player and generator, `slim` | about 6,000 |
 | streaming | 800 per tone, and 17,000 once for the memory controller |
 | a readout with 1024 weights | 1,800 |
+| a trigger output, up to 8 pins | 4,400 |
 | the conductor | 1,800 |
 
 The largest image built so far has 16 tones and 4 readouts and meets timing at N = 35. Envelopes of 4096 words (7.4 µs) need 8 UltraRAM each, so ten at most. Envelopes of 128 to 512 words use block RAM instead, 1024 and 2048 words still take the 8 UltraRAM.

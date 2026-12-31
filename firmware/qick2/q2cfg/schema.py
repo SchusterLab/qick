@@ -84,6 +84,10 @@ SCHEMA = {
     "readouts[].averager.rb": dict(type="int", default=12, doc="rows (parameter values) up to 2^rb, 4..12 (66-bit headers in block RAM)"),
     "readouts[].averager.mem": dict(type="str", default="ultra", choices=("ultra", "block"), doc="table memory: ultra, or block (aw <= 12)"),
     "readouts[].results": dict(type="int", default=1024, doc="result FIFO depth for the PS: 512, 1024, 2048 or 4096 results"),
+    "triggers": dict(type="list", default=[], doc="digital (trigger) outputs (array of tables [[triggers]], slab/notes/qick2-triggers.md): each is a tone player whose pulses set pins instead of playing on a DAC, so triggers have blocks, loops, slots and feedback; at most 8 (left out of the normalized configuration when empty, so existing configurations keep their hash)"),
+    "triggers[].name": dict(type="str", doc="name (default trig<i>)"),
+    "triggers[].pins": dict(type="list", required=True, doc="its pins, 1 to 8, bit 0 of the pattern first, e.g. [\"PMOD0_0\", \"PMOD0_1\"]: PMOD0_0..7, PMOD1_0..7 (1.8 V; PMOD0_k is where the stock and lab images put tProc trigger k). Pins of one output share its timing; give pins that need overlapping pulses of their own to different outputs"),
+    "triggers[].invert": dict(type="list", default=None, doc="those of its pins that idle high and go low for a pulse (active low), from configuration on; can be changed at run time"),
     "conductor": dict(type="table", default=None, doc="the conductor processor (step 2): table with core, memory_kb"),
     "conductor.core": dict(type="str", default="riscq", choices=CONDUCTOR_CORES, doc="RISC-Q without predictors, multiplier operands registered, Zicond (slab/notes/qick2-conductor-cores.md)"),
     "conductor.memory_kb": dict(type="int", default=16, doc="program and data memory, KB (power of 2, 4..64)"),
@@ -207,6 +211,14 @@ def player_frames(c):
     return bool((c.get("player") or {}).get("frames", False))
 
 
+TRIG_MAX = 8          # trigger outputs of one image (regions 240..255: player and pins of each)
+
+
+def triggers(c):
+    """The trigger outputs of a normalized configuration ([[triggers]]; absent: none)."""
+    return c.get("triggers") or []
+
+
 FRAME_COUNT = 3       # default of player.frame_count
 
 
@@ -300,7 +312,7 @@ def normalize(raw):
         raise ConfigErrors(["the configuration must be a table of fields (see `q2cfg.py schema`)"])
     c = copy.deepcopy(raw)
     known_top = {"name", "description", "board", "clocks", "rf_board", "channels", "captures", "readouts",
-                 "conductor", "schema", "floorplan", "place_directive", "dac_power", "zone_guard_MHz", "generator", "player", "follow"}
+                 "conductor", "schema", "floorplan", "place_directive", "dac_power", "zone_guard_MHz", "generator", "player", "follow", "triggers"}
     for k in c:
         if k not in known_top:
             p.append(f"'{k}': not a field of the configuration. Known fields: {', '.join(sorted(known_top))}.")
@@ -661,6 +673,46 @@ def normalize(raw):
     clash = sorted({n for n in names_ro if n in names or names_ro.count(n) > 1})
     if clash:
         p.append(f"readout names used twice or by another block: {', '.join(map(str, clash))}.")
+    trs = c.get("triggers", [])
+    if not isinstance(trs, list):
+        p.append("triggers: an array of tables, e.g. [[triggers]] with pins = [\"PMOD0_0\"].")
+        trs = []
+    pin_of = {}
+    for i, tr in enumerate(trs):
+        where = f"triggers[{i}]"
+        if not isinstance(tr, dict):
+            p.append(f"{where}: each trigger output is a table ([[triggers]]).")
+            continue
+        _unknown(tr, {"name", "pins", "invert"}, where, p)
+        tr.setdefault("name", f"trig{i}")
+        if not isinstance(tr["name"], str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]*", tr["name"]):
+            p.append(f"{where}.name = {tr['name']!r}: a name such as \"trig0\".")
+        pins = tr.get("pins")
+        if not isinstance(pins, list) or not 1 <= len(pins) <= 8:
+            p.append(f"{where}.pins = {pins!r}: a list of 1 to 8 pins, e.g. pins = [\"PMOD0_0\"].")
+            pins = []
+        for x in pins:
+            if not isinstance(x, str) or x not in board.PMOD_PINS:
+                p.append(f"{where}.pins: {x!r} is not a pin for triggers; one of PMOD0_0..PMOD0_7, PMOD1_0..PMOD1_7.")
+            elif x in pin_of:
+                p.append(f"{where}.pins: {x} is used twice (also in triggers[{pin_of[x]}]); a pin belongs to one output.")
+            else:
+                pin_of[x] = i
+        inv = tr.get("invert", [])
+        if not isinstance(inv, list) or any(x not in pins for x in inv):
+            p.append(f"{where}.invert = {inv!r}: a list of pins of this output (its pins: {', '.join(map(str, pins))}).")
+        elif not inv:
+            tr.pop("invert", None)
+        else:
+            tr["invert"] = [x for x in pins if x in inv]
+    if len(trs) > TRIG_MAX:
+        p.append(f"triggers: {len(trs)} outputs, at most {TRIG_MAX} (pins that share their timing can share an output).")
+    names_tr = [tr.get("name") for tr in trs if isinstance(tr, dict)]
+    clash = sorted({str(n) for n in names_tr if n in names or n in names_ro or names_tr.count(n) > 1})
+    if clash:
+        p.append(f"trigger names used twice or by another block: {', '.join(clash)}.")
+    if not trs:
+        c.pop("triggers", None)                      # none: stays out of the hash
     if len(ros) > 32:
         p.append(f"readouts: {len(ros)} readouts; the conductor's result word has 32 bits (16 up to 16 "
                  "readouts), so at most 32.")

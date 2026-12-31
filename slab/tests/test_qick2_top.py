@@ -153,7 +153,7 @@ def test_configs_generate(cfgfile, tmp_path):
     regions = [x["region"] for x in d["regions"]]
     assert len(set(regions)) == len(regions)
     core = open(tmp_path / ("q2_core_%s.sv" % c["name"].replace("-", "_"))).read()
-    assert core.count("qick2_player_axi #(") == sum(len(ch["tones"]) for ch in c["channels"])
+    assert core.count("qick2_player_axi #(") == sum(len(ch["tones"]) for ch in c["channels"]) + len(c.get("triggers", []))
     assert ("q2_cond #(" in core) == bool(c.get("conductor"))
     shell = open(tmp_path / ("shell_%s.tcl" % c["name"].replace("-", "_"))).read()
     assert "M_AXI_Q2/Reg" in shell
@@ -1369,7 +1369,7 @@ def test_cmd_slice(tmp_path):
     for f in sorted(os.listdir(os.path.join(Q2, "configs"))):
         cx, _ = schema.normalize(schema.load(os.path.join(Q2, "configs", f)))
         assert bool((cx["conductor"] or {}).get("cmd_slice")) == (f in ("x16-ref.toml", "x16-slim.toml", "x16-stream.toml", "x16-frames3.toml",
-                                                                         "x16-bfg1.toml", "x16-slim-bfg1.toml", "x16-slim-bfg1-follow.toml")), f
+                                                                         "x16-bfg1.toml", "x16-slim-bfg1.toml", "x16-slim-bfg1-follow.toml", "t1-triggers.toml")), f
 
 
 def test_emulator_cmd_slice(tmp_path):

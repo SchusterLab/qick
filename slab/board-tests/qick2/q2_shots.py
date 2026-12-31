@@ -88,6 +88,11 @@ def clean_start(board, res, ro):
     res.check('no flag set at the start', True, 'none', 'none')
 
 
+def name_of(desc, k):
+    """The name of a player by its command target: a tone or a trigger output."""
+    return desc['tones'][k]['name'] if k < len(desc['tones']) else next(t['name'] for t in desc['triggers'] if t['target'] == k)
+
+
 class Runner:
     """Runs of single shots. ``tables``: [(tone index, Tables, stream blocks, opens)], loaded before every run
     (which also clears the players' flags and counts)."""
@@ -133,7 +138,7 @@ class Runner:
         """The run's results if everything is as planned; else None, with a failed check that says what was wrong."""
         why = list(faults)
         for tone, s in snaps.items():
-            nm = self.board.desc['tones'][tone]['name']
+            nm = name_of(self.board.desc, tone)
             bad = [k for k in PLAYER_BAD if s.get(k)] + ['stream ' + k for k in ('late', 'bad_header') if (s.get('stream') or {}).get(k)]
             if bad:
                 why.append('tone %s: %s, first %s' % (nm, bad, s.get('first')))
@@ -150,7 +155,7 @@ class Runner:
                 why.append('windows late or overlapping')
             for tone, want in (plan['pulses'](rr) if callable(plan['pulses']) else plan['pulses']).items() if 'pulses' in plan else ((self.st.t_drv['index'], plan['drive'](rr)), (self.st.t_read['index'], plan['read'])):
                 if snaps[tone]['pulses'] != want:
-                    why.append('tone %s played %d pulses, not %d' % (self.board.desc['tones'][tone]['name'], snaps[tone]['pulses'], want))
+                    why.append('tone %s played %d pulses, not %d' % (name_of(self.board.desc, tone), snaps[tone]['pulses'], want))
         self.nrun += 1
         if why:
             self.bad.append(name)
