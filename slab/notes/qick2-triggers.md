@@ -88,6 +88,7 @@ more, and G is 1.8 ns. The registers therefore stay in the fabric.
   1 to 5 cycles in a row, forty 1-cycle records in a row, a pattern from a slot, repeats, a branch on a result bit, an active-low pin, forced
   pins, a DAC pulse at the same time, and a sequence of `seq.py` played by the conductor. All equal, for a slim image
   (`t1-triggers.toml`, two outputs) and for one with full players.
+- All other cases of the core bench pass with trigger outputs in the image.
 - The comparison catches errors: with the pins one clock late, with a one-cycle gap at the end of each record, with two pins swapped, or
   with the emulator's prediction shifted by one clock, the run fails (`Q2_TRIG_NEG=late`, `glitch`, `pins`, `emulator`).
 - `slab/tests/test_qick2_trig.py`: configuration errors, unchanged files without triggers, tables, driver, sequences on the dry board.

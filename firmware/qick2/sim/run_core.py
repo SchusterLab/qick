@@ -2775,13 +2775,13 @@ def parse(path):
         elif f[0] == "dac":
             # g["dac"]: up to the averaging phase, whose time zero restarts the player times (its words
             # must not land in the earlier phases' checks); dac_ep: per time epoch
-            if "avg_load" not in g["marks"]:
+            if "avg_load" not in g["marks"] and "trig_load" not in g["marks"]:        # (the trigger case restarts them too)
                 g["dac"].setdefault(int(f[1]), {})[int(f[2])] = int(f[3], 16)
             g["dac_ep"][-1].setdefault(int(f[1]), {})[int(f[2])] = int(f[3], 16)
         elif f[0] == "adc":
             # g["adc"]: up to the sweep case, whose time zero restarts the system time over the
             # times of the readout and loop cases (adc_ep: per time epoch)
-            if "sweep_load" not in g["marks"]:
+            if "sweep_load" not in g["marks"] and "trig_load" not in g["marks"]:
                 g["adc"].setdefault(int(f[1]), {})[int(f[2])] = int(f[3], 16)
             g["adc_ep"][-1].setdefault(int(f[1]), {})[int(f[2])] = int(f[3], 16)   # per time epoch (time zeros)
         elif f[0] in ("pin", "tarr"):
