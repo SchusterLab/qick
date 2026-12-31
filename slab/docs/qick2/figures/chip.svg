@@ -1,0 +1,28 @@
+<figure><svg viewBox="0 0 980 430" role="img" aria-label="The parts of QICK II and what passes between them">
+<defs>
+<marker id="ad" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L8 4L0 8z" class="fdac"/></marker>
+<marker id="aa" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L8 4L0 8z" class="fadc"/></marker>
+<marker id="ac" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L8 4L0 8z" class="fctl"/></marker>
+</defs>
+<rect class="box" x="20" y="150" width="130" height="110" rx="6"/><text class="b m" x="85" y="185">Computer</text><text class="s m" x="85" y="206">Python on the</text><text class="s m" x="85" y="222">board's processor</text>
+<rect class="box ctl" x="230" y="150" width="150" height="110" rx="6"/><text class="b m" x="305" y="185">Conductor</text><text class="s m" x="305" y="206">RISC-V core,</text><text class="s m" x="305" y="222">a small C program</text>
+<g><rect class="box dac" x="480" y="30" width="150" height="62" rx="6"/><text class="b m" x="555" y="57">Player</text><text class="s m" x="555" y="76">one per tone</text>
+<rect class="box dac" x="480" y="112" width="150" height="62" rx="6"/><text class="b m" x="555" y="139">Player</text><text class="s m" x="555" y="158">one per tone</text></g>
+<rect class="box dac" x="690" y="30" width="110" height="62" rx="6"/><text class="b m" x="745" y="57">Generator</text><text class="s m" x="745" y="76">carrier × shape</text>
+<rect class="box dac" x="690" y="112" width="110" height="62" rx="6"/><text class="b m" x="745" y="139">Generator</text><text class="s m" x="745" y="158">carrier × shape</text>
+<circle class="box dac" cx="850" cy="102" r="16"/><text class="b m" x="850" y="107">+</text>
+<text class="b" x="912" y="107">DAC</text>
+<rect class="box adc" x="480" y="262" width="150" height="80" rx="6"/><text class="b m" x="555" y="292">Readout</text><text class="s m" x="555" y="311">one per tone read:</text><text class="s m" x="555" y="327">window queue</text>
+<rect class="box adc" x="690" y="262" width="110" height="80" rx="6"/><text class="b m" x="745" y="292">Integrator</text><text class="s m" x="745" y="311">carrier × weights,</text><text class="s m" x="745" y="327">sum, threshold</text>
+<text class="b" x="912" y="307">ADC</text>
+<path class="w ctl" marker-end="url(#ac)" d="M150 205H226"/><text class="s m" x="188" y="196">program</text>
+<path class="w ctl" marker-end="url(#ac)" d="M380 185H430V61H476"/><path class="w ctl" marker-end="url(#ac)" d="M430 143H476"/><text class="s" x="386" y="177"></text>
+<text class="s e" x="424" y="110">“start block 3</text><text class="s e" x="424" y="126">at time T”</text>
+<path class="w ctl" marker-end="url(#ac)" d="M380 225H430V290H476"/><text class="s e" x="424" y="280">“open window 0</text><text class="s e" x="424" y="296">at time T”</text>
+<path class="w dac" marker-end="url(#ad)" d="M630 61H686"/><path class="w dac" marker-end="url(#ad)" d="M630 143H686"/>
+<path class="w dac" marker-end="url(#ad)" d="M800 61H850V82"/><path class="w dac" marker-end="url(#ad)" d="M800 143H850V122"/><path class="w dac" marker-end="url(#ad)" d="M866 102H906"/>
+<path class="w adc" marker-end="url(#aa)" d="M906 302H804"/><path class="w adc" marker-end="url(#aa)" d="M690 285H634"/>
+<path class="w adc" marker-end="url(#aa)" d="M745 342V382H305V264"/><text class="s m" x="525" y="400">each window's bit, to the conductor</text>
+<path class="w adc" stroke-dasharray="5 4" marker-end="url(#aa)" d="M660 382V216H555V178"/><text class="s" x="668" y="222">the same bits straight to the players</text>
+<path class="w adc" marker-end="url(#aa)" d="M305 382H85V264"/><text class="s m" x="190" y="400">I, Q of every window</text>
+</svg><figcaption>The parts and what passes between them. Every command carries the time at which it takes effect. Several tones can share a DAC, and several readouts an ADC. An image has as many of each as its configuration asks for.</figcaption></figure>

@@ -3306,4 +3306,11 @@ So on hardware the new generator's case rests on what it costs and enables (fewe
 - Traces need no raw capture and no averager in the image: the bins are readout windows one right after the other (the readout chains them without a gap, coherent), 16 in a shot, moved along from
   shot to shot. A trace of N bins takes N / 16 times the shots, which an image with an averager would save.
 - Weights use the readout's own weight memory (one per 8 ADC samples, 1024 at most), in labdev's columns and scale; a reset can decide on a weighted result.
-- Checked on the emulator and the simulated qubit only.
+- Checked on the emulator and the simulated qubit, then on BF5: time of flight, averaged and per-shot traces, and weights, no run with a timing fault. Matched weights turn the signal onto I as computed.
+- The same experiments (T1, Ramsey, Rabi, single shot, active reset, benchmarking) also ran on a second board (BFG1, 16 tones, N = 35), from a configuration of their own.
+
+## 2026-12-30 Documentation of QICK II
+
+- `slab/docs/qick2`: overview, how it works, first measurement, examples, sequence descriptions, conductor programs, Python reference, configuration, hardware reference, status. `build.py OUTDIR`
+  makes the HTML; the references are taken from the code when it runs.
+- The examples run in the emulator and are tests (`slab/tests/test_qick2_docs.py`), with the page build and its links.

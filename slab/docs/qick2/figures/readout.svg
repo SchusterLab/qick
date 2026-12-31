@@ -1,0 +1,12 @@
+<figure><svg viewBox="0 0 980 230" role="img" aria-label="The readout's arithmetic from ADC samples to result">
+<defs><marker id="ra" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L8 4L0 8z" class="fadc"/></marker></defs>
+<text class="b" x="16" y="96">ADC</text><text class="s" x="16" y="114">8 samples</text><text class="s" x="16" y="130">per R clock</text>
+<g><rect class="box adc" x="130" y="60" width="150" height="80" rx="6"/><text class="b m" x="205" y="92">× carrier</text><text class="s m" x="205" y="111">phase = frequency</text><text class="s m" x="205" y="127">× absolute time</text>
+<rect class="box adc" x="330" y="60" width="130" height="80" rx="6"/><text class="b m" x="395" y="92">sum of 8</text><text class="s m" x="395" y="111">one I + jQ</text><text class="s m" x="395" y="127">per R clock</text>
+<rect class="box adc" x="510" y="60" width="130" height="80" rx="6"/><text class="b m" x="575" y="92">× weight</text><text class="s m" x="575" y="111">one complex number</text><text class="s m" x="575" y="127">per R clock, or 1</text>
+<rect class="box adc" x="690" y="60" width="120" height="80" rx="6"/><text class="b m" x="750" y="92">sum</text><text class="s m" x="750" y="111">over the window,</text><text class="s m" x="750" y="127">48 bits</text></g>
+<path class="w adc" marker-end="url(#ra)" d="M96 100H126"/><path class="w adc" marker-end="url(#ra)" d="M280 100H326"/><path class="w adc" marker-end="url(#ra)" d="M460 100H506"/><path class="w adc" marker-end="url(#ra)" d="M640 100H686"/>
+<path class="w adc" marker-end="url(#ra)" d="M810 84H856"/><text class="b" x="862" y="80">I, Q</text><text class="s" x="862" y="96">result memory</text>
+<path class="w adc" marker-end="url(#ra)" d="M810 120H856"/><text class="b" x="862" y="124">bit</text><text class="s" x="862" y="140">I ≥ threshold</text>
+<path class="w adc" stroke-dasharray="4 3" marker-end="url(#ra)" d="M484 100V186H566"/><text class="s" x="574" y="190">trace, for the averager and for feedback during a window (if built in)</text>
+</svg><figcaption>What happens to a window's samples. The optimal linear filter is the weights: one complex number per R clock (3.6 ns at N = 36) is enough, because the signal is already at zero frequency there.</figcaption></figure>
