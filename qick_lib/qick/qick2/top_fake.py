@@ -68,6 +68,7 @@ class FakeWindow:
         self.ro_model = None      # or a callable (readout, tag) -> (I, Q, bit): a planted single-shot response
         self.page = {}            # q2_rawcap PAGE per capture
         self.avg = {}             # per averager: registers, rows' window counts
+        self.dig = {}             # (trigger output, offset): q2_dig registers as written
         self.dacopt = {}          # per channel: q2_dacopt registers (written values; APPLY counts)
         self.bits = {}            # q2_bits registers
         self.clk_fault = None     # q2_clkregs ([clocks] tile_sync): no_pl_clk, no_sysref, no_lock, slip or lost
@@ -130,6 +131,11 @@ class FakeWindow:
             return (int(x[2 * n]) & 0xFFFF) | ((int(x[2 * n + 1]) & 0xFFFF) << 16)
         if t == 'q2_avg':
             return self._avg_read(r, o)
+        if t == 'q2_dig':
+            from . import trig
+            np_ = len(self.desc['triggers'][r['trigger']]['pins'])
+            return {trig.REGS['ID']: trig.DIG_ID, trig.REGS['INFO']: np_ | self.desc['triggers'][r['trigger']]['delay_clocks'] << 8}.get(
+                o, self.dig.get((r['trigger'], o), 0))
         if t == 'q2_dacopt':
             from . import dacopt as DO
             if o == DO.REG['ID']:
@@ -204,6 +210,8 @@ class FakeWindow:
                 self.str_tab[(value >> 4 & 0xFF, value & 15)] = (self.str_reg.get(0x10, 0), self.str_reg.get(0x14, 0))
         if r['type'] == 'q2_avg':
             self._avg_write(r, o, value)
+        if r['type'] == 'q2_dig':
+            self.dig[r['trigger'], o] = value
         if r['type'] == 'q2_dacopt':
             from . import dacopt as DO
             d = self.dacopt.setdefault(r['channel'], {})
@@ -271,7 +279,7 @@ class FakeWindow:
         base = next(rr['addr'] - self.wb for rr in self.desc['regions'] if rr['type'] == 'q2_cmd_sw')
         tgt = cmd.get(base + top.CMD_REGS['TARGET'])
         nt = len(self.desc['tones'])
-        if tgt is None or tgt < nt:
+        if tgt is None or not nt <= tgt < nt + len(self.desc.get('readouts', [])):
             return
         k = tgt - nt
         d0w = cmd.get(base, 0)

@@ -35,6 +35,7 @@ import numpy as np
 
 from . import follow as fo
 from . import player_drv as drv
+from . import trig
 from .player_emu import Inp, Player
 from .stream import MemReader, StreamPlayer
 
@@ -217,6 +218,8 @@ class Result:
         self.marks = []
         self.done = None
         self.tones = {}           # name -> player_emu result
+        self.trigs = {}           # trigger output -> player_emu result (as tones), [[triggers]]
+        self.pins = {}            # pin -> [(system time, level)]: its edges where the pin's register changes, G cycles
         self.players = {}         # name -> the player model after its last cycle (frames, rate, ...)
         self.avg = {}             # readout name -> averager bookkeeping (Q2Emu.averager)
         self.follow = {}          # feedback loop -> per window dict(window, updates, fires) (Q2Emu.follow)
@@ -238,6 +241,8 @@ class Q2Emu:
         self.toff = desc["timing"]["player_time_offset"]
         self.tone_names = [t["name"] for t in desc["tones"]]
         self.ro_names = [r["name"] for r in desc["readouts"]]
+        self.trigs = trig.triggers(desc)
+        self.nt, self.nro = len(self.tone_names), len(self.ro_names)
         self._tables = {}
         self._tpl = {r["name"]: {} for r in desc["readouts"]}
         self.model = None
@@ -278,7 +283,9 @@ class Q2Emu:
         return tb2
 
     def _tone(self, t):
-        return t if isinstance(t, int) else self.tone_names.index(t)
+        """The command target of a tone or a trigger output, by name or number."""
+        tr = trig.find(self.desc, t)
+        return tr["target"] if tr else t if isinstance(t, int) else self.tone_names.index(t)
 
     def result_bits(self, ctrl, der=()):
         """q2_bits' registers ([player] bits; Qick2Core.bits_config returns them): CTRL and the derived entries."""
@@ -375,6 +382,11 @@ class Q2Emu:
         if isinstance(tb, tuple):
             tb = tb[0]
         i = self._tone(tone)
+        if i >= self.nt:
+            if stream or opens:
+                raise ValueError("a trigger output plays no streams")
+            self._tables[i] = (cfg, tb)
+            return
         if ((self.desc["tones"][i].get("player") or {}).get("params") or {}).get("FRAMES"):
             tb = drv.fit_frames(tb, drv.frame_count(self.desc, i), drv.channel_name(self.desc, i))
             cfg = tb.cfg if tb.cfg.ledger else cfg
@@ -591,7 +603,7 @@ class Q2Emu:
             elif o == 0x38:
                 word = sum(v << (32 * i) for i, v in enumerate(st["staged"]))
                 R.pushes.append((t, value, word))
-                if value >= nt:
+                if nt <= value < nt + self.nro:
                     window(value, word, t, CDC_CMD[ck] + sl_ro)
             else:
                 raise Halt(f"write of conductor register 0x{o:x} not modelled")
@@ -601,7 +613,7 @@ class Q2Emu:
         for k, wv in enumerate(params or []):
             struct.pack_into("<I", cpu.mem, cd["memory_kb"] * 1024 - PARAMS_OFFSET + 4 * k, wv & 0xFFFFFFFF)
         for (t, tg, w) in self.ps_cmds:
-            if tg >= nt:
+            if nt <= tg < nt + self.nro:
                 window(tg, w, t, sl)
         try:
             while cpu.ninstr < max_instr:
@@ -614,22 +626,23 @@ class Q2Emu:
         # tone players on every command (PS and conductor), from their arrival times
         until = until or (now() + 2000)
         allcmd = [(t + CMD_DELAY + sl, tg, w) for (t, tg, w) in self.ps_cmds] + \
-                 [(t + CMD_DELAY + CDC_CMD[ck] + sl, tg, w) for (t, tg, w) in R.pushes if tg < nt]
-        allcmd = [x for x in allcmd if x[1] < nt]
+                 [(t + CMD_DELAY + CDC_CMD[ck] + sl, tg, w) for (t, tg, w) in R.pushes]
         fslots, fbits = self._follow_run(R.windows, R) if self._follow else ([], [])
         rbits = self._player_bits(R.windows, fbits) if self.desc.get("bits") else []
-        for i, name in enumerate(self.tone_names):
+        outs = list(enumerate(self.tone_names)) + [(x["target"], x["name"]) for x in self.trigs]
+        for i, name in outs:
             if i not in self._tables:
                 continue
+            tr = trig.find(self.desc, i) if i >= nt else None
             cfg, tb = self._tables[i]
             # a multi-tone block's player runs `lead` cycles ahead (its T_OFF): a command reaches it
             # that much later in its own time; its pulse times keep the others' meaning at the DAC
-            lead = self.desc["tones"][i].get("player", {}).get("lead", 0)
+            lead = 0 if tr else self.desc["tones"][i].get("player", {}).get("lead", 0)
             sched = sorted((t + self.toff + lead, w) for (t, tg, w) in allcmd if tg == i)
             if not sched:
                 continue
             t0 = sched[0][0] - 10
-            chirp, gramps = self.tone_ramps(i)
+            chirp, gramps = (False, False) if tr else self.tone_ramps(i)
             tbr = self._with_pipe(tb) if chirp else self._no_ramps(self._with_pipe(tb))
             if i in self._streams:
                 sb, op = self._streams[i]
@@ -657,9 +670,22 @@ class Q2Emu:
                 unsup = True
                 res.log = [(r[0], dataclasses.replace(r[1], frate=0, grate=0)) + tuple(r[2:]) if r[0] == "pulse" else r
                            for r in res.log]
-            R.tones[name] = res
-            R.tones[name].t0 = t0
+            res.t0 = t0
+            if tr:
+                R.trigs[name] = res
+                inv = [x in tr["invert"] for x in tr["pins"]]
+                ed = trig.edges(trig.records(res), len(tr["pins"]), sum(1 << k for k, x in enumerate(inv) if x))
+                dt = self.desc["timing"]["dac_latency"] - self.toff
+                for k, pin in enumerate(tr["pins"]):
+                    out, cur = [], int(inv[k])
+                    for t, lv in ed:
+                        if lv >> k & 1 != cur:
+                            cur = lv >> k & 1
+                            out.append((t + dt, cur))
+                    R.pins[pin] = out
+            else:
+                R.tones[name] = res
             R.unsupported[name] = unsup
         R.flags = {n: dict(late=r.flags.late, overlap=r.flags.overlap, stale=r.flags.stale, underrun=r.flags.underrun)
-                   for n, r in R.tones.items()}
+                   for n, r in {**R.tones, **R.trigs}.items()}
         return R

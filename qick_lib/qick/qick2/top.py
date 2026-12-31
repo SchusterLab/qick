@@ -27,6 +27,7 @@ from fractions import Fraction
 import numpy as np
 
 from . import player_drv as drv
+from . import trig
 
 SYS_ID = 0x51325450       # "Q2TP"
 
@@ -106,12 +107,13 @@ def ro_word_for(gen_word, fs_dac_mhz, fs_adc_mhz):
 
 
 def queue_limits(desc):
-    """{'starts': {tone index: startAt commands its player holds}, 'windows': {readout index:
+    """{'starts': {tone index (or trigger output's command target): startAt commands its player holds}, 'windows': {readout index:
     windows it holds}}: one more is dropped (player cmd_lost; readout flag dropped). From the
     description (tones[].player.start_queue, readouts[].window_queue); descriptions written
     before 2026-12-05 (images up to R) lack them and get the RTL defaults, 8 and 4. The player's
     params.FIFO (32) is its pulse-record FIFO to the generator, not a command limit."""
-    return dict(starts={t['index']: t['player'].get('start_queue', 8) for t in desc['tones']},
+    return dict(starts={**{t['index']: t['player'].get('start_queue', 8) for t in desc['tones']},
+                        **{t['target']: t['player']['start_queue'] for t in trig.triggers(desc)}},
                 windows={r['index']: r.get('window_queue', 4) for r in desc.get('readouts', [])})
 
 
@@ -239,6 +241,10 @@ class Qick2Core:
             want = av['AW'] | (av['RB'] << 8) | (av['RL'] << 16) | (int(av['mem'] == 'ultra') << 20) | (av['version'] << 24)
             if v != want:
                 p.append('averager %s: INFO 0x%08X, the description says 0x%08X' % (av['name'], v, want))
+        for t in trig.triggers(self.desc):
+            v, w = (self._dig(t['name']).read(trig.REGS[k]) for k in ('ID', 'INFO'))
+            if v != trig.DIG_ID or w != len(t['pins']) | t['delay_clocks'] << 8:
+                p.append('trigger output %s: ID 0x%08X, INFO 0x%08X, not %d pins with delay %d' % (t['name'], v, w, len(t['pins']), t['delay_clocks']))
         for c in self.desc.get('captures', []):
             if c.get('type') == 'q2_rawcap':
                 v = self.regions['cap%d' % c['index']].read(CAP_REGS['INFO'])
@@ -309,7 +315,37 @@ class Qick2Core:
                 return t
         raise KeyError('no tone %r; tones: %s' % (name_or_index, [t['name'] for t in self.desc['tones']]))
 
+    # ------------------------------------------------------------------ trigger outputs ([[triggers]], trig.py)
+    # player, player_cfg, load_tables, push and start_at take a trigger output's name (or its command target) like a tone's.
+    def trigger(self, name_or_target):
+        t = trig.find(self.desc, name_or_target)
+        if t is None:
+            raise KeyError('no trigger output %r; trigger outputs: %s' % (name_or_target, [t['name'] for t in trig.triggers(self.desc)]))
+        return t
+
+    def _dig(self, tr):
+        return self.regions['dig%d' % self.trigger(tr)['index']]
+
+    def trigger_force(self, tr, pins=(), levels=()):
+        """Hold ``pins`` of a trigger output at a level, whatever its pulses say: high for those in ``levels``, low for the rest of
+        ``pins`` (before the inversion of an active-low pin). trigger_force(tr) lets go of all. For cable checks."""
+        t = self.trigger(tr)
+        self._dig(tr).write(trig.REGS['FORCE'], trig.mask(t, pins) | (trig.mask(t, levels) << 16))
+
+    def trigger_invert(self, tr, pins=()):
+        """The active-low pins of a trigger output (all others active high), until the next load of the image (configuration: invert)."""
+        self._dig(tr).write(trig.REGS['INVERT'], trig.mask(self.trigger(tr), pins))
+
+    def trigger_levels(self, tr):
+        """{pin: level now} as driven, inversion included."""
+        t = self.trigger(tr)
+        v = self._dig(tr).read(trig.REGS['STATUS'])
+        return {p: v >> k & 1 for k, p in enumerate(t['pins'])}
+
     def player(self, tone):
+        tr = trig.find(self.desc, tone)
+        if tr:
+            return drv.Player(self.regions['tplayer%d' % tr['index']], channel=tr['name'])
         t = self.tone(tone)
         return drv.Player(self.regions['player%d' % t['index']], ledger=self.has_frames(t), nframes=self.frame_count(t['index']), channel=drv.channel_name(self.desc, t['index']))
 
@@ -399,6 +435,8 @@ class Qick2Core:
         so that the emulator predicts this image's flags. ``tone`` may be left out if every channel has the same number of
         frames; with it, an error about a frame names the channel."""
         pipe = self.desc.get('timing', {}).get('player_pipe', 12)
+        if tone is not None and trig.find(self.desc, tone):
+            return drv.default_cfg(pipe=pipe)
         if not self.desc['tones'] or not self.has_frames():
             return drv.default_cfg(pipe=pipe)
         counts = {t['name']: self.frame_count(t['index']) for t in self.desc['tones']}
@@ -422,6 +460,8 @@ class Qick2Core:
         ``stream``, ``opens``: stream blocks and what blocks open (images with [player] stream;
         player_drv.load_ops, stream_drv.py)."""
         p = self.player(tone)
+        if (stream or opens) and trig.find(self.desc, tone):
+            raise RuntimeError('a trigger output plays no streams')
         if (stream or opens) and not self.desc.get('stream'):
             raise RuntimeError('this image has no sequence streaming ([player] stream)')
         p.load(tables, stream=stream, opens=opens)
@@ -433,7 +473,10 @@ class Qick2Core:
         c = self.regions['cmd']
         for k in range(6):
             c.write(CMD_REGS['DATA0'] + 4 * k, (word >> (32 * k)) & 0xFFFFFFFF)
-        c.write(CMD_REGS['TARGET'], self.tone(tone)['index'] if target is None else target)
+        if target is None:
+            tr = trig.find(self.desc, tone)
+            target = tr['target'] if tr else self.tone(tone)['index']
+        c.write(CMD_REGS['TARGET'], target)
         c.write(CMD_REGS['PUSH'], 1)
         st = c.read(CMD_REGS['STATUS'])
         if st & 2:

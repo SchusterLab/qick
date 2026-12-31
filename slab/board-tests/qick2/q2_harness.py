@@ -486,6 +486,8 @@ class Q2Board:
         load = q2.load_tables
 
         def load_tables(tone, *a, **k):
+            if any(tone in (x['name'], x['target']) for x in self.desc.get('triggers', [])):
+                return load(tone, *a, **k)                              # pins, no DAC
             t = q2.tone(tone)
             if t['index'] not in getattr(self, 'playing', ()):          # the test named others, or none
                 if getattr(self, 'named', False) or (several_drives(self.desc) and not self.given):
@@ -719,10 +721,10 @@ class Q2Board:
             chain.set_filter(fc=fc / 1000.0, bw=bw / 1000.0, ftype='bandpass')
 
     def safe_off(self):
-        """Outputs off: every tone player held (no pulses), cards to maximum attenuation."""
-        for t in self.desc['tones']:
+        """Outputs off: every tone and trigger player held (no pulses, pins idle), cards to maximum attenuation."""
+        for t in [t['index'] for t in self.desc['tones']] + [t['target'] for t in self.desc.get('triggers', [])]:
             try:
-                self.q2.player(t['index']).hold(True)
+                self.q2.player(t).hold(True)
             except Exception:
                 pass
         if self.fake:

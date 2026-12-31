@@ -36,6 +36,13 @@ URAM_ROWS = (3, 4, 5, 6, 7)
 PAIR_COLS = (0, 3)
 SIDE_COLS = (4, 5)
 
+# PMOD pins of the ZCU216 (LVCMOS18), by the stock images' names (qick_tprocv2_216_standard/ios.xdc): there tProc trigger k
+# is PMOD0_<k>, and also in the lab image (the ports PMOD_LED*, slab_tprocv2_216/hdl/pmod_trig.v), so a trigger cable stays
+# where it is. PMOD1_0 is the external start input of the stock eval-board image: an output here.
+PMOD_PINS = {f"PMOD{h}_{k}": pin for h, pins in (("0", "G15 G16 H14 H15 G13 H13 J13 J14"), ("1", "L17 M17 M14 N14 M15 N15 M16 N16"))
+             for k, pin in enumerate(pins.split())}
+PMOD_IOSTANDARD = "LVCMOS18"
+
 
 def adc_row(tile):
     return tile

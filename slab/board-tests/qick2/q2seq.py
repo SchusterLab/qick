@@ -188,19 +188,20 @@ class Fake:
         words = list(self.m.words) + [0] * (1024 - len(self.m.words)) + ch.events
         r = em.run_conductor(words, params=ch.params(1), until=sum(x['period'] for x in ch.rows) + 20000, max_instr=60_000_000)
         off, T, why, shots = d['timing']['player_time_offset'], r.marks[0], [], []
-        got = {i: [dict(T=e.t + r.tones[d['tones'][i]['name']].t0 - off - T, t=e.t, tAbs=e.tAbs, freq=e.freq, phase=e.phase, gain=e.gain, env=e.env, dur=e.dur, frate=0, grate=0)
-                   for e in r.tones[d['tones'][i]['name']].pulses] if d['tones'][i]['name'] in r.tones else [] for i in ch.tables}
+        plays = {**r.tones, **r.trigs}
+        got = {i: [dict(T=e.t + plays[c.out_name(i)].t0 - off - T, t=e.t, tAbs=e.tAbs, freq=e.freq, phase=e.phase, gain=e.gain, env=e.env, dur=e.dur, frate=0, grate=0)
+                   for e in plays[c.out_name(i)].pulses] if c.out_name(i) in plays else [] for i in ch.tables}
         want, wins, at = {i: [] for i in ch.tables}, [], 0
         for x in ch.rows:
             for i, t, p in x['pulses'] + ([(i, t, p) for _, i, rec in x['decide'] for t, p in rec] if bit else []):
-                want[i].append((at + t, p['freq'], p['phase'], p['gain'], p['env'], p['dur']))
+                want[i].append((at + t, p.get('freq', 0), p.get('phase', 0), p['gain'], p.get('env', 0), p['dur']))
             wins += [at + w['t'] for w in x['wins']]
             at += x['period']
         for i in ch.tables:
             have = sorted((e['T'], e['freq'], (e['phase'] - e['freq'] * 16 * e['t']) % 2 ** 32, e['gain'], e['env'], e['dur']) for e in got[i])
             if have != sorted(want[i]):
                 j = next((j for j, (a, b) in enumerate(zip(have, sorted(want[i]))) if a != b), min(len(have), len(want[i])))
-                why.append('tone %s: %d pulses, %d planned; the first that differs: %s, planned %s' % (d['tones'][i]['name'], len(have), len(want[i]), have[j:j + 1], sorted(want[i])[j:j + 1]))
+                why.append('tone %s: %d pulses, %d planned; the first that differs: %s, planned %s' % (c.out_name(i), len(have), len(want[i]), have[j:j + 1], sorted(want[i])[j:j + 1]))
         if [w.T - T for w in r.windows] != sorted(wins):
             why.append('%d windows, %d planned, or at other times' % (len(r.windows), len(wins)))
         if [w.tag for w in r.windows] != ch.expected(1)[0]:
@@ -211,7 +212,7 @@ class Fake:
         key = 'on the emulator every pulse and window is the description\'s, no flag (reset bits %d)' % bit
         if why or key not in [x['name'] for x in self.m.res.checks]:
             self.m.res.check(key, not why, why, 'none')
-        off = {i: (T + d['timing']['player_time_offset'] - r.tones[d['tones'][i]['name']].t0) * 16 if d['tones'][i]['name'] in r.tones else 0 for i in ch.tables}
+        off = {i: (T + d['timing']['player_time_offset'] - plays[c.out_name(i)].t0) * 16 if c.out_name(i) in plays else 0 for i in ch.tables}
         return got, off
 
     def signal(self, w, reads, state):
@@ -238,7 +239,7 @@ class Fake:
             reads = [dict(e, base=((e['phase'] - e['freq'] * 16 * e['t']) % 2 ** 32) / 2 ** 32) for e in mine.get(rt, [])]
             rows.append((r, at, mine, reads))
             at += r['period']
-        tones = [i for i in ch.tables if i != rt] or [rt]
+        tones = [i for i in ch.tables if i != rt and i in plan.tones] or [rt]
         plain = [self.state_before(r, a, mine, tones, off, {}) for r, a, mine, reads in rows]
         k = 0
         for _ in range(passes):

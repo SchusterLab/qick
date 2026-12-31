@@ -16,6 +16,11 @@ Differences from a tProc image:
     128 of them allow, or 'trace_dt' (us) long; with 'shots' all bins are in one shot. 'x' is the start of each bin, 'dt' its length;
   * ro 'weights': labdev's (int16 columns i, q; the factor is q - j i, times 2^-16), one per readout clock (8 samples of the ADC, 3.6 ns at
     N = 36), or one per bin of an averaged or a per-shot trace of the same window;
+  * {'type': 'trigger', 'out': 'trig0', 'pins': [0], 'length': us, 'at': us} in 'seq' sets pins of a trigger output high ([[triggers]] of the
+    image; pins: positions or names, absent: all of the output's; length and at can be swept). 'at' (default 0, may be negative) counts from
+    the start of the pulse group before it (the pulse without 'at' that later ones refer to), or, after a delay, a measurement or
+    at the start, from where the next pulse would start. In ro 'with' it counts from the final readout's pulse. A trigger moves nothing
+    else: the items after it are where they would be without it. Pulses of one pin that overlap are one long pulse;
   * a reset's pi pulse comes read_wait + wait after its window, but not before DECIDE G cycles after it.
 What is not made raises ``Unsupported`` with its name, before anything plays."""
 import hashlib
@@ -23,6 +28,7 @@ import json
 
 import numpy as np
 
+from . import trig
 from .player_emu import Fixed, Tables                                            # noqa: F401  (Fixed: for users of the tables)
 
 EVENTS = 4096                     # byte offset of the event list in the conductor's RAM (s3_seq.c Q2_EVENTS)
@@ -58,6 +64,7 @@ RO_KEYS = {'gen', 'nqz', 'ch', 'freq', 'gain', 'length', 'pulse_length', 'trig_o
            'with', 'adc_freq', 'weights', 'mixer_freq', 'lo'}
 PULSE_KEYS = {'type', 'name', 'gen', 'nqz', 'style', 'freq', 'gain', 'phase', 'length', 'sigma', 'nsigma', 'at', 'same_as', 'span', 'taper', 'amp',
               'env_phase', 'drag', 'phrst', 'mixer_freq'}
+TRIG_KEYS = {'type', 'name', 'out', 'pins', 'length', 'at'}
 
 
 class Compiler:
@@ -101,6 +108,17 @@ class Compiler:
         if t.get('multi'):
             raise Unsupported('QICK II backend: tone %s is a multi-tone block' % t['name'])
         return t
+
+    def trig(self, x):
+        t = trig.find(self.desc, x) if x is not None else None
+        if t is None:
+            have = [t['name'] for t in trig.triggers(self.desc)]
+            raise ValueError('this image has no trigger output %r; it has %s' % (x, ', '.join(have) or 'none ([[triggers]] in its configuration)'))
+        return t
+
+    def out_name(self, t):
+        """The name of a player: a tone's index, or a trigger output's command target."""
+        return self.desc['tones'][t]['name'] if t < len(self.desc['tones']) else self.trig(t)['name']
 
     def readout(self, x):
         return self._find(self.desc['readouts'], x, 'readout')
@@ -265,7 +283,13 @@ class Compiler:
 
     def _scan(self):
         """Every shaped envelope first (the flat piece takes the rest); names of the pulses; what is refused."""
-        items = [s for s in self.cfg.get('seq', []) if s['type'] == 'pulse'] + list(self.ro.get('with') or [])
+        with_ = list(self.ro.get('with') or [])
+        for s in [s for s in self.cfg.get('seq', []) + with_ if s.get('type') == 'trigger']:
+            self._known(s, TRIG_KEYS, 'trigger')
+            trig.mask(self.trig(s.get('out')), s.get('pins'))
+            if 'length' not in s:
+                raise ValueError("a trigger item needs 'out' and 'length' (us)")
+        items = [s for s in self.cfg.get('seq', []) if s['type'] == 'pulse'] + [s for s in with_ if s.get('type') != 'trigger']
         if self.rst:
             items += [p for p in (self.rst['pi'], self.rst['ef']) if p]
         for s in items:
@@ -281,7 +305,7 @@ class Compiler:
                 self._known(s, {'type', 'freq', 'gain', 'phase', 'pulse_length'}, 'a measure item')
             elif s['type'] == 'acquire':
                 raise Unsupported("QICK II backend: 'acquire' items are not made yet")
-            elif s['type'] not in ('pulse', 'delay', 'reset'):
+            elif s['type'] not in ('pulse', 'delay', 'reset', 'trigger'):
                 raise ValueError('unknown sequence item type %r' % s['type'])
 
     def row(self, k, k2=0, part=0):
@@ -289,8 +313,17 @@ class Compiler:
         part: of a trace, which bins."""
         v = lambda x: value(x, k, self.steps, k2, self.steps2)                    # noqa: E731
         ro, g = self.ro, self.g
-        pulses, wins, decide, played = [], [], [], {}
+        pulses, wins, decide, played, trigs = [], [], [], {}, {}
         ref = end = 0
+
+        def trigger(s, at):
+            """A trigger item that counts from cycle `at`."""
+            t, a, n = self.trig(s['out']), at + self.cyc(float(v(s.get('at') or 0))), max(1, self.cyc(float(v(s['length']))))
+            if a < 0:
+                raise ValueError("a trigger on %s starts %.4f us before the shot: put a delay first" % (s['out'], -a / g))
+            trigs.setdefault(t['target'], []).append((a, n, trig.mask(t, s.get('pins'))))
+            if s.get('name'):
+                played[s['name']] = dict(length=n / g, at=(a - at) / g)
 
         def play(t, s, at, only_if=None):
             """A pulse item at cycle `at`: its end. only_if: number of the window whose bit decides."""
@@ -361,6 +394,8 @@ class Compiler:
                     at, group = ref, True
                 end = max(end, play(self.tone(p['gen']), p, at))
                 after = True
+            elif ty == 'trigger':
+                trigger(s, end + self.cyc(AFTER) if after and group is None else ref)
             elif ty == 'delay':
                 n = max(0, self.cyc(float(v(s['t']))))
                 if s.get('tag'):
@@ -394,7 +429,13 @@ class Compiler:
         for x in wins[-nw:]:
             x['kind'] = 'f'
         for p in ro.get('with') or []:
+            if p.get('type') == 'trigger':
+                trigger(p, ref)
+                continue
             end = max(end, play(self.tone(p['gen']), p, ref + self.cyc(float(v(p['at'])))))
+        for t, x in trigs.items():
+            pulses += [(t, a, dict(gain=m, dur=16 * n)) for a, n, m in trig.merge(x)]
+            end = max([end] + [a + n for a, n, _ in x])
         period = 2 * int(np.ceil((end + float(self.cfg.get('relax') or 0) * g) / 2)) + 200
         lead = max(LEAD, 2000 + SEND * nw) if 1 < nw <= self.adc.get('window_queue', 4) else LEAD
         if lead > LEAD:                                                          # sent early enough, and a shot's windows only once the last one's have run
@@ -411,7 +452,7 @@ class Compiler:
             x.sort()
             for a, b in zip(x, x[1:]):
                 if b[0] < a[1]:
-                    raise ValueError('two pulses on tone %s overlap: %.4f us and %.4f us after the shot\'s start' % (self.desc['tones'][t]['name'], a[0] / self.g, b[0] / self.g))
+                    raise ValueError('two pulses on tone %s overlap: %.4f us and %.4f us after the shot\'s start' % (self.out_name(t), a[0] / self.g, b[0] / self.g))
         w = sorted((x['t'], x['length']) for x in wins)
         if any(b[0] < a[0] + a[1] - 1e-6 for a, b in zip(w, w[1:])):
             raise ValueError('two readout windows overlap')
@@ -532,13 +573,16 @@ class Plan:
         for ch in self.chunks:
             ch.finish(player_cfg)
         self.envelopes = {t: np.concatenate(e['data']) for t, e in c.env.items()}
-        self.tones = sorted({t for ch in self.chunks for t in ch.tables})
+        players = sorted({t for ch in self.chunks for t in ch.tables})
+        self.tones, self.trigs = [t for t in players if t < len(desc['tones'])], [t for t in players if t >= len(desc['tones'])]
         self.freqs = {}                                                          # per DAC channel, for its Nyquist zone
         for ch in self.chunks:
-            for t, p in ch.pulses.items():
+            for t in set(ch.pulses) & set(self.tones):
                 self.freqs.setdefault(desc['tones'][t]['channel'], set())
         for r in self.rows:
             for name, p in r['played'].items():
+                if 'freq' not in p:                                              # a trigger
+                    continue
                 s = c.names.get(name)
                 self.freqs[(c.tone(s['gen']) if s else c.read)['channel']].add(p['freq'])
 

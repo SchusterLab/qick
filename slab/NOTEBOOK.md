@@ -3307,3 +3307,14 @@ So on hardware the new generator's case rests on what it costs and enables (fewe
   shot to shot. A trace of N bins takes N / 16 times the shots, which an image with an averager would save.
 - Weights use the readout's own weight memory (one per 8 ADC samples, 1024 at most), in labdev's columns and scale; a reset can decide on a weighted result.
 - Checked on the emulator and the simulated qubit only.
+
+## 2026-12-30 Trigger outputs in QICK II
+
+- A trigger output is a tone player with pins in place of the generator, so triggers have blocks, loops, slots, branches and flags without a second
+  scheduler. Note: `slab/notes/qick2-triggers.md`.
+- The pins change in the clock in which a DAC word of the same player time leaves the core. What the RF-DAC adds after that is not measured.
+- Output registers in the I/O blocks would have had 0.03 ns between pins instead of 0.23 ns, and setup timing passed; only the pulse-width report
+  showed that these banks need a clock period of 8 ns or more. Worth reading that report for any output at G.
+- A branch in a player needs its result bit written after its block began. A bit written earlier counts as stale (as designed); the first version
+  of the bench had it wrong.
+- Next: a full build and a scope: offset to a DAC pulse, jitter, rise time.

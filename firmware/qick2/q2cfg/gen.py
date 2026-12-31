@@ -130,6 +130,21 @@ def player_params(t, c):
     return prm
 
 
+TRIG_FIXED = 11        # G cycles from the player time of a slim player to q2_dig's pins, without its DLY (run_core.py)
+
+
+def trigger_params(c):
+    """Of a trigger output: (qick2_player_axi parameters, q2_dig's DLY). Always the slim player. Its time is the tones' own
+    (same T_OFF rule, so the same offset to system time in every image) and its pins change when a DAC word of the same
+    player time leaves q2_core (timing.dac_latency, counted from the player time; so is TRIG_FIXED, whatever T_OFF is)."""
+    prm = dict(PLAYER, SLIM=1, PASS=0)
+    if schema.player_slim(c):
+        prm["T_OFF"] -= schema.SLIM_CLOCKS
+    if schema.player_bits(c):
+        prm.update(BITS=1)
+    return prm, timing(c)["dac_latency"] - TRIG_FIXED
+
+
 def wave_width(t):
     """Bits of tone t's wave word: 240 with ramps (frate, grate), else the v6 word's 160."""
     return 240 if t.get("ramps") else 160
@@ -151,6 +166,7 @@ SOURCES_RO = ["ip/qick2_readout_v1/src/qick2_ro_pkg.sv", "ip/qick2_readout_v1/sr
               "ip/qick2_readout_v1/src/qick2_readout.sv", "qick2/hdl/q2_ro.sv"]
 SOURCES_STREAM = ["qick2/hdl/q2_stream_ch.sv", "qick2/hdl/q2_stream_rd.sv", "qick2/hdl/q2_stream.sv"]
 SOURCES_BITS = ["qick2/hdl/q2_bits.sv"]
+SOURCES_TRIG = ["qick2/hdl/q2_dig.sv"]
 SOURCES_FOLLOW = ["qick2/hdl/q2_follow.sv"]
 SOURCES_SYNC = ["qick2/hdl/q2_sysref_div.sv", "qick2/hdl/q2_clktree.sv", "qick2/hdl/q2_clkregs.sv"]
 SOURCES_COND = ["qick2/hdl/q2_helper.sv", "qick2/hdl/riscq/rq_np_zicond_mulreg.v", "qick2/hdl/q2_cond.sv",
@@ -243,6 +259,9 @@ def plan(c):
         regions.append(dict(region=160 + i, name=f"ro{i}", type="q2_ro", readout=i))
         if ro.get("averager"):
             regions.append(dict(region=192 + i, name=f"avg{i}", type="q2_avg", readout=i))
+    for i, tr in enumerate(schema.triggers(c)):
+        regions += [dict(region=240 + 2 * i, name=f"tplayer{i}", type="qick2_player_axi", trigger=i),
+                    dict(region=241 + 2 * i, name=f"dig{i}", type="q2_dig", trigger=i)]
     assert len({r["region"] for r in regions}) == len(regions) and all(r["region"] < 256 for r in regions)
     for r in regions:
         r["addr"] = Q2_BASE + (r["region"] << 16)
@@ -250,7 +269,11 @@ def plan(c):
                      nw=ro["weight_clocks"].bit_length() - 1, tl=ro["templates"].bit_length() - 1,
                      fd=ro["results"].bit_length() - 1, qd=ro.get("window_queue", 4), avg=ro.get("averager"))
                 for i, ro in enumerate(c.get("readouts", []))]
-    return dict(clocks=ck, tones=tones, readouts=readouts, dac_blocks=dac_blocks, adc_blocks=adc_blocks, dac_tiles=dac_tiles,
+    # trigger outputs come after the readouts, so the other command targets keep their numbers
+    trigs = [dict(index=i, target=len(tones) + len(readouts) + i, name=tr["name"], pins=tr["pins"],
+                  inv=sum(1 << k for k, x in enumerate(tr["pins"]) if x in tr.get("invert", [])))
+             for i, tr in enumerate(schema.triggers(c))]
+    return dict(clocks=ck, tones=tones, readouts=readouts, triggers=trigs, dac_blocks=dac_blocks, adc_blocks=adc_blocks, dac_tiles=dac_tiles,
                 adc_tiles=adc_tiles, filler_dac=filler_dac, filler_adc=filler_adc, g_tile=g_tile, regions=regions)
 
 
@@ -267,7 +290,9 @@ def gen_core(c, P):
     NT, NS = len(tones), len(regs)
     ROs = P["readouts"]
     NR = len(ROs)
-    NTT = NT + NR                       # command targets: tones, then readouts
+    TRs = P["triggers"]
+    NTT = NT + NR + len(TRs)            # command targets: tones, then readouts, then trigger outputs
+    NPL = NT + len(TRs)                 # players (of q2_bits): tones, then trigger outputs
     RW = schema.result_bits(c)          # conductor result word: 16, or 32 with more than 16 readouts
     IW = RW.bit_length() - 1
     nch = len(c["channels"])
@@ -300,6 +325,8 @@ def gen_core(c, P):
         ports.append(f"output wire [255:0] dac{d}_tdata")
     for ad in P["adc_blocks"]:
         ports.append(f"input  wire [127:0] adc{ad}_tdata")
+    for t in TRs:
+        ports.append(f"output wire [{len(t['pins']) - 1}:0] trig{t['index']}_pin")
     STR = schema.player_stream(c)
     if STR:
         ports += ["input  wire mclk", "input  wire mresetn", "input  wire mcalib", "output wire [31:0] str_araddr",
@@ -317,10 +344,11 @@ def gen_core(c, P):
     # block across the device (build I: g_rs -> player t_now, -0.145 ns, 1.5 ns of route);
     # every block leaves reset one G later, all together
     grs = ["sys", "cmd", "cond", "core"] + [f"p{t['index']}" for t in P["tones"]] + \
-          [f"g{t['index']}" for t in P["tones"]] + [f"ro{r['index']}" for r in P.get("readouts", [])]
+          [f"g{t['index']}" for t in P["tones"]] + [f"ro{r['index']}" for r in P.get("readouts", [])] + \
+          [f"{x}{t['index']}" for t in TRs for x in ("tp", "td")]
     SL = schema.cmd_slice_clocks(c)     # conductor.cmd_slice: a register slice per command target
     if SL:
-        grs += [f"k{k}" for k in range(len(P["tones"]) + len(P.get("readouts", [])))]
+        grs += [f"k{k}" for k in range(NTT)]
     # ... each fed by one of a few copies of the synchroniser's last stage (same cycle), one per
     # GRF blocks: that stage alone, held at the synchroniser, was 1.6 ns of wire from the far blocks
     GRF = 6
@@ -381,7 +409,7 @@ def gen_core(c, P):
     a("wire clr_g;")
     BITS = schema.player_bits(c)
     if BITS:
-        a(f"wire [16*{NT}-1:0] pb_we, pb_wd; wire two_on;   // readout results to the players (q2_bits)")
+        a(f"wire [16*{NPL}-1:0] pb_we, pb_wd; wire two_on;   // readout results to the players (q2_bits)")
     FOL = schema.follow_loops(c)
     if FOL:
         a(f"wire [{NT - 1}:0] fo_v; wire [2:0] fo_i; wire [31:0] fo_d;   // slot writes of the feedback loops (q2_follow)")
@@ -398,7 +426,8 @@ def gen_core(c, P):
     a("")
     if NTT:
         a("// ---------------------------------------------------------------- command port (software)")
-        a(f"// targets 0..{NT - 1}: tone players; {NT}..{NTT - 1}: readouts" if NR else f"// targets 0..{NT - 1}: tone players")
+        a((f"// targets 0..{NT - 1}: tone players; {NT}..{NT + NR - 1}: readouts" if NR else f"// targets 0..{NT - 1}: tone players")
+          + (f"; {NT + NR}..{NTT - 1}: trigger outputs" if TRs else ""))
         a(f"wire [{NTT}*168-1:0] cmd_tdata;")
         a(f"wire [{NTT}-1:0] cmd_tvalid, cmd_tready;")
         a(f"q2_cmd_sw #(.NT({NTT})) u_cmd (.aclk(aclk), .aresetn({RB}), {axi(idx['cmd'], prefix='s_')},")
@@ -532,6 +561,28 @@ def gen_core(c, P):
         a(f"   .m_axis_tready(1'b1), .m_axis_tvalid(tone{i}_tvalid), .m_axis_tdata(tone{i}_tdata),")
         a(f"   .t_clk(gclk), .t_time_abs(t_now)" + (f", .t_time_zero(t_zero[{tones.index(t)}])" if tzf else "") + ");")
         a("")
+    for t in TRs:
+        i, tg = t["index"], t["target"]
+        prm, dly = trigger_params(c)
+        prm = ", ".join(f".{k}({v})" for k, v in prm.items())
+        if schema.player_start_queue(c) != 8:
+            prm += f", .CMDQ({schema.player_start_queue(c)})"
+        a(f"// ---------------------------------------------------------------- trigger output {i}: {t['name']} (command target {tg}), pins {', '.join(t['pins'])}")
+        a(f"wire [159:0] twave{i}_tdata; wire twave{i}_tvalid, twave{i}_tready;")
+        a(f"qick2_player_axi #({prm}) u_tplayer{i} (")
+        a(f"   .s_axi_aclk(aclk), .s_axi_aresetn({RB}), {axi(idx['tplayer%d' % i], aw=8, prot=True)},")
+        a(f"   .aclk(gclk), .aresetn(gr_tp{i}),")
+        a(f"   .s_cmd_axis_tdata(pc_tdata[168*{tg} +: 168]), .s_cmd_axis_tvalid(pc_tvalid[{tg}]), .s_cmd_axis_tready(pc_tready[{tg}]),")
+        a(f"   .m_wave_axis_tdata(twave{i}_tdata), .m_wave_axis_tvalid(twave{i}_tvalid), .m_wave_axis_tready(twave{i}_tready),")
+        a("   .t_clk(gclk), .t_time_abs(t_now)" + (f", .ro_we(pb_we[16*{NT + i} +: 16]), .ro_wd(pb_wd[16*{NT + i} +: 16])" if BITS else "") + ");")
+        if schema.player_pipe(c) != 12:
+            a(f"defparam u_tplayer{i}.player.PIPE = {schema.player_pipe(c)};")
+        np_ = len(t["pins"])
+        a(f"// its pins change when a DAC word of the same player time leaves this module (timing.dac_latency {timing(c)['dac_latency']})")
+        a(f"q2_dig #(.NP({np_}), .DLY({dly}), .INV({np_}'d{t['inv']})) u_dig{i} (.aclk(aclk), .aresetn({RB}), {axi(idx['dig%d' % i], aw=8, prefix='s_')},")
+        a(f"   .gclk(gclk), .gresetn(gr_td{i}), .s_wave_tdata(twave{i}_tdata), .s_wave_tvalid(twave{i}_tvalid), .s_wave_tready(twave{i}_tready),")
+        a(f"   .pin(trig{i}_pin));")
+        a("")
     flags = []
     for ci, ch in enumerate(c["channels"]):
         ts = [t for t in tones if t["channel"] == ci]
@@ -622,7 +673,7 @@ def gen_core(c, P):
             a("   .gclk(gclk), .g_redge(g_redge), .gresetn(gr_core), .fb_v(fw_fv), .fb_b(fw_fb), .sb_v(fw_sv), .sb_b(fw_sb), .fb_i(fw_fi), .sb_i(fw_si),")
             a("   .fo_v(fo_v), .fo_i(fo_i), .fo_d(fo_d));")
         cf = lambda k, x: "{" + fk(k) + cat(x)[1:]                                                         # noqa: E731
-        a(f"q2_bits #(.NT({NT}), .NR({NR + FOL}), .KD({schema.BITS_DERIVED})) u_bits (.aclk(aclk), .aresetn({RB}), {axi(idx['bits'], prefix='s_')},")
+        a(f"q2_bits #(.NT({NPL}), .NR({NR + FOL}), .KD({schema.BITS_DERIVED})) u_bits (.aclk(aclk), .aresetn({RB}), {axi(idx['bits'], prefix='s_')},")
         a(f"   .gclk(gclk), .gresetn(gr_core), .fb_v({cf('fv', 'ro#_fb')}), .fb_b({cf('fb', 'ro#_bit')}), .sb_v({cf('sv', 'ro#_sb')}), .sb_b({cf('sb', 'ro#_bit2')}),")
         a(f"   .fb_i({cf('fi', 'ro#_tag[3:0]')}), .sb_i({cf('si', 'ro#_tag[12:9]')}), .two(two_on), .pb_we(pb_we), .pb_wd(pb_wd));")
         a("")
@@ -686,6 +737,8 @@ def gen_top(c, P):
               "output wire [1:0] CLK104_CLK_SPI_MUX_SEL_LS"]
     if rfb:
         ports += [f"output wire {p}" for p in RFB_OUT] + [f"input  wire {p}" for p in RFB_IN]
+    for t in P["triggers"]:
+        ports += [f"output wire {x}" for x in t["pins"]]
     TS = schema.tile_sync(c)
     if TS:
         ports += ["input  wire pl_clk_p", "input  wire pl_clk_n", "input  wire pl_sysref_p", "input  wire pl_sysref_n"]
@@ -837,6 +890,7 @@ def gen_top(c, P):
                 (",\n   .clk_ok(clk_ok), .blk_rstn(blk_rstn), .clk_status(clk_status), .clk_rst_req(clk_rst_req)" if TS else "") +
                 "".join(f",\n   .dac{d}_tdata(dac{d}_tdata)" for d in P["dac_blocks"]) +
                 "".join(f",\n   .adc{ad}_tdata(adc{ad}_tdata)" for ad in P["adc_blocks"]) +
+                "".join(f",\n   .trig{t['index']}_pin({{{', '.join(reversed(t['pins']))}}})" for t in P["triggers"]) +
                 (f",\n   .mclk(mclk), .mresetn({'mresetn_b' if TS else 'mresetn'}), .mcalib(mcalib), .str_araddr(str_araddr), .str_arvalid(str_arvalid), "
                  ".str_arready(str_arready),\n   .str_rdata(str_rdata), .str_rresp(str_rresp), .str_rlast(str_rlast), "
                  ".str_rvalid(str_rvalid)" if STR else "") + ");")
@@ -1198,7 +1252,7 @@ def gen_xdc(c, P):
             f"-to [get_cells -hier -regexp -filter {{NAME =~ \".*/u_player{t['index']}/(wd|wa|pt_we|st_we|bt_we|tt_we|sp_we|dp_we)_reg.*\" && IS_SEQUENTIAL}}] 4.0",
             f"set_bus_skew -from [get_cells -hier -regexp -filter {{NAME =~ \".*/u_player{t['index']}/snap_r_reg.*\" && IS_SEQUENTIAL}}] "
             f"-to [get_cells -hier -regexp -filter {{NAME =~ \".*/u_player{t['index']}/s_axi_rdata_reg.*\" && IS_SEQUENTIAL}}] 5.0",
-            )] + [
+            )] + trigger_xdc(P) + [
             "# PS pl_clk1 (2 MHz) drives only the gated TWOMHZ output: no timed path",
             "set_false_path -to [get_ports TWOMHZ_1V8_PWR_SYNC]" if rfb else "",
             ] + ([
@@ -1238,6 +1292,38 @@ def gen_xdc(c, P):
             "set_false_path -to [get_pins -hier -filter {NAME =~ */g_rs_reg*/CLR || NAME =~ */r_rs_reg*/CLR || NAME =~ *ag_s_reg*/CLR || NAME =~ *ar_s_reg*/CLR}]",
             ]
     return "\n".join(out) + "\n"
+
+
+TRIG_PAD_NS = 4.0
+TRIG_XDC_NOTE = [
+    "# Nothing that shares a clock with this chip reads these pins, so there is no setup or hold time to meet (no output delay).",
+    "# What matters is that the time from G to the pin is short and does not change from build to build, and that the pins of an",
+    "# output change together: hence a bound on register-to-pad delay instead of a false path, which would let a register sit",
+    "# anywhere. The last register drives only its pad, so the placer is free to put it near. It stays in the fabric: the registers",
+    "# in the I/O blocks of these banks need a clock period of 8 ns or more. Placed and routed at",
+    "# 553 MHz the slowest path was 3.1 ns, 0.2 ns of it between pins (slab/sim/qick2_trig/pads.tcl); 2.0 ns is the pad."]
+
+
+def trigger_xdc(P):
+    """Pins and timing of the trigger outputs ([[triggers]]); nothing without them."""
+    if not P["triggers"]:
+        return []
+    pins = [x for t in P["triggers"] for x in t["pins"]]
+    out = ["# trigger outputs ([[triggers]]): PMOD pins, 1.8 V"]
+    for x in pins:
+        out += [f"set_property PACKAGE_PIN {board.PMOD_PINS[x]} [get_ports {x}]",
+                f"set_property -dict {{IOSTANDARD {board.PMOD_IOSTANDARD} SLEW FAST DRIVE 12}} [get_ports {x}]"]
+    ports = "[get_ports {" + " ".join(pins) + "}]"
+    out += TRIG_XDC_NOTE + [
+        f"set_max_delay -datapath_only -from [get_cells -hier -filter {{NAME =~ *u_dig*/pin_q_reg* && IS_SEQUENTIAL}}] -to {ports} {TRIG_PAD_NS}"]
+    for t in P["triggers"]:
+        i = t["index"]
+        out += ["# the bus-skew bounds of its player, as for the tones'",
+            f"set_bus_skew -from [get_cells -hier -regexp -filter {{NAME =~ \".*/u_tplayer{i}/(data_r|sel_r|addr_r)_reg.*\" && IS_SEQUENTIAL}}] "
+            f"-to [get_cells -hier -regexp -filter {{NAME =~ \".*/u_tplayer{i}/(wd|wa|pt_we|st_we|bt_we|tt_we|sp_we|dp_we)_reg.*\" && IS_SEQUENTIAL}}] 4.0",
+            f"set_bus_skew -from [get_cells -hier -regexp -filter {{NAME =~ \".*/u_tplayer{i}/snap_r_reg.*\" && IS_SEQUENTIAL}}] "
+            f"-to [get_cells -hier -regexp -filter {{NAME =~ \".*/u_tplayer{i}/s_axi_rdata_reg.*\" && IS_SEQUENTIAL}}] 5.0"]
+    return out
 
 
 def sync_clocks():
@@ -1594,6 +1680,18 @@ def gen_description(c, P, seg, uid):
                              RB=av["rb"], mem=av["mem"], RL=schema.AVG_RL, evd=schema.AVG_EVD, version=1,
                              entries=1 << av["aw"], rows_max=1 << av["rb"], presum_max=16, shift_max=15,
                              sum_bits=dict(I=40, Q=40, P=64), r_MHz=ck["R_MHz"]))
+    trs = []
+    for t in P["triggers"]:
+        prm, dly = trigger_params(c)
+        trs.append(dict(index=t["index"], name=t["name"], target=t["target"], pins=t["pins"],
+                        invert=[x for k, x in enumerate(t["pins"]) if t["inv"] >> k & 1], pattern="pulse gain, bit k = pins[k] high",
+                        player=dict(addr=reg[f"tplayer{t['index']}"]["addr"], params=dict(prm, CMDQ=schema.player_start_queue(c)),
+                                    start_queue=schema.player_start_queue(c), lead=0),
+                        regs=reg[f"dig{t['index']}"]["addr"], delay_clocks=dly,
+                        # When the pin moves, seen from the DAC output of a pulse with the same player time. Both leave q2_core in the
+                        # same G cycle; the RF-DAC's data path then takes longer than the pad, so the pin is early by this much.
+                        dac_minus_pin_ns=dict(value=0.0, measured=False, note="not measured: the pin is earlier than the pulse by the RF-DAC's latency"),
+                        version=1))
     flags = {f"clip{i}": f"channel {ch['name']} clipped (sum of its tones beyond full scale)"
              for i, ch in enumerate(c["channels"])}
     for r in ros:
@@ -1621,6 +1719,7 @@ def gen_description(c, P, seg, uid):
                            version=1)} if schema.player_stream(c) else {}),
         **({"bits": dict(regs=reg["bits"]["addr"], derived=schema.BITS_DERIVED, direct_clocks=4, derived_clocks=9,
                          version=1)} if schema.player_bits(c) else {}),
+        **({"triggers": trs} if trs else {}),
         **({"follow": dict(regs=reg["follow"]["addr"], loops=schema.follow_loops(c), log=512, version=1)} if schema.follow_loops(c) else {}),
         conductor=dict(c["conductor"], regs=reg["cond"]["addr"]) if c.get("conductor") else None,
         config=c)
@@ -1671,6 +1770,10 @@ def gen_c_header(c, P):
               "#define q2_frame_prepare(tone, k, v) do { Q2_FRAME_CHECK(tone, k); (q2_frame_prepare)(tone, k, v); } while (0)"]
     for r in P["readouts"]:
         L.append(f"#define Q2_RO_{ident(r['name'])} {r['target']}   /* command target of readout {r['index']}, ADC {r['adc']} */")
+    if P["triggers"]:
+        L.append(f"#define Q2_NTRIG {len(P['triggers'])}")
+    for t in P["triggers"]:
+        L.append(f"#define Q2_TRIG_{ident(t['name'])} {t['target']}   /* command target of trigger output {t['index']}, pins {', '.join(t['pins'])} */")
     # Defaults the conductor programs use, chosen by position as the board-test scripts choose them
     # (channel 0's first and last tones, readout 0, the first averager's readout), not by name: on a
     # build whose readout 0 is not called ro0 a name-chosen default drives a different readout.
@@ -1753,6 +1856,7 @@ def generate(c, outdir, uid=None, src_at=None):
             (["qick2/hdl/q2_rawcap.sv"] if any(cp.get("type") == "q2_rawcap" for cp in c["captures"]) else []) + \
             (["qick2/hdl/q2_axis_skid.sv"] if schema.cmd_slice_clocks(c) else []) + \
             (SOURCES_STREAM if schema.player_stream(c) else []) + (SOURCES_BITS if schema.player_bits(c) else []) + \
+            (SOURCES_TRIG if schema.triggers(c) else []) + \
             (SOURCES_FOLLOW if schema.follow_loops(c) else []) + (SOURCES_SYNC if schema.tile_sync(c) else [])
     pending = dict(src_at or {})
     for s in SOURCES_CORE + extra + (SOURCES_RO if c.get("readouts") else []) + (SOURCES_COND if c.get("conductor") else []) + (SOURCES_TOP if c["rf_board"]["present"] else []):

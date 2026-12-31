@@ -43,6 +43,9 @@ BLOCKS = {
     "bits": dict(res=(536, 500, 0, 0, 0), src="LUT measured, routed in g1-bfg1-branch (two players, one readout); FF est", clock="G", slack=None),
     "follow": dict(res=(1200, 1900, 1, 0, 3), src="the loop measured alone out of context (886 LUT, 695 FF, 3 DSP, 0.5 BRAM); registers and crossing est", clock="R", slack=1.22),
     "bits_readout": dict(res=(60, 90, 0, 0, 0), src="est (second threshold and its bit index)", clock="R", slack=None),
+    # [[triggers]]: a slim player (what only a generator needs is trimmed) and q2_dig with eight pins
+    "trigger": dict(res=(4242 + 134, 8073 + 246, 11.5, 0, 12), src="measured, routed OOC at 553 MHz on the PMOD pads "
+                    "(slab/notes/qick2-triggers.md)", clock="G", slack=0.145),
     # the generator with SLIM = 1, N = 12
     "generator_slim": dict(res=(1932, 9546, 12, 8, 82), src="measured, routed OOC at 537.6 MHz (slab/notes/qick2-lean.md)",
                            clock="G", slack=0.405),
@@ -206,12 +209,15 @@ def estimate(c):
             tb = 0 if av["mem"] == "ultra" else (1 << av["aw"]) * 144 / 36864
             rows.append((f"averager on {ro['name']} (2^{av['aw']} entries, {av['mem']})", 1,
                          (r[0], r[1], r[2] + tb, board.avg_uram(av["aw"], av["mem"]), r[4])))
+    ntrig = len(c.get("triggers") or [])
+    if ntrig:
+        rows.append(("trigger output (player and pins)", ntrig, BLOCKS["trigger"]["res"]))
     if c.get("conductor"):
         r = BLOCKS["conductor"]["res"]
         mem = c["conductor"]["memory_kb"] / 16 * 4.5
         rows.append(("conductor (RISC-Q + helper registers)", 1, (r[0], r[1], mem, 0, r[4])))
         if c["conductor"].get("cmd_slice"):
-            nt = sum(len(ch["tones"]) for ch in c["channels"])
+            nt = sum(len(ch["tones"]) for ch in c["channels"]) + ntrig
             nro = len(c.get("readouts", []))
             rows.append(("command slices to players (conductor.cmd_slice)", nt, BLOCKS["cmd_slice_player"]["res"]))
             if nro:
@@ -250,6 +256,8 @@ def estimate(c):
     if any(ch.get("output_options") for ch in c["channels"]):
         risks.append(("output options", gl, "medium" if slow else "high",
                       "+0.006 ns routed out of context at 537.6 MHz (measured); worst path the dither add into the lane's offset"))
+    if ntrig:
+        risks.append(("trigger outputs", gl, "medium", "+0.145 ns routed out of context at 553 MHz, the player at the PMOD pads' end of the device (measured)"))
     if c.get("conductor"):
         risks.append(("conductor", gl if c["conductor"].get("clock") == "G" else rl, hi if c["conductor"].get("clock") == "G" else "low", "+0.012 ns out of context as a system (measured)"))
     if c.get("readouts"):
