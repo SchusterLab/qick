@@ -319,6 +319,14 @@ def train(**k):
                      slot=0.08, matrix=[[0.1, 1.36, -0.5], [-1.415, 0, 2.0], [3.0, 0, 0]]), **k)
 
 
+def test_a_long_train_is_one_block_repeated(images, tmp_path):
+    """Far more pulses than the tables hold; before it and after it, pulses of the same tone that belong to the same event."""
+    on = dict(gauss("near"), gen="coupler.a", freq=868.4)
+    c = lambda n, order=[0, 1, 2]: dict(ro=RO, seq=[gauss("pi"), on, train(cycles=n, order=order), dict(on, name="far"), train(cycles=3, name="tr2"), gauss("back")], reps=2, relax=5)      # noqa: E731
+    d = go(images, tmp_path, [c(500), c(700, [0, 1, 2, 2, 1, 0]), c(1)])          # (q2seq compares pulse by pulse and counts them)
+    assert len(d) == 3
+
+
 def test_a_train_with_its_phases_in_the_frames(images, tmp_path):
     """The emulator plays every pulse with the phase that is written out here by hand; the phases in the tables come to the same."""
     from qick.qick2 import seq

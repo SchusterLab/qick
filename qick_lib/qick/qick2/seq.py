@@ -36,7 +36,7 @@ import json
 import numpy as np
 
 from . import trig
-from .player_emu import Fixed, Tables                                            # noqa: F401  (Fixed: for users of the tables)
+from .player_emu import Fixed, Tables
 
 EVENTS = 4096                     # byte offset of the event list in the conductor's RAM (s3_seq.c Q2_EVENTS)
 PARAMS = 2048                     # the RAM's end that is not ours (parameters, stack)
@@ -352,7 +352,7 @@ class Compiler:
         part: of a trace, which bins."""
         v = lambda x: value(x, k, self.steps, k2, self.steps2)                    # noqa: E731
         ro, g = self.ro, self.g
-        pulses, wins, decide, played, trigs, ledger = [], [], [], {}, {}, {}        # ledger: (tone, cycle) -> phase, where a frame holds it
+        pulses, wins, decide, played, trigs, ledger, loops = [], [], [], {}, {}, {}, []      # ledger: (tone, cycle) -> phase, where a frame holds it
         ref = end = 0
 
         def trigger(s, at):
@@ -379,9 +379,11 @@ class Compiler:
                     raise ValueError('train %r: pulse %d takes %d cycles and %d phase updates, the slot has %d' % (s['name'], b, n, len(upd), slot))
                 recs.append((rec, [(last + 1 + j, a) for j, a in enumerate(upd)]))
             if frames and cycles:
-                if at < np_ + 1:
-                    raise ValueError('train %r: put a delay of %.3f us or more first' % (s['name'], (np_ + 1) / g))
-                pulses.extend((i, at - np_ + a, dict(gain=0, dur=0, frame=a, inc=0, when='set')) for a in range(np_))
+                if at < np_ + 9:
+                    raise ValueError('train %r: put a delay of %.3f us or more first' % (s['name'], (np_ + 9) / g))
+                pulses.extend((i, at - np_ - 8 + a, dict(gain=0, dur=0, frame=a, inc=0, when='set')) for a in range(np_))
+            if frames and cycles > 1 and 8 <= len(s['order']) * slot < 60000:    # one block, repeated
+                loops.append((i, at, len(s['order']) * slot, cycles))
             for c in range(cycles):
                 for j, b in enumerate(s['order']):
                     t0 = at + (c * len(s['order']) + j) * slot
@@ -396,7 +398,11 @@ class Compiler:
                     pulses.extend((i, t0 + a0, dict(gain=0, dur=0, frame=a, inc=m[a][b], when='after')) for a0, a in upd)
                     led = [(x + m[a][b]) % 2 ** 32 for a, x in enumerate(led)]
             played[s['name']] = dict(cycles=cycles, slot=slot / g)
-            return at + cycles * len(s['order']) * slot
+            end = at + cycles * len(s['order']) * slot
+            if frames and cycles:                                                # the tone's other pulses are in frame 0: leave it at zero
+                pulses.append((i, end, dict(gain=0, dur=0, frame=0, inc=0, when='set')))
+                end += 2
+            return end
 
         def play(t, s, at, only_if=None):
             """A pulse item at cycle `at`: its end. only_if: number of the window whose bit decides."""
@@ -532,7 +538,7 @@ class Compiler:
         if lead > LEAD:                                                          # sent early enough, and a shot's windows only once the last one's have run
             period = max(period, 2 * (max(int(np.ceil(x['t'] + x['length'])) for x in wins) // 2) + lead + 1000)
         self._check(pulses, decide, wins)
-        return dict(lead=lead, ledger=ledger, pulses=pulses, decide=decide, wins=wins, period=period, played=played, tags=tags,
+        return dict(lead=lead, ledger=ledger, pulses=pulses, loops=loops, decide=decide, wins=wins, period=period, played=played, tags=tags,
                     win_t=[(w['t'] - ref) / g for w in wins[-nw:]], win_length=wins[-1]['length'] / g)
 
     def _check(self, pulses, decide, wins):
@@ -549,20 +555,57 @@ class Compiler:
         if any(b[0] < a[0] + a[1] - 1e-6 for a, b in zip(w, w[1:])):
             raise ValueError('two readout windows overlap')
 
+    @staticmethod
+    def _near(seg, at):
+        """Whether a pulse at `at` still belongs to the event whose last segment this is."""
+        if seg[3] > 1:
+            return at - seg[0] - seg[2] * seg[3] < JOIN
+        return at - (seg[1][-1][0] + seg[0]) < JOIN and at - seg[0] < 60000
+
+    @staticmethod
+    def _close(seg, at):
+        """The segment before one that starts at `at`."""
+        if seg[3] > 1:
+            if seg[0] + seg[2] * seg[3] != at:
+                raise Unsupported('two trains on one tone less than %d cycles apart' % JOIN)
+        else:
+            seg[2] = at - seg[0]
+
     def blocks(self, row):
-        """A row's events in the order they are sent: [(time, op, target, what)], what a block (a tuple of (dt, pulse)) or a window."""
+        """A row's events in the order they are sent: [(time, op, target, what)], what a window or the blocks played one after the other:
+        ((entries (dt, pulse), length or None (as short as it can be), repeats), ..)."""
         ev, by = [], {}
         fix = lambda p: tuple(sorted(p.items()))                                 # noqa: E731
+        loops = {}
+        for t, at, n, reps in sorted(row['loops']):
+            loops.setdefault(t, []).append((at, n, reps))
         for t, at, p in sorted(row['pulses'], key=lambda x: (x[0], x[1])):
-            b = by.setdefault(t, [])
-            if b and at - (b[-1][1][-1][0] + b[-1][0]) < JOIN and at - b[-1][0] < 60000:
-                b[-1][1].append((at - b[-1][0], fix(p)))
+            b, inside = by.setdefault(t, []), next((x for x in loops.get(t, ()) if x[0] <= at < x[0] + x[1] * x[2]), None)
+            # b: [[start, [segment, ..]], ..], a segment [start, entries, length, reps]; the segments of one event follow each other without a gap
+            if inside:
+                t0, n, reps = inside
+                if at >= t0 + n:                                                 # a later pass of the same block
+                    continue
+                if not (b and b[-1][1][-1][0] == t0 and b[-1][1][-1][3] == reps):
+                    seg = [t0, [], n, reps]
+                    if b and self._near(b[-1][1][-1], t0):
+                        self._close(b[-1][1][-1], t0)
+                        b[-1][1].append(seg)
+                    else:
+                        b.append([t0, [seg]])
+                b[-1][1][-1][1].append((at - t0, fix(p)))
+            elif b and self._near(b[-1][1][-1], at):
+                seg = b[-1][1][-1]
+                if seg[3] > 1:
+                    seg = [seg[0] + seg[2] * seg[3], [], None, 1]
+                    b[-1][1].append(seg)
+                seg[1].append((at - seg[0], fix(p)))
             else:
-                b.append((at, [(0, fix(p))]))
+                b.append([at, [[at, [(0, fix(p))], None, 1]]])
         for t, bs in by.items():
-            ev += [(at, 1, t, tuple(x)) for at, x in bs]
+            ev += [(at, 1, t, tuple((tuple(e), n, reps) for _, e, n, reps in segs)) for at, segs in bs]
         for i, t, rec in row['decide']:
-            ev.append((rec[0][0], 4, t, tuple((at - rec[0][0], fix(p)) for at, p in rec)))
+            ev.append((rec[0][0], 4, t, ((tuple((at - rec[0][0], fix(p)) for at, p in rec), None, 1),)))
             if len(rec) and rec[-1][0] - rec[0][0] > 60000:
                 raise Unsupported('a reset pulse longer than 100 us')
         for x in row['wins']:
@@ -575,6 +618,14 @@ def matched(f, fs_dac, fs_adc):
     from . import top
     gw, rw, fr = top.matched_words(f, fs_dac, fs_adc)
     return gw, rw, fr
+
+
+def chain(blocks, segs):
+    """The segments of an event in the block table {(entries, length, repeats, next block): index}, the last one first: index of the first."""
+    then = None
+    for e, n, reps in reversed(segs):
+        then = blocks.setdefault((e, n, reps, then), len(blocks))
+    return then
 
 
 class Chunk:
@@ -593,15 +644,16 @@ class Chunk:
         for _, op, t, x in ev:
             if op in (1, 4):
                 p, b = pu.setdefault(t, {}), bl.setdefault(t, {})
-                for _, w in x:
-                    p.setdefault(w, len(p))
-                b.setdefault(x, len(b))
+                for e, _, _ in x:
+                    for _, w in e:
+                        p.setdefault(w, len(p))
+                chain(b, x)
             else:
                 tp.setdefault(x, len(tp))
         words = self.words + 2 + 2 * len(ev)
         room = (self.c.desc['conductor']['memory_kb'] * 1024 - PARAMS - EVENTS) // 4
         nwin = self.nwin + len(row['wins'])
-        if (any(len(p) > MOST['pulses'] for p in pu.values()) or any(len(b) > MOST['blocks'] or sum(map(len, b)) > MOST['entries'] for b in bl.values())
+        if (any(len(p) > MOST['pulses'] for p in pu.values()) or any(len(b) > MOST['blocks'] or sum(len(k[0]) for k in b) > MOST['entries'] for b in bl.values())
                 or len(tp) > self.c.adc['templates'] or words > room or nwin > RESULTS):
             return False
         self.pulses, self.blocks, self.tpl, self.words, self.nwin = pu, bl, tp, words, nwin
@@ -616,14 +668,14 @@ class Chunk:
             tb = self.tables[t] = Tables(player_cfg(t))
             for w in self.pulses[t]:
                 tb.pulse(**dict(w))
-            for b in self.blocks[t]:
-                tb.block([(self.pulses[t][w], dt) for dt, w in b], length=max(8, b[-1][0] + 2))
+            for b, n, reps, then in self.blocks[t]:
+                tb.block([(self.pulses[t][w], dt) for dt, w in b], length=n or max(8, b[-1][0] + 2), reps=reps, **({} if then is None else dict(next=Fixed(then))))
         self.templates = list(self.tpl)
         self.events = []
         for row, ev in zip(self.rows, self.ev):
             self.events += [len(ev), row['period']]
             for at, op, t, x in ev:
-                self.events += [op | t << 4 | (self.blocks[t][x] if op in (1, 4) else self.tpl[x]) << 12, at]
+                self.events += [op | t << 4 | (chain(self.blocks[t], x) if op in (1, 4) else self.tpl[x]) << 12, at]
         return self
 
     def params(self, passes):
@@ -637,9 +689,9 @@ class Chunk:
                 last = None
                 for at, op, tg, x in ev:
                     if op == 1:
-                        count[tg] += sum(dict(w)['dur'] > 0 for _, w in x)                  # (an entry that only changes a phase is not counted)
+                        count[tg] += sum(reps * sum(dict(w)['dur'] > 0 for _, w in e) for e, _, reps in x)                  # (an entry that only changes a phase is not counted)
                     elif op == 4:
-                        cond.append((last, tg, len(x)))
+                        cond.append((last, tg, len(x[0][0])))
                     else:
                         tags.append(0x8000 | (n & 0x3ff) << 4 if op == 3 else 0x4000 | (n & 0x1ff) << 4 | 4)
                         t.append(T + at)
