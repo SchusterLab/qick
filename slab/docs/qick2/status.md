@@ -13,7 +13,7 @@ As of 30 December 2026. **Measured** means on a board; **simulated** means the f
 | Readout weights, traces made of short windows | measured |
 | Drive that follows a running measurement (`follow`) | the logic measured on a board; not yet on a qubit |
 | Averaged traces on the chip, together with converter sync (`bf5-trace`) | built, not yet loaded |
-| Digital trigger outputs | simulated; an image for BF5 is being built |
+| Digital trigger outputs | simulated; an image for BF5 is built and met timing, not yet on a board |
 | Ramps of frequency and gain | simulated; not in the `slim` images |
 
 ## What is missing
