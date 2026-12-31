@@ -234,3 +234,12 @@ def test_the_scope_test_runs_dry(image, tmp_path):
     assert r == 0 and "Traceback" not in out and "will drive DAC" in out, out[-3000:]
     r, out = dry(image["images"], tmp_path, IMG, "q2t31_trig", "--trig", "gate", "--pins", "PMOD1_3")
     assert r == 0 and "Traceback" not in out and "will drive no DAC" in out, out[-3000:]
+
+
+def test_trains_run_dry_and_a_lost_pulse_or_row_is_seen(image, tmp_path):
+    a = ("--tones", "coupler.a", "coupler.d", "--slots", "44", "8", "--cycles", "30")
+    r, out = dry(image["images"], tmp_path, IMG, "q2t32_trains", *a)
+    assert r == 0 and "fault" not in out and "will drive no DAC" in out, out[-3000:]
+    for fault in ("drop", "row"):
+        r, out = dry(image["images"], tmp_path, IMG, "q2t32_trains", *a, "--dry-fault", fault)
+        assert r != 0 and "frames off by" in out, out[-3000:]
