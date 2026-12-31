@@ -23,6 +23,7 @@ import os
 import platform
 import re
 import secrets
+import select
 import shutil
 import signal
 import socket
@@ -353,6 +354,67 @@ class Connection:
             self.error(header, 'internal', '%s: %s' % (type(e).__name__, e), traceback=traceback.format_exc())
 
 
+class Kept:
+    """A process of an entry with ``keep_s``: after a run it does not end but waits for the next one, so that a run does not pay for starting
+    Python, loading the libraries and attaching to the board. It is only used for the same entry, image and load, and ends after keep_s
+    seconds without work, before a load, and when a run times out or is cancelled.
+
+    The process gets QICK_SERVE_KEEP = the number of an open socket. It does the run of its command line as any entry, but then writes a line
+    {"returncode": n} there instead of ending, and reads the next line: {"cmd": the full command, "env": {QICK_SERVE_*}, "stdout": path,
+    "stderr": path}. It must send its output to those files and leave the board as a finished run would. A program that knows nothing of
+    this just ends, as before."""
+
+    def __init__(self, key, cmd, cwd, env, fo, fe):
+        self.key, self.until, self.buf = key, 0.0, b''
+        self.sock, theirs = socket.socketpair()
+        try:
+            self.proc = subprocess.Popen(cmd, cwd=cwd, env=dict(env, QICK_SERVE_KEEP=str(theirs.fileno())), stdin=subprocess.DEVNULL, stdout=fo,
+                                         stderr=fe, start_new_session=True, pass_fds=[theirs.fileno()])
+        except OSError:
+            self.sock.close()
+            raise
+        finally:
+            theirs.close()
+
+    def ask(self, cmd, env, out, err):
+        """Give it the next run; False when it is gone."""
+        try:
+            self.sock.sendall(json.dumps({'cmd': cmd, 'env': env, 'stdout': out, 'stderr': err}).encode() + b'\n')
+            return True
+        except OSError:
+            return False
+
+    def wait(self, secs):
+        """The return code of the run it does, or None (not yet, or it is gone: then its own return code counts)."""
+        if b'\n' not in self.buf:
+            if not select.select([self.sock], [], [], secs)[0]:
+                return None
+            try:
+                d = self.sock.recv(65536)
+            except OSError:
+                d = b''
+            if not d:
+                time.sleep(0.01)
+                return None
+            self.buf += d
+        if b'\n' not in self.buf:
+            return None
+        line, self.buf = self.buf.split(b'\n', 1)
+        return int(json.loads(line.decode())['returncode'])
+
+    def close(self):
+        try:
+            self.sock.close()                           # it reads the end and exits
+        except OSError:
+            pass
+        try:
+            self.proc.wait(timeout=1.0)
+        except subprocess.TimeoutExpired:
+            pass
+        BoardServer._killpg(self.proc.pid, signal.SIGKILL)
+        self.proc.wait()
+
+
 class BoardServer:
     def __init__(self, backend, images, cfg=None, tokens=None, registry=None, child_factory=None):
         self.cfg = dict(DEFAULTS)
@@ -422,6 +484,8 @@ class BoardServer:
         self.active_run = None     # the run in progress (one at a time; it holds the board exclusively)
         self._nrun = 0
         self.run_history = deque(maxlen=20)
+        self.kept = None           # a process of an entry with keep_s, waiting for the next run (class Kept)
+        self.kept_lock = threading.RLock()
 
     def clock(self):
         return time.monotonic() - self.t0
@@ -466,6 +530,7 @@ class BoardServer:
         run = self.active_run
         if run is not None:
             run['cancel'].set()
+        self.drop_kept()
         self.jobs.shutdown()
         if self.child is not None:
             self._stop_child()
@@ -981,6 +1046,7 @@ class BoardServer:
             self.rf_lock.release()
         log.warning('restart asked for by %s (%s)', conn.label, req.get('reason') or 'no reason given')
         conn.reply(req, 'restarting', cancelled_jobs=cancelled, open_files=open_files(), image=self._image_summary())
+        self.drop_kept()
         self.restart_requested.set()
 
     # --- RF cards ---
@@ -1259,6 +1325,7 @@ class BoardServer:
                                                                       'hwh_sha256', 'load_id', 'assumed')}
         self.loading_info = {'image': meta['name'], 'hash': meta['hash'], 'requested_by': label, 'since': t_req,
                              'load_id': load_id}
+        self.drop_kept()                    # it is attached to the image that goes now
         log.info('load %s: loading image %s (%s, kind %s) for %s (%s); DAC_AVTT %s V, image needs %s V', load_id,
                  meta['name'], meta['hash'][:12], kind, label, reason, avtt['avtt_before'], avtt['avtt_needed'])
         policy, safe_problem = self._rf_policy(meta, skip_rf_safe)
@@ -1452,7 +1519,8 @@ class BoardServer:
             r = {'run': rid, 'entry': entry, 'image': meta['name'], 'hash': meta['hash'], 'by': conn.label,
                  'started': self.clock(), 'timeout_s': timeout, 'cmd': cmd, 'cwd': cwd, 'out': out, 'dir': rdir,
                  'cancel': threading.Event(), 'pid': None, 'outputs': list(ent['outputs']), 'req_id': req.get('id'),
-                 'args': list(args), 'loaded_env': self._loaded_env(meta)}
+                 'args': list(args), 'loaded_env': self._loaded_env(meta), 'keep_s': ent.get('keep_s'),
+                 'load': (self.current_image or {}).get('load_id')}
             self.active_run = r
         except Exception:
             self.jobs.end_exclusive()
@@ -1519,9 +1587,40 @@ class BoardServer:
             time.sleep(0.01)
         return False
 
+    def drop_kept(self, only=None):
+        """End the waiting process, if there is one (only: if it is this one and has waited its time)."""
+        with self.kept_lock:
+            k = self.kept
+            if k is None or (only is not None and (k is not only or time.monotonic() < k.until - 0.05)):
+                return
+            self.kept = None
+        k.close()
+        log.info('the waiting process of entry %s of image %s ended', *k.key[:2])
+
+    def _take_kept(self, key):
+        """The waiting process for this entry, image and load, taken out of its place; one for something else ends."""
+        with self.kept_lock:
+            k = self.kept
+            if k is not None and k.key == key and k.proc.poll() is None:
+                self.kept = None
+                return k
+        self.drop_kept()
+        return None
+
+    def _keep(self, k, secs):
+        with self.kept_lock:
+            if self._stopping.is_set():
+                k.close()
+                return
+            k.until = time.monotonic() + secs
+            self.kept = k
+        t = threading.Timer(secs, self.drop_kept, args=(k,))
+        t.daemon = True
+        t.start()
+
     def _run_worker(self, conn, r):
         t0 = time.monotonic()
-        rc, timed_out, cancelled, error = None, False, False, None
+        rc, timed_out, cancelled, error, kept, again = None, False, False, None, None, False
         fo = fe = None
         try:
             fo = open(os.path.join(r['dir'], 'stdout.txt'), 'wb')
@@ -1529,9 +1628,19 @@ class BoardServer:
             env = {k: v for k, v in os.environ.items() if k not in LOADED_ENV_KEYS}
             env.update({'QICK_SERVE_IMAGE': r['image'], 'QICK_SERVE_RUN': r['run'], 'QICK_SERVE_OUT': r['out']})
             env.update(r.get('loaded_env') or {})
+            key = (r['entry'], r['image'], r['hash'], r['load'], r['cwd'])
             try:
-                proc = subprocess.Popen(r['cmd'], cwd=r['cwd'], env=env, stdin=subprocess.DEVNULL, stdout=fo,
-                                        stderr=fe, start_new_session=True)
+                if r['keep_s'] and r['load']:
+                    kept = self._take_kept(key)
+                    again = kept is not None and kept.ask(r['cmd'], {k: v for k, v in env.items() if k.startswith('QICK_SERVE_')}, fo.name, fe.name)
+                    if not again:
+                        if kept is not None:
+                            kept.close()
+                        kept = Kept(key, r['cmd'], r['cwd'], env, fo, fe)
+                    proc = kept.proc
+                else:
+                    proc = subprocess.Popen(r['cmd'], cwd=r['cwd'], env=env, stdin=subprocess.DEVNULL, stdout=fo,
+                                            stderr=fe, start_new_session=True)
             except OSError as e:
                 proc = None
                 error = 'could not start %r: %s: %s' % (r['cmd'][0], type(e).__name__, e)
@@ -1541,6 +1650,12 @@ class BoardServer:
                 deadline = t0 + r['timeout_s']
                 while True:
                     try:
+                        if kept is not None:
+                            rc = kept.wait(0.1)
+                            if rc is not None:
+                                break
+                            if proc.poll() is None:
+                                raise subprocess.TimeoutExpired(r['cmd'], 0.1)
                         rc = proc.wait(timeout=0.1)
                         break
                     except subprocess.TimeoutExpired:
@@ -1555,8 +1670,13 @@ class BoardServer:
                                 'cancelled' if cancelled else 'timed out after %s s' % r['timeout_s'])
                     rc = self._stop_group(proc)
                     break
-                # the run ends with its command: whatever it left behind in its group goes too
-                self._killpg(proc.pid, signal.SIGKILL)
+                if kept is not None and proc.poll() is None:       # it waits for the next run of this entry
+                    self._keep(kept, r['keep_s'])
+                else:
+                    # the run ends with its command: whatever it left behind in its group goes too
+                    self._killpg(proc.pid, signal.SIGKILL)
+                    if kept is not None:
+                        kept.close()
         except Exception as e:
             error = 'run failed: %s: %s' % (type(e).__name__, e)
             log.exception('run %s failed', r['run'])
@@ -1610,7 +1730,7 @@ class BoardServer:
         done = {'type': 'run_done', 'run': r['run'], 'request_id': r['req_id'], 'entry': r['entry'],
                 'image': r['image'], 'hash': r['hash'], 'by': r['by'], 'returncode': rc, 'timed_out': timed_out,
                 'cancelled': cancelled, 'duration_s': duration, 'stdout': out_tail, 'stderr': err_tail,
-                'stdout_bytes': out_n, 'stderr_bytes': err_n, 'outputs': listed, 'chunks': seq, 'error': error}
+                'process': 'kept' if again else 'new', 'stdout_bytes': out_n, 'stderr_bytes': err_n, 'outputs': listed, 'chunks': seq, 'error': error}
         log.info('run %s: ended for %s: returncode %s%s%s in %.1f s; %d output file(s)', r['run'], r['by'], rc,
                  ', timed out' if timed_out else '', ', cancelled' if cancelled else '', duration, len(listed))
         hist = {k: v for k, v in done.items() if k not in ('type', 'stdout', 'stderr', 'request_id')}

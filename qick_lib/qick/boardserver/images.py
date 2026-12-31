@@ -37,7 +37,7 @@ FILES = ('bit', 'hwh')
 FILE_NAMES = {'bit': 'image.bit', 'hwh': 'image.hwh', 'bundle': 'bundle.tar.gz'}
 KINDS = ('tproc', 'qick2', 'riscq', 'other')
 DEFAULT_KIND = 'tproc'
-ENTRY_KEYS = ('cmd', 'timeout_s', 'outputs', 'note')
+ENTRY_KEYS = ('cmd', 'timeout_s', 'outputs', 'note', 'keep_s')
 ENTRY_TIMEOUT_DEFAULT = 3600
 ENTRY_TIMEOUT_MAX = 86400
 MAX_ENTRIES = 64
@@ -130,6 +130,11 @@ def check_entries(entries):
         if note is not None and not isinstance(note, str):
             raise RequestError('bad_request', '%s.note must be a string' % f, field=f + '.note')
         ent = {'cmd': list(cmd), 'timeout_s': t, 'outputs': list(outs)}
+        k = e.get('keep_s')
+        if k is not None:
+            if isinstance(k, bool) or not isinstance(k, (int, float)) or not 1 <= k <= ENTRY_TIMEOUT_MAX:
+                raise RequestError('bad_request', '%s.keep_s must be a number in 1..%d' % (f, ENTRY_TIMEOUT_MAX), field=f + '.keep_s')
+            ent['keep_s'] = k
         if note is not None:
             ent['note'] = note
         out[name] = ent
