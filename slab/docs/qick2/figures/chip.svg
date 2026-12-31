@@ -24,7 +24,7 @@
 <path class="w dac" marker-end="url(#ad)" d="M800 61H850V82"/><path class="w dac" marker-end="url(#ad)" d="M800 143H850V122"/><path class="w dac" marker-end="url(#ad)" d="M866 102H906"/>
 <path class="w adc" marker-end="url(#aa)" d="M630 302H678"/><path class="w adc" marker-end="url(#aa)" d="M906 302H812"/>
 <path class="w adc" marker-end="url(#aa)" d="M745 342V372"/><path class="w adc" marker-end="url(#aa)" d="M682 398H85V264"/><text class="s m" x="330" y="390">read by the computer</text>
-<path class="w adc" marker-end="url(#aa)" d="M745 262V205H384"/><text class="s" x="572" y="223">the window's bit: I ≥ threshold</text>
+<path class="w adc" marker-end="url(#aa)" d="M745 262V205H384"/><text class="s e" x="737" y="223">the window's bit: I ≥ threshold</text>
 <path class="w adc" stroke-dasharray="5 4" marker-end="url(#aa)" d="M555 205V178"/><text class="s" x="566" y="195">option: to every player</text>
 <path class="thin" stroke-dasharray="3 4" d="M928 116V286"/><text class="s e" x="918" y="190">the experiment</text>
 </svg><figcaption>The parts and what passes between them. Every command carries the time at which it takes effect. A readout is a window queue and an integrator; the pulse it measures comes from a player, like any other. Several tones can share a DAC, and several readouts an ADC. An image has as many of each as its configuration asks for.</figcaption></figure>
