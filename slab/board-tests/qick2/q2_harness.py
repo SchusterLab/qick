@@ -26,6 +26,7 @@ attenuation) in a ``finally``.
 import argparse
 import json
 import os
+import signal
 import sys
 import time
 import traceback
@@ -786,13 +787,24 @@ def parser(test, doc):
     return p
 
 
+TERM = [False]
+
+
+def on_term(*_):
+    """SIGTERM (a cancelled or timed-out run of the board server): stop as after Ctrl-C, so that main() still switches the outputs off:
+    the conductor plays on without this process."""
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    TERM[0] = True
+    raise KeyboardInterrupt
+
+
 def main_again(run):
     """``run(argv, held)`` (main() with these two, its exit code back), and in an entry with keep_s of the board server (QICK_SERVE_KEEP, class Kept in qick/boardserver/server.py) then the next runs
     too, in this process and with the board it has. Ends the process."""
     held = []
     code = run(None, held)
     sys.stderr.flush()
-    if 'QICK_SERVE_KEEP' not in os.environ:
+    if 'QICK_SERVE_KEEP' not in os.environ or TERM[0]:
         sys.exit(code)
     import socket
     s = socket.socket(fileno=int(os.environ.pop('QICK_SERVE_KEEP'))).makefile('rw')
@@ -803,7 +815,7 @@ def main_again(run):
             s.write(json.dumps(dict(returncode=code)) + '\n')
             s.flush()
             line = s.readline()
-        except OSError:
+        except (OSError, KeyboardInterrupt):
             break
         if not line:
             break
@@ -816,11 +828,17 @@ def main_again(run):
         cmd = q['cmd']
         at = [i for i, x in enumerate(cmd) if os.path.basename(x) == os.path.basename(sys.argv[0])][0]
         code = run(cmd[at + 1:], held)
+        if TERM[0]:
+            sys.exit(code)
     sys.exit(0)
 
 
 def main(test, doc, add_args, body, argv=None, held=None):
     """One run of a test. ``held``: a list that keeps the board for the next run (main_again)."""
+    try:
+        signal.signal(signal.SIGTERM, on_term)
+    except ValueError:                                            # not the main thread
+        pass
     try:    # progress lines show up as they happen when the output is a pipe (board_run, labdev)
         sys.stdout.reconfigure(line_buffering=True)
     except Exception:
@@ -860,7 +878,7 @@ def main(test, doc, add_args, body, argv=None, held=None):
     except Skip as e:
         res.set_status('SKIP', str(e))
     except KeyboardInterrupt:
-        res.set_status('ERROR', 'interrupted by the operator')
+        res.set_status('ERROR', 'cancelled or out of time' if TERM[0] else 'interrupted by the operator')
     except Exception as e:
         res.set_status('ERROR', '%s: %s' % (type(e).__name__, e))
         res.notes.append(traceback.format_exc())

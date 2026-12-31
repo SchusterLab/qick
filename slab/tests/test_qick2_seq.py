@@ -184,3 +184,57 @@ def test_the_process_stays_for_the_next_acquisition(images, tmp_path):
     finally:
         kept.close()
     assert kept.proc.returncode is not None
+
+
+@pytest.mark.parametrize("again", [False, True])
+def test_a_cancel_switches_the_outputs_off(images, tmp_path, again):
+    """SIGTERM in a run (what the board server sends): every player is held before the process ends, in a first run and in a later one."""
+    import signal
+    import time
+    code = """
+import sys, time
+sys.path.insert(0, %r)
+import q2_harness as Q
+def body(board, args, res):
+    if args.long:
+        board.will_drive(board.desc['tones'][:1])
+        held, player = set(), board.q2.player
+        def watched(i):
+            p = player(i)
+            hold = p.hold
+            p.hold = lambda on=True: (hold(on), (held.add if on else held.discard)(i))
+            return p
+        board.q2.player = watched
+        board.q2.player(0).hold(False)
+        off = board.safe_off
+        def safe_off():
+            print('before', 0 in held, flush=True)
+            off()
+            print('held', held == {t['index'] for t in board.desc['tones']}, flush=True)
+        board.safe_off = safe_off
+        print('playing', flush=True)
+        time.sleep(60)
+Q.main_again(lambda argv, held: Q.main('t', 'd', lambda p: p.add_argument('--long', action='store_true'), body, argv=argv, held=held))
+""" % BT
+    from qick.boardserver.server import Kept
+    script = tmp_path / "t.py"
+    script.write_text(code)
+    env = dict(os.environ, PYTHONPATH=os.path.join(BT, "..", "..", "..", "qick_lib"))
+    cmd = [sys.executable, str(script), "--image", images[A], "--dry-run", "--out", str(tmp_path / "o")]
+    with open(tmp_path / "out", "ab") as f:
+        k = Kept((), cmd + ([] if again else ["--long"]), str(tmp_path), env, f, f)
+    try:
+        if again:
+            while k.wait(0.1) is None:
+                assert k.proc.poll() is None, (tmp_path / "out").read_text()
+            assert k.ask(cmd + ["--long"], {}, str(tmp_path / "out"), str(tmp_path / "out"))
+        end = time.time() + 30
+        while "playing" not in (tmp_path / "out").read_text():
+            assert time.time() < end and k.proc.poll() is None, (tmp_path / "out").read_text()
+            time.sleep(0.05)
+        k.proc.send_signal(signal.SIGTERM)
+        assert k.proc.wait(timeout=4) != 0                                      # the server kills after 5 s
+    finally:
+        k.close()
+    out = (tmp_path / "out").read_text()
+    assert "before False" in out and "held True" in out and "cancelled" in out, out

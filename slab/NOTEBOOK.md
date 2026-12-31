@@ -3299,3 +3299,4 @@ So on hardware the new generator's case rests on what it costs and enables (fewe
   starts it, hands it the next command, and ends it before a load or restart, after the idle time, and with a run that times out or is cancelled. Every run still sets all of the program, tables
   and converter settings again, so other work on the board in between does no harm.
 - Tested on the fake board and in the dry run: the data are the same as from new processes. The time saved on a board is still to be measured.
+- A cancelled run used to end without switching anything off, because Python leaves at SIGTERM: the conductor could play on. The harness now stops as after Ctrl-C, with every player held.
