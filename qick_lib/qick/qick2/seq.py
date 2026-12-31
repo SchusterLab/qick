@@ -577,6 +577,8 @@ class Compiler:
                 raise Unsupported('two trains on one tone less than %d cycles apart' % JOIN)
         else:
             seg[2] = at - seg[0]
+            if seg[2] < 6:                                                       # (the player fetches the next block during this one)
+                raise ValueError('a train starts %d cycles after what is before it on its tone, at least 6 are needed: put a short delay between them' % seg[2])
 
     def blocks(self, row):
         """A row's events in the order they are sent: [(time, op, target, what)], what a window or the blocks played one after the other:

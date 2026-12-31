@@ -327,6 +327,17 @@ def test_a_long_train_is_one_block_repeated(images, tmp_path):
     assert len(d) == 3
 
 
+def test_trains_without_a_gap_are_refused_clearly(images):
+    from qick.qick2 import seq
+    desc = json.load(open(next(os.path.join(images[A], f) for f in os.listdir(images[A]) if f.endswith(".q2.json"))))
+    c = lambda t: dict(ro=RO, seq=[gauss("pi"), train(cycles=5), dict(type="delay", t=t), train(cycles=5, name="tr2")], reps=2, relax=5)      # noqa: E731
+    k = seq.Compiler(desc, c(0))
+    with pytest.raises(ValueError, match="short delay"):
+        k.blocks(k.row(0))
+    k = seq.Compiler(desc, c(0.1))
+    assert k.blocks(k.row(0))
+
+
 def test_two_trains_at_once(images, tmp_path):
     """'at' puts a train on another tone beside the one before it; what follows waits for the longer one."""
     from qick.qick2 import seq
