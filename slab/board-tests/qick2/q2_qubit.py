@@ -301,8 +301,9 @@ def block_events(tb, b, slots, frames=(0, 0), t_player=0, ramps=True):
 
 class QubitSim:
     """Three-level transmon driven by a tone's pulse starts (block_events), in the frame of the qubit
-    frequency: H = alpha |2><2| + (Omega / 2) (eps a^+ + h.c.), eps = the generator's complex amplitude
-    (gain x envelope x exp(j phase), full scale 1) times exp(-j 2 pi f_q t). Free evolution between
+    frequency: H = alpha |2><2| + (Omega / 2) (eps a + h.c.), eps = the generator's complex amplitude
+    (gain x envelope x exp(j phase), full scale 1) times exp(-j 2 pi f_q t). (eps on a, not on a^+: the DAC
+    plays Re[z exp(+j w t)], and a turns as exp(-j w t). The other way round is a transmon with the opposite anharmonicity: DRAG with the wrong sign.) Free evolution between
     pulses, and T1 (cascade 2 -> 1 -> 0) and T2 also for each pulse's length after its unitary. fq: dict
     f_q (MHz), T1, T2 (us), alpha (MHz), omega (rad/ns at full scale), thermal (excited population at
     the start)."""
@@ -340,7 +341,7 @@ class QubitSim:
 
     def pulse_unitary(self, ev, t_ref):
         """The pulse's unitary; pulses without ramps that differ only in their drive phase share one
-        computation: U(phi) = D U(phi0) D^+, D = diag(1, e^{j dphi}, e^{2 j dphi}) (a phase on the drive
+        computation: U(phi) = D U(phi0) D^+, D = diag(1, e^{-j dphi}, e^{-2 j dphi}) (a phase on the drive
         is a rotation about z of the three levels)."""
         if ev['frate'] == 0 and ev['grate'] == 0:
             cache = self.__dict__.setdefault('_ucache', {})
@@ -348,7 +349,7 @@ class QubitSim:
             phi = self._phi(ev, t_ref)
             if key in cache:
                 U0, phi0 = cache[key]
-                d = np.exp(1j * (phi - phi0) * np.arange(3))
+                d = np.exp(-1j * (phi - phi0) * np.arange(3))
                 return (d[:, None] * U0) * np.conj(d)[None, :]
             U = self._pulse_unitary(ev, t_ref)
             cache[key] = (U, phi)
@@ -365,7 +366,7 @@ class QubitSim:
         al = 2 * np.pi * self.fq['alpha'] * 1e-3
         H = np.zeros((m, 3, 3), dtype=complex)
         H[:, 2, 2] = al
-        H += 0.5 * om * (e[:, None, None] * self.adag[None] + np.conj(e)[:, None, None] * self.adag.T[None])
+        H += 0.5 * om * (e[:, None, None] * self.adag.T[None] + np.conj(e)[:, None, None] * self.adag[None])
         w, V = np.linalg.eigh(H)
         Us = V * np.exp(-1j * w * dt)[:, None, :] @ np.conj(np.transpose(V, (0, 2, 1)))
         U = np.eye(3, dtype=complex)

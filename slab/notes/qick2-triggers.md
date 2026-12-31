@@ -36,7 +36,8 @@ Without `[[triggers]]` the image is exactly what it was: same configuration hash
 
 Pins are `PMOD0_0` to `PMOD0_7` and `PMOD1_0` to `PMOD1_7`, 1.8 V CMOS. `PMOD0_k` is the pin of tProc trigger k in
 the stock image, so a cable that worked there works here. `PMOD1_0` is an *input* (external start) in the stock image: check what is connected
-before you drive it. 1.8 V is below the threshold of many 3.3 V and 5 V TTL inputs: use a buffer there.
+before you drive it. 1.8 V is the level at the FPGA; the board has level shifters
+on the way to the connector (the ports are named `_LS`), so measure the level and the edge there before connecting an instrument.
 
 `firmware/qick2/configs/t1-triggers.toml` is the example used by the tests.
 

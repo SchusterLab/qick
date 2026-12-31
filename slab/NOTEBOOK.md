@@ -3283,7 +3283,7 @@ So on hardware the new generator's case rests on what it costs and enables (fewe
 ## 2026-12-30 Pulse tuning in the QICK II calibration (q2t30: drag, fine)
 
 - A drive line that saturates makes half the pi amplitude the wrong 90 degree pulse, so the two amplitudes are now found separately, from trains of pulses.
-- Checked on the simulated transmon only, with three strengths of saturation: DRAG 0.46 to 0.53 ns where 0.47 is ideal; planted amplitudes come back within 1 %. Then on a qubit (BF5): the DRAG scans agree at 1, 2 and 8 pairs, with the slope of the theory, but the zero lies several ns away from the ideal value, so the scan range must be wide.
+- Checked on the simulated transmon only, with three strengths of saturation: DRAG 0.46 to 0.53 ns where 0.47 is ideal (sign wrong, see the entry on it below: -0.47); planted amplitudes come back within 1 %. Then on a qubit (BF5): the DRAG scans agree at 1, 2 and 8 pairs, with the slope of the theory, but the zero lies several ns away from the ideal value, so the scan range must be wide.
 
 ## 2026-12-30 labdev's experiments on QICK II
 
@@ -3325,3 +3325,10 @@ So on hardware the new generator's case rests on what it costs and enables (fewe
   window. This needs a second word port into the readout; through the conductor's port windows shorter than 3 clocks are lost in long series.
 - The price is a player per readout: 1852 to about 6100 LUT. Stripping what windows do not use saves 3 % of the player: the sequencer is what costs.
 - Recommendation: keep the conductor's windows; for traces, try a repeat count in the window command (not built). `slab/notes/qick2-readout-player.md`.
+
+## 2026-12-30 The simulated transmon had the wrong sign of DRAG
+
+- `q2_qubit.QubitSim` put the drive's complex amplitude on a^+ where the DAC's wave, Re[z exp(+j w t)], belongs on a. That is a transmon with the opposite anharmonicity: its ideal DRAG came out as
+  +0.47 ns, and the right value is -0.47 ns (Q = drag x dI/dt, alpha -200 MHz). Found when another group's six-level calculation gave the other sign; settled by integrating the real waveform in the
+  laboratory frame.
+- Nothing on a board was wrong: the scan finds DRAG by measurement, and pulses, phases and frequencies do not use the simulation. A new test drives the e-f line of the simulated transmon, which is below g-e.
