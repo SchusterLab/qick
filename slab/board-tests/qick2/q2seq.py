@@ -82,8 +82,8 @@ class Machine:
 
     def load(self, ch, passes):
         q2 = self.board.q2
-        for i, (pinc, phase, n, thr) in enumerate(ch.templates):
-            q2.ro_template(self.ro, i, pinc, phase, n, thr=thr)
+        for i, (pinc, phase, n, thr, wen) in enumerate(ch.templates):
+            q2.ro_template(self.ro, i, pinc, phase, n, thr=thr, weights=wen)
         q2.cond_write(4096, ch.events)
         self.runner.tables = [(t, tb, (), None) for t, tb in ch.tables.items()]
 
@@ -107,7 +107,7 @@ class Machine:
             rr = self.runner.play(ch.params(passes), job, what)
         if rr is None:
             return None
-        z = np.array([complex(r['I'], r['Q']) for r in rr]).reshape(passes, -1) / n
+        z = np.array([complex(r['I'], r['Q']) for r in rr]).reshape(passes, -1) / n * (0.5 if plan.c.weights else 1.0)     # weights: labdev's scale, 2^-16 where the readout has 2^-15
         return z.reshape(passes, len(ch.rows), -1)
 
     def measure(self, cfg, k):
@@ -120,7 +120,9 @@ class Machine:
         self.settings(plan)
         for t, e in plan.envelopes.items():
             b.q2.load_envelope(t, np.round(e.real).astype(int), np.round(e.imag).astype(int))
-        reps, rounds = int(cfg['reps']), int(cfg.get('rounds') or 1)
+        if plan.c.weights and not b.fake:
+            b.q2.ro_weights(plan.c.adc['index'], plan.c.weights['re'], plan.c.weights['im'])
+        reps, rounds = plan.reps, plan.rounds
         print('seq %d: %d points in %d chunks, %d shots each in %d rounds, about %.1f s of play' % (k, len(plan.rows), len(plan.chunks), reps * rounds, rounds, plan.seconds(reps * rounds)))
         if b.fake:
             self.fake = Fake(self, plan)
@@ -180,8 +182,8 @@ class Fake:
         em = top_emu.Q2Emu(d)
         for i, tb in ch.tables.items():
             em.tables(i, (tb.cfg, tb))
-        for i, (pinc, phase, n, thr) in enumerate(ch.templates):
-            em.template(c.adc['name'], i, pinc, phase, n - 1, thr=thr)
+        for i, (pinc, phase, n, thr, wen) in enumerate(ch.templates):
+            em.template(c.adc['name'], i, pinc, phase, n - 1, thr=thr, wen=wen)
         em.measure_with(lambda w: (0, 0, bit))
         words = list(self.m.words) + [0] * (1024 - len(self.m.words)) + ch.events
         r = em.run_conductor(words, params=ch.params(1), until=sum(x['period'] for x in ch.rows) + 20000, max_instr=60_000_000)
@@ -248,7 +250,10 @@ class Fake:
                     else:
                         pe_j = pe
                     st = int(self.rng.random() < pe_j)
-                    z = self.signal(w, reads, st) + f['noise'] * 1000.0 * abs(reads[0]['gain'] if reads else 0) / 32767.0 * (self.rng.normal() + 1j * self.rng.normal()) * (0.0 if f['noise'] == 0 else 1.0)
+                    z = self.signal(w, reads, st)
+                    z += f['noise'] * 1000.0 * abs(reads[0]['gain'] if reads else 0) / 32767.0 * (self.rng.normal() + 1j * self.rng.normal()) * (0.0 if f['noise'] == 0 else 1.0)
+                    if plan.c.weights:                                           # a steady signal
+                        z *= (plan.c.weights['re'] + 1j * plan.c.weights['im']).mean() / 32768
                     bits[j] = int(z.real * w['n'] >= w['thr'])
                     rr.append(dict(tag=tags[k], A=int(t[k]) // 2, I=int(round(z.real * w['n'])), Q=int(round(z.imag * w['n'])), bit=bits[j], late=0, overlap=0))
                     k += 1

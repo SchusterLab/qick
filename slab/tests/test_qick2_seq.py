@@ -113,7 +113,8 @@ def test_long_sequence_and_many_points(images, tmp_path):
 
 
 @pytest.mark.parametrize("change, says", [
-    (dict(decimated=True), "decimated"), (dict(ro=dict(RO, weights={"i": [1]})), "weights"), (dict(ro=dict(RO, gen="nothing")), "no tone"),
+    (dict(decimated=True, shots=True, trace_dt=0.05), "at least 0.0"), (dict(ro=dict(RO, weights={"i": [1]})), "weights"), (dict(ro=dict(RO, weights={"i": [1] * 7, "q": [1] * 7})), "415"),
+    (dict(decimated=True, steps=3), "no sweep"), (dict(ro=dict(RO, gen="nothing")), "no tone"),
     (dict(seq=[gauss("pi", phrst=1)]), "phrst"), (dict(seq=[gauss("a"), gauss("b", at=0.05)]), "overlap"), (dict(seq=[dict(type="acquire", at=0)]), "acquire"),
     (dict(seq=[gauss("a", colour=1)]), "colour"), (dict(seq=[gauss("a", gain=1.2)]), "full scale")])
 def test_what_is_not_made_is_refused_before_anything_plays(images, tmp_path, change, says):
@@ -139,8 +140,8 @@ def test_what_labdev_calls(images, tmp_path):
                                       capture_output=True, text=True, env=dict(os.environ, PYTHONPATH=os.path.join(BT, "..", "..", "..", "qick_lib")))
     a = run(dict(ro=RO, seq=[gauss("pi")], reps=10, relax=5, shots=True), "a")
     assert a.returncode == 0 and np.load(tmp_path / "a" / "out.npz", allow_pickle=False)["si"].shape == (10,)
-    b = run(dict(ro=RO, seq=[], reps=10, relax=5, decimated=True), "b")
-    assert b.returncode != 0 and "decimated" in b.stderr.strip().splitlines()[-1] and not (tmp_path / "b" / "out.npz").exists()
+    b = run(dict(ro=RO, seq=[gauss("pi", phrst=1)], reps=10, relax=5), "b")
+    assert b.returncode != 0 and "phrst" in b.stderr.strip().splitlines()[-1] and not (tmp_path / "b" / "out.npz").exists()
 
 
 def test_the_process_stays_for_the_next_acquisition(images, tmp_path):
@@ -171,12 +172,12 @@ def test_the_process_stays_for_the_next_acquisition(images, tmp_path):
                 secs.append(time.time() - t0)
                 return rc, o, (o / "stdout").read_text(), (o / "stderr").read_text()
     try:
-        got = [run(0, "--cfg-z", z(good[0])), run(1, "--cfg-z", z(good[1])), run(2, "--cfg-z", z(dict(good[0], decimated=True))), run(3, "--nonsense"),
+        got = [run(0, "--cfg-z", z(good[0])), run(1, "--cfg-z", z(good[1])), run(2, "--cfg-z", z(dict(good[0], ro=dict(RO, phrst=1)))), run(3, "--nonsense"),
                run(4, "--cfg-z", z(good[0]))]
         assert [g[0] for g in got] == [0, 0, 3, 2, 0], [g[3][-500:] for g in got]
         d = [np.load(got[k][1] / "out.npz") for k in (0, 1, 4)]
         assert np.array_equal(d[0]["i"], d[2]["i"]) and abs(d[0]["i"] - d[1]["i"]).max() > 0
-        assert "decimated" in got[2][3].strip().splitlines()[-1] and "nonsense" in got[3][3]
+        assert "phrst" in got[2][3].strip().splitlines()[-1] and "nonsense" in got[3][3]
         assert all(g[2].count("identity checked") == (k != 3) for k, g in enumerate(got)) and "nonsense" not in got[4][3]
         r = [json.load(open(next(got[k][1].glob("q2seq_*.json")))) for k in (0, 4)]
         assert set(r[0]["firmware"]) == set(r[1]["firmware"]) and "still attached" in json.dumps(r[1]["measured"])
@@ -238,3 +239,39 @@ Q.main_again(lambda argv, held: Q.main('t', 'd', lambda p: p.add_argument('--lon
         k.close()
     out = (tmp_path / "out").read_text()
     assert "before False" in out and "held True" in out and "cancelled" in out, out
+
+
+def test_traces(images, tmp_path):
+    """The averaged trace shows the tone where it is played, in bins that join; its mean is the plain window's; every shot's trace likewise, with a herald before it."""
+    quiet = dict(FAKE, noise=0.0)
+    ro = dict(RO, length=4.0, pulse_length=1.0, trig_offset=0.0)
+    a, b, c, plain, s = go(images, tmp_path, [
+        dict(ro=ro, seq=[], reps=1, rounds=3, relax=5, decimated=True), dict(ro=ro, seq=[], reps=2, relax=5, decimated=True, trace_dt=0.1), dict(ro=dict(ro, length=1.0), seq=[gauss("pi")], reps=4, relax=5, decimated=True, shots=True),
+        dict(ro=dict(ro, length=1.0), seq=[], reps=4, relax=5), dict(ro=dict(ro, length=1.0), seq=[dict(type="measure"), gauss("pi")], reps=4, relax=5, decimated=True, shots=True)], fake=quiet)
+    assert 64 < len(a["x"]) <= 128 and np.allclose(np.diff(a["x"]), a["dt"]) and len(a["x"]) * a["dt"] >= 4.0 - 1e-9 > (len(a["x"]) - 1) * a["dt"]
+    assert abs(b["dt"] - 0.1) < 0.002 and len(b["x"]) == 40
+    for d in (a, b):                                                             # the simulated resonator answers until 1200 G after the tone
+        y, on = abs(d["i"] + 1j * d["q"]), d["x"] < 1.0 + 1200 / 552.96
+        assert np.allclose(y[on], y[0], rtol=1e-2) and y[0] > 5 and np.all(y[~on] == 0)
+        assert np.allclose((d["i"] + 1j * d["q"])[on], (plain["i"] + 1j * plain["q"])[0], rtol=2e-2)
+    assert c["trace_i"].shape == (4, 16) == c["trace_q"].shape and np.allclose(c["trace_i"].mean(0), c["i"]) and c["dt"] * 16 >= 1.0 - 1e-9
+    assert s["trace_i"].shape[1] <= 15 and s["x"][0] == 0
+
+
+def test_readout_weights(images, tmp_path):
+    """labdev's columns and scale: (0, 32766) is half the plain result, (32766, 0) that turned by -90 degrees; a reset decides on the same scale."""
+    import hashlib
+    n = int(round(1.5 * 2211.84 / 8))
+    w = lambda i, q, m=n: {"i": [i] * m, "q": [q] * m, "scale": 2.0}             # noqa: E731
+    p, a, b, c = go(images, tmp_path, [dict(ro=r, seq=[], reps=50, relax=5) for r in (RO, dict(RO, weights=w(0, 32766)), dict(RO, weights=w(32766, 0)), dict(RO, weights=w(0, 32766, 104)))], fake=dict(FAKE, noise=0.0))
+    z = [x["i"][0] + 1j * x["q"][0] for x in (p, a, b, c)]
+    assert np.allclose(z[1], z[0] * 32766 / 65536, atol=0.01) and np.allclose(z[2], -1j * z[1], atol=0.01) and np.allclose(z[3], z[1], atol=0.01)
+    assert str(a["weights_hash"]) == hashlib.sha256(np.tile(np.array([0, 32766], "<i2"), n).tobytes()).hexdigest()[:16]
+    assert a["weights_n"] == n and c["weights_n"] == 104 and a["weights_scale"] == 2.0 and a["weights_readouts"] == 1 and "weights_hash" not in p
+    g, e = levels(images, tmp_path)                                              # weights that turn the line from g to e onto I
+    f = np.conj(e - g) / abs(e - g)
+    ww = {"i": [int(round(-f.imag * 32000))] * n, "q": [int(round(f.real * 32000))] * n}
+    s = 32000 / 65536
+    thr = ((g + e) / 2 * f).real * s
+    d = go(images, tmp_path, dict(ro=dict(RO, weights=ww), seq=[gauss("pi"), dict(type="reset")], reset=dict(threshold=thr, pi=gauss("pi"), rounds=2), reps=300, relax=5))
+    assert (d["i"][0] - (g * f).real * s) / (abs(e - g) * s) < 0.15              # back in g

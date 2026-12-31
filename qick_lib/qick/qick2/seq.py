@@ -11,8 +11,14 @@ Differences from a tProc image:
   * the Nyquist zone follows from the frequency ('nqz' is not used), there is no digital mixer;
   * a pulse may have 'drag' (ns): Q = drag x dI/dt, for 'gauss';
   * shots are always on the scale of the averages (shots_correction 1, 0, 0);
+  * 'decimated' (a trace of the final readout's window): the bins are readout windows one right after the other, as many per shot as the readout
+    queues, moved along the window from shot to shot; so an averaged trace of N bins takes N / 16 times the shots. The bins are as short as
+    128 of them allow, or 'trace_dt' (us) long; with 'shots' all bins are in one shot. 'x' is the start of each bin, 'dt' its length;
+  * ro 'weights': labdev's (int16 columns i, q; the factor is q - j i, times 2^-16), one per readout clock (8 samples of the ADC, 3.6 ns at
+    N = 36), or one per bin of an averaged or a per-shot trace of the same window;
   * a reset's pi pulse comes read_wait + wait after its window, but not before DECIDE G cycles after it.
 What is not made raises ``Unsupported`` with its name, before anything plays."""
+import hashlib
 import json
 
 import numpy as np
@@ -25,6 +31,7 @@ LEAD = 3000                       # G cycles an event is sent before its time
 DECIDE = 600                      # G cycles from the end of a reset's window to its pulse, at least
 JOIN = 1200                       # pulses of a tone closer than this are one block of the player
 RESULTS = 1000                    # windows of one run: the readout's memory holds 1024
+BINS = 128                        # bins of an averaged trace at most, unless trace_dt asks for more
 AFTER = 0.01                      # us between items that follow each other, as qexp
 MOST = dict(pulses=256, blocks=256, entries=4096)
 
@@ -61,18 +68,17 @@ class Compiler:
         if cfg.get('steps2') and not (cfg.get('steps') and cfg.get('shots')):
             raise ValueError('steps2 (a second, inner sweep loop) needs steps and shots')
         ro = self.ro = dict(cfg['ro'])
-        for k in ('weights', 'adc_freq'):
-            if ro.get(k) is not None:
-                raise Unsupported("QICK II backend: ro '%s' is not made yet" % k)
+        if ro.get('adc_freq') is not None:
+            raise Unsupported("QICK II backend: ro 'adc_freq' is not made yet")
         self._known(ro, RO_KEYS, 'ro')
-        if cfg.get('decimated'):
-            raise Unsupported('QICK II backend: decimated traces are not made yet')
         self.read, self.adc = self.tone(ro['gen']), self.readout(ro['ch'])
         self.env = {}                                                            # tone -> {'at': words used, 'have': {shape: (address, words)}, 'data': [..]}
         self.waves = {}
         self.names = {}
         self._reset_cfg()
         self._scan()
+        self._trace_cfg()
+        self._weights_cfg()
 
     # ---------------------------------------------------------------- names
     def _known(self, d, keys, what):
@@ -183,6 +189,62 @@ class Compiler:
             return self.shape(t, ('shaped', n, json.dumps([s['amp'], s.get('env_phase')])), make)
         raise Unsupported('QICK II backend: pulse style %r' % (st,))
 
+    # ---------------------------------------------------------------- traces and weights
+    def _clocks(self):
+        """The final window in readout clocks."""
+        return max(1, int(round(float(self.ro['length']) * self.fsa / 8)))
+
+    def _bins(self, most):
+        """(clocks of a bin, bins) when the window is cut into at most ``most`` bins."""
+        n = self._clocks()
+        b = -(-n // most)
+        return b, -(-n // b)
+
+    def _queue(self):
+        """Windows the final readout may have waiting: the readout's queue less the shot's other windows."""
+        n = sum(s['type'] == 'measure' for s in self.cfg.get('seq', [])) + (self.rst['rounds'] * sum(s['type'] == 'reset' for s in self.cfg['seq']) if self.rst else 0)
+        return max(1, self.adc.get('window_queue', 4) - n)
+
+    def _trace_cfg(self):
+        self.trace = None
+        if not self.cfg.get('decimated'):
+            return
+        if self.cfg.get('steps') or 'windows' in self.ro or any(isinstance(self.ro.get(k), dict) for k in ('freq', 'gain', 'length', 'trig_offset', 'pulse_length', 'phase')):
+            raise ValueError('a trace (decimated) takes no sweep and no readout windows: one job per setting')
+        q, n = self._queue(), self._clocks()
+        b, nb = self._bins(q if self.cfg.get('shots') else BINS)
+        if self.cfg.get('trace_dt'):
+            b = max(1, int(round(float(self.cfg['trace_dt']) * self.fsa / 8)))
+            nb = -(-n // b)
+        if self.cfg.get('shots') and nb > q:
+            raise Unsupported('QICK II backend: the trace of every shot has at most %d bins, so trace_dt is at least %.4f us for this window' % (q, -(-n // q) * 8 / self.fsa))
+        self.trace = dict(clocks=b, bins=nb, burst=min(q, nb), rows=-(-nb // min(q, nb)))
+
+    def _weights_cfg(self):
+        self.weights, w = None, self.ro.get('weights')
+        if w is None:
+            return
+        if 'windows' in self.ro or self.trace or isinstance(self.ro['length'], dict):
+            raise ValueError('readout weights with readout windows, a trace or a swept length: not made')
+        if not isinstance(w, dict) or 'i' not in w or 'q' not in w:
+            raise ValueError("readout weights: {i, q} (int16), got %s" % (sorted(w) if isinstance(w, dict) else type(w).__name__))
+        a = np.stack([np.asarray(w['i']), np.asarray(w['q'])], 1)
+        if np.any(a != np.rint(a)) or np.abs(a).max() > 32766:
+            raise ValueError('readout weights are integers with |w| <= 32766')
+        n, h = self._clocks(), hashlib.sha256(np.ascontiguousarray(a.astype('<i2')).tobytes()).hexdigest()[:16]
+        if w.get('hash') and w['hash'] != h:
+            raise ValueError('readout weights: hash %s given, the arrays hash to %s' % (w['hash'], h))
+        if n > self.adc.get('weight_clocks', 0):
+            raise Unsupported('QICK II backend: readout %s holds weights for %d clocks, a window of %.4f us has %d' % (self.adc['name'], self.adc.get('weight_clocks', 0), n * 8 / self.fsa, n))
+        fits = {n: 1}
+        for most in (self._queue(), BINS):
+            b, nb = self._bins(most)
+            fits.setdefault(nb, b)
+        if len(a) not in fits:
+            raise ValueError('%d readout weights; this window takes %s' % (len(a), ' or '.join('%d (%.1f ns each)' % (k, b * 8e3 / self.fsa) for k, b in sorted(fits.items(), reverse=True))))
+        a = np.repeat(a, fits[len(a)], axis=0)[:n].astype(int)
+        self.weights = dict(re=a[:, 1], im=-a[:, 0], hash=h, n=len(w['i']), scale=float(w.get('scale', 1.0)))
+
     # ---------------------------------------------------------------- the description
     def _reset_cfg(self):
         self.rst, r = None, self.cfg.get('reset')
@@ -221,8 +283,9 @@ class Compiler:
             elif s['type'] not in ('pulse', 'delay', 'reset'):
                 raise ValueError('unknown sequence item type %r' % s['type'])
 
-    def row(self, k, k2=0):
-        """One sweep point: dict(pulses [(tone, start, record)], events, windows, period, played). Times in G cycles from the shot's start."""
+    def row(self, k, k2=0, part=0):
+        """One sweep point: dict(pulses [(tone, start, record)], events, windows, period, played). Times in G cycles from the shot's start.
+        part: of a trace, which bins."""
         v = lambda x: value(x, k, self.steps, k2, self.steps2)                    # noqa: E731
         ro, g = self.ro, self.g
         pulses, wins, decide, played = [], [], [], {}
@@ -253,7 +316,7 @@ class Compiler:
                 decide.append((only_if, t['index'], rec))
             return at + n
 
-        def readout(at, over, name, phase=None, bit=False, windows=1):
+        def readout(at, over, name, phase=None, bit=False, windows=1, trace=None):
             """The readout pulse at `at` and its window(s): the end of both."""
             f = float(v(over.get('freq', ro['freq'])))
             fw, pinc, f = matched(f, self.fs, self.fsa)
@@ -262,15 +325,20 @@ class Compiler:
             wl = n / self.fsa * g                                                # G cycles, not always whole
             trig, gap = float(v(ro['trig_offset'])), float(ro.get('window_gap') or 0.0)
             step = 2 * int(np.ceil((wl + gap * g) / 2 - 1e-9))
+            first = 0
             L = float(v(pl)) if pl is not None else float(v(ro['length'])) if windows == 1 else ((windows - 1) * step + wl) / g
             s = dict(style='const', name=name, freq=f, gain=over.get('gain', ro['gain']), phase=ro.get('phase') or 0 if phase is None else phase, length=L)
             if 'phase' in over:
                 s['phase'] = over['phase']
             e = play(self.read, s, at)
             played[name]['freq'] = f
-            for j in range(windows):
+            if trace:                                                            # the pulse is as ever, the window is cut
+                n, windows = 8 * trace['clocks'], trace['burst']
+                wl = n / self.fsa * g
+                step, first = int(round(wl)), part * windows
+            for j in range(first, first + windows):
                 t = at + 2 * int(round(trig * g / 2)) + j * step
-                thr = int(round(self.rst['threshold'] * n)) if bit else (1 << 47) - 1
+                thr = int(round(self.rst['threshold'] * n * (2 if self.weights else 1))) if bit else (1 << 47) - 1
                 wins.append(dict(t=t, pinc=pinc, phase=0, n=n, thr=thr, kind='r' if bit else 'm', length=wl))
                 e = max(e, int(np.ceil(t + wl)))
             return e
@@ -320,8 +388,8 @@ class Compiler:
         if after:
             ref = end + self.cyc(AFTER)
         ref = 2 * -(-ref // 2)
-        nw = int(ro.get('windows') or 1)
-        end = max(end, readout(ref, {}, 'ro', windows=nw))
+        nw = self.trace['burst'] if self.trace else int(ro.get('windows') or 1)
+        end = max(end, readout(ref, {}, 'ro', windows=nw, trace=self.trace))
         for x in wins[-nw:]:
             x['kind'] = 'f'
         for p in ro.get('with') or []:
@@ -361,7 +429,7 @@ class Compiler:
             if len(rec) and rec[-1][0] - rec[0][0] > 60000:
                 raise Unsupported('a reset pulse longer than 100 us')
         for x in row['wins']:
-            ev.append((x['t'], 3 if x['kind'] == 'r' else 2, self.adc['target'], (x['pinc'], x['phase'], x['n'], x['thr'])))
+            ev.append((x['t'], 3 if x['kind'] == 'r' else 2, self.adc['target'], (x['pinc'], x['phase'], x['n'], x['thr'], int(self.weights is not None))))
         return sorted(ev, key=lambda e: (e[0], e[1]))
 
 
@@ -405,7 +473,7 @@ class Chunk:
         return True
 
     def finish(self, player_cfg):
-        """tables {tone: Tables}, templates [(pinc, phase, n, thr)], events (words)."""
+        """tables {tone: Tables}, templates [(pinc, phase, n, thr, weights on)], events (words)."""
         self.tables = {}
         for t in {**self.blocks}:
             tb = self.tables[t] = Tables(player_cfg(t))
@@ -447,7 +515,10 @@ class Chunk:
 class Plan:
     def __init__(self, desc, cfg, player_cfg):
         self.c, self.cfg = c, cfg = Compiler(desc, cfg), cfg
-        self.rows = [c.row(k, k2) for k in range(c.steps) for k2 in range(c.steps2)]
+        self.rows = [c.row(0, 0, j) for j in range(c.trace['rows'])] if c.trace else [c.row(k, k2) for k in range(c.steps) for k2 in range(c.steps2)]
+        self.reps, self.rounds = int(cfg['reps']), int(cfg.get('rounds') or 1)
+        if c.trace:                                                              # labdev counts a trace's shots in rounds of one
+            self.reps, self.rounds = self.reps * self.rounds, 1
         self.chunks = []
         for i, r in enumerate(self.rows):
             if not self.chunks or not self.chunks[-1].add(r):
@@ -496,6 +567,8 @@ def mean(plan, z):
 def collect(plan, z):
     """qexp.run's output from z: complex (reps, points, windows of a shot), per sample."""
     cfg, c = plan.cfg, plan.c
+    if c.trace:
+        return collect_trace(plan, z)
     nw, kinds = int(c.ro.get('windows') or 1), [w['kind'] for w in plan.rows[0]['wins']]
     ridx, keep = [k for k, x in enumerate(kinds) if x == 'r'], [k for k, x in enumerate(kinds) if x != 'r']
     rst, wz, z = z[:, :, ridx], z[:, :, len(kinds) - nw:], z[:, :, keep]
@@ -508,6 +581,8 @@ def collect(plan, z):
         out.update(reset_i=r.real, reset_q=r.imag)
     if len(m) > 1:
         out.update(reads_i=m.real, reads_q=m.imag)
+    if c.weights:
+        out.update(weights_hash=np.array(c.weights['hash']), weights_n=c.weights['n'], weights_scale=c.weights['scale'], weights_readouts=len(kinds) + 1 - nw)
     if plan.x is not None:
         out['x'] = plan.x
     if 'windows' in c.ro:
@@ -525,4 +600,15 @@ def collect(plan, z):
         out.update(si=z[:, :, -1].real.ravel(), sq=z[:, :, -1].imag.ravel())
         if z.shape[-1] > 1:
             out.update(shots_i=sh(z).real, shots_q=sh(z).imag)
+    return out
+
+
+def collect_trace(plan, z):
+    """The same for a trace: x (us, start of each bin from the start of the window), i, q; with shots trace_i, trace_q (shots, bins)."""
+    tr = plan.c.trace
+    z = z[:, :, -tr['burst']:].reshape(len(z), -1)[:, :tr['bins']]
+    dt, m = tr['clocks'] * 8 / plan.c.fsa, z.mean(0)
+    out = dict(x=np.arange(tr['bins']) * dt, i=m.real, q=m.imag, dt=dt)
+    if plan.cfg.get('shots'):
+        out.update(trace_i=z.real, trace_q=z.imag, reps_per_round=len(z), rounds=1)
     return out

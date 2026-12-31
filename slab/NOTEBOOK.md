@@ -3300,3 +3300,10 @@ So on hardware the new generator's case rests on what it costs and enables (fewe
   and converter settings again, so other work on the board in between does no harm.
 - Tested on the fake board and in the dry run: the data are the same as from new processes. On BF5 a benchmarking run of 30 acquisitions fell from 245 s to 81 s; one acquisition on the board from 7.4 s to 1.7 s.
 - A cancelled run used to end without switching anything off, because Python leaves at SIGTERM: the conductor could play on. The harness now stops as after Ctrl-C, with every player held.
+
+## 2026-12-30 Traces and readout weights for labdev's experiments on QICK II
+
+- Traces need no raw capture and no averager in the image: the bins are readout windows one right after the other (the readout chains them without a gap, coherent), 16 in a shot, moved along from
+  shot to shot. A trace of N bins takes N / 16 times the shots, which an image with an averager would save.
+- Weights use the readout's own weight memory (one per 8 ADC samples, 1024 at most), in labdev's columns and scale; a reset can decide on a weighted result.
+- Checked on the emulator and the simulated qubit only.
