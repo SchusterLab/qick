@@ -3338,4 +3338,4 @@ So on hardware the new generator's case rests on what it costs and enables (fewe
 - `setups/bf5-trig.toml`, UID 0xB10FFDBC, source 43ac89dd2: WNS +0.017, WHS +0.010 ns, bus skew met, 0 routing errors; clock to pad 2.8 to 3.2 ns against a bound of 4. LUT 30.6 %, FF 31.1 %,
   URAM 90 %, DSP 24.1 %. All cases of the core bench pass on it (trig, readout, conductor, loop, bits, frames, streams, race).
 - `q2t31_trig.py`: the test for a scope on the PMOD connector (pins one at a time, then pulses with a DAC pulse at the same player time). The simulated board now answers the pins' level register.
-- Not on a board yet.
+- On BF5 the same evening, no pin raised: identity, single shot, T1, active reset and benchmarking work as with `bf5`. The pins wait for a scope.
