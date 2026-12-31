@@ -141,3 +141,46 @@ def test_what_labdev_calls(images, tmp_path):
     assert a.returncode == 0 and np.load(tmp_path / "a" / "out.npz", allow_pickle=False)["si"].shape == (10,)
     b = run(dict(ro=RO, seq=[], reps=10, relax=5, decimated=True), "b")
     assert b.returncode != 0 and "decimated" in b.stderr.strip().splitlines()[-1] and not (tmp_path / "b" / "out.npz").exists()
+
+
+def test_the_process_stays_for_the_next_acquisition(images, tmp_path):
+    """The board server's side (class Kept) and the entry's: the same data as from new processes, a refusal and wrong arguments in between."""
+    import base64
+    import time
+    import zlib
+    from qick.boardserver.server import Kept
+    z = lambda c: base64.b64encode(zlib.compress(json.dumps(c).encode())).decode()       # noqa: E731
+    env = dict(os.environ, PYTHONPATH=os.path.join(BT, "..", "..", "..", "qick_lib"))
+    good = [dict(ro=RO, seq=s, reps=20, relax=5) for s in ([gauss("pi")], [])]
+    kept, secs = None, []
+
+    def run(k, *args):
+        nonlocal kept
+        o, t0 = tmp_path / str(k), time.time()
+        o.mkdir()
+        cmd = [sys.executable, os.path.join(BT, "q2seq.py"), "--image", images[A], "--dry-run", "--out", str(o), *args]
+        with open(o / "stdout", "ab") as fo, open(o / "stderr", "ab") as fe:
+            if kept is None:
+                kept = Kept((), cmd, str(tmp_path), env, fo, fe)
+            else:
+                assert kept.ask(cmd, {"QICK_SERVE_RUN": str(k)}, fo.name, fe.name)
+        while True:
+            rc = kept.wait(0.1)
+            assert time.time() < t0 + 60 and (rc is not None or kept.proc.poll() is None), (o / "stderr").read_text()
+            if rc is not None:
+                secs.append(time.time() - t0)
+                return rc, o, (o / "stdout").read_text(), (o / "stderr").read_text()
+    try:
+        got = [run(0, "--cfg-z", z(good[0])), run(1, "--cfg-z", z(good[1])), run(2, "--cfg-z", z(dict(good[0], decimated=True))), run(3, "--nonsense"),
+               run(4, "--cfg-z", z(good[0]))]
+        assert [g[0] for g in got] == [0, 0, 3, 2, 0], [g[3][-500:] for g in got]
+        d = [np.load(got[k][1] / "out.npz") for k in (0, 1, 4)]
+        assert np.array_equal(d[0]["i"], d[2]["i"]) and abs(d[0]["i"] - d[1]["i"]).max() > 0
+        assert "decimated" in got[2][3].strip().splitlines()[-1] and "nonsense" in got[3][3]
+        assert all(g[2].count("identity checked") == (k != 3) for k, g in enumerate(got)) and "nonsense" not in got[4][3]
+        r = [json.load(open(next(got[k][1].glob("q2seq_*.json")))) for k in (0, 4)]
+        assert set(r[0]["firmware"]) == set(r[1]["firmware"]) and "still attached" in json.dumps(r[1]["measured"])
+        print("seconds per run:", [round(s, 2) for s in secs])
+    finally:
+        kept.close()
+    assert kept.proc.returncode is not None

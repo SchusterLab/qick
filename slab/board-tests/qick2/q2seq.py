@@ -279,7 +279,8 @@ def body(board, args, res):
         m.runner.finish()
 
 
-if __name__ == '__main__':
+def run(argv=None, held=None):
+    """One call of the entry; when it fails the last line on stderr is the reason."""
     why = ['no reason was given: see stdout']
 
     def told(board, args, res):
@@ -289,7 +290,11 @@ if __name__ == '__main__':
         except Exception as e:
             why[0] = '%s' % e
             raise
-    code = Q.main('q2seq', __doc__, add_args, told)
+    code = Q.main('q2seq', __doc__, add_args, told, argv=argv, held=held)
     if code:
         print(' '.join(why[0].split()), file=sys.stderr)
-    sys.exit(code)
+    return code
+
+
+if __name__ == '__main__':
+    Q.main_again(run)

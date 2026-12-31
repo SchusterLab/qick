@@ -409,6 +409,17 @@ class Q2Board:
         res.measure('register access cost (write, read)', [round(self.io['write'] * 1e6, 1),
                                                            round(self.io['read'] * 1e6, 1)], 'us')
 
+    def again(self, args, res):
+        """The same board for the next run of a process that stays (main_again): what a new Q2Board does after attaching. The files are the
+        ones checked when the process started; that the image is still on the FPGA is asked again."""
+        last, self.args, self.res = self.res, args, res
+        res.firmware, res.versions = dict(last.firmware), last.versions
+        res.measure('bitstream', 'still attached (this process did the run before)')
+        self.driven, self.playing, self.named = {}, set(), False
+        self.given = any(getattr(args, x, None) is not None for x in ('tone', 'channel', 'tones', 'drive_tone', 'read_tone'))
+        self.verify()
+        res.measure('register access cost (write, read)', [round(self.io['write'] * 1e6, 1), round(self.io['read'] * 1e6, 1)], 'us')
+
     def _construct(self, plan):
         """Qick2Soc for this build: downloaded, or attached to the bitstream already on the FPGA
         (no download: the converter tiles are not restarted, nor the RF-board ADC tiles)."""
@@ -775,7 +786,41 @@ def parser(test, doc):
     return p
 
 
-def main(test, doc, add_args, body, argv=None):
+def main_again(run):
+    """``run(argv, held)`` (main() with these two, its exit code back), and in an entry with keep_s of the board server (QICK_SERVE_KEEP, class Kept in qick/boardserver/server.py) then the next runs
+    too, in this process and with the board it has. Ends the process."""
+    held = []
+    code = run(None, held)
+    sys.stderr.flush()
+    if 'QICK_SERVE_KEEP' not in os.environ:
+        sys.exit(code)
+    import socket
+    s = socket.socket(fileno=int(os.environ.pop('QICK_SERVE_KEEP'))).makefile('rw')
+    while True:
+        sys.stdout.flush()
+        sys.stderr.flush()
+        try:
+            s.write(json.dumps(dict(returncode=code)) + '\n')
+            s.flush()
+            line = s.readline()
+        except OSError:
+            break
+        if not line:
+            break
+        q = json.loads(line)
+        os.environ.update(q['env'])
+        for fd, k in ((1, 'stdout'), (2, 'stderr')):
+            f = os.open(q[k], os.O_WRONLY | os.O_APPEND | os.O_CREAT)
+            os.dup2(f, fd)
+            os.close(f)
+        cmd = q['cmd']
+        at = [i for i, x in enumerate(cmd) if os.path.basename(x) == os.path.basename(sys.argv[0])][0]
+        code = run(cmd[at + 1:], held)
+    sys.exit(0)
+
+
+def main(test, doc, add_args, body, argv=None, held=None):
+    """One run of a test. ``held``: a list that keeps the board for the next run (main_again)."""
     try:    # progress lines show up as they happen when the output is a pipe (board_run, labdev)
         sys.stdout.reconfigure(line_buffering=True)
     except Exception:
@@ -783,14 +828,23 @@ def main(test, doc, add_args, body, argv=None):
     p = parser(test, doc)
     if add_args is not None:
         add_args(p)
-    args = p.parse_args(argv)
+    try:
+        args = p.parse_args(argv)
+    except SystemExit as e:
+        if held is None or not held:
+            raise
+        return e.code                                             # wrong arguments end the run, not the process that stays
     args.image_dir = os.path.abspath(args.image)
     args.image = os.path.basename(args.image_dir.rstrip('/'))     # names the result files
     res = Result(test, args, doc)
     print('=== %s on %s%s' % (test, args.image_dir, ' (dry run)' if args.dry_run else ''))
     board = None
     try:
-        board = Q2Board(args, res)
+        if held and held[0].args.image_dir == args.image_dir and held[0].fake == bool(args.dry_run) and args.load != 'download':
+            board = held.pop()
+            board.again(args, res)
+        else:
+            board = Q2Board(args, res)
         board.limits = dict(SAFE, scan=SCAN_AMP)
         if getattr(args, 'pi_amp', None):                              # a scan has to reach the pi amplitude that was given
             board.limits['scan'] = min(1.0, max(SCAN_AMP, 2.5 * args.pi_amp))
@@ -814,6 +868,8 @@ def main(test, doc, add_args, body, argv=None):
     finally:
         if board is not None:
             board.safe_off()
+            if held is not None:
+                held[:] = [board] if res.status != 'ERROR' else []
     files = res.save(args.out)
     print('=== %s: %s %s' % (test, res.status, res.reason))
     print('    result: %s' % files['json'])

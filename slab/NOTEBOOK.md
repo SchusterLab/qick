@@ -3292,3 +3292,10 @@ So on hardware the new generator's case rests on what it costs and enables (fewe
   2 us are one block of the player, so the conductor's speed does not limit the gate rate.
 - On the emulator and a simulated qubit: Rabi, T1, Ramsey, a resonator scan, active reset, heralds, readout windows, simultaneous pulses, 300 pulses in a shot, 401 points.
 - Then on a qubit (BF5) through labdev: its Rabi, T1, Ramsey, echo, single-shot, heralded-shot, active-reset and randomized-benchmarking experiments ran as they are, no run with a timing fault. About 6 s per acquisition go to starting a process on the board.
+
+## 2026-12-30 A process that stays between acquisitions
+
+- An entry of a board-server image can have `keep_s`: its process waits for the next run of the same entry, image and load instead of ending, and `q2seq`/`qexp` take part. The board server
+  starts it, hands it the next command, and ends it before a load or restart, after the idle time, and with a run that times out or is cancelled. Every run still sets all of the program, tables
+  and converter settings again, so other work on the board in between does no harm.
+- Tested on the fake board and in the dry run: the data are the same as from new processes. The time saved on a board is still to be measured.

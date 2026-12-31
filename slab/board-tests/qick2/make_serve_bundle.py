@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Make a qick-serve image (bit, hwh, bundle.tgz, entries.json, manifest.json) from a delivered QICK II build.
 
-    make_serve_bundle.py DELIVERY OUTDIR
+    make_serve_bundle.py DELIVERY OUTDIR [--keep=SECONDS]
 
 The bundle holds the delivery (img/), this branch's board tests (board-tests/) and its QICK library
-without the stock bitstreams (lib/qick), so the tests run on a board whatever library it has
-installed. For an image with streams from the conductor it also holds the conductor programs of sw/ next to this file,
+without the stock bitstreams (lib/qick), so the tests run on a board whatever library it has installed.
+--keep: the process of q2seq and qexp stays that long between runs (keep_s; needs a board server that knows it, older ones refuse the bundle).
+For an image with streams from the conductor it also holds the conductor programs of sw/ next to this file,
 built for the image (board-tests/qick2/programs/<configuration hash>; needs the RISC-V GCC). Import on the board with:
 
     python3 -m qick.boardserver import-image NAME --bit OUTDIR/image.bit --hwh OUTDIR/image.hwh \
@@ -32,7 +33,7 @@ PROGRAMS = ["s3_rbstream", "s3_rounds", "s3_until", "s3_track", "s3_lanes", "s3_
 OUTPUTS = ["*.json", "*.npz", "*.png"]
 
 
-def main(delivery, out):
+def main(delivery, out, keep=0):
     delivery = os.path.realpath(delivery)                  # an archived delivery is a link; the board refuses links in a bundle
     info = json.load(open(os.path.join(delivery, "build.json")))
     os.makedirs(out, exist_ok=True)
@@ -65,6 +66,9 @@ def main(delivery, out):
                          "timeout_s": 3600, "outputs": OUTPUTS,
                          "note": "QICK II board test %s (source %s); add its arguments" % (name, commit[:9])}
     entries["qexp"] = dict(entries["q2seq"], note="labdev's sequence descriptions (--cfg-z TEXT; out.npz), source %s" % commit[:9])
+    if keep:
+        for name in ("q2seq", "qexp"):
+            entries[name] = dict(entries[name], keep_s=keep)
     json.dump(entries, open(os.path.join(out, "entries.json"), "w"), indent=1)
     sha = lambda f: hashlib.sha256(open(os.path.join(out, f), "rb").read()).hexdigest()   # noqa: E731
     json.dump(dict(name=os.path.basename(os.path.abspath(out)), kind="qick2", bit="image.bit", hwh="image.hwh", bundle="bundle.tgz", entries=entries,
@@ -75,6 +79,7 @@ def main(delivery, out):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3:
+    a = [x for x in sys.argv[1:] if not x.startswith("--keep=")]
+    if len(a) != 2:
         sys.exit(__doc__)
-    main(sys.argv[1], sys.argv[2])
+    main(*a, keep=max([int(x[7:]) for x in sys.argv[1:] if x.startswith("--keep=")] or [0]))
