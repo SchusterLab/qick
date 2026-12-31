@@ -9,6 +9,8 @@ Differences from a tProc image:
   * 'gen' and 'ch' are names of the image's tones and readouts ('qubit.drive', 'ro0'), or their numbers;
   * pulses and windows start on whole G cycles (G = 15.36 MHz x N, 1.8 ns at N = 36; windows on even ones); lengths too. 'x' is what was played;
   * the Nyquist zone follows from the frequency ('nqz' is not used), there is no digital mixer;
+  * 'flat_top' (length in all, sigma, nsigma): gain is the amplitude of the flat part and the top of the ramps, as for every other pulse here
+    (a tProc image plays the flat part at half its gain register). Its length may be swept, not its ramps;
   * a pulse may have 'drag' (ns): Q = drag x dI/dt, for 'gauss';
   * shots are always on the scale of the averages (shots_correction 1, 0, 0);
   * 'decimated' (a trace of the final readout's window): the bins are readout windows one right after the other, as many per shot as the readout
@@ -183,6 +185,15 @@ class Compiler:
                 y = 32767 * np.exp(-x ** 2 / (2 * si ** 2))
                 return y + 1j * (drag * 1e-3 * self.fs) * (-x / si ** 2) * y
             return self.shape(t, ('gauss', sig, ns, drag), make)
+        if st == 'flat_top':                                                     # the two ramps, one after the other: the halves of a gaussian
+            if any(isinstance(s.get(k), dict) for k in ('sigma', 'nsigma')):
+                raise Unsupported('QICK II backend: a swept sigma is not made (one job per value)')
+            sig, ns = float(s['sigma']), float(s.get('nsigma', 4))
+
+            def make():
+                n = max(1, int(round(sig * ns * self.g / 2))) * 32
+                return 32767 * np.exp(-(np.arange(n) - (n / 2 - 0.5)) ** 2 / (2 * (sig * self.fs) ** 2))
+            return self.shape(t, ('ramps', sig, ns), make)
         if isinstance(s.get('length'), dict):
             raise Unsupported('QICK II backend: a swept length of a %s pulse is not made' % st)
         n = max(1, self.cyc(float(s['length']))) * 16
@@ -331,16 +342,24 @@ class Compiler:
             fw = self.freq_word(f)
             w = dict(freq=fw, phase=self.turns(ph), gain=self.gain_word(gain, s['name']))
             a = self.shaped(t, s)
-            if a is None:
+            if a is None or s['style'] == 'flat_top':
                 n = max(1, self.cyc(float(v(s['length']))))
                 a0, most = self.flat(t)
                 rec, at0, left = [], at, n
+                up = a[1] // 2 if a else 0
+                if up:
+                    if n < 2 * up + 2:
+                        raise ValueError('flat_top %r: %.4f us leave no flat part between its two ramps (%.4f us)' % (s['name'], n / g, 2 * up / g))
+                    rec.append((at, dict(w, env=a[0], dur=16 * up)))
+                    at0, left = at + up, n - 2 * up
                 while left:
                     m = min(left, most)
                     if 0 < left - m < 2:                                         # a rest too short to follow
                         m -= 2
                     rec.append((at0, dict(w, env=a0, dur=16 * m)))
                     at0, left = at0 + m, left - m
+                if up:
+                    rec.append((at0, dict(w, env=a[0] + up, dur=16 * up)))
             else:
                 n, rec = a[1], [(at, dict(w, env=a[0], dur=16 * a[1]))]
             played[s['name']] = dict(freq=((fw / 2 ** 32) + round(f / self.fs - fw / 2 ** 32)) * self.fs, gain=w['gain'] / 32767.0, phase=ph, length=n / g)

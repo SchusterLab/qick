@@ -275,3 +275,24 @@ def test_readout_weights(images, tmp_path):
     thr = ((g + e) / 2 * f).real * s
     d = go(images, tmp_path, dict(ro=dict(RO, weights=ww), seq=[gauss("pi"), dict(type="reset")], reset=dict(threshold=thr, pi=gauss("pi"), rounds=2), reps=300, relax=5))
     assert (d["i"][0] - (g * f).real * s) / (abs(e - g) * s) < 0.15              # back in g
+
+
+def test_flat_top(images):
+    """Ramps and flat part follow each other without a gap or a step in amplitude, at every length of a sweep."""
+    from qick.qick2 import seq
+    desc = json.load(open(next(os.path.join(images[A], f) for f in os.listdir(images[A]) if f.endswith(".q2.json"))))
+    p = dict(type="pulse", name="s", gen="coupler.a", style="flat_top", freq=868.68, gain=0.1, sigma=0.005, nsigma=6, length=dict(sweep=[0.04, 10.0]))
+    c = seq.Compiler(desc, dict(ro=RO, seq=[gauss("pi"), p], steps=5, reps=1, relax=5, x=["pulse", "s", "length"]))
+    c._scan() if not c.names else None
+    k = next(t["index"] for t in desc["tones"] if t["name"] == "coupler.a")
+    for i, L in enumerate(np.linspace(0.04, 10.0, 5)):
+        r = c.row(i)
+        env = np.concatenate(c.env[k]["data"])
+        rec = [(at, x) for t, at, x in r["pulses"] if t == k]
+        assert all(b[0] == a[0] + a[1]["dur"] // 16 for a, b in zip(rec, rec[1:])) and len({(x["freq"], x["phase"], x["gain"]) for _, x in rec}) == 1
+        y = np.concatenate([env[16 * x["env"]:16 * x["env"] + x["dur"]] for _, x in rec]).real
+        up = 16 * int(round(0.015 * c.g))
+        assert abs(len(y) / c.fs - L) < 1.0 / c.g and np.allclose(y, y[::-1]) and np.all(y[up:-up] == 32767) and np.abs(np.diff(y)).max() < 700
+        assert abs(y[0] / 32767 - np.exp(-4.5)) < 0.01
+    with pytest.raises(ValueError, match="no flat part"):
+        seq.Compiler(desc, dict(ro=RO, seq=[dict(p, length=0.02)], reps=1, relax=5)).row(0)
