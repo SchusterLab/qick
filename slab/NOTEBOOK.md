@@ -3339,3 +3339,12 @@ So on hardware the new generator's case rests on what it costs and enables (fewe
   URAM 90 %, DSP 24.1 %. All cases of the core bench pass on it (trig, readout, conductor, loop, bits, frames, streams, race).
 - `q2t31_trig.py`: the test for a scope on the PMOD connector (pins one at a time, then pulses with a DAC pulse at the same player time). The simulated board now answers the pins' level register.
 - On BF5 the same evening, no pin raised: identity, single shot, T1, active reset and benchmarking work as with `bf5`. The pins wait for a scope.
+
+## 2026-12-31 Storage-mode trains on BF5 at amplitude 0
+
+- `q2t32_trains.py`: 7 modes x 400 cycles, 2800 pulses a shot, every pulse adds its row to 7 phase frames; four players of one DAC at once. Digital check: counts, flags, frames against the exact sum.
+- Fixed order and palindrome (tables): no fault down to 8 G (14.5 ns) per pulse. Random order (streams, 7 records of 8 bytes a pulse): 14.5 ns on one player, 18.1 on two, 32.6 on four; below that the memory
+  is too slow and late and underrun flags are raised.
+- Soak: 60000 shots of each train at 80 and 43 ns on four players, 4.0e9 pulses: none lost, frames exact.
+- Not seen by this test on a board: the order of the pulses, and the RF.
+- `shots` of a loop is a 16-bit number: more than 65535 needs an outer loop.
