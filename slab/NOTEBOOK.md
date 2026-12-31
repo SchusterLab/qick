@@ -3283,11 +3283,12 @@ So on hardware the new generator's case rests on what it costs and enables (fewe
 ## 2026-12-30 Pulse tuning in the QICK II calibration (q2t30: drag, fine)
 
 - A drive line that saturates makes half the pi amplitude the wrong 90 degree pulse, so the two amplitudes are now found separately, from trains of pulses.
-- Checked on the simulated transmon only, with three strengths of saturation: DRAG 0.46 to 0.53 ns where 0.47 is ideal; planted amplitudes come back within 1 %. Not yet run on a qubit.
+- Checked on the simulated transmon only, with three strengths of saturation: DRAG 0.46 to 0.53 ns where 0.47 is ideal; planted amplitudes come back within 1 %. Then on a qubit (BF5): the DRAG scans agree at 1, 2 and 8 pairs, with the slope of the theory, but the zero lies several ns away from the ideal value, so the scan range must be wide.
 
 ## 2026-12-30 labdev's experiments on QICK II
 
 - labdev's experiments all hand a description of the sequence to one function, so the backend is that function for QICK II: the experiments stay as they are.
 - What a shot does is data, not a program: per sweep point a list of timed events (start a block, open a window, decide on a bit) that one small conductor program plays. Pulses closer than
   2 us are one block of the player, so the conductor's speed does not limit the gate rate.
-- On the emulator and a simulated qubit: Rabi, T1, Ramsey, a resonator scan, active reset, heralds, readout windows, simultaneous pulses, 300 pulses in a shot, 401 points. Not yet on a board.
+- On the emulator and a simulated qubit: Rabi, T1, Ramsey, a resonator scan, active reset, heralds, readout windows, simultaneous pulses, 300 pulses in a shot, 401 points.
+- Then on a qubit (BF5) through labdev: its Rabi, T1, Ramsey, echo, single-shot, heralded-shot, active-reset and randomized-benchmarking experiments ran as they are, no run with a timing fault. About 6 s per acquisition go to starting a process on the board.
