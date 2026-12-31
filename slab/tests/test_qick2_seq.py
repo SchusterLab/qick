@@ -327,6 +327,21 @@ def test_a_long_train_is_one_block_repeated(images, tmp_path):
     assert len(d) == 3
 
 
+def test_two_trains_at_once(images, tmp_path):
+    """'at' puts a train on another tone beside the one before it; what follows waits for the longer one."""
+    from qick.qick2 import seq
+    desc = json.load(open(next(os.path.join(images[A], f) for f in os.listdir(images[A]) if f.endswith(".q2.json"))))
+    c = lambda **k: dict(ro=RO, seq=[gauss("pi"), train(cycles=40), dict(train(name="tr2", gen="coupler.b", cycles=60), **k), gauss("back")], reps=2, relax=5)      # noqa: E731
+    go(images, tmp_path, [c(at=0), c(at=0.04)])                                 # (q2seq compares pulse by pulse)
+    t = {n["name"]: n["index"] for n in desc["tones"]}
+    for k, gap in ((dict(at=0), 0), (dict(at=0.04), 22)):
+        p = [x for x in seq.Compiler(desc, c(**k)).row(0)["pulses"] if x[2]["dur"]]
+        a, b, q = (sorted(at for i, at, _ in p if i == t[n]) for n in ("coupler.a", "coupler.b", "qubit.drive"))
+        assert b[0] - a[0] == gap and q[-1] > b[-1] > a[-1]
+    with pytest.raises(ValueError, match="offset"):
+        seq.Compiler(desc, c(at=-0.1)).row(0)
+
+
 def test_a_train_with_its_phases_in_the_frames(images, tmp_path):
     """The emulator plays every pulse with the phase that is written out here by hand; the phases in the tables come to the same."""
     from qick.qick2 import seq

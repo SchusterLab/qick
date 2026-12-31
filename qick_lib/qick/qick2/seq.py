@@ -27,7 +27,8 @@ Differences from a tProc image:
     'matrix': [[deg, ..], ..], 'keep': 'frames' | 'table'} in 'seq' plays the pulses named by 'order', one per slot, the whole order n times (n, slot, the
     frequencies, gains and lengths may be swept). matrix[a][b] is what a pulse b adds to the phase of every later pulse a. keep: 'frames' (the default), the
     tone's phase frames hold these phases, one frame per pulse of the list, and pulse and phase tables stay small; 'table', they are worked out here. With
-    'x': ['pulse', name, 'cycles' | 'slot']; pulse b's own numbers go by the name 'NAME.b';
+    'x': ['pulse', name, 'cycles' | 'slot']; pulse b's own numbers go by the name 'NAME.b'. With 'at' (us) it starts
+    that long after the start of the train or pulse before it, on another tone at the same time;
   * a reset's pi pulse comes read_wait + wait after its window, but not before DECIDE G cycles after it.
 What is not made raises ``Unsupported`` with its name, before anything plays."""
 import hashlib
@@ -71,7 +72,7 @@ RO_KEYS = {'gen', 'nqz', 'ch', 'freq', 'gain', 'length', 'pulse_length', 'trig_o
            'with', 'adc_freq', 'weights', 'mixer_freq', 'lo'}
 PULSE_KEYS = {'type', 'name', 'gen', 'nqz', 'style', 'freq', 'gain', 'phase', 'length', 'sigma', 'nsigma', 'at', 'same_as', 'span', 'taper', 'amp',
               'env_phase', 'drag', 'phrst', 'mixer_freq'}
-TRAIN_KEYS = {'type', 'name', 'gen', 'pulses', 'order', 'cycles', 'slot', 'matrix', 'keep'}
+TRAIN_KEYS = {'type', 'name', 'gen', 'pulses', 'order', 'cycles', 'slot', 'matrix', 'keep', 'at'}
 TRIG_KEYS = {'type', 'name', 'out', 'pins', 'length', 'at'}
 
 
@@ -487,10 +488,16 @@ class Compiler:
                 end = max(end, play(self.tone(p['gen']), p, at))
                 after = True
             elif ty == 'train':
-                if after:
-                    ref = end + self.cyc(AFTER)
-                end = max(end, train(s, ref))
-                after, group = True, None
+                if 'at' in s:                                                    # beside the train or pulse before it
+                    at = self.cyc(float(v(s['at'])))
+                    if group is None or at < 0:
+                        raise ValueError("train %r: 'at' is an offset >= 0 from the pulse or train before it" % s['name'])
+                    end = max(end, train(s, ref + at))
+                else:
+                    if after:
+                        ref = end + self.cyc(AFTER)
+                    end = max(end, train(s, ref))
+                after, group = True, True
             elif ty == 'trigger':
                 trigger(s, end + self.cyc(AFTER) if after and group is None else ref)
             elif ty == 'delay':
