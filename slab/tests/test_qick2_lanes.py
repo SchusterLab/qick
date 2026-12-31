@@ -75,6 +75,6 @@ def test_gaps_and_half_pi_gates_only(image, tmp_path):
     assert h[0][h[0] != RB.NONE].min() > 1 and (RB.net_clifford(h[0], h) == range(24)).all()
     L = json.load(open(os.path.join(image, "lanes.json")))["lanes"]
     f = tmp_path / "l.json"
-    f.write_text(json.dumps(dict(lanes=[dict(L[0], gap_ns=40), dict(L[3], half_only=True), dict(L[6], gap_ns=20, half_only=True)])))
+    f.write_text(json.dumps(dict(lanes=[dict(L[0], gap_ns=40, pi_phase_deg=0.3), dict(L[3], half_only=True), dict(L[6], gap_ns=20, half_only=True)])))
     rc, out = dry(image, tmp_path, "--lanes", str(f), "--exp", "rb", "--emulate", "2", "--runs", "40")
     assert rc == 0 and out.count("planted rb comes back") == 3, out[-4000:]

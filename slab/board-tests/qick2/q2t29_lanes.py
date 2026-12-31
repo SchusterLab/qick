@@ -10,7 +10,8 @@ For images with [player] stream and [conductor] stream. One player can play a qu
                                           or half_amp if the lane has it (q2t30_cal's step fine)
   f_r (MHz), amp_r, read_us, woff_ns, window_ns       readout pulse, and the window after the pulse's start
   t1_us, t2_us, t2e_us                     rough values: they set the delays, the sequence lengths and the wait between shots
-  optional: gap_ns (RB: a rest after every gate), half_only (true: RB from 90 degree gates alone, a 180 is two of them), rb_max (Cliffords), dac_att [dB, dB], dac_filter, adc_att (dB), adc_filter
+  optional: gap_ns (RB: a rest after every gate), half_only (true: RB from 90 degree gates alone, a 180 is two of them), pi_phase_deg (added to the 180 degree gates' phase:
+            a line that saturates turns them against the 90 degree ones), rb_max (Cliffords), dac_att [dB, dB], dac_filter, adc_att (dB), adc_filter
 
 Every shot all lanes play, each a sequence drawn from its own list, and all sequences end at one common time, when all qubits are read together.
 A sequence is a stream in the PL memory (one record per gate with the time to the next one and an added phase), so the player's tables
@@ -225,8 +226,8 @@ class Lane:
         q2 = self.board.q2
         tb = Tables(q2.player_cfg(self.t['index']))
         fw = q2.freq_word(self.f_q)
-        a, h = self.pi_amp, self.spec.get('half_amp') or self.pi_amp / 2
-        for amp, ph in ((a, 0), (a, 90), (h, 0), (h, 90), (h, 180), (h, 270)):          # GATES
+        a, h, c = self.pi_amp, self.spec.get('half_amp') or self.pi_amp / 2, self.spec.get('pi_phase_deg', 0.0)
+        for amp, ph in ((a, c), (a, 90 + c), (h, 0), (h, 90), (h, 180), (h, 270)):          # GATES
             tb.pulse(freq=fw, phase=QQ.turns(ph), gain=self.board.gain_word(amp), env=0, dur=len(self.env))
         flat = np.full(16 * self.flat, 32767.0)
 
