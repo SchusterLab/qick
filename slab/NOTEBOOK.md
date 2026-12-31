@@ -3348,3 +3348,8 @@ So on hardware the new generator's case rests on what it costs and enables (fewe
 - Soak: 60000 shots of each train at 80 and 43 ns on four players, 4.0e9 pulses: none lost, frames exact.
 - Not seen by this test on a board: the order of the pulses, and the RF.
 - `shots` of a loop is a 16-bit number: more than 65535 needs an outer loop.
+
+## 2026-12-31 flat_top with DRAG in the sequence compiler
+
+- `qick.qick2.seq`: pulse style `flat_top` (length in all, may be swept; Gaussian ramps; `drag` in ns on the ramps only, zero on the flat part). Gain is the amplitude of the flat part.
+- Used on BF5 for photon transfer between qubit, cavity and storage: frequencies and lengths as with the stock firmware; no fault in any run. Numbers stay in the lab's notebook.
