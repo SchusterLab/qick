@@ -146,12 +146,12 @@ def test_reset_with_a_readout_longer_than_the_envelope_memory(images, tmp_path):
 
 
 def test_drag_and_fine_amplitudes(images, tmp_path):
-    """On a line that saturates: the DRAG factor of the simulated transmon (0.47 ns at -200 MHz), and both pulse amplitudes within 1 %."""
+    """On a line that saturates: the DRAG factor of the simulated transmon (-0.47 ns at -200 MHz), and both pulse amplitudes within 1 %."""
     rc, out = dry(images, tmp_path, A, "q2t30_cal", "--drive-tone", "qubit.drive", "--freq-q", "3563.6", "--freq-r", "750.1", "--pi-amp", "0.081", "--sigma-ns", "35",
                   "--fake-compress", "0.05", "--steps", "qspec", "rabi", "ramsey", "drag", "fine")
     assert rc == 0 and "planted 90 degree amplitude comes back" in out and "planted 180 degree amplitude comes back" in out, out[-4000:]
     v, = [float(x.split("drag_ns = ")[1].split()[0]) for x in out.splitlines() if "drag_ns = " in x]
-    assert abs(v - 0.47) < 0.12
+    assert abs(v + 0.47) < 0.12
 
 
 def test_level_drives_the_readout_only(images, tmp_path):
@@ -196,3 +196,18 @@ def test_python38():
     """The boards run Python 3.8."""
     for f in glob.glob(os.path.join(BT, "*.py")) + glob.glob(os.path.join(REPO, "qick_lib", "qick", "qick2", "*.py")):
         ast.parse(open(f).read(), f, feature_version=(3, 8))
+
+
+@pytest.mark.parametrize("sign, high", [(1, True), (-1, False)])
+def test_the_simulated_transmon_has_its_ef_line_below_ge(sign, high):
+    """A tone at f_q + alpha turns e into f, one at f_q - alpha does not: the drive's sign in the frame of the qubit (it decides the sign of DRAG)."""
+    import numpy as np
+    sys.path[:0] = [BT, os.path.join(REPO, "qick_lib")]
+    import q2_qubit as QQ
+    from qick.qick2 import player_drv as drv
+    fs, n = 8.84736, 8192
+    fq = dict(f_q=3500.0, T1=1e6, T2=1e6, alpha=-200.0, omega=2 * np.pi / (n / fs) / np.sqrt(2) / 2, thermal=0.0)
+    sim = QQ.QubitSim(fq, drv.default_cfg(), fs, np.full(n, 32767.0))
+    f = round((fq["f_q"] + sign * fq["alpha"]) / (fs * 1000) * 2 ** 32)
+    u = sim.pulse_unitary(dict(phase=0, freq=f, dur=n, frate=0, grate=0, gain=32767, env=0, tAbs=0), 0)
+    assert (abs(u[2, 1]) ** 2 > 0.95) == high and (abs(u[2, 1]) ** 2 < 0.05) != high
