@@ -3318,3 +3318,10 @@ So on hardware the new generator's case rests on what it costs and enables (fewe
 - A branch in a player needs its result bit written after its block began. A bit written earlier counts as stale (as designed); the first version
   of the bench had it wrong.
 - Next: a full build and a scope: offset to a DAC pulse, jitter, rise time.
+
+## 2026-12-30 Readout windows from a player (experiment)
+
+- A slim player's records, turned into window commands, play blocks of windows without the conductor: zero gap, down to every even G cycle, sums equal to one long
+  window. This needs a second word port into the readout; through the conductor's port windows shorter than 3 clocks are lost in long series.
+- The price is a player per readout: 1852 to about 6100 LUT. Stripping what windows do not use saves 3 % of the player: the sequencer is what costs.
+- Recommendation: keep the conductor's windows; for traces, try a repeat count in the window command (not built). `slab/notes/qick2-readout-player.md`.
