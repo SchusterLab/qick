@@ -35,7 +35,7 @@ Swept values are written `{"sweep": [start, stop]}`, or `{"sweep2": [start, stop
 - Items follow each other with 10 ns between them; after a delay there is no extra gap.
 - `at` places a pulse relative to the start of the last pulse *without* `at`, so that pulses on different outputs can overlap. Several `at` pulses in a row count from the same start.
 - `same_as` repeats a pulse by name.
-- `drag` (ns) adds the derivative of a Gaussian to its other quadrature: Q = drag × dI/dt.
+- `drag` (ns) adds the derivative of a Gaussian to its other quadrature: Q = drag × dI/dt. For a transmon the ideal value is negative, about −0.5 ns at an anharmonicity of −200 MHz; a drive line whose gain changes with frequency shifts it.
 
 ## Readout
 

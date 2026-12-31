@@ -36,7 +36,7 @@ def population(d, ref):
 
 
 def levels(images, tmp_path):
-    d = go(images, tmp_path, [dict(ro=RO, seq=s, reps=100, relax=5) for s in ([], [gauss("pi", drag=0.47)])])
+    d = go(images, tmp_path, [dict(ro=RO, seq=s, reps=100, relax=5) for s in ([], [gauss("pi", drag=-0.47)])])
     return tuple((x["i"] + 1j * x["q"])[0] for x in d)
 
 
@@ -76,7 +76,7 @@ def test_active_reset(images, tmp_path):
     g, e = levels(images, tmp_path)
     turn = -np.degrees(np.angle(e - g))                                                # the readout pulse's phase that puts e - g on +I
     c = np.exp(1j * np.radians(turn))
-    r = dict(threshold=float(((g + e) / 2 * c).real), phase=float(turn), rounds=2, pi=gauss("rst_pi", drag=0.47))
+    r = dict(threshold=float(((g + e) / 2 * c).real), phase=float(turn), rounds=2, pi=gauss("rst_pi", drag=-0.47))
     prep = [dict(type="pulse", name="prep", gen="qubit.drive", nqz=1, style="gauss", sigma=0.035, freq=F, gain=PI, phase=0)]
     base = dict(ro=RO, reps=150, relax=5, shots=True, reset=r)
     d, h = go(images, tmp_path, [dict(base, seq=prep + [dict(type="reset")]), dict(base, seq=prep + [dict(type="measure"), dict(type="delay", t=0.5), dict(type="reset")])])
