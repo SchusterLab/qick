@@ -24,9 +24,9 @@ This is a prototype. It runs real qubit measurements, but it does not do everyth
 | Limit on pulse rate | the processor's total output, shared by all channels | one pulse per clock cycle per tone (1.8 ns) |
 | Long gate sequences | at least one instruction per pulse | a schedule entry per pulse; or streamed from the board's memory |
 | Program | tProc assembly, written by the Python library | C, compiled with the standard RISC-V compiler |
-| Phase | reset or tracked by the program | frequency × absolute time: coherent without resets |
+| Phase | coherent from a counter that runs freely, or reset by the program | frequency × absolute time since time zero, for pulses and readouts |
 | Something late | played late, without notice in the standard image | played, and marked by a flag that stays set and names the first fault |
-| Two tones on one output | multiplexed generators, constant tones | any number of full tones, added before the DAC |
+| Two tones on one output | multiplexed generators, constant tones | up to 8 full tones, added before the DAC |
 | Changing the experiment | a new program | a new program and tables; one firmware image per board |
 | Digital triggers | yes | **not yet** |
 | Several boards | XCOM | not yet |
@@ -37,4 +37,4 @@ This is a prototype. It runs real qubit measurements, but it does not do everyth
 2. **Write tables and a C program.** Full control over blocks, branches and timing: [Examples](examples.md), [Conductor programs](conductor.md).
 3. **Change the hardware.** A text file lists the outputs, tones and readouts, and a generator writes the design: [Configuration and builds](configuration.md).
 
-Everything in 1 and 2 also runs in an emulator on an ordinary computer. It gives the time of every pulse and window and the same flags as the board.
+Everything in 1 and 2 also runs in an emulator on an ordinary computer. It gives the time of every pulse and window, and the flags. Its conductor is somewhat faster than the real one, so a program that is just in time there can be late on a board.

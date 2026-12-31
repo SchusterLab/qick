@@ -6,7 +6,7 @@ As of 30 December 2026. **Measured** means on a board; **simulated** means the f
 
 | Feature | State |
 |---|---|
-| Calibration, T1, Ramsey, echo, benchmarking, single shot | measured on two boards, also with labdev's unchanged experiments |
+| Calibration, T1, Ramsey, benchmarking, single shot | measured on two boards, also with labdev's unchanged experiments. Echo on one |
 | Active reset through the conductor | measured |
 | Branches on result bits in the player, second threshold | measured |
 | Several tones on one DAC, phase frames, streaming | measured |

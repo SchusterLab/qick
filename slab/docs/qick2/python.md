@@ -17,12 +17,14 @@ A run on the board, in order:
     q2 = soc.q2
     q2.time_zero()
     q2.load_tables("qubit.drive", tables)
-    q2.ro_template("ro0", 0, pinc=q2.ro_freq_word(750.1), nsamp=3320)
+    gen_word, ro_word, played = q2.matched_freq_words(750.1)   # the same frequency exactly on DAC and ADC
+    q2.ro_template("ro0", 0, pinc=ro_word, nsamp=3320)
     q2.cond_load(program)
     q2.cond_run()
     …
     results = q2.ro_results("ro0")
-    print(q2.flags())
+    print(q2.flags())                                # clipping and readouts
+    print(q2.player("qubit.drive").snapshot())       # late, overlap, stale, underrun, lost commands
 
 ## Pulses, blocks and tables
 

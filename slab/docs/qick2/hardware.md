@@ -18,7 +18,7 @@ One G cycle is 16 DAC samples. One R clock is 8 ADC samples. BF5 uses N = 36 and
 | Starts waiting in a player | 8 (up to 32, by configuration) |
 | Shortest distance between two pulses of a tone | 1 G cycle |
 | Shortest block that has a fixed next block or a loop | 6 G cycles |
-| Longest pulse in one piece | the envelope memory: 4096 × 16 samples, 7.4 µs at N = 36. The library makes longer ones of several |
+| Longest pulse in one piece | the envelope memory: 4096 × 16 samples, 7.4 µs at N = 36. The library makes longer constant pulses of several; a shaped one that does not fit is refused |
 | Templates, waiting windows, stored results per readout | 16, 4 (up to 128), 1024 |
 | Weights | 1024 (256 to 4096), one per R clock |
 | Result bits | 16 |
@@ -26,16 +26,16 @@ One G cycle is 16 DAC samples. One R clock is 8 ADC samples. BF5 uses N = 36 and
 
 ## Latencies
 
-In G cycles, for the BF5 image. Its description file has the numbers of each image under `timing`.
+In G cycles. An image's description file has its own values for the two marked *; those here are for BF5.
 
 | From | To | Cycles | |
 |---|---|---|---|
 | a start command at the player | earliest pulse | 24 | rule |
-| player time of a pulse | first sample leaves the logic | 46 | simulated |
-| a window command at the readout | start of the window | 38 | rule |
+| player time of a pulse | first sample leaves the logic* | 46 | simulated |
+| a window command at the readout | start of the window* | 38 | rule |
 | a lookup reads its bits | end of its block | 24 | rule |
-| end of a window | conditional pulse, bits straight to the player | 56 | simulated |
-| end of a window | conditional pulse through the conductor | 198 | measured |
+| end of a window | conditional pulse, bits straight to the player | 54 | measured on BFG1 |
+| end of a window | conditional pulse through the conductor, at the shortest | 198 | measured on BFG1 |
 
 The converters and cables add to this. That part is found by measurement: the `tof` experiment gives the delay from pulse to window.
 

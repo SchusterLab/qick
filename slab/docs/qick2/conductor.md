@@ -15,7 +15,7 @@ In the emulator: `Q2Emu(desc).run_conductor(words, params=[…])`. On the board:
 1. **Take the time once, then add.** Read `q2_time()` at the start, add a lead, and give every pulse and window a fixed distance from there. A program that reads the clock again and again puts its own speed into the experiment.
 2. **Send early.** A start must reach its player 24 G cycles before its time, and a window its readout 38. The general program sends 3000 cycles (5 µs) ahead.
 3. **Do not send too early either.** A player holds 8 waiting starts and a readout 4 or 16 windows. One more is dropped and flagged.
-4. **Give a decision enough time.** Through the conductor, allow about 200 cycles from the end of the window to the pulse for a simple decision and more for a longer program. The flag shows whether it was enough.
+4. **Give a decision enough time.** Through the conductor, about 200 cycles from the end of the window to the pulse is the least a bare program needs. Real ones need more: the general program allows 600. The flag shows whether it was enough.
 5. **Add `Q2_PLAYER_OFFSET`** to times given to players. Windows take the system time directly.
 6. **Windows start on even times.**
 

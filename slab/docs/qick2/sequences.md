@@ -16,7 +16,12 @@ A sequence description is a dictionary: the readout, the items of a shot in orde
 | `decimated`, `trace_dt` | a trace instead of one number; the length of its bins |
 | `reset` | settings of the `reset` items |
 
-Any number of a pulse, a delay or the readout can be swept: `{"sweep": [start, stop]}`, or `{"sweep2": [start, stop]}` for the inner sweep.
+Swept values are written `{"sweep": [start, stop]}`, or `{"sweep2": [start, stop]}` for the inner sweep. They can stand for the frequency, gain and phase of a pulse, the length of a constant pulse, `at`, the time of a delay, and the readout's numbers. Not swept:
+
+- the width, length and `drag` of shaped pulses;
+- anything, when a trace is taken;
+- the readout and the reset's pulse, when there is a reset;
+- the window's length, when there are weights.
 
 ## Items
 
@@ -27,7 +32,8 @@ Any number of a pulse, a delay or the readout can be swept: `{"sweep": [start, s
     {"type": "measure"}
     {"type": "reset"}
 
-- Items follow each other. `at` puts a pulse a given time after the start of the pulse before it, so that pulses on different outputs overlap.
+- Items follow each other with 10 ns between them; after a delay there is no extra gap.
+- `at` places a pulse relative to the start of the last pulse *without* `at`, so that pulses on different outputs can overlap. Several `at` pulses in a row count from the same start.
 - `same_as` repeats a pulse by name.
 - `drag` (ns) adds the derivative of a Gaussian to its other quadrature: Q = drag × dI/dt.
 
@@ -48,13 +54,18 @@ Per round: a readout, then the pulse `pi` if I is at or above the threshold. `ph
 
 | Array | Shape | |
 |---|---|---|
-| `x`, `i`, `q` | (steps) | averages, as played |
-| `shots_i`, `shots_q` | (reps, steps, measurements) | with `shots`, when a shot has more than one measurement |
+| `x` | (steps) | the swept value, as played |
+| `i`, `q` | (steps), or (steps × steps2) | averages |
+| `shots_i`, `shots_q` | (reps, steps, measurements), with a second sweep one more axis | with `shots`, when a shot has more than one measurement |
 | `si`, `sq` | (all shots) | the final measurement of every shot |
 | `reads_i`, `reads_q` | (measurements, steps) | averages of every measurement of a shot |
 | `win_i`, `win_q` | (windows, steps) | with `windows` |
-| `reset_i`, `reset_q` | (rounds, steps) | averages of the reset's reads |
-| `round_i`, `round_q` | (rounds, steps) | each round's own average |
+| `shots_win_i`, `shots_win_q` | (reps, steps, windows) | the same for every shot |
+| `reset_i`, `reset_q` | (reset rounds, steps) | averages of the reset's reads |
+| `shots_reset_i`, `shots_reset_q` | (reps, reset rounds) without a sweep | the reset's reads of every shot |
+| `round_i`, `round_q` | (averaging rounds, steps) | each round's own average |
+
+For a trace, `x` is the start of each bin, `i` and `q` have one value per bin, and `dt` is the length of a bin.
 
 `x` is what was played: times rounded to whole cycles and frequencies to the hardware's words.
 

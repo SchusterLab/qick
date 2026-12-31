@@ -9,6 +9,9 @@ An image is described by one text file: which outputs, how many tones on each, w
     [clocks]
     N = 36                        # G = 552.96 MHz, DAC 8847.36 MS/s
 
+    [rf_board]
+    present = false               # a bare board; with a QICK box, say which card is in which slot
+
     [conductor]
     memory_kb = 16
 
@@ -63,7 +66,7 @@ Of the chip (425,000 LUT, 80 UltraRAM), for the ten tones and one readout of `se
 | a readout with 1024 weights | 1,800 |
 | the conductor | 1,800 |
 
-The largest image built so far has 16 tones and 16 readouts and meets timing at N = 35. Envelopes of 4096 words (7.4 µs) need 8 UltraRAM each, so ten at most; shorter ones use block RAM.
+The largest image built so far has 16 tones and 4 readouts and meets timing at N = 35. Envelopes of 4096 words (7.4 µs) need 8 UltraRAM each, so ten at most. Envelopes of 128 to 512 words use block RAM instead, 1024 and 2048 words still take the 8 UltraRAM.
 
 ## Every field
 

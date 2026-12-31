@@ -52,3 +52,14 @@ def test_pages_build(tmp_path):
     sys.path.insert(0, DOCS)
     import build
     assert build.main([str(tmp_path / "site")]) == 0
+
+
+def test_the_small_configuration_passes(tmp_path):
+    """The example on the configuration page is accepted by the configurator."""
+    import re
+    sys.path.insert(0, os.path.join(HERE, "..", "..", "firmware", "qick2"))
+    from q2cfg import schema
+    text = open(os.path.join(DOCS, "configuration.md")).read().split("## A small example")[1].split("Complete files")[0]
+    f = tmp_path / "small.toml"
+    f.write_text(re.sub(r"(?m)^    ", "", text))
+    schema.normalize(schema.load(str(f)))

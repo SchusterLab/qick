@@ -53,7 +53,7 @@ A readout integrates **windows**. Each window follows one of 16 templates: frequ
 - Windows wait in a queue (4 by default, 16 in the BF5 image) and may follow each other without a gap.
 - The results of the last 1024 windows are kept until the computer collects them. A longer run is divided into parts.
 - **Weights** are the optimal linear filter: one complex number per R clock, up to 1024 (3.7 µs) unless built larger.
-- A **trace** (the signal along the window) is made in one of two ways. With an averager built in, the chip stores and averages it. Without one, the window is cut into short windows one right after the other: 16 pieces per shot, shifted from shot to shot.
+- A **trace** (the signal along the window) is made of short windows one right after the other. A shot holds as many as the queue takes, and they move along from shot to shot. Sequence descriptions always work this way. An image with an averager can also store and average whole traces on the chip; board tests and programs of your own can use that.
 - Several readouts can listen to one ADC, one for each tone that is multiplexed.
 
 ## Conductor
@@ -70,10 +70,10 @@ There are two paths from a result to a pulse:
 
 | Path | From the window's end to the conditional pulse | Use it for |
 |---|---|---|
-| Through the conductor | 368 ns (measured) | anything a program can compute |
-| Straight to the players (`bits` option) | 104 ns (simulated) | a branch on up to four bits, a parity or a majority of several readouts |
+| Through the conductor | 198 cycles, 368 ns (measured) | anything a program can compute |
+| Straight to the players (`bits` option) | 54 cycles, 100 ns (measured) | a branch on up to four bits, a parity or a majority of several readouts |
 
-These times end at the digital side of the converters.
+Both were measured on BFG1, where a cycle is 1.86 ns. The conductor's number is the shortest possible, for a program that does nothing else.
 
 On the direct path the player does the whole decision: the block that waits ends in a `Lookup`, which reads the bits 24 cycles before the block's end. Each readout can have a second threshold, so one window can tell three states apart.
 

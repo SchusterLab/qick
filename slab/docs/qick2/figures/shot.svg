@@ -10,7 +10,7 @@
 <rect class="fctl" x="624" y="44" width="76" height="26" rx="3"/><text class="t m" x="662" y="62">decides</text>
 <path class="fdac" d="M260 140V104H590V140z"/><text class="t m" x="425" y="127">750 MHz pulse</text>
 <path class="fadc" d="M310 210V174H580V210z"/><text class="t m" x="445" y="197">window: multiply, weight, sum</text>
-<path class="w dac" stroke-dasharray="4 3" d="M780 280C810 280 818 232 830 232S850 280 880 280z"/><text class="s m" x="830" y="300">π pulse, only if the bit was 1</text>
+<path class="w dac" stroke-dasharray="4 3" d="M780 280C810 280 818 232 830 232S850 280 880 280z"/><text class="s" x="788" y="300">π pulse, only if the bit was 1</text>
 <path class="w ctl" marker-end="url(#sc)" d="M205 70V122H256"/><path class="w ctl" marker-end="url(#sc)" d="M185 70V192H306"/>
 <path class="w adc" marker-end="url(#sa)" d="M580 192H622V74"/>
 <path class="w ctl" marker-end="url(#sc)" d="M700 57H730V256H796"/><text class="s" x="738" y="150">“start block 0 at T + 1400”</text>

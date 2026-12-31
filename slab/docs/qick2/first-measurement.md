@@ -2,7 +2,7 @@
 
 ## On your own computer, no board
 
-You need this repository, Python with NumPy, and the RISC-V compiler (xPack GCC, see `firmware/qick2/sw/build.sh`).
+You need this repository, Python 3.11 or newer with NumPy, and the RISC-V compiler (xPack GCC, see `firmware/qick2/sw/build.sh`).
 
     git clone -b lab/qick2-docs https://github.com/SchusterLab/qick
     cd qick/slab/docs/qick2/examples
