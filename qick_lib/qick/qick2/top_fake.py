@@ -134,6 +134,10 @@ class FakeWindow:
         if t == 'q2_dig':
             from . import trig
             np_ = len(self.desc['triggers'][r['trigger']]['pins'])
+            if o == trig.REGS['STATUS']:                                # idle or forced: no pulses are simulated here
+                t = self.desc['triggers'][r['trigger']]
+                f = self.dig.get((r['trigger'], trig.REGS['FORCE']), 0)
+                return (f >> 16 & f & 0xFF) ^ self.dig.get((r['trigger'], trig.REGS['INVERT']), trig.mask(t, t.get('invert', [])))
             return {trig.REGS['ID']: trig.DIG_ID, trig.REGS['INFO']: np_ | self.desc['triggers'][r['trigger']]['delay_clocks'] << 8}.get(
                 o, self.dig.get((r['trigger'], o), 0))
         if t == 'q2_dacopt':

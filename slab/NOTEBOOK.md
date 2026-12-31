@@ -3332,3 +3332,10 @@ So on hardware the new generator's case rests on what it costs and enables (fewe
   +0.47 ns, and the right value is -0.47 ns (Q = drag x dI/dt, alpha -200 MHz). Found when another group's six-level calculation gave the other sign; settled by integrating the real waveform in the
   laboratory frame.
 - Nothing on a board was wrong: the scan finds DRAG by measurement, and pulses, phases and frequencies do not use the simulation. A new test drives the e-f line of the simulated transmon, which is below g-e.
+
+## 2026-12-30 BF5 image with trigger outputs met timing
+
+- `setups/bf5-trig.toml`, UID 0xB10FFDBC, source 43ac89dd2: WNS +0.017, WHS +0.010 ns, bus skew met, 0 routing errors; clock to pad 2.8 to 3.2 ns against a bound of 4. LUT 30.6 %, FF 31.1 %,
+  URAM 90 %, DSP 24.1 %. All cases of the core bench pass on it (trig, readout, conductor, loop, bits, frames, streams, race).
+- `q2t31_trig.py`: the test for a scope on the PMOD connector (pins one at a time, then pulses with a DAC pulse at the same player time). The simulated board now answers the pins' level register.
+- Not on a board yet.
