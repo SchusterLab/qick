@@ -311,3 +311,34 @@ def test_flat_top_with_drag(images):
     assert np.abs(y.imag[1:-1] - want[1:-1]).max() < 60 and np.abs(y.imag).max() > 2500 and np.abs(np.diff(y.imag)).max() < 200
     up = 16 * int(round(0.015 * c.g))
     assert np.all(y.imag[up:-up] == 0) and np.allclose(y.imag, -y.imag[::-1])
+
+
+def train(**k):
+    p = dict(style="flat_top", gain=0.06, length=0.0741, sigma=0.0025, nsigma=6)
+    return dict(dict(type="train", name="tr", gen="coupler.a", pulses=[dict(p, freq=868.4), dict(p, freq=1044.5, length=0.06, drag=-0.4), dict(p, freq=513.0)], order=[0, 1, 2], cycles=dict(sweep=[0, 60]),
+                     slot=0.08, matrix=[[0.1, 1.36, -0.5], [-1.415, 0, 2.0], [3.0, 0, 0]]), **k)
+
+
+def test_a_train_with_its_phases_in_the_frames(images, tmp_path):
+    """The emulator plays every pulse with the phase that is written out here by hand; the phases in the tables come to the same."""
+    from qick.qick2 import seq
+    desc = json.load(open(next(os.path.join(images[A], f) for f in os.listdir(images[A]) if f.endswith(".q2.json"))))
+    cfg = lambda **k: dict(ro=RO, seq=[gauss("pi"), train(**k), gauss("back")], steps=4, reps=2, relax=5, x=["pulse", "tr", "cycles"])      # noqa: E731
+    d = go(images, tmp_path, [cfg(), cfg(keep="table", cycles=dict(sweep=[0, 12])), cfg(order=[0, 1, 2, 2, 1, 0])])            # (q2seq compares pulse by pulse)
+    assert d[0]["x"].tolist() == [0, 20, 40, 60]
+    a, b = (seq.Compiler(desc, cfg(cycles=9, **k)) for k in ({}, dict(keep="table")))
+    ra, rb = a.row(0), b.row(0)
+    k = next(t["index"] for t in desc["tones"] if t["name"] == "coupler.a")
+    pa = [ra["ledger"].get((t, at), p.get("phase")) for t, at, p in ra["pulses"] if t == k and p["dur"]]
+    pb = [p["phase"] for t, at, p in rb["pulses"] if t == k]
+    assert pa == pb and len(set(pb)) > 20
+    led, m, want = np.zeros(3), np.array(train()["matrix"]), []
+    for i in range(27):
+        want.append(led[i % 3])
+        led = led + m[:, i % 3]
+    first = sorted((at, p["phase"]) for t, at, p in rb["pulses"] if t == k)[::3]
+    assert np.allclose([(x[1] / 2 ** 32 * 360 - w + 180) % 360 - 180 for x, w in zip(first, want)], 0, atol=1e-4)
+    for bad, says in ((dict(slot=0.05), "the slot has"), (dict(order=[3]), "order"), (dict(keep="x"), "keep"), (dict(gen="qubit.drive", pulses=train()["pulses"] * 2, matrix=None), "phase frames")):
+        with pytest.raises(ValueError, match=says):
+            c = seq.Compiler(desc, cfg(**bad))
+            c.row(3)

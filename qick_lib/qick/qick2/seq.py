@@ -23,6 +23,11 @@ Differences from a tProc image:
     the start of the pulse group before it (the pulse without 'at' that later ones refer to), or, after a delay, a measurement or
     at the start, from where the next pulse would start. In ro 'with' it counts from the final readout's pulse. A trigger moves nothing
     else: the items after it are where they would be without it. Pulses of one pin that overlap are one long pulse;
+  * {'type': 'train', 'name', 'gen', 'pulses': [{style, freq, gain, length, sigma, nsigma, drag, phase}, ..], 'order': [0, 1, ..], 'cycles': n, 'slot': us,
+    'matrix': [[deg, ..], ..], 'keep': 'frames' | 'table'} in 'seq' plays the pulses named by 'order', one per slot, the whole order n times (n, slot, the
+    frequencies, gains and lengths may be swept). matrix[a][b] is what a pulse b adds to the phase of every later pulse a. keep: 'frames' (the default), the
+    tone's phase frames hold these phases, one frame per pulse of the list, and pulse and phase tables stay small; 'table', they are worked out here. With
+    'x': ['pulse', name, 'cycles' | 'slot']; pulse b's own numbers go by the name 'NAME.b';
   * a reset's pi pulse comes read_wait + wait after its window, but not before DECIDE G cycles after it.
 What is not made raises ``Unsupported`` with its name, before anything plays."""
 import hashlib
@@ -66,6 +71,7 @@ RO_KEYS = {'gen', 'nqz', 'ch', 'freq', 'gain', 'length', 'pulse_length', 'trig_o
            'with', 'adc_freq', 'weights', 'mixer_freq', 'lo'}
 PULSE_KEYS = {'type', 'name', 'gen', 'nqz', 'style', 'freq', 'gain', 'phase', 'length', 'sigma', 'nsigma', 'at', 'same_as', 'span', 'taper', 'amp',
               'env_phase', 'drag', 'phrst', 'mixer_freq'}
+TRAIN_KEYS = {'type', 'name', 'gen', 'pulses', 'order', 'cycles', 'slot', 'matrix', 'keep'}
 TRIG_KEYS = {'type', 'name', 'out', 'pins', 'length', 'at'}
 
 
@@ -314,19 +320,39 @@ class Compiler:
             self.names[s['name']] = s
             self.shaped(self.tone(s['gen']), s)
         for s in self.cfg.get('seq', []):
-            if s['type'] == 'measure':
+            if s['type'] == 'train':
+                self._train_scan(s)
+            elif s['type'] == 'measure':
                 self._known(s, {'type', 'freq', 'gain', 'phase', 'pulse_length'}, 'a measure item')
             elif s['type'] == 'acquire':
                 raise Unsupported("QICK II backend: 'acquire' items are not made yet")
-            elif s['type'] not in ('pulse', 'delay', 'reset', 'trigger'):
+            elif s['type'] not in ('pulse', 'delay', 'reset', 'trigger', 'train'):
                 raise ValueError('unknown sequence item type %r' % s['type'])
+
+    def _train_scan(self, s):
+        self._known(s, TRAIN_KEYS, 'train %r' % s.get('name'))
+        t, n = self.tone(s['gen']), len(s['pulses'])
+        m = s.get('matrix') or [[0.0] * n] * n
+        if len(m) != n or any(len(r) != n for r in m) or not s.get('order') or not all(o in range(n) for o in s['order']):
+            raise ValueError('train %r: a matrix of %d x %d and an order of pulses 0..%d' % (s['name'], n, n, n - 1))
+        if s.get('keep', 'frames') not in ('frames', 'table'):
+            raise ValueError("train %r: keep is 'frames' or 'table'" % s['name'])
+        prm = (t.get('player') or {}).get('params') or {}
+        have = int(prm.get('NFRAMES', 8)) if prm.get('FRAMES') else 0
+        if s.get('keep', 'frames') == 'frames' and have < n:
+            raise ValueError("train %r: %d pulses with phases of their own, and tone %s has %d phase frames; keep='table' does without" % (s['name'], n, t['name'], have))
+        for b, p in enumerate(s['pulses']):
+            self._known(p, PULSE_KEYS - {'at', 'same_as', 'name', 'type', 'gen'}, 'pulse %d of train %r' % (b, s['name']))
+            q = dict(p, name='%s.%d' % (s['name'], b), gen=s['gen'])
+            self.names[q['name']] = q
+            self.shaped(t, q)
 
     def row(self, k, k2=0, part=0):
         """One sweep point: dict(pulses [(tone, start, record)], events, windows, period, played). Times in G cycles from the shot's start.
         part: of a trace, which bins."""
         v = lambda x: value(x, k, self.steps, k2, self.steps2)                    # noqa: E731
         ro, g = self.ro, self.g
-        pulses, wins, decide, played, trigs = [], [], [], {}, {}
+        pulses, wins, decide, played, trigs, ledger = [], [], [], {}, {}, {}        # ledger: (tone, cycle) -> phase, where a frame holds it
         ref = end = 0
 
         def trigger(s, at):
@@ -338,8 +364,51 @@ class Compiler:
             if s.get('name'):
                 played[s['name']] = dict(length=n / g, at=(a - at) / g)
 
+        def train(s, at):
+            """A train item from cycle `at`: its end."""
+            t, frames = self.tone(s['gen']), s.get('keep', 'frames') == 'frames'
+            np_, i = len(s['pulses']), t['index']
+            slot, cycles = self.cyc(float(v(s['slot']))), int(round(float(v(s['cycles']))))
+            m = [[self.turns(x) for x in r] for r in s.get('matrix') or [[0.0] * np_] * np_]
+            recs, led = [], [0] * np_
+            for b in range(np_):
+                n, rec = record(t, self.names['%s.%d' % (s['name'], b)], 0)
+                upd = [a for a in range(np_) if a != b and m[a][b]] if frames else []
+                last = rec[-1][0]
+                if n > slot or last + len(upd) >= slot:
+                    raise ValueError('train %r: pulse %d takes %d cycles and %d phase updates, the slot has %d' % (s['name'], b, n, len(upd), slot))
+                recs.append((rec, [(last + 1 + j, a) for j, a in enumerate(upd)]))
+            if frames and cycles:
+                if at < np_ + 1:
+                    raise ValueError('train %r: put a delay of %.3f us or more first' % (s['name'], (np_ + 1) / g))
+                pulses.extend((i, at - np_ + a, dict(gain=0, dur=0, frame=a, inc=0, when='set')) for a in range(np_))
+            for c in range(cycles):
+                for j, b in enumerate(s['order']):
+                    t0 = at + (c * len(s['order']) + j) * slot
+                    rec, upd = recs[b]
+                    for q, (a0, p) in enumerate(rec):
+                        if frames:
+                            ledger[i, t0 + a0] = (p['phase'] + led[b]) % 2 ** 32
+                            p = dict(p, frame=b, **(dict(inc=m[b][b], when='after') if m[b][b] and q == len(rec) - 1 else {}))
+                        else:
+                            p = dict(p, phase=(p['phase'] + led[b]) % 2 ** 32)
+                        pulses.append((i, t0 + a0, p))
+                    pulses.extend((i, t0 + a0, dict(gain=0, dur=0, frame=a, inc=m[a][b], when='after')) for a0, a in upd)
+                    led = [(x + m[a][b]) % 2 ** 32 for a, x in enumerate(led)]
+            played[s['name']] = dict(cycles=cycles, slot=slot / g)
+            return at + cycles * len(s['order']) * slot
+
         def play(t, s, at, only_if=None):
             """A pulse item at cycle `at`: its end. only_if: number of the window whose bit decides."""
+            n, rec = record(t, s, at)
+            if only_if is None:
+                pulses.extend((t['index'], a0, p) for a0, p in rec)
+            else:
+                decide.append((only_if, t['index'], rec))
+            return at + n
+
+        def record(t, s, at):
+            """(cycles, [(cycle, record), ..]) of a pulse that starts at `at`."""
             f, gain, ph = float(v(s['freq'])), float(v(s['gain'])), float(v(s.get('phase') or 0))
             fw = self.freq_word(f)
             w = dict(freq=fw, phase=self.turns(ph), gain=self.gain_word(gain, s['name']))
@@ -365,11 +434,7 @@ class Compiler:
             else:
                 n, rec = a[1], [(at, dict(w, env=a[0], dur=16 * a[1]))]
             played[s['name']] = dict(freq=((fw / 2 ** 32) + round(f / self.fs - fw / 2 ** 32)) * self.fs, gain=w['gain'] / 32767.0, phase=ph, length=n / g)
-            if only_if is None:
-                pulses.extend((t['index'], a0, p) for a0, p in rec)
-            else:
-                decide.append((only_if, t['index'], rec))
-            return at + n
+            return n, rec
 
         def readout(at, over, name, phase=None, bit=False, windows=1, trace=None):
             """The readout pulse at `at` and its window(s): the end of both."""
@@ -415,6 +480,11 @@ class Compiler:
                     at, group = ref, True
                 end = max(end, play(self.tone(p['gen']), p, at))
                 after = True
+            elif ty == 'train':
+                if after:
+                    ref = end + self.cyc(AFTER)
+                end = max(end, train(s, ref))
+                after, group = True, None
             elif ty == 'trigger':
                 trigger(s, end + self.cyc(AFTER) if after and group is None else ref)
             elif ty == 'delay':
@@ -462,13 +532,14 @@ class Compiler:
         if lead > LEAD:                                                          # sent early enough, and a shot's windows only once the last one's have run
             period = max(period, 2 * (max(int(np.ceil(x['t'] + x['length'])) for x in wins) // 2) + lead + 1000)
         self._check(pulses, decide, wins)
-        return dict(lead=lead, pulses=pulses, decide=decide, wins=wins, period=period, played=played, tags=tags,
+        return dict(lead=lead, ledger=ledger, pulses=pulses, decide=decide, wins=wins, period=period, played=played, tags=tags,
                     win_t=[(w['t'] - ref) / g for w in wins[-nw:]], win_length=wins[-1]['length'] / g)
 
     def _check(self, pulses, decide, wins):
         by = {}
         for t, at, p in pulses + [(t, at, p) for _, t, rec in decide for at, p in rec]:
-            by.setdefault(t, []).append((at, at + p['dur'] // 16))
+            if p['dur']:                                                         # (an entry of duration 0 only changes a phase)
+                by.setdefault(t, []).append((at, at + p['dur'] // 16))
         for t, x in by.items():
             x.sort()
             for a, b in zip(x, x[1:]):
@@ -566,7 +637,7 @@ class Chunk:
                 last = None
                 for at, op, tg, x in ev:
                     if op == 1:
-                        count[tg] += len(x)
+                        count[tg] += sum(dict(w)['dur'] > 0 for _, w in x)                  # (an entry that only changes a phase is not counted)
                     elif op == 4:
                         cond.append((last, tg, len(x)))
                     else:
@@ -602,7 +673,7 @@ class Plan:
                 self.freqs.setdefault(desc['tones'][t]['channel'], set())
         for r in self.rows:
             for name, p in r['played'].items():
-                if 'freq' not in p:                                              # a trigger
+                if 'freq' not in p:                                              # a trigger, or a train as a whole
                     continue
                 s = c.names.get(name)
                 self.freqs[(c.tone(s['gen']) if s else c.read)['channel']].add(p['freq'])

@@ -194,11 +194,12 @@ class Fake:
         want, wins, at = {i: [] for i in ch.tables}, [], 0
         for x in ch.rows:
             for i, t, p in x['pulses'] + ([(i, t, p) for _, i, rec in x['decide'] for t, p in rec] if bit else []):
-                want[i].append((at + t, p.get('freq', 0), p.get('phase', 0), p['gain'], p.get('env', 0), p['dur']))
+                if p['dur']:
+                    want[i].append((at + t, p.get('freq', 0), x['ledger'].get((i, t), p.get('phase', 0)), p['gain'], p.get('env', 0), p['dur']))
             wins += [at + w['t'] for w in x['wins']]
             at += x['period']
         for i in ch.tables:
-            have = sorted((e['T'], e['freq'], (e['phase'] - e['freq'] * 16 * e['t']) % 2 ** 32, e['gain'], e['env'], e['dur']) for e in got[i])
+            have = sorted((e['T'], e['freq'], (e['phase'] - e['freq'] * 16 * e['t']) % 2 ** 32, e['gain'], e['env'], e['dur']) for e in got[i] if e['dur'])
             if have != sorted(want[i]):
                 j = next((j for j, (a, b) in enumerate(zip(have, sorted(want[i]))) if a != b), min(len(have), len(want[i])))
                 why.append('tone %s: %d pulses, %d planned; the first that differs: %s, planned %s' % (c.out_name(i), len(have), len(want[i]), have[j:j + 1], sorted(want[i])[j:j + 1]))
