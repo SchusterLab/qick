@@ -1927,6 +1927,80 @@ def test_run_timeout_cancel_and_exclusion(board_factory, tmp_path):
     assert b.srv.active_run is None and b.srv.jobs.exclusive is None
 
 
+KEEP_SCRIPT = '''
+import json, os, socket, sys, time
+n = 0
+def one(cmd):
+    global n
+    n += 1
+    out, a = cmd[cmd.index('--out') + 1], cmd[cmd.index('--out') + 2:]
+    print('run', n, os.environ['QICK_SERVE_RUN'], a, flush=True)
+    print('err', n, file=sys.stderr, flush=True)
+    json.dump({'pid': os.getpid(), 'n': n, 'run': os.environ['QICK_SERVE_RUN']}, open(os.path.join(out, 'r.json'), 'w'))
+    if 'hang' in a:
+        time.sleep(60)
+    if 'die' in a:
+        os._exit(7)
+    return 3 if 'fail' in a else 0
+rc = one(sys.argv)
+if 'QICK_SERVE_KEEP' not in os.environ:
+    sys.exit(rc)
+s = socket.socket(fileno=int(os.environ['QICK_SERVE_KEEP'])).makefile('rw')
+while True:
+    s.write(json.dumps({'returncode': rc}) + chr(10)); s.flush()
+    line = s.readline()
+    if not line:
+        break
+    q = json.loads(line)
+    os.environ.update(q['env'])
+    for f, k in ((1, 'stdout'), (2, 'stderr')):
+        h = os.open(q[k], os.O_WRONLY | os.O_APPEND); os.dup2(h, f); os.close(h)
+    rc = one(q['cmd'])
+'''
+
+
+def test_run_with_a_process_that_stays(board_factory, tmp_path):
+    """keep_s: the same process does the next run of the entry, each with its own files; it ends before a load, after a timeout, when it dies
+    and after its idle time."""
+    b = board_factory(cfg={'run_dir': str(tmp_path / 'runs')})
+    bit, hwh = _fake_pair(tag='keep')
+    e = {'cmd': ['{python}', 'k.py', '--out', '{out}'], 'timeout_s': 60, 'outputs': ['*.json']}
+    b.images.add_bytes('keepimg', bit, hwh, added_by='t', bundle=_files_tar({'k.py': KEEP_SCRIPT.encode()}),
+                       entries={'k': dict(e, keep_s=60), 'short': dict(e, keep_s=1), 'plain': e})
+    with pytest.raises(Exception, match='keep_s'):
+        b.images.add_bytes('bad', bit, hwh, added_by='t', bundle=_files_tar({'k.py': KEEP_SCRIPT.encode()}), entries={'k': dict(e, keep_s=0)})
+    c = b.client('runner')
+    c.load_image('keepimg')
+
+    def go(entry='k', args=(), **kw):
+        r = c.run(entry, args=list(args), **kw)
+        return r, json.loads(r['files']['r.json'])
+    alive = lambda p: os.path.exists('/proc/%d' % p)                             # noqa: E731
+    r, a = go(args=['x'])
+    assert r['returncode'] == 0 and r['process'] == 'new' and r['stdout'].startswith('run 1 ') and b.srv.active_run is None
+    r2, a2 = go(args=['fail', 5])
+    assert a2['pid'] == a['pid'] and a2['n'] == 2 and a2['run'] == r2['run'] != a['run']
+    assert r2['returncode'] == 3 and r2['process'] == 'kept' and "['fail', '5']" in r2['stdout'] and 'run 1' not in r2['stdout'] and r2['stderr'].strip() == 'err 2'
+    r3, a3 = go('plain')
+    assert r3['process'] == 'new' and a3['n'] == 1 and not alive(a3['pid'])
+    assert go()[1]['pid'] == a['pid']                                            # another entry's run in between changes nothing
+    r4 = c.run('k', args=['die'])                                                # the process ends in a run: its own return code
+    assert r4['returncode'] == 7 and not alive(a['pid'])
+    a5 = go()[1]
+    assert a5['n'] == 1 and a5['pid'] != a['pid']
+    r6 = c.run('k', args=['hang'], timeout_s=1)
+    assert r6['timed_out'] and r6['process'] == 'kept' and not alive(a5['pid'])
+    a7 = go()[1]
+    c.load_image('keepimg')                                                      # the same image again is another load
+    assert not alive(a7['pid'])
+    a8 = go('short')[1]
+    assert alive(a8['pid'])
+    wait_for(lambda: not alive(a8['pid']), timeout=5)
+    a9 = go()[1]
+    b.srv.stop()
+    assert not alive(a9['pid'])
+
+
 def test_run_and_jobs_never_overlap(board_factory, tmp_path):
     b = board_factory(cfg={'run_dir': str(tmp_path / 'runs')})
     bit, hwh = _fake_pair(tag='both')

@@ -739,6 +739,11 @@ per-run output directory, `{python}` the server's interpreter. Same name and
 same files but another `kind` or other `entries`: `name_exists` unless
 `replace` (which keeps the cached soccfg and RF safe state).
 
+`keep_s` (optional, 1..86400): the entry's process stays after a run and does the next one, so a run does not pay for the start of Python and
+for attaching to the board (about 5 s on a ZCU216). It is used again only for the same entry, image and load, and ends after `keep_s` seconds
+without work, before a load or restart, and with a run that times out or is cancelled. The program must take part (class `Kept` in
+`boardserver/server.py` has the few lines of protocol); one that does not just ends as before. `run_done.process` is `new` or `kept`.
+
 ### run
 
     {"type": "run", "entry": "selftest", "args": ["--fast", 3, 0.5],
