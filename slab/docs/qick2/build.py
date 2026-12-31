@@ -141,8 +141,8 @@ figure{margin:24px 0;overflow-x:auto}figure svg{display:block;min-width:720px;wi
 .regs span{display:inline-block;margin:0 16px 4px 0}
 svg text{fill:var(--fg);font:14px system-ui,sans-serif}svg .s{fill:var(--soft);font-size:12.5px}svg .b{font-weight:600}svg .m{text-anchor:middle}svg .e{text-anchor:end}
 svg .box{fill:var(--box);stroke:var(--line)}svg .dac{stroke:var(--dac)}svg .adc{stroke:var(--adc)}svg .ctl{stroke:var(--ctl)}svg .fdac{fill:var(--dac)}svg .fadc{fill:var(--adc)}svg .fctl{fill:var(--ctl)}
-svg .w{stroke-width:1.8;fill:none}svg .thin{stroke:var(--line);fill:none}svg .t{fill:var(--bg);font-weight:600}
-@media (max-width:820px){.page{display:block}nav{position:static;height:auto;border-right:0;border-bottom:1px solid var(--line)}nav .sub{display:none}nav a{display:inline-block}main{padding:20px 16px 60px}}
+svg .w{stroke-width:1.8;fill:none}svg .thin{stroke:var(--soft);stroke-width:.9;opacity:.75;fill:none}svg .t{fill:var(--bg);font-weight:600}
+@media (max-width:820px){.page{display:block}nav{position:static;height:auto;border-right:0;border-bottom:1px solid var(--line)}nav .sub{display:none}nav a{display:inline-block}main{padding:20px 16px 60px}figcaption::before{content:"Scroll the figure sideways. "}}
 """
 
 
@@ -161,6 +161,7 @@ def page(name, title):
     md = markdown.Markdown(extensions=["tables", "fenced_code", "toc", "sane_lists"])
     body = md.convert(src)
     body = re.sub(r'href="([a-z-]+)\.md(#[^"]*)?"', lambda m: 'href="%s.html%s"' % (m.group(1), m.group(2) or ""), body)
+    body = re.sub(r"<code>[^<]*</code>", lambda m: m.group(0).replace("\\|", "|"), body)
     body = body.replace("<table>", '<div class="wide"><table>').replace("</table>", "</table></div>")
     body = body.replace('<div class="wide"><div class="wide">', '<div class="wide">').replace("</table></div></div>", "</table></div>")
     nav = []

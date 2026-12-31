@@ -1,13 +1,13 @@
 <figure><svg viewBox="0 0 980 400" role="img" aria-label="Pulse table, schedule and blocks of a player, and the output they make">
 <text class="b" x="20" y="28">Pulses: what</text><text class="b" x="300" y="28">Schedule: which pulse, when</text><text class="b" x="600" y="28">Blocks: how pieces follow each other</text>
-<g><rect class="box dac" x="20" y="42" width="230" height="30"/><text x="32" y="62">0</text><text class="s" x="56" y="62">π/2 about x: freq, phase, gain, shape</text>
-<rect class="box dac" x="20" y="72" width="230" height="30"/><text x="32" y="92">1</text><text class="s" x="56" y="92">π about x</text>
-<rect class="box dac" x="20" y="102" width="230" height="30"/><text x="32" y="122">2</text><text class="s" x="56" y="122">π about y</text></g>
+<g><rect class="box dac" x="20" y="42" width="262" height="30"/><text x="32" y="62">0</text><text class="s" x="56" y="62">π/2 about x: freq, phase, gain, shape</text>
+<rect class="box dac" x="20" y="72" width="262" height="30"/><text x="32" y="92">1</text><text class="s" x="56" y="92">π about x</text>
+<rect class="box dac" x="20" y="102" width="262" height="30"/><text x="32" y="122">2</text><text class="s" x="56" y="122">π about y</text></g>
 <g><rect class="box" x="300" y="42" width="240" height="24"/><text class="s" x="312" y="59">pulse 0 at 0</text><rect class="box" x="300" y="66" width="240" height="24"/><text class="s" x="312" y="83">pulse 1 at 80</text><rect class="box" x="300" y="90" width="240" height="24"/><text class="s" x="312" y="107">pulse 2 at 160</text><rect class="box" x="300" y="114" width="240" height="24"/><text class="s" x="312" y="131">pulse 1 at 0</text></g>
 <g><rect class="box ctl" x="600" y="42" width="360" height="30"/><text x="612" y="62">A</text><text class="s" x="636" y="62">entries 0–2, 240 cycles long, then B</text>
 <rect class="box ctl" x="600" y="72" width="360" height="30"/><text x="612" y="92">B</text><text class="s" x="636" y="92">no pulse, 300 cycles, then bit 0 ? C : stop</text>
 <rect class="box ctl" x="600" y="102" width="360" height="30"/><text x="612" y="122">C</text><text class="s" x="636" y="122">entry 3, 80 cycles, 1 time, then stop</text></g>
-<path class="thin" d="M250 57H300M540 54H600"/>
+<path class="thin" d="M282 57H300M540 54H600"/>
 <text class="b" x="20" y="190">What it plays after “start A at T”</text>
 <path class="thin" d="M60 330H940"/>
 <g><rect class="box ctl" x="100" y="208" width="240" height="26"/><text class="m" x="220" y="226">A</text><rect class="box ctl" x="340" y="208" width="300" height="26"/><text class="m" x="490" y="226">B</text><rect class="box ctl" x="640" y="208" width="80" height="26" stroke-dasharray="4 3"/><text class="m" x="680" y="226">C</text></g>

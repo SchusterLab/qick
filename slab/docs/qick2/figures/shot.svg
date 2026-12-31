@@ -1,4 +1,8 @@
 <figure><svg viewBox="0 0 980 330" role="img" aria-label="One round of measurement and feedback on a time line">
+<defs>
+<marker id="sc" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L8 4L0 8z" class="fctl"/></marker>
+<marker id="sa" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L8 4L0 8z" class="fadc"/></marker>
+</defs>
 <text class="b e" x="128" y="58">Conductor</text><text class="b e" x="128" y="128">Readout tone</text><text class="b e" x="128" y="198">Readout window</text><text class="b e" x="128" y="268">Qubit tone</text>
 <path class="thin" d="M140 70H950M140 140H950M140 210H950M140 280H950"/>
 <rect class="fctl" x="150" y="44" width="70" height="26" rx="3"/><text class="t m" x="185" y="62">sends</text>
@@ -7,8 +11,8 @@
 <path class="fdac" d="M260 140V104H590V140z"/><text class="t m" x="425" y="127">750 MHz pulse</text>
 <path class="fadc" d="M310 210V174H580V210z"/><text class="t m" x="445" y="197">window: multiply, weight, sum</text>
 <path class="w dac" stroke-dasharray="4 3" d="M780 280C810 280 818 232 830 232S850 280 880 280z"/><text class="s m" x="830" y="300">π pulse, only if the bit was 1</text>
-<path class="w ctl" d="M185 70V104M205 70V174" stroke-dasharray="2 4"/>
-<path class="w adc" d="M580 192H622V72"/>
-<path class="w ctl" d="M700 57H730V256H778"/><text class="s" x="738" y="150">“start block 0 at T + 1400”</text>
+<path class="w ctl" marker-end="url(#sc)" d="M205 70V122H256"/><path class="w ctl" marker-end="url(#sc)" d="M185 70V192H306"/>
+<path class="w adc" marker-end="url(#sa)" d="M580 192H622V74"/>
+<path class="w ctl" marker-end="url(#sc)" d="M700 57H730V256H796"/><text class="s" x="738" y="150">“start block 0 at T + 1400”</text>
 <path class="thin" d="M260 90V318M580 212V318M780 236V318"/><text class="s m" x="260" y="326">T</text><text class="s m" x="580" y="326">window ends</text><text class="s m" x="780" y="326">T + 1400</text>
 </svg><figcaption>Measure, decide, act. The π pulse has a time fixed in advance: it does not depend on how fast the conductor was. If the decision came too late, the pulse would be marked late instead of moving unnoticed.</figcaption></figure>

@@ -13,7 +13,7 @@
 <circle class="box dac" cx="850" cy="102" r="16"/><text class="b m" x="850" y="107">+</text>
 <text class="b" x="912" y="107">DAC</text>
 <rect class="box adc" x="480" y="262" width="150" height="80" rx="6"/><text class="b m" x="555" y="292">Readout</text><text class="s m" x="555" y="311">one per tone read:</text><text class="s m" x="555" y="327">window queue</text>
-<rect class="box adc" x="690" y="262" width="110" height="80" rx="6"/><text class="b m" x="745" y="292">Integrator</text><text class="s m" x="745" y="311">carrier × weights,</text><text class="s m" x="745" y="327">sum, threshold</text>
+<rect class="box adc" x="682" y="262" width="126" height="80" rx="6"/><text class="b m" x="745" y="292">Integrator</text><text class="s m" x="745" y="311">carrier × weights,</text><text class="s m" x="745" y="327">sum, threshold</text>
 <text class="b" x="912" y="307">ADC</text>
 <path class="w ctl" marker-end="url(#ac)" d="M150 205H226"/><text class="s m" x="188" y="196">program</text>
 <path class="w ctl" marker-end="url(#ac)" d="M380 185H430V61H476"/><path class="w ctl" marker-end="url(#ac)" d="M430 143H476"/><text class="s" x="386" y="177"></text>
@@ -21,8 +21,8 @@
 <path class="w ctl" marker-end="url(#ac)" d="M380 225H430V290H476"/><text class="s e" x="424" y="280">“open window 0</text><text class="s e" x="424" y="296">at time T”</text>
 <path class="w dac" marker-end="url(#ad)" d="M630 61H686"/><path class="w dac" marker-end="url(#ad)" d="M630 143H686"/>
 <path class="w dac" marker-end="url(#ad)" d="M800 61H850V82"/><path class="w dac" marker-end="url(#ad)" d="M800 143H850V122"/><path class="w dac" marker-end="url(#ad)" d="M866 102H906"/>
-<path class="w adc" marker-end="url(#aa)" d="M906 302H804"/><path class="w adc" marker-end="url(#aa)" d="M690 285H634"/>
+<path class="w adc" marker-end="url(#aa)" d="M906 302H812"/><path class="w adc" marker-end="url(#aa)" d="M682 285H634"/>
 <path class="w adc" marker-end="url(#aa)" d="M745 342V382H305V264"/><text class="s m" x="525" y="400">each window's bit, to the conductor</text>
-<path class="w adc" stroke-dasharray="5 4" marker-end="url(#aa)" d="M660 382V216H555V178"/><text class="s" x="668" y="222">the same bits straight to the players</text>
+<path class="w adc" stroke-dasharray="5 4" marker-end="url(#aa)" d="M745 262V216H555V178"/><text class="s" x="572" y="208">the same bits, straight to every player</text>
 <path class="w adc" marker-end="url(#aa)" d="M305 382H85V264"/><text class="s m" x="190" y="400">I, Q of every window</text>
 </svg><figcaption>The parts and what passes between them. Every command carries the time at which it takes effect. Several tones can share a DAC, and several readouts an ADC. An image has as many of each as its configuration asks for.</figcaption></figure>
