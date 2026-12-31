@@ -118,6 +118,13 @@ def cliffords():
     return words, MUL, INV, np.array([found[key(r)] for r in nat])
 
 
+def halves(group):
+    """The Cliffords with two 90 degree gates in place of every 180."""
+    words = [[k for g in w if g != NONE for k in ([g] if g > 1 else [g + 2] * 2)] for w in group[0]]
+    n = max(map(len, words))
+    return (np.array([w + [NONE] * (n - len(w)) for w in words], np.uint8), *group[1:])
+
+
 def sequences(rng, m, n, group):
     """n random sequences of m Cliffords and the recovery, as a list of gate index arrays."""
     words, MUL, INV, _ = group

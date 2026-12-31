@@ -10,7 +10,7 @@ For images with [player] stream and [conductor] stream. One player can play a qu
                                           or half_amp if the lane has it (q2t30_cal's step fine)
   f_r (MHz), amp_r, read_us, woff_ns, window_ns       readout pulse, and the window after the pulse's start
   t1_us, t2_us, t2e_us                     rough values: they set the delays, the sequence lengths and the wait between shots
-  optional: rb_max (Cliffords), dac_att [dB, dB], dac_filter, adc_att (dB), adc_filter
+  optional: gap_ns (RB: a rest after every gate), half_only (true: RB from 90 degree gates alone, a 180 is two of them), rb_max (Cliffords), dac_att [dB, dB], dac_filter, adc_att (dB), adc_filter
 
 Every shot all lanes play, each a sequence drawn from its own list, and all sequences end at one common time, when all qubits are read together.
 A sequence is a stream in the PL memory (one record per gate with the time to the next one and an added phase), so the player's tables
@@ -179,7 +179,8 @@ class Lane:
                 self.rows.append(dict(exp='echo', x=2 * (w + L) / g / 1e3))
                 w = int(w * stretch)
                 seqs.append([[seg_pulse(X90, L + w), seg_pulse(X180, L + w), seg_pulse(X90, L)]])
-        self.step, self.per = RB.grid(L)
+        group = self.group = RB.halves(group) if self.spec.get('half_only') else group
+        self.step, self.per = RB.grid(L + int(round(self.spec.get('gap_ns', 0.0) * g)))
         self.slot = self.step * self.per
         ng = float((group[0] != RB.NONE).sum(axis=1).mean())
         self.limit = RB.gate_error_time(self.slot / g, self.t1_us, self.t2e_us)                  # per gate, from coherence (echo)
@@ -633,7 +634,7 @@ NAMES = (('t1', 'T1 (us)'), ('ramsey', 'T2* (us)'), ('freq', 'qubit - drive (kHz
 def report(board, args, res, lanes, z, seq, when, piece, group, fakes):
     show = lambda v, n: '-' if n not in v else ('%.2e(%.0e)' if n == 'rb' else '%.1f(%.1f)') % v[n][:2]         # noqa: E731
     total, track = [], {}
-    ng = float((group[0] != RB.NONE).sum(axis=1).mean())
+    gates = lambda L: float((L.group[0] != RB.NONE).sum(axis=1).mean())          # noqa: E731  (per Clifford)
     for j, L in enumerate(lanes):
         zz, ss = np.concatenate(z[j]), np.concatenate(seq[j])
         v, curves = analyse(L, zz, ss, group)
@@ -644,7 +645,7 @@ def report(board, args, res, lanes, z, seq, when, piece, group, fakes):
             res.store('%s_%s' % (L.name, e), c)
         if not v:
             continue
-        lim = RB.gate_error_time(L.slot / L.g, v.get('t1', (L.t1_us,))[0], v.get('echo', (L.t2e_us,))[0]) * ng
+        lim = RB.gate_error_time(L.slot / L.g, v.get('t1', (L.t1_us,))[0], v.get('echo', (L.t2e_us,))[0]) * gates(L)
         print('  RESULT %-8s T1 %s us, T2* %s us, qubit - drive %s kHz, T2 echo %s us, error per Clifford %s (coherence: %.1e); clouds %.1f sigma apart' % (
             (L.name,) + tuple(show(v, n) for n, _ in NAMES) + (lim, v['sep'][0])))
         res.measure('lane %s' % L.name, dict(v, coherence_limit_per_clifford=lim, rows=[dict(r) for r in L.rows]))
@@ -660,7 +661,7 @@ def report(board, args, res, lanes, z, seq, when, piece, group, fakes):
     if fakes:
         for L, f, (v, _) in zip(lanes, fakes, total):
             free = RB.gate_error_time(L.slot / L.g, f.t1, f.t2e)
-            want = dict(t1=f.t1, ramsey=f.t2, freq=f.df, echo=f.t2e, rb=ng * (free + f.eps))
+            want = dict(t1=f.t1, ramsey=f.t2, freq=f.df, echo=f.t2e, rb=gates(L) * (free + f.eps))
             for n, w in want.items():
                 if n in v:
                     tol = 4 * v[n][1] + dict(freq=0.0, rb=0.2 * w).get(n, 0.06 * w)

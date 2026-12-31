@@ -65,3 +65,16 @@ def test_judge_of_a_real_run():
     assert LN.judge([lane], lst, [rows], snaps, [], LN.S1.END | 3, 0.55) == []
     rows[2]["A"] += 1
     assert LN.judge([lane], lst, [rows], snaps, [], LN.S1.END | 3, 0.55) == ["q: windows not at their times"]
+
+
+def test_gaps_and_half_pi_gates_only(image, tmp_path):
+    """RB with a rest after every gate, and without 180 degree gates: identities still, and the planted gate error comes back."""
+    sys.path.insert(0, BT)
+    import q2t21_rb as RB
+    h = RB.halves(RB.cliffords())
+    assert h[0][h[0] != RB.NONE].min() > 1 and (RB.net_clifford(h[0], h) == range(24)).all()
+    L = json.load(open(os.path.join(image, "lanes.json")))["lanes"]
+    f = tmp_path / "l.json"
+    f.write_text(json.dumps(dict(lanes=[dict(L[0], gap_ns=40), dict(L[3], half_only=True), dict(L[6], gap_ns=20, half_only=True)])))
+    rc, out = dry(image, tmp_path, "--lanes", str(f), "--exp", "rb", "--emulate", "2", "--runs", "40")
+    assert rc == 0 and out.count("planted rb comes back") == 3, out[-4000:]
