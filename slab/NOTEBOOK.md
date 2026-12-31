@@ -3315,7 +3315,6 @@ So on hardware the new generator's case rests on what it costs and enables (fewe
   makes the HTML; the references are taken from the code when it runs.
 - The examples run in the emulator and are tests (`slab/tests/test_qick2_docs.py`), with the page build and its links.
 
-- Checked on the emulator and the simulated qubit only.
 
 ## 2026-12-30 The simulated transmon had the wrong sign of DRAG
 
