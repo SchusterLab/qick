@@ -745,6 +745,7 @@ class BoardServer:
                 'image_kind': self._loaded_kind(),
                 'bundles': True,
                 'run': True,
+                'run_live': True,          # run {live: true}: stdout as it is written, in run_stdout frames
                 'call': True,
                 'avtt_check': True,
                 'dac_avtt_V': self.cfg['dac_avtt_V'],
@@ -1519,7 +1520,7 @@ class BoardServer:
             r = {'run': rid, 'entry': entry, 'image': meta['name'], 'hash': meta['hash'], 'by': conn.label,
                  'started': self.clock(), 'timeout_s': timeout, 'cmd': cmd, 'cwd': cwd, 'out': out, 'dir': rdir,
                  'cancel': threading.Event(), 'pid': None, 'outputs': list(ent['outputs']), 'req_id': req.get('id'),
-                 'args': list(args), 'loaded_env': self._loaded_env(meta), 'keep_s': ent.get('keep_s'),
+                 'args': list(args), 'loaded_env': self._loaded_env(meta), 'keep_s': ent.get('keep_s'), 'live': bool(req.get('live')), 'live_at': 0,
                  'load': (self.current_image or {}).get('load_id')}
             self.active_run = r
         except Exception:
@@ -1618,6 +1619,26 @@ class BoardServer:
         t.daemon = True
         t.start()
 
+    @staticmethod
+    def _send_live(conn, r):
+        """What the command has written to stdout since the last look, as run_stdout frames {run, offset, nbytes}. A view: while the
+        connection is behind nothing is sent (the next look sends it), and a failure never touches the run."""
+        if not r['live'] or conn.closed.is_set():
+            return
+        try:
+            with conn.outlock:
+                if len(conn.outq) >= 4:
+                    return
+            with open(os.path.join(r['dir'], 'stdout.txt'), 'rb') as f:
+                f.seek(r['live_at'])
+                data = f.read(RUN_CHUNK_BYTES)
+            if data:
+                conn.enqueue({'type': 'run_stdout', 'run': r['run'], 'request_id': r['req_id'], 'offset': r['live_at'], 'nbytes': len(data)}, data)
+                r['live_at'] += len(data)
+        except OSError as e:
+            log.warning('run %s: live stdout stopped: %s', r['run'], e)
+            r['live'] = False
+
     def _run_worker(self, conn, r):
         t0 = time.monotonic()
         rc, timed_out, cancelled, error, kept, again = None, False, False, None, None, False
@@ -1649,6 +1670,7 @@ class BoardServer:
                 r['pid'] = proc.pid
                 deadline = t0 + r['timeout_s']
                 while True:
+                    self._send_live(conn, r)
                     try:
                         if kept is not None:
                             rc = kept.wait(0.1)

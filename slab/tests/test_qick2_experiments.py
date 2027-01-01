@@ -623,3 +623,72 @@ def test_drawings(S):
         ax.figure.canvas.draw()
     S.q1.play(const(1, gain=0.1)).sync().measure().draw()
     ex.readout_levels(S.q1).simulate(50).plot().figure.canvas.draw()
+
+
+def test_labdev_runner():
+    """Labdev against a stand-in for its HTTP interface: an interruption while waiting, the run that arrives late, running averages, errors, tags."""
+    import http.server, io, json, threading
+    from qick.qick2.experiments import runners
+    seen, trouble = [], dict(wait=1, data=2)
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def answer(self, d, code=200):
+            b = json.dumps(d).encode()
+            self.send_response(code)
+            self.send_header('Content-Length', str(len(b)))
+            self.end_headers()
+            self.wfile.write(b)
+
+        def do_GET(self):
+            assert self.headers['Authorization'] == 'Bearer t'
+            if '/live' in self.path:
+                n = 1 if 'after=-1' in self.path else 2
+                return self.answer(dict(status='running' if n == 1 else 'done', version=n, streams=[dict(note='round %d/2' % n, meta={}, y=dict(I=[n, n], Q=[0, 0]))]))
+            if trouble['data']:
+                trouble['data'] -= 1
+                return self.answer(dict(detail='no run'), 404)
+            f = io.BytesIO()
+            np.savez(f, i=np.ones(2), q=np.zeros(2))
+            self.answer(dict(arrays={'file__seq_0.npz': dict(values=list(f.getvalue()))}))
+
+        def do_POST(self):
+            d = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+            seen.append((self.path, d))
+            if d.get('fn') == 'submit':
+                return self.answer(7)
+            if d.get('fn') == 'wait':
+                if trouble['wait']:
+                    trouble['wait'] -= 1
+                    return self.answer({}, 502)
+                return self.answer([dict(id=7, code='cabc1', status='failed' if trouble.get('fail') else 'done', error='the board is cold')])
+            self.answer({})
+    s = http.server.ThreadingHTTPServer(('127.0.0.1', 0), H)
+    threading.Thread(target=s.serve_forever, daemon=True).start()
+    r = runners.Labdev.__new__(runners.Labdev)
+    old, runners.Labdev._find = runners.Labdev._find, staticmethod(lambda a: dict(LABDEV_TOKEN='t', LABDEV_URL='http://127.0.0.1:%d' % s.server_port))
+    try:
+        r = runners.Labdev('b', image='i', session='s')
+    finally:
+        runners.Labdev._find = old
+    got = []
+    out = r.run([dict(reps=10, rounds=2)], lambda *a: got.append(a[:3]))
+    assert out[0]['i'].tolist() == [1, 1] and got == [(0, 1, 2), (0, 2, 2)] and r.last.endswith('/run/cabc1')
+    assert seen[0][1]['args'][2]['image'] == 'i' and seen[0][1]['kwargs'] == dict(session='s') and seen[-1][1]['add'] == ['qick2']
+    trouble['fail'] = 1
+    with pytest.raises(ex.RunError, match='the board is cold'):
+        r.run([dict(reps=10)])
+    s.shutdown()
+
+
+def test_simulate_with_a_board_calibration():
+    """A setup whose readout was calibrated on a board still simulates with sensible populations, and keeps its own numbers."""
+    S = ex.Setup.demo()
+    S.runner = object()
+    S.q1.readout.update(phase=10.0, threshold=-700.0, levels=[[-1700, -180], [240, -180]])
+    was = dict(S.q1.readout)
+    r = ex.readout_levels(S.q1).simulate(200, live=False)
+    r = ex.rabi(S.q1, top=0.16, points=9).simulate(200, live=False)
+    assert S.q1.readout == was and abs(r.population[0]) < 0.1 and r.population.max() > 0.85

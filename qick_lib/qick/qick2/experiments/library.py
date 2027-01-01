@@ -26,11 +26,15 @@ def _(r):
 
 
 @experiment(unit=dict(frequency='MHz'))
-def spectroscopy(p, q, span=20.0, points=101, length=10 * us, gain=0.01, center=None):
-    """Qubit line: a long weak pulse, its frequency swept."""
+def spectroscopy(p, q, span=20.0, points=101, length=10 * us, gain=0.01, center=None, before=None, after=None):
+    """Qubit line: a long weak pulse, its frequency swept. Another transition: center=3420, before=q.pi(), after=q.pi()."""
     c = center or q.freq
     f = p.sweep('frequency', c - span / 2, c + span / 2, points)
+    p.add(before)
+    p.sync()
     q.play(flat_top(length, sigma=0.02, gain=gain), freq=f)
+    p.sync()
+    p.add(after)
     p.sync()
     q.measure()
 
@@ -38,15 +42,20 @@ def spectroscopy(p, q, span=20.0, points=101, length=10 * us, gain=0.01, center=
 @spectroscopy.analysis
 def _(r):
     r.fit('lorentzian')
-    r.propose('freq', r.fit.center)
+    if r.settings.center is None:
+        r.propose('freq', r.fit.center)
 
 
 # ------------------------------------------------------------------------------------------------ pulses
 @experiment
-def rabi(p, q, top=None, points=41, pulse='pi'):
-    """Excitation against the gain of a pulse."""
+def rabi(p, q, top=None, points=41, pulse='pi', before=None, after=None):
+    """Excitation against the gain of a pulse. The next transition up: rabi(q, pulse='pi_ef', before=q.pi(), after=q.pi())."""
     g = p.sweep('gain', 0, top or min(1.0, 2.5 * (q.pulse(pulse).gain or 0.1)), points)
+    p.add(before)
+    p.sync()
     q.play(pulse, gain=g)
+    p.sync()
+    p.add(after)
     p.sync()
     q.measure()
 
@@ -214,6 +223,8 @@ def _(r):
 @experiment(shots=2000)
 def reset_check(p, q, rounds=1):
     """What a reset leaves, starting in g and in e, without it and with it."""
+    if p.relax is None and q.T1:
+        p.relax = 5 * q.T1                                                       # so that g is g: a program that starts with a reset would go on after 5 us
     use = p.scan('reset', ['without', 'with'])
     if p.scan('start', GE) == 'e':
         q.pi()
@@ -294,7 +305,8 @@ def chevron(p, q, line, span=2.0, top=1 * us, points=21, lengths=31, gain=None, 
     t = p.sweep('length', 4 * sigma + 0.01, top, lengths)
     p.add(before if before is not None else q.setup and _pi(q))
     p.sync()
-    line.play(flat_top(t, sigma=sigma, gain=gain or line.swap.gain), freq=line.freq + f)
+    own = line.pulses.get('swap')
+    line.play(flat_top(t, sigma=sigma, gain=gain or line.swap.gain), freq=(own and own.freq or line.freq) + f)
     p.sync()
     p.add(after)
     p.sync()
@@ -320,13 +332,13 @@ def _(r):
 
 
 @experiment
-def swap_train(p, q, lines, cycles=40, slot=None, phase_steps=None, before=None, after=None, points=None):
-    """Swaps of several modes in turn, again and again: trotterized dynamics. ``lines`` share a tone; each plays its pulse 'swap'.
+def swap_train(p, q, lines, cycles=40, slot=None, phase_steps=None, before=None, after=None, points=None, pulse='swap'):
+    """Swaps of several modes in turn, again and again: trotterized dynamics. ``lines`` share a tone; each plays its pulse 'swap' (or ``pulse``).
     phase_steps {('s4', 's5'): deg}: what a pulse of s5 adds to the phase of the later ones of s4."""
     n = p.sweep('cycles', 0, cycles, points or cycles + 1)
     p.add(before)
     p.wait(0.1)                                                                  # a train needs a moment to set its phases
-    p.train([(x, 'swap') for x in lines], cycles=n, slot=slot or max(x.swap.length for x in lines) + 0.01, phase_steps=phase_steps)
+    p.train([(x, pulse) for x in lines], cycles=n, slot=slot or max(x.pulse(pulse).length for x in lines) + 0.01, phase_steps=phase_steps)
     p.sync()
     p.add(after)
     p.sync()

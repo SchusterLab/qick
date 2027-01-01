@@ -110,7 +110,7 @@ class Machine:
         z = np.array([complex(r['I'], r['Q']) for r in rr]).reshape(passes, -1) / n * (0.5 if plan.c.weights else 1.0)     # weights: labdev's scale, 2^-16 where the readout has 2^-15
         return z.reshape(passes, len(ch.rows), -1)
 
-    def measure(self, cfg, k):
+    def measure(self, cfg, k, of=1):
         from qick.qick2 import seq
         b, t0 = self.board, time.time()
         try:
@@ -146,9 +146,9 @@ class Machine:
                     got[i].append(z)
                     left[i] -= m
             all_z.append(np.concatenate([np.concatenate(x) for x in got], axis=1))
-            if rounds > 1:
+            if (rounds > 1 or of > 1) and len(plan.rows) <= 5000:
                 m = np.mean([seq.mean(plan, z) for z in all_z], axis=0)
-                say('round', dict(k=k, done=r + 1, rounds=rounds, x=None if plan.x is None else plan.x.tolist(), i=m.real.tolist(), q=m.imag.tolist()))
+                say('round', dict(k=k, of=of, done=r + 1, rounds=rounds, x=None if plan.x is None else plan.x.tolist(), i=m.real.tolist(), q=m.imag.tolist()))
         out = seq.collect(plan, np.concatenate(all_z) if rounds > 1 else all_z[0])
         if rounds > 1:
             m = np.array([seq.mean(plan, z) for z in all_z])
@@ -286,7 +286,7 @@ def body(board, args, res):
     cfgs = read_cfg(args.cfg if args.cfg_z is None else 'z:' + args.cfg_z)
     m = Machine(board, args, res)
     for k, cfg in enumerate(cfgs):
-        m.measure(cfg, k)
+        m.measure(cfg, k, len(cfgs))
     if m.runner:
         m.runner.finish()
 

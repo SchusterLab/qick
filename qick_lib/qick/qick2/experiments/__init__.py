@@ -10,4 +10,4 @@ from .fits import Fit   # noqa: F401
 from .library import *   # noqa: F401,F403
 from .library import templates   # noqa: F401
 from .results import Experiment, Result, experiment, load   # noqa: F401
-from .runners import Board, RunError, Simulator   # noqa: F401
+from .runners import Board, Labdev, RunError, Simulator   # noqa: F401

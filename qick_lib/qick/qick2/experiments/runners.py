@@ -8,10 +8,15 @@ import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
 import zlib
 
 import numpy as np
@@ -27,12 +32,13 @@ class RunError(RuntimeError):
 
 
 def image_dir(image, programs=False):
-    """The folder of an image: a delivered one, or the name of a setup in firmware/qick2/setups, generated once (programs: also built, for the simulator)."""
+    """The folder of an image: a delivered one, or the name of a setup in firmware/qick2/setups or configs, generated once (programs: also built, for the simulator)."""
     if os.path.isdir(image):
         return image
-    src = os.path.join(REPO, 'firmware', 'qick2', 'setups', image + '.toml')
-    if not os.path.exists(src):
-        have = sorted(os.path.basename(f)[:-5] for f in glob.glob(os.path.join(os.path.dirname(src), '*.toml')))
+    made = {os.path.basename(f)[:-5]: f for d in ('configs', 'setups') for f in glob.glob(os.path.join(REPO, 'firmware', 'qick2', d, '*.toml'))}
+    src = made.get(image)
+    if not src:
+        have = sorted(made)
         raise ProgramError('no image %r: give its folder, or one of %s' % (image, ', '.join(have)))
     sys.path.insert(0, os.path.join(REPO, 'firmware', 'qick2'))
     try:
@@ -138,4 +144,122 @@ class Board:
                 out[a] = np.mean([x[a] for x in got], axis=0)
         if n > 1:
             out.update(round_i=np.array([x['i'] for x in got]), round_q=np.array([x['q'] for x in got]))
+        return out
+
+
+class Labdev:
+    """A board through labdev, the lab's measurement system: every run waits its turn in the setup's queue, respects reservations and is kept there with its
+    program and data. Needs only a labdev token, in the environment (LABDEV_TOKEN) or in ~/.config/labdev/NAME.env (agent=NAME, or the only one there).
+
+        setup.runner = Labdev('bf5', image='bf5-trig', session='my-session')
+
+    The last run's address is in ``last`` (a page with its data). ``load(image)`` loads an image: another one means the experiments of that one."""
+    URL = 'https://labdev.circuitqed.com'
+
+    def __init__(self, setup, image=None, session=None, notebook=None, tags=('qick2',), agent=None, timeout=900, dac_att=None, adc_att=None):
+        self.setup, self.image, self.session, self.notebook, self.tags, self.timeout, self.last, self.jobs, self.title = setup, image, session, notebook, list(tags), timeout, None, [], None
+        self.cards = [x for k, v in (('--dac-att', dac_att), ('--adc-att', adc_att)) if v is not None for x in [k] + [str(y) for y in (v if isinstance(v, (list, tuple)) else [v])]]
+        self._env = self._find(agent)
+
+    @staticmethod
+    def _find(agent):
+        agent = agent or os.environ.get('LABDEV_AGENT')
+        env = {k: os.environ.get(k) for k in ('LABDEV_TOKEN', 'LABDEV_URL')}
+        if env['LABDEV_TOKEN'] and not agent:
+            return env
+        have = {}
+        for f in sorted(glob.glob(os.path.expanduser('~/.config/labdev/*.env'))):
+            d = dict(x.strip().split('=', 1) for x in open(f) if '=' in x and not x.lstrip().startswith('#'))
+            if d.get('LABDEV_TOKEN'):
+                have[os.path.basename(f)[:-4]] = {k: v.strip('"\'') for k, v in d.items()}
+        if agent in have or not agent and len(have) == 1:
+            return have[agent or next(iter(have))]
+        raise RunError('no labdev token%s: ask for one and keep it in ~/.config/labdev/NAME.env%s' % (' of %s' % agent if agent else '', '; here are %s, say which with agent=' % ', '.join(have) if have else ''))
+
+    def _ask(self, path, body=None, timeout=120, late=0.0, again=None):
+        """late: how many seconds it may take until what is asked for exists. again: it can be asked twice without harm, so an interruption of labdev
+        of up to two minutes is waited out."""
+        end, again = time.time() + late, body is None if again is None else again
+        give_up = time.time() + 120
+        q = urllib.request.Request((self._env.get('LABDEV_URL') or self.URL).rstrip('/') + path, data=None if body is None else json.dumps(body).encode(),
+                                   headers={'Authorization': 'Bearer ' + self._env['LABDEV_TOKEN'], 'Content-Type': 'application/json', 'User-Agent': 'labdev-client'})
+        while True:
+            try:
+                with urllib.request.urlopen(q, timeout=timeout) as r:
+                    return r.read()
+            except urllib.error.HTTPError as e:
+                if e.code == 404 and time.time() < end:
+                    time.sleep(0.5)
+                    continue
+                t = e.read().decode(errors='replace')
+                if e.code in (502, 503, 504, 520, 522, 524) and again and time.time() < give_up:
+                    time.sleep(2)
+                    continue
+                try:
+                    t = json.loads(t)['detail']
+                    t = t.get('message', t) if isinstance(t, dict) else t
+                except (ValueError, KeyError, TypeError):
+                    pass
+                raise RunError('labdev: %s' % (t or e)) from None
+            except (urllib.error.URLError, ConnectionError, TimeoutError) as e:
+                if again and time.time() < give_up:
+                    time.sleep(2)
+                    continue
+                raise RunError('labdev cannot be reached: %s' % getattr(e, 'reason', e)) from None
+
+    def _py(self, fn, *a, **k):
+        return json.loads(self._ask('/api/py', dict(fn=fn, args=list(a), kwargs=k, files={}), timeout=400, again=fn in ('wait', 'cancel')))
+
+    def submit(self, _job, **params):
+        """One labdev job of its own library (not an experiment of ours), at the version the setup runs: its number."""
+        return self._py('submit', self.setup, _job, params, **({'session': self.session} if self.session else {}))
+
+    def wait(self, job, look=None):
+        """The job's row once it is done; its error is raised. look(k, done, rounds, iq) gets the running averages, where the board's server sends them.
+        Stopping here (Ctrl-C, or the notebook's stop button) cancels the job."""
+        try:
+            seen, told = -1, {}
+            while look is not None:
+                d = json.loads(self._ask('/api/jobs/%s/live?after=%d&wait=10' % (job, seen), timeout=60))
+                for n, s in enumerate(d.get('streams') or []):
+                    done, rounds = map(int, re.search(r'(\d+)/(\d+)', s.get('note') or '0/1').groups())
+                    k = int((s.get('meta') or {}).get('k', n))
+                    if told.get(k) != done and done and {'I', 'Q'} <= set(s.get('y') or {}):
+                        told[k] = done
+                        look(k, done, rounds, np.array(s['y']['I'], float) + 1j * np.array(s['y']['Q'], float))
+                if d.get('status') not in ('queued', 'running'):
+                    break
+                seen = d.get('version', seen)
+            while True:
+                r = self._py('wait', [job], timeout=60)[0]
+                if r['status'] not in ('queued', 'running'):
+                    break
+        except KeyboardInterrupt:
+            self._py('cancel', job)
+            raise
+        self.jobs.append(r.get('code') or job)
+        if r['status'] != 'done':
+            raise RunError('labdev job %s %s: %s' % (r.get('code') or job, r['status'], r.get('error') or r.get('summary') or 'no reason given'))
+        return r
+
+    def load(self, image):
+        """Load an image of the board's store: 'bf5-trig' for QICK II, another name to go back."""
+        r = self.wait(self.submit('qmeas.boardjobs:board_mode', to='qick', image=image))
+        return r.get('summary')
+
+    def run(self, cfgs, on_round=None):
+        z = pack(cfgs)
+        r = self.wait(self.submit('qmeas.boardjobs:board_run', title=self.title or 'QICK II program', entry='q2seq', args=['--cfg', 'z:' + z] + self.cards, timeout_s=self.timeout, **({'image': self.image} if self.image else {})), on_round)
+        code = r.get('code') or r['id']
+        self.last = '%s/run/%s' % ((self._env.get('LABDEV_URL') or self.URL).rstrip('/'), code)
+        a = json.loads(self._ask('/api/runs/%s/data?max_points=100000000' % code, timeout=300, late=90))['arrays']
+        if self.tags:
+            self._ask('/api/runs/%s/tags' % code, dict(add=self.tags, remove=[]), again=True)
+        out = []
+        for k in range(len(cfgs)):
+            v = a.get('file__seq_%d.npz' % k)
+            if v is None:
+                raise RunError('run %s has no result %d: see %s' % (code, k, self.last))
+            v = v.get('values', v.get('data')) if isinstance(v, dict) else v
+            out.append(dict(np.load(io.BytesIO(bytes(v)))))
         return out

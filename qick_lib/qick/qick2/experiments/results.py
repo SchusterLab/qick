@@ -113,11 +113,30 @@ class Ready:
     __repr__ = __str__
 
     def simulate(self, shots=None, **k):
-        """The same on the emulator with a simulated qubit: no board needed."""
-        return self.run(shots, on=Simulator(self.setup.image, dict(self.setup.simulated, **k.pop('qubit', {}))), **k)
+        """The same on the emulator with a simulated qubit: no board needed. A setup calibrated on a board reads the simulated qubit with the calibration under
+        simulated['readout'], made once: readout_levels(q).simulate().apply() on a copy, here done by itself."""
+        on = Simulator(self.setup.image, dict({a: b for a, b in self.setup.simulated.items() if a != 'readout'}, **k.pop('qubit', {})))
+        if self.setup.runner is None:                                            # the simulator is all there is: its calibration is the setup's
+            return self.run(shots, on=on, **k)
+        q = next(d['line'] for d in reversed(self.program().items) if d['kind'] == 'measure')
+        mine = dict(q.readout)
+        try:
+            if mine.get('levels') and self.name != 'readout_levels':
+                have = self.setup.simulated.get('readout')
+                key = [mine.get(x) for x in ('freq', 'gain', 'length', 'pulse_length', 'delay')]
+                if not have or have['of'] != key:
+                    from .library import readout_levels
+                    q.readout.update(phase=0.0)
+                    r = readout_levels(q).run(300, on=on, live=False)
+                    have = self.setup.simulated['readout'] = dict(of=key, **{x: r.proposals['%s.readout.%s' % (q.name, x)] for x in ('phase', 'threshold', 'levels')})
+                q.readout.update({x: v for x, v in have.items() if x != 'of'})
+            return self.run(shots, on=on, **k)
+        finally:
+            q.readout.clear()
+            q.readout.update(mine)
 
-    def run(self, shots=None, rounds=None, live=True, on=None, keep_shots=None):
-        """Run it and analyse the result. live: show the average as it builds up (a function of a Result: call that instead). on: another runner than the setup's."""
+    def run(self, shots=None, rounds=None, live=True, on=None, keep_shots=None, title=None):
+        """Run it and analyse the result. title: a few words that labdev shows for the run. live: show the average as it builds up (a function of a Result: call that instead). on: another runner than the setup's."""
         on = on or self.setup.runner
         if on is None:
             raise ProgramError('this setup has no board: setup.runner = Board(client), or use .simulate()')
@@ -137,6 +156,8 @@ class Ready:
             if show is not None:
                 r._partial(k, iq, (k + done / n) / len(ps))
                 show(r)
+        if hasattr(on, 'title'):
+            on.title = title or '%s on %s' % (self.name.replace('_', ' '), self.line.name)
         setters = ps[0][1].setters
         if setters and not isinstance(on, Simulator):                            # instruments that move with a scan: one value after the other
             out, now = [], {}
