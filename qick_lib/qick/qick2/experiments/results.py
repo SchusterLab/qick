@@ -24,7 +24,7 @@ import sys
 
 import numpy as np
 
-from .core import pick, Line, Program, ProgramError, Pulse, Setup, _Lower
+from .core import ends, pick, Line, Program, ProgramError, Pulse, Setup, _Lower
 from .fits import Fit, Values, number
 from .runners import Simulator
 
@@ -98,8 +98,13 @@ class Ready:
         return [p.description(**k) for _, p in self.programs()]
 
     def draw(self, **k):
+        """A picture of what plays (at=0..1: where in the sweep), at one value of each scan: e.draw(N=4)."""
         scan = {a: k.pop(a) for a in list(k) if a in self.program().scans}
         return self.program(**scan).draw(title=k.pop('title', self.name), unit=self.kind.unit, **k)
+
+    def times(self, at=1.0, **scan):
+        """The timetable (Program.times), at one value of each scan: e.times(N=4)."""
+        return self.program(**scan).times(at)
 
     def seconds(self, shots=None):
         """How long it plays."""
@@ -115,6 +120,7 @@ class Ready:
     def simulate(self, shots=None, **k):
         """The same on the emulator with a simulated qubit: no board needed. A setup calibrated on a board reads the simulated qubit with the calibration under
         simulated['readout'], made once: readout_levels(q).simulate().apply() on a copy, here done by itself."""
+        self._unanswered(k.get('qubit', {}))
         on = Simulator(self.setup.image, dict({a: b for a, b in self.setup.simulated.items() if a != 'readout'}, **k.pop('qubit', {})))
         if self.setup._runner is None and not self.setup.board:                                            # the simulator is all there is: its calibration is the setup's
             return self.run(shots, on=on, **k)
@@ -134,6 +140,22 @@ class Ready:
         finally:
             q.readout.clear()
             q.readout.update(mine)
+
+    def _unanswered(self, qubit):
+        """Say which lines the one simulated qubit takes no notice of."""
+        import warnings
+        q = dict(dict(f_q=3563.6, alpha=-200.0), **self.setup.simulated, **{})
+        q.update(qubit)
+        p, far = self.program(), {}
+        for d in p.items:
+            for line, x in [(d['line'], d['pulse'])] if d['kind'] in ('pulse', 'behind') else zip([d['line']] * len(d['plays']), d['plays']) if d['kind'] == 'train' else []:
+                f = x.freq if x.k.get('freq') is not None else line.freq
+                near = f is not None and any(min(ends(f)) - 30 < t < max(ends(f)) + 30 for t in (q['f_q'], q['f_q'] + q['alpha']))
+                far.setdefault(line.name if d['kind'] != 'train' else line.tone, []).append(not near)
+        names = [n for n, v in far.items() if all(v) and not n.endswith(' readout')]
+        if names:
+            warnings.warn('the simulator has one qubit, at %g MHz: it does not notice the pulses of %s. They are checked and take their time, but the result shows nothing of what they do'
+                          % (q['f_q'], ', '.join(names)), stacklevel=3)
 
     def run(self, shots=None, rounds=None, live=True, on=None, keep_shots=None, title=None):
         """Run it and analyse the result. title: a few words that labdev shows for the run. live: show the average as it builds up (a function of a Result: call that instead). on: another runner than the setup's."""
@@ -177,9 +199,11 @@ class Ready:
 
 
 class Inline(Ready):
-    """A program written in one line, as an experiment."""
+    """A program written in one line or in a ``with`` block, as an experiment."""
 
     def __init__(self, chain, name, show, fit, relax):
+        if chain._line is None:
+            raise ProgramError('the program is empty')
         k = Experiment(lambda p, q: None, show=show or 'auto')
         k.__name__ = name
         k.analyse = (lambda r: r.fit(fit) and None) if fit else None
@@ -313,6 +337,7 @@ class Result:
 
     @property
     def x(self):
+        """The values of the last axis."""
         return list(self.axes.values())[-1] if self.axes else np.zeros(1)
 
     @property
@@ -321,6 +346,16 @@ class Result:
         if not self.unchanged:
             raise ProgramError('no population: %s' % ('this experiment changes the readout' if self.levels else 'run readout_levels(%s) and apply it first' % self.line.name))
         return self._pop(self.iq)
+
+    def excited(self, name=None):
+        """The excited fraction a measurement of this program found, by its name: r.excited('before'). Without a name: the last one, like ``population``."""
+        if name is None or name not in self.measured and not self.measured and name in [d['m'].name for d in self._ps[0][1].items if d['kind'] == 'measure']:
+            return self.population
+        pick(name, self.measured, 'measurement')
+        d = next((d for d in self._ps[0][1].items if d['kind'] == 'measure' and d['m'].name == name), None)
+        if self.levels is None or d is not None and d['m'].change:
+            raise ProgramError('no population for %s: %s' % (name, 'it changes the readout' if self.levels else 'run readout_levels(%s) and apply it first' % self.line.name))
+        return self._pop(self.measured[name])
 
     def _pop(self, z):
         g, e = self.levels
@@ -355,6 +390,7 @@ class Result:
 
     @property
     def signal(self):
+        """The data the way ``show`` names it."""
         return self.view(self._ready.kind.show if self._ready.kind.show in ('population', 'projected', 'amplitude', 'phase') else 'auto')[1]
 
     def propose(self, path, value):
@@ -371,6 +407,7 @@ class Result:
 
     @property
     def ok(self):
+        """False when the fit is not to be trusted."""
         return not self.fit or self.fit.ok
 
     def apply(self, anyway=False):
@@ -385,11 +422,20 @@ class Result:
         return self
 
     def plot(self, ax=None, **k):
+        """The result with its fit; gives the matplotlib axes."""
         from .draw import plot
         return plot(self, ax, **k)
 
     def __repr__(self):
         s = ['%s on %s, %d shots%s' % (self.experiment, self.line.name, self.n, '' if self.progress == 1 else ' (%.0f%% done)' % (100 * self.progress))]
+        if self.axes:
+            s.append('axes: %s' % ' x '.join('%s (%d)' % (k, len(v)) for k, v in self.axes.items()))
+        elif self.progress == 1 and self.levels:
+            for n in list(self.measured) or [None]:
+                try:
+                    s.append('%sexcited: %.3f' % (n + ': ' if n else '', float(np.ravel(self.excited(n))[0])))
+                except ProgramError:
+                    pass
         if self.fit:
             s.append('fit: %r' % self.fit)
         s += ['%s = %s' % (k, _short(v)) for k, v in self.values.items()]

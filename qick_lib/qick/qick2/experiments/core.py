@@ -182,6 +182,7 @@ def flat_top(length=None, sigma=None, gain=None, drag=None, **k):
 
 
 def const(length, gain=None, **k):
+    """A rectangle."""
     return Pulse('const', length=length, gain=gain, **k)
 
 
@@ -301,6 +302,7 @@ class Chain:
 
     def __init__(self, line, steps=(), live=None):
         self._line, self._steps = line, tuple(steps)
+        self._side = bool(self._steps or live)                                   # on(..) from here means beside, not after
         self._live = live or (Program._now.open[-1] if Program._now.open and not steps else None)
 
     def _then(self, f, line=None):
@@ -311,17 +313,20 @@ class Chain:
         return Chain(line, self._steps + (f,))
 
     def play(self, pulse, **change):
+        """A pulse of this line, by name or made on the spot; q1.pi() is short for q1.play('pi'). What can be changed: see s4.play."""
         line = self._line
         line.pulse(pulse).but(**{k: v for k, v in change.items() if k not in ('phase', 'detune')})      # what is wrong is told here, not when the program is used
         return self._then(lambda p: p.play(line, pulse, **change))
 
     def wait(self, t):
+        """This line waits for t us (after .then(..): the line it named)."""
         line = self._line
         if min(ends(t)) < 0:
             raise ProgramError('wait(%r): a time below 0' % (t,))
         return self._then(lambda p: p.wait(t, line=line))
 
     def measure(self, name=None, **change):
+        """Read the qubit; the name finds it in the result, r.excited(name). Put a .sync() before it."""
         line = self._line
         if not isinstance(line, Qubit):
             raise ProgramError('%s has no readout: .on(q1).measure()' % line.name)
@@ -330,6 +335,7 @@ class Chain:
         return self._then(lambda p: p.measure(line, name, **change))
 
     def reset(self, rounds=1):
+        """Measure, and flip the qubit if it was excited; a sync of its drive and readout on both sides."""
         line = self._line
 
         def f(p):
@@ -344,9 +350,12 @@ class Chain:
 
     def sync(self, *lines):
         """What follows starts when everything before it has ended, on every line (or on those given)."""
-        return self._then(lambda p: p.sync(*lines))
+        x = self._then(lambda p: p.sync(*lines))
+        x._side = bool(lines)
+        return x
 
     def turn(self, angle):
+        """What this line plays from here on is turned by so many degrees more (a virtual Z)."""
         line = self._line
         return self._then(lambda p: p.turn(line, angle))
 
@@ -355,7 +364,11 @@ class Chain:
         return self.sync().on(line or self._line)
 
     def on(self, line):
-        """Go on with another line. It plays at the same time, unless there is a ``.sync()`` between."""
+        """Go on with another line. It plays at the same time, unless there is a ``.sync()`` between. Lines on one tone cannot: they take turns, and a warning says so."""
+        if self._line is not None and line is not self._line and line.tone == self._line.tone and line.tone is not None and self._side:
+            import warnings
+            warnings.warn('%s and %s share the tone %s, which plays one pulse at a time: here %s follows %s. To play them together put one on another tone, setup.set(%r, ...); free: %s'
+                          % (self._line.name, line.name, line.tone, line.name, self._line.name, line.name + '.tone', ', '.join(k for k, v in line.setup.tones.items() if not v) or 'none'), stacklevel=2)
         return Chain(line, self._steps, self._live) if self._steps or self._live else Chain(line)
 
     def train(self, pulses, cycles, slot, phase_steps=None):
@@ -394,12 +407,19 @@ class Chain:
         return Inline(self, name, show, fit, relax)
 
     def draw(self, **k):
+        """A picture of what plays, a lane per tone. at=0: the first point of the sweep, 1 (default): the last."""
         return self.experiment().draw(**k)
 
+    def times(self, at=1.0):
+        """The timetable: every pulse with its start, end, gain, phase and frequency. print(...) shows it, and it is a list of dicts."""
+        return self.experiment().times(at)
+
     def run(self, shots=1000, show=None, fit=None, relax=None, **k):
+        """On the setup's board; gives a Result. fit: 'ramsey', 'decay', .. ; relax: us between shots; title: what labdev calls it."""
         return self.experiment(show=show, fit=fit, relax=relax).run(shots, **k)
 
     def simulate(self, shots=1000, show=None, fit=None, relax=None, **k):
+        """The same with a simulated qubit, no board."""
         return self.experiment(show=show, fit=fit, relax=relax).simulate(shots, **k)
 
     def __str__(self):
@@ -426,18 +446,19 @@ class Setup:
 
     @classmethod
     def load(cls, path, **k):
+        """A setup from its file."""
         d = json.load(open(path))
         return cls(**dict({x: d[x] for x in ('image', 'qubits', 'lines', 'simulated', 'offsets', 'board') if x in d}, path=path, **k))
 
     @classmethod
     def demo(cls):
-        """A made-up setup to try things on without a board: qubits q1 (simulated, badly calibrated) and q2, modes s4 and s5."""
+        """A made-up setup to try things on without a board: qubits q1 (simulated, badly calibrated) and q2, modes s4 and s5 on one tone and s7 on another."""
         swap = dict(swap=flat_top(60 * ns, sigma=5 * ns, gain=0.13))
         return cls('bf5', qubits=dict(
             q1=dict(tone='qubit.drive', freq=3563.6, T1=40.0, pulses=dict(pi=gauss(20 * ns, gain=0.11), half=gauss(20 * ns, gain=0.055)),
                     readout=dict(tone='readout.tone', input='ro0', freq=750.1, gain=0.05, length=1.5, pulse_length=1.8, delay=0.2)),
             q2=dict(tone='manipulate.m1', freq=3400.0, pulses=dict(pi=gauss(20 * ns, gain=0.1), half=gauss(20 * ns, gain=0.05)))),
-            lines=dict(s4=dict(tone='coupler.a', freq=868.6, pulses=swap), s5=dict(tone='coupler.a', freq=1044.8, pulses=swap)),
+            lines=dict(s4=dict(tone='coupler.a', freq=868.6, pulses=swap), s5=dict(tone='coupler.a', freq=1044.8, pulses=swap), s7=dict(tone='coupler.b', freq=1213.0, pulses=swap)),
             simulated=dict(f_q=3563.75, f_r=750.4, pi_amp=0.08, sigma_us=0.035, t1=40.0, t2=30.0, noise=0.05))
 
     @property
@@ -469,6 +490,7 @@ class Setup:
         return self.runner
 
     def save(self, path=None):
+        """Into a file (the one it came from, unless given)."""
         path = path or self.path
         if not path:
             raise ProgramError('give the setup a file: setup.save("my-setup.json")')
@@ -502,6 +524,11 @@ class Setup:
         if rest in (['freq'], ['T1'], ['tone']):
             old = getattr(line, rest[0])
             setattr(line, rest[0], value)
+        elif rest == ['readout'] and isinstance(line, Qubit):
+            bad = set(value) - READOUT
+            if bad:
+                raise ProgramError('%s.readout: unknown setting %s. It takes: %s' % (name, ', '.join(sorted(bad)), ', '.join(sorted(READOUT))))
+            old, line.readout = line.readout, dict(value)
         elif len(rest) == 1:
             old = line.pulses.get(rest[0])
             line.set_pulse(rest[0], value)
@@ -520,6 +547,16 @@ class Setup:
     def users(self, tone):
         """Names of what hangs on a tone: ['s4', 's5'], ['q1 readout']."""
         return [k for k, x in {**self.qubits, **self.lines}.items() if x.tone == tone] + ['%s readout' % k for k, x in self.qubits.items() if x.readout.get('tone') == tone]
+
+    @property
+    def tones(self):
+        """The image's tones, and what hangs on each: {'coupler.a': ['s4', 's5'], 'coupler.b': []}. ``inputs`` are its readouts."""
+        return {t['name']: self.users(t['name']) for t in self.desc['tones']}
+
+    @property
+    def inputs(self):
+        """The image's readouts, for readout=dict(input=..)."""
+        return [r['name'] for r in self.desc['readouts']]
 
     @property
     def desc(self):
@@ -645,6 +682,7 @@ class Program:
         x['any'] = True
 
     def play(self, line, pulse, **change):
+        """The same as line.play(pulse, ..)."""
         self._own(line)
         p = line.pulse(pulse)
         add, detune = change.pop('phase', None), change.pop('detune', None)
@@ -692,6 +730,7 @@ class Program:
         self._add(kind='sync', line=None, lines=lines)
 
     def measure(self, line, name=None, **change):
+        """The same as q1.measure(..). Gives the measurement, whose ``.excited`` p.if_ takes."""
         self._own(line)
         if self._if is not None:
             raise ProgramError('measure after the "with" block, not inside it')
@@ -799,9 +838,37 @@ class Program:
             warnings.warn('%s is driven during its readout for %.3g us. If that is not meant, put p.sync() (in one line: .sync()) before measure()' % (name, t), stacklevel=3)
 
     def draw(self, **k):
+        """A picture of what plays, a lane per tone. at=0: the first point of the sweep, 1 (default): the last."""
         from .draw import draw
         self.warn()
         return draw(self, **k)
+
+    def times(self, at=1.0):
+        """The timetable: every pulse with its start, end, gain, phase and frequency, from the compiled program. at: which point of the sweep, 0 to 1."""
+        from .times import times
+        plan = self.plan()
+        self.warn(plan)
+        return times(self, at)
+
+    def experiment(self, name='program', show=None, fit=None):
+        """This program as an experiment: with what to show while it runs, and a fit."""
+        from .results import Inline
+        return Inline(self, name, show, fit, self.relax)
+
+    def run(self, shots=1000, show=None, fit=None, **k):
+        """On the setup's board; gives a Result."""
+        return self.experiment(show=show, fit=fit).run(shots, **k)
+
+    def simulate(self, shots=1000, show=None, fit=None, **k):
+        """The same with a simulated qubit, no board."""
+        return self.experiment(show=show, fit=fit).simulate(shots, **k)
+
+    def program(self, relax=None):
+        return self
+
+    @property
+    def _line(self):
+        return next((d['line'] for d in reversed(self.items) if d['kind'] == 'measure'), None) or next((d['line'] for d in self.items if d.get('line')), None)
 
     def __str__(self):
         out = []
@@ -1005,8 +1072,8 @@ class _Lower:
         final = items[last]
         who = {(x['line'].readout.get('tone'), x['line'].readout.get('input')) for x in p.items if x['kind'] == 'measure'}
         if len(who) > 1 or len({x['line'].name for x in p.items if x['kind'] == 'measure'}) > 1:
-            raise ProgramError('one program reads one qubit for now (this one: %s). Drive as many as you like, and run it once per qubit that is read'
-                               % ', '.join(sorted({x['line'].name for x in p.items if x['kind'] == 'measure'})))
+            raise ProgramError('one program reads one qubit for now (this one measures %s). Drive as many as you like, and run it once per qubit that is read'
+                               % ' and '.join(sorted({x['line'].name for x in p.items if x['kind'] == 'measure'})))
         ntrain, nm, nw, decided = 0, 0, 0, {}
         for d in items[:last] + items[last + 1:]:                            # (what follows the last one without a sync plays beside it)
             k, on = d['kind'], {}

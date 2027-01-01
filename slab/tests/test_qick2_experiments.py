@@ -692,3 +692,47 @@ def test_simulate_with_a_board_calibration():
     r = ex.readout_levels(S.q1).simulate(200, live=False)
     r = ex.rabi(S.q1, top=0.16, points=9).simulate(200, live=False)
     assert S.q1.readout == was and abs(r.population[0]) < 0.1 and r.population.max() > 0.85
+
+
+def test_the_timetable(S):
+    """What plays when, as data: from the compiled program, with the phases that frames hold and the outcome a pulse hangs on."""
+    t = sweep(0, 10 * us, 11, "time")
+    a, b, c, read, rec = S.q1.half().wait(t).pi().wait(t).half(phase=180 * t + 30).sync().measure().times()
+    assert [x["plays"] for x in (a, b, c, read, rec)] == ["half", "pi", "half", "read", "record"]
+    assert abs((b["start"] - a["end"]) - 10) < 2 * ns and abs((c["start"] - b["end"]) - 10) < 2 * ns
+    assert c["phase"] == 30 and b["gain"] == pytest.approx(0.08, rel=1e-3) and b["freq"] == pytest.approx(3563.6, abs=1e-3)
+    first = S.q1.half().wait(t).pi().sync().measure().times(0)
+    assert first[1]["start"] == first[0]["end"] and "first point of the sweep: time = 0" in str(first)
+    x = ex.swap_train(S.q1, [S.s4, S.s5], cycles=4, phase_steps={("s4", "s5"): 2.0}).times()
+    assert [round(y["phase"], 2) for y in x.of("s4")] == [0, 2, 4, 6] and {y["phase"] for y in x.of(S.s5)} == {0}
+    with Program() as p:
+        S.q1.half()
+        p.sync()
+        m = S.q1.measure("before")
+        with p.if_(m.excited):
+            S.q1.pi()
+        p.sync()
+        S.q1.measure("after")
+    assert [(y["plays"], y["when"]) for y in p.times()] == [("half", ""), ("read before", ""), ("record before", ""), ("pi", "e"), ("read after", ""), ("record after", "")]
+    r = p.simulate(400, live=False)                                              # a with block runs as it is
+    assert abs(r.excited("before") - 0.5) < 0.1 and r.excited("after") < 0.1 and r.excited() == r.population and "before: excited" in str(r)
+
+
+def test_silence_is_broken(S):
+    """What used to go wrong without a word."""
+    import warnings
+    with pytest.warns(UserWarning, match="share the tone coupler.a"):
+        S.s4.swap().on(S.s5)
+    with pytest.warns(UserWarning, match="does not notice the pulses of s4"):
+        S.s4.swap().then(S.q1).measure().simulate(5, live=False)
+    S.set("s5.tone", "coupler.b")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        S.s4.swap().on(S.s5).swap().then(S.q1).measure().times()
+        S.set("s5.tone", "coupler.a")
+        S.s4.swap().then(S.s5).swap().sync().on(S.s4).swap().then(S.q1).measure().times()
+        S.q1.pi().sync().measure().simulate(5, live=False)
+    S.set("q2.readout", dict(tone="readout.tone", input="ro0", freq=751.0, gain=0.05, length=1.0))
+    assert S.q2.readout["freq"] == 751.0 and S.tones["coupler.a"] == ["s4", "s5"] and S.inputs == ["ro0"]
+    with pytest.raises(ProgramError, match="unknown setting lenght"):
+        S.set("q2.readout", dict(lenght=1.0))

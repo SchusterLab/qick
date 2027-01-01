@@ -1,4 +1,6 @@
-# Experiments on QICK II, for people
+# QICK II experiments: the guide
+
+Every feature with an example. New here? [README.md](README.md). Agents: [AGENTS.md](AGENTS.md). Names and options: [reference.md](reference.md).
 
 Most experiments are a few pulses and a readout. So there are three levels, and most people never leave the first:
 
@@ -10,7 +12,7 @@ This is a draft (branch `lab/qick2-api`, `qick_lib/qick/qick2/experiments/`). Ev
 
 ## Start
 
-`Setup.demo()` is a made-up setup, so you can try everything without a board. It has two qubits, `q1` and `q2`, and two storage modes, `s4` and `s5`, that swap an excitation with the rest of the device when their line is driven (pulse `swap`). Its `q1` is badly calibrated on purpose: the real frequency is 0.15 MHz higher than the setup says.
+`Setup.demo()` is a made-up setup, so you can try everything without a board. It has two qubits, `q1` and `q2`, and three storage modes, `s4`, `s5` and `s7`, that swap an excitation with the rest of the device when their line is driven (pulse `swap`). Its `q1` is badly calibrated on purpose: the real frequency is 0.15 MHz higher than the setup says, and its pulses are too weak.
 
 ```python
 from qick.qick2 import experiments as ex
@@ -28,6 +30,12 @@ Nothing runs until you say so. Look at it first:
 ```python
 e = ex.rabi(q1)
 e.draw()
+```
+
+As text, with every pulse's start, end, gain, phase and frequency (agents and reviews of a program want this one):
+
+```python
+print(e.times())
 ```
 
 `simulate()` needs no board: a model of the firmware plays every pulse, and a simulated qubit answers. `run()` is the same on the real one.
@@ -129,7 +137,7 @@ r.plot()
 print(r)
 ```
 
-`.on(setup.s4)` goes on with another line (beside the first), `.then(setup.s4)` goes on with it after everything before has ended, `.repeat(8)` repeats, `a + b` joins two.
+`.on(setup.s7)` goes on with another line, beside the first (if both are on one tone they can only take turns, and a warning says so), `.then(setup.s4)` goes on with it after everything before has ended, `.repeat(8)` repeats, `a + b` joins two.
 
 ## Your own experiment
 
@@ -156,6 +164,8 @@ r = blink(q1).simulate()
 r.plot()
 print(r)
 ```
+
+A `with` block runs as it is, too: `p.simulate(fit='cosine')`, `p.run(1000)`. The decorator adds settings, scans and an analysis.
 
 An outcome can decide what plays next, on the board:
 
@@ -223,9 +233,10 @@ ex.swap_train(q1, [setup.s4, setup.s5], cycles=5, before=q1.pi(), phase_steps={(
 
 | | |
 |---|---|
-| `r.x`, `r.axes` | what was really played, after rounding to the clock |
+| `r.axes`, `r.x` | all axes by name, the outer one first; the last of them. What was really played, after rounding to the clock |
 | `r.iq`, `r.population`, `r.signal` | averages: complex, as a population, as the preview shows them |
-| `r.shots`, `r['name']` | single shots if kept; a measurement you named |
+| `r.excited('name')`, `r['name']` | a measurement you named: as a population; complex |
+| `r.shots` | single shots if kept |
 | `r.fit`, `r.fit.err` | fitted values and their errors |
 | `r.values` | what the analysis returned |
 | `r.plot()`, `r.apply()`, `r.save()` | the picture; into the setup; data, program and setup in two files |
@@ -291,5 +302,5 @@ q1.half().wait(t).half(phase=180*t).sync().measure().run()
 - **Several readout windows and readout weights** exist in the low-level description, but not here.
 - **A train** runs on one tone.
 - **Nothing can play after the last measurement** once there was a sync.
-- **The simulator** has one qubit. The pulses of other lines are checked, but nothing physical answers them.
+- **The simulator** has one qubit. The pulses of other lines are checked, but nothing physical answers them; a warning names them.
 - **Real boards:** through labdev. The direct runner (`Board`, no labdev) is tested against a stand-in only.

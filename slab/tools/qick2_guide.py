@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""The guide slab/notes/qick2-experiments.md as one HTML page: its ```python blocks are run in order on the simulator, and what they print and draw
-is put under them. With ```python errors every line is run by itself and its message shown.    qick2_guide.py OUT.html    (needs matplotlib, scipy, markdown)"""
+"""A page of qick_lib/qick/qick2/experiments (guide.md unless named) as HTML: its ```python blocks are run in order on the simulator, and what they print and draw
+is put under them. With ```python errors every line is run by itself and its message shown.    qick2_guide.py OUT.html [README.md]    (needs matplotlib, scipy, markdown)"""
 import base64
 import contextlib
 import html
@@ -54,8 +54,8 @@ def run(code, names, errors):
     return ('<pre class="out">%s</pre>' % html.escape(t) if t else '') + figures()
 
 
-def main(out):
-    text, names, parts = open(os.path.join(HERE, '..', 'notes', 'qick2-experiments.md')).read(), {}, []
+def main(out, page='guide.md'):
+    text, names, parts = open(os.path.join(HERE, '..', '..', 'qick_lib', 'qick', 'qick2', 'experiments', page)).read(), {}, []
 
     def block(m):
         kind, code = m.group(1).strip(), m.group(2)
@@ -69,4 +69,4 @@ def main(out):
 
 
 if __name__ == '__main__':
-    main(sys.argv[1])
+    main(*sys.argv[1:])
