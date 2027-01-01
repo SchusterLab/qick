@@ -204,7 +204,7 @@ class Result:
         self._ps = ps
         self.iq = np.full((len(ps),) + self._shape, np.nan + 0j)
         self.progress, self.shots, self.measured, self._snapshot = 0.0, None, {}, self.setup.to_dict()
-        final = p.items[-1]
+        final = [d for d in p.items if d['kind'] == 'measure'][-1]
         r = final['line'].readout
         self.unchanged = not final['m'].change and r.get('levels') is not None
         self.levels = [complex(*z) for z in r['levels']] if r.get('levels') else None

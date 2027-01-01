@@ -53,7 +53,7 @@ def when(p, k=-1):
     """{name: [(start, end), ..]} in cycles."""
     at = {}
     for n, t, c in starts(p, k):
-        at.setdefault(n, []).append((t, t + c))
+        at.setdefault(n.split("#")[0], []).append((t, t + c))
     return at
 
 
@@ -185,6 +185,62 @@ def test_what_a_condition_does(S):
             r = Simulated(S, p, 150)
             out.append(float(np.mean(r._pop(r.iq))))
     assert np.allclose(out, [1, 0, 1, 0], atol=0.12), out                       # from g: not excited -> e, excited -> stays g; from e: stays e, -> g
+
+
+def test_series(S):
+    """One after the other on whatever line, the same as with syncs by hand, and in one line with then()."""
+    q, a = S.q1, S.s4
+    with Program() as p:
+        q.pi()
+        with p.series(gap=10 * ns):
+            q.half()
+            a.swap()
+            q.pi()
+        q.measure()
+    m, gap = when(p), round(10 * ns * S.desc["clocks"]["G_MHz"])
+    assert m["q1.half"][0][0] == m["q1.pi"][0][1] and m["s4.swap"][0][0] == m["q1.half"][0][1] + gap and m["q1.pi"][1][0] == m["s4.swap"][0][1] + gap
+    assert m["ro"][0][0] - m["q1.pi"][1][1] in (0, 1)
+    with Program() as p:
+        with p.series():
+            q.half()
+            a.swap()
+            q.measure()
+    assert starts(p) == starts(q.half().then(a).swap().then(q).measure().program())
+
+
+def test_either_or(S):
+    """Two pulses for the two outcomes in the same place: always the same time, one of them plays."""
+    q, out, g = S.q1, [], S.desc["clocks"]["G_MHz"]
+    for prep in (0, 1):
+        with Program() as p:
+            if prep:
+                q.pi()
+            p.sync()
+            m = q.measure()
+            with p.if_(m.excited):
+                q.half()
+                q.half()
+            with p.else_():
+                q.half()
+                q.half(phase=180)
+            S.s4.swap()
+            p.sync()
+            q.measure()
+        x = when(p)["q1.half"]
+        assert x[0][0] == x[2][0] and x[1][0] == x[3][0] and when(p)["ro"][0][0] - x[1][1] in (0, 1)
+        out.append(float(np.mean((lambda r: r._pop(r.iq))(Simulated(S, p, 150)))))
+    assert np.allclose(out, [0, 0], atol=0.12), out                              # from e two halves give g, from g there and back
+    with pytest.raises(ProgramError, match="right after"):
+        with Program() as p:
+            with p.else_():
+                pass
+
+
+def test_any_shape(S):
+    z = np.exp(-np.linspace(-2, 2, 41) ** 2) * np.exp(1j * np.linspace(0, 3, 41))
+    e = S.q1.play(ex.shaped(100 * ns, z, gain=0.2)).sync().measure().program().plan().envelopes[5]
+    k = np.linspace(0, 1, len(e), endpoint=False) + 0.5 / len(e)
+    assert abs(abs(e).max() - 32767) < 40 and np.allclose(np.interp(k, np.linspace(0, 1, 41), np.unwrap(np.angle(z))), np.unwrap(np.angle(e)), atol=0.02)
 
 
 def test_offsets_hold_a_line_back(S):

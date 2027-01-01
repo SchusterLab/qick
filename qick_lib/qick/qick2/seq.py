@@ -36,7 +36,8 @@ Differences from a tProc image:
     comes when the outcome is known, or when its tone is free if that is later;
   * with 'clocks', {'type': 'measure', 'name': n, 'threshold': x, 'settle': us} has an outcome (I >= x per sample), known settle us after its window
     (at least DECIDE cycles), and a pulse or a delay of one tone with 'if': [n, 1 or 0] starts then at the earliest. The pulse plays when the outcome
-    is that; its time passes either way, so the rest of the shot does not move;
+    is that; its time passes either way, so the rest of the shot does not move. {'type': 'either'}, items for one outcome, {'type': 'else'}, items for
+    the other, {'type': 'end'}: both begin at the same time, and what follows comes after the longer one;
   * 'offsets': {tone: us} holds everything on a tone back by a fixed time (cables), after all of the above, in whole G cycles;
   * a reset's pi pulse comes read_wait + wait after its window, but not before DECIDE G cycles after it.
 What is not made raises ``Unsupported`` with its name, before anything plays."""
@@ -364,6 +365,8 @@ class Compiler:
                 if not self.cfg.get('clocks'):
                     raise ValueError("a sync item needs 'clocks': True; without it every item follows the one before")
                 [self.lane(x) for x in s.get('gens') or []]
+            elif s['type'] in ('either', 'else', 'end') and self.cfg.get('clocks'):
+                pass
             elif s['type'] == 'delay' and s.get('gen') is not None:
                 if not self.cfg.get('clocks'):
                     raise ValueError("a delay of one tone needs 'clocks': True")
@@ -526,6 +529,7 @@ class Compiler:
             at = lambda i: now.get(i, base)                                      # noqa: E731
             read, known = self.read['index'], {}                                 # known: measurement -> (its window, when its outcome can be used)
             usable = lambda i, end, us: end + max(self.cyc(us), DECIDE + max(0, self.offsets[read] - self.offsets.get(i, 0)))      # noqa: E731
+            forked = False                                                       # within either/else/end the conductor goes through both
             cpu = 0                                                              # when the conductor is done with the conditional blocks so far
             for s in self.cfg.get('seq', []):
                 ty = s['type']
@@ -538,7 +542,7 @@ class Compiler:
                         t0, c = max(t0, usable(i, e, us)), (w, int(s['if'][1]))
                         if cond.get(i) != c:                                     # (the same outcome again on this tone: one block with the last)
                             o = self.offsets.get(i, 0)
-                            cpu = max(cpu, e + self.offsets[read] + READY, t0 + o - LEAD) + EACH
+                            cpu = max(cpu, e + self.offsets[read] + READY, t0 + o - LEAD) + EACH * (2 if forked else 1)
                             t0 = max(t0, cpu + DECIDE - READY - EACH - o)
                     if cond.get(i) != c and t0 == at(i) and t0:                  # another command to the player: a little room
                         t0 += self.cyc(AFTER)
@@ -546,6 +550,17 @@ class Compiler:
                         now[i] = play(t, p, t0, *(c or ()))
                     else:
                         now[i], cond[i] = train(s, t0), None
+                elif ty == 'either':
+                    fork, forked = (dict(now), base, dict(cond), cpu), True
+                elif ty == 'else':
+                    one = (now, base)
+                    now, base, cond_, cpu = dict(fork[0]), fork[1], *fork[2:]
+                    cond.clear()
+                    cond.update(cond_)
+                elif ty == 'end':                                                # (two commands for one tone at the same time, and one of them plays)
+                    a, b = one[0], dict(now)
+                    now = {i: max(a.get(i, one[1]), b.get(i, base)) for i in {**a, **b}}
+                    base, forked = max(base, one[1]), False
                 elif ty == 'trigger':
                     i = self.trig(s['out'])['target']
                     trigger(s, at(i))
@@ -674,13 +689,13 @@ class Compiler:
 
     def _check(self, pulses, decide, wins):
         by = {}
-        for t, at, p in pulses + [(t, at, p) for _, t, rec, _ in decide for at, p in rec]:
+        for t, at, p, need in [(*x, None) for x in pulses] + [(t, at, p, (w, want)) for w, t, rec, want in decide for at, p in rec]:
             if p['dur']:                                                         # (an entry of duration 0 only changes a phase)
-                by.setdefault(t, []).append((at, at + p['dur'] // 16))
+                by.setdefault(t, []).append((at, at + p['dur'] // 16, need))
         for t, x in by.items():
-            x.sort()
-            for a, b in zip(x, x[1:]):
-                if b[0] < a[1]:
+            x.sort(key=lambda y: y[:2])
+            for a, b in ((a, b) for k, a in enumerate(x) for b in x[k + 1:k + 1 + (len(x) if a[2] else 1)] if b[0] < a[1]):
+                if not (a[2] and b[2] and a[2][0] == b[2][0] and a[2][1] != b[2][1]):
                     raise ValueError('two pulses on tone %s overlap: %.4f us and %.4f us after the shot\'s start' % (self.out_name(t), a[0] / self.g, b[0] / self.g))
         w = sorted((x['t'], x['length']) for x in wins)
         if any(b[0] < a[0] + a[1] - 1e-6 for a, b in zip(w, w[1:])):

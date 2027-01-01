@@ -73,6 +73,18 @@ with ex.Program() as p:
 p.draw()
 ```
 
+When most things come one after the other, on whatever line, write a series: a sync before each item and at the end, here with 10 ns between them.
+
+```python
+with ex.Program() as p:
+    with p.series(gap=10*ns):
+        q1.half()
+        setup.s4.swap()
+        setup.q2.pi()
+        q1.measure()
+p.draw()
+```
+
 A qubit's drive and its readout are two tones, so a measurement needs a sync before it. Forget it, and the picture shows the overlap and a warning tells you. Lines that share a tone, like `s4` and `s5` here, take turns: one tone plays one pulse at a time.
 
 Cables of different length are not a program's business. Measure the delay once and put it into the setup, `setup.set('offsets.qubit.drive', 4*ns)`: everything on that tone is held back by it, in whole clock cycles (1.8 ns on this image).
@@ -102,7 +114,7 @@ r.plot()
 print(r)
 ```
 
-`.on(setup.s4)` goes on with another line (beside the first, unless there is a `.sync()` between), `.repeat(8)` repeats, `a + b` joins two.
+`.on(setup.s4)` goes on with another line (beside the first), `.then(setup.s4)` goes on with it after everything before has ended, `.repeat(8)` repeats, `a + b` joins two.
 
 ## Your own experiment
 
@@ -144,7 +156,7 @@ with ex.Program() as p:
 p.draw()
 ```
 
-A condition can use any earlier measurement of the shot, more than once, for excited or (`~`) for not. Its block may hold several pulses, also on other lines. They start when the outcome is known and take their time either way, so nothing after them moves:
+A condition can use any earlier measurement of the shot, more than once, for excited or (`~m.excited`) for not. `p.else_()` right after it holds what plays instead, in the same place. Its block may hold several pulses, also on other lines. They start when the outcome is known and take their time either way, so nothing after them moves:
 
 ```python
 with ex.Program() as p:
@@ -154,7 +166,7 @@ with ex.Program() as p:
     with p.if_(m.excited):
         q1.pi()
         setup.s4.swap()
-    with p.if_(~m.excited):
+    with p.else_():
         q1.half()
     p.sync()
     q1.measure()
@@ -245,7 +257,7 @@ q1.half().wait(t).half(phase=180*t).sync().measure().run()
 ## What does not work yet
 
 - **One qubit is read per program.** You can drive as many as you like, and run once per qubit that is read. The firmware can do more; the compiler under this cannot yet.
-- **Conditions:** on one measurement at a time (not "both excited"), and only pulses, waits and syncs inside. An if and its opposite play one after the other, not in the same place.
+- **Conditions:** on one measurement at a time (not "both excited"), and only pulses, waits and syncs inside.
 - **The readout signal against time, several readout windows and readout weights** exist in the low-level description, but not here.
 - **A pulse can't be given a phase frame of its own** outside `p.train` (what `swap_train` uses).
 - **The simulator** has one qubit. The pulses of other lines are checked, but nothing physical answers them.

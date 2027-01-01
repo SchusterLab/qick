@@ -169,6 +169,16 @@ def const(length, gain=None, **k):
     return Pulse('const', length=length, gain=gain, **k)
 
 
+def shaped(length, samples, gain=None, **k):
+    """Any shape: complex samples, stretched over ``length`` and read by straight lines between them. Its largest |sample| becomes ``gain``."""
+    z = np.asarray(samples, complex)
+    top = np.abs(z).max()
+    if z.ndim != 1 or len(z) < 2 or not top > 0:
+        raise ProgramError('shaped(length, samples): 2 samples or more, not all 0')
+    ph = np.unwrap(np.angle(z))
+    return Pulse('shaped', length=length, amp=(np.abs(z) / top).tolist(), gain=gain, **({'env_phase': ph.tolist()} if np.ptp(ph) > 1e-9 or abs(ph[0]) > 1e-9 else {}), **k)
+
+
 # ------------------------------------------------------------------------------------------------ the setup
 class Line:
     """Something a tone drives: a qubit transition, a storage mode, a sideband. It has a frequency and named pulses."""
@@ -307,6 +317,10 @@ class Chain:
     def sync(self, *lines):
         """What follows starts when everything before it has ended, on every line (or on those given)."""
         return self._then(lambda p: p.sync(*lines))
+
+    def then(self, line=None):
+        """A sync, and on with that line: q1.pi().then(s4).swap().then(q1).measure()."""
+        return self.sync().on(line or self._line)
 
     def on(self, line):
         """Go on with another line. It plays at the same time, unless there is a ``.sync()`` between."""
@@ -480,7 +494,7 @@ class Program:
 
     def __init__(self, setup=None, relax=None, scan=None):
         self.setup, self.relax, self.items, self.sweeps, self.scans = setup, relax, [], [], {}
-        self._scan, self._if = scan, None
+        self._scan, self._if, self._last_if, self._series = scan, None, None, []
 
     @classmethod
     def now(cls):
@@ -537,11 +551,19 @@ class Program:
 
     def _add(self, **d):
         self._meet(d)
+        if self._series and d['kind'] in ('pulse', 'measure', 'train', 'trigger', 'raw'):
+            self._between()
         if self._if is not None:
             if d['kind'] not in ('pulse', 'wait', 'sync') or d['kind'] == 'wait' and d['line'] is None:
                 raise ProgramError('inside p.if_ there are pulses, waits of one line (q1.wait(t)) and syncs; not: %s' % _say(d))
             d['on'] = self._if
         self.items.append(d)
+
+    def _between(self):
+        """In a series: everything so far has ended, and the gap. (Not before its first item.)"""
+        x = self._series[-1]
+        self.items.append(dict(kind='wait', line=None, t=x['gap']) if x['gap'] and x['any'] else dict(kind='sync', line=None, lines=()))
+        x['any'] = True
 
     def play(self, line, pulse, **change):
         self._own(line)
@@ -621,6 +643,14 @@ class Program:
         self._add(kind='raw', line=None, item=item)
 
     # -- blocks
+    def series(self, gap=0.0):
+        """with p.series(): one after the other in here, on whatever line: a sync before each item and at the end. gap: this much between them (us)."""
+        return _Series(self, gap)
+
+    def else_(self):
+        """with p.else_(): right after p.if_(..): what plays instead, in the same place. What follows starts after the longer of the two."""
+        return _Else(self)
+
     def if_(self, cond):
         """with p.if_(m.excited): pulses that play only when that measurement found the qubit excited; ``~m.excited``: only when not. They start when the
         outcome is known, at the earliest, and take their time either way, so nothing after them moves."""
@@ -685,6 +715,8 @@ def _say(d, pad=''):
         return pad + '%s: measure' % d['line'].name + (' (%s)' % d['m'].name if d['m'].name else '')
     if k == 'train':
         return pad + '%s: train %s, %s times, one pulse every %s us' % (d['line'].tone, ' '.join(d['uniq'][i] for i in d['order']), d['cycles'], d['slot'])
+    if k in ('either', 'else', 'end'):
+        return {'either': 'either', 'else': 'or', 'end': 'end of either/or'}[k]
     if k == 'sync':
         return pad + 'sync' + (' ' + ', '.join(x.name for x in d['lines']) if d['lines'] else '')
     if k == 'trigger':
@@ -704,10 +736,39 @@ class _If:
         if not any(d.get('m') is self.cond.m for d in self.p.items):
             raise ProgramError('p.if_ takes a measurement of this program')
         self.cond.m.decides = True
-        self.p._if = self.cond
+        self.p._if, self.at = self.cond, len(self.p.items)
+
+    def __exit__(self, *e):
+        self.p._if, self.p._last_if = None, (self.cond, self.at, len(self.p.items))
+
+
+class _Else:
+    def __init__(self, p):
+        self.p = p
+
+    def __enter__(self):
+        cond, at, end = self.p._last_if or (None, 0, -1)
+        if self.p._if is not None or end != len(self.p.items):
+            raise ProgramError('p.else_() comes right after its "with p.if_(..):" block')
+        self.p.items.append(dict(kind='else', line=None))
+        self.p.items.insert(at, dict(kind='either', line=None))
+        self.p._if, self.p._last_if = ~cond, None
 
     def __exit__(self, *e):
         self.p._if = None
+        self.p.items.append(dict(kind='end', line=None))
+
+
+class _Series:
+    def __init__(self, p, gap):
+        self.p, self.gap = p, gap
+
+    def __enter__(self):
+        self.p._series.append(dict(gap=self.gap, any=False))
+
+    def __exit__(self, *e):
+        if self.p._series.pop()['any']:
+            self.p.items.append(dict(kind='sync', line=None, lines=()))
 
 
 class _Lower:
@@ -782,17 +843,20 @@ class _Lower:
         p = self.p
         if not p.items:
             raise ProgramError('the program is empty')
-        last = max([k for k, d in enumerate(p.items) if d['kind'] == 'measure'], default=None)
-        late = p.items[-1] if last is None else next((d for d in p.items[last + 1:] if d['kind'] in ('sync', 'wait') or 'on' in d), None)
+        items = list(p.items)
+        while len(items) > 1 and items[-1]['kind'] == 'sync':                    # (the end of a series)
+            items.pop()
+        last = max([k for k, d in enumerate(items) if d['kind'] == 'measure'], default=None)
+        late = items[-1] if last is None else next((d for d in items[last + 1:] if d['kind'] in ('sync', 'wait') or 'on' in d), None)
         if late is not None:
             raise ProgramError('the program must end with a measurement: nothing after the last one would be seen (here: %s)' % _say(late))
-        final = p.items[last]
+        final = items[last]
         who = {(x['line'].readout.get('tone'), x['line'].readout.get('input')) for x in p.items if x['kind'] == 'measure'}
         if len(who) > 1 or len({x['line'].name for x in p.items if x['kind'] == 'measure'}) > 1:
             raise ProgramError('one program reads one qubit for now (this one: %s). Drive as many as you like, and run it once per qubit that is read'
                                % ', '.join(sorted({x['line'].name for x in p.items if x['kind'] == 'measure'})))
         ntrain, nm, nw, decided = 0, 0, 0, {}
-        for d in p.items[:last] + p.items[last + 1:]:                            # (what follows the last one without a sync plays beside it)
+        for d in items[:last] + items[last + 1:]:                            # (what follows the last one without a sync plays beside it)
             k, on = d['kind'], {}
             if 'on' in d and k != 'sync':
                 on = {'if': [decided[id(d['on'].m)], int(d['on'].value)]}
@@ -814,6 +878,8 @@ class _Lower:
             elif k == 'train':
                 self.seq.append(self.train(d, ntrain))
                 ntrain += 1
+            elif k in ('either', 'else', 'end'):
+                self.seq.append(dict(type=k))
             elif k == 'sync':
                 tones = [t for x in d['lines'] for t in (x.tone, x.readout.get('tone') if isinstance(x, Qubit) else None) if t]
                 self.seq.append(dict(type='sync', **(dict(gens=list(dict.fromkeys(tones))) if tones else {})))

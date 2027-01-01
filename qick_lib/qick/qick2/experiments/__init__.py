@@ -5,7 +5,7 @@
     r = ex.rabi(setup.q1, top=0.15).run()
 
 ``ex.templates()`` lists what there is. Guide: slab/notes/qick2-experiments.md."""
-from .core import GHz, MHz, Program, ProgramError, Pulse, Setup, Swept, const, flat_top, gauss, kHz, ms, ns, sweep, us   # noqa: F401
+from .core import GHz, MHz, Program, ProgramError, Pulse, Setup, Swept, const, flat_top, gauss, kHz, ms, ns, shaped, sweep, us   # noqa: F401
 from .fits import Fit   # noqa: F401
 from .library import *   # noqa: F401,F403
 from .library import templates   # noqa: F401

@@ -229,17 +229,16 @@ class Fake:
     def run(self, plan, ch, passes, tags, t):
         if id(ch) not in self.done:
             self.done[id(ch)] = self.emulate(ch, 0)
-            if any(r['decide'] for r in ch.rows):                                # everything that can play, from the two runs together
+            if any(r['decide'] for r in ch.rows):                                # what plays for outcome 1, marked and added
                 (a, off), (b, off1) = self.done[id(ch)], self.emulate(ch, 1)
-                one = {i: {(e['T'], e['gain'], e['env']): dict(e, t=e['t'] + (off1[i] - off[i]) // 16) for e in b[i]} for i in b}
-                self.done[id(ch)] = ({i: sorted({**one[i], **{(e['T'], e['gain'], e['env']): e for e in a[i]}}.values(), key=lambda e: e['T']) for i in a}, off)
+                self.done[id(ch)] = ({i: a[i] + [dict(e, t=e['t'] + (off1[i] - off[i]) // 16, one=True) for e in b[i]] for i in a}, off)
         got, off = self.done[id(ch)]
         c, f, rr = plan.c, self.f, []
         rt = c.read['index']
         rows, at = [], 0
         for r in ch.rows:                                                        # per row: its pulses (T from the shot's start) and windows
             mine = {i: [dict(e, T=e['T'] - at) for e in x if at <= e['T'] < at + r['period'] - 100] for i, x in got.items()}
-            reads = [dict(e, base=((e['phase'] - e['freq'] * 16 * e['t']) % 2 ** 32) / 2 ** 32) for e in mine.get(rt, [])]
+            reads = [dict(e, base=((e['phase'] - e['freq'] * 16 * e['t']) % 2 ** 32) / 2 ** 32) for e in mine.get(rt, []) if not e.get('one')]
             rows.append((r, at, mine, reads))
             at += r['period']
         tones = [i for i in ch.tables if i != rt and i in plan.tones] or [rt]
@@ -267,9 +266,13 @@ class Fake:
         """P(e) at window ``upto``: from g at the shot's start, or from the state ``last`` the window before found."""
         t1 = r['wins'][upto]['t']
         t0 = r['wins'][upto - 1]['t'] if upto else -1
-        skip = {(i, t) for w, i, rec, need in r['decide'] if bits.get(w, 1 - need) != need for t, _ in rec}
-        ev = [dict(e) for i in tones for e in mine.get(i, []) if t0 <= e['T'] < t1 and (i, e['T']) not in skip]
-        key = (id(r), upto, last, tuple(sorted(e['T'] for e in ev)))
+        need = [{(i, t): w for w, i, rec, n in r['decide'] if n == k for t, _ in rec} for k in (0, 1)]
+
+        def plays(i, e):
+            x = (i, e['T'])
+            return x in need[1] and bits.get(need[1][x]) == 1 if e.get('one') else x not in need[0] or bits.get(need[0][x]) == 0
+        ev = [dict(e) for i in tones for e in mine.get(i, []) if t0 <= e['T'] < t1 and plays(i, e)]
+        key = (id(r), upto, last, tuple(sorted((e['T'], bool(e.get('one'))) for e in ev)))
         if key not in self.__dict__.setdefault('_pe', {}):
             i = tones[0]
             sim = self.sims.get(i) or next(iter(self.sims.values()))
