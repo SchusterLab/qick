@@ -15,6 +15,7 @@ def resonator(p, q, span=5.0, points=101, excited=False):
     f = p.sweep('frequency', q.readout['freq'] - span / 2, q.readout['freq'] + span / 2, points)
     if excited:
         q.pi()
+    p.sync()
     q.measure(freq=f)
 
 
@@ -30,6 +31,7 @@ def spectroscopy(p, q, span=20.0, points=101, length=10 * us, gain=0.01, center=
     c = center or q.freq
     f = p.sweep('frequency', c - span / 2, c + span / 2, points)
     q.play(flat_top(length, sigma=0.02, gain=gain), freq=f)
+    p.sync()
     q.measure()
 
 
@@ -45,6 +47,7 @@ def rabi(p, q, top=None, points=41, pulse='pi'):
     """Excitation against the gain of a pulse."""
     g = p.sweep('gain', 0, top or min(1.0, 2.5 * (q.pulse(pulse).gain or 0.1)), points)
     q.play(pulse, gain=g)
+    p.sync()
     q.measure()
 
 
@@ -59,6 +62,7 @@ def rabi_length(p, q, top=1 * us, points=51, gain=0.05, sigma=0.005, freq=None):
     """Excitation against the length of a flat-topped pulse."""
     t = p.sweep('length', 4 * sigma + 0.01, top, points)
     q.play(flat_top(t, sigma=sigma, gain=gain), freq=freq or q.freq)
+    p.sync()
     q.measure()
 
 
@@ -77,6 +81,7 @@ def fine_gain(p, q, pulses=8, points=31, pulse='pi'):
     g = p.sweep('gain', g0 * (1 - 0.5 / pulses), g0 * (1 + 0.5 / pulses), points)
     for _ in range(pulses):
         q.play(pulse, gain=g)
+    p.sync()
     q.measure()
 
 
@@ -94,6 +99,7 @@ def drag(p, q, values=None, pairs=8, pulse='pi'):
     for _ in range(pairs):
         q.play(pulse, drag=d)
         q.play(pulse, drag=d, phase=180)
+    p.sync()
     q.measure()
 
 
@@ -114,6 +120,7 @@ def pi_phase(p, q, blocks=8, points=31):
         q.half(phase=180)
         q.half(phase=180)
     q.half(phase=a)
+    p.sync()
     q.measure()
 
 
@@ -149,6 +156,7 @@ def ramsey(p, q, top=20 * us, points=81, detuning=0.5):
     q.half()
     p.wait(t)
     q.half(phase=360 * detuning * t)
+    p.sync()
     q.measure()
 
 
@@ -169,6 +177,7 @@ def echo(p, q, top=40 * us, points=41, pulses=1):
         q.pi(phase=90)
     p.wait(t / (2 * pulses))
     q.half(phase=0 if pulses % 2 else 180)
+    p.sync()
     q.measure()
 
 
@@ -183,6 +192,7 @@ def readout_levels(p, q):
     """Single shots after nothing and after a pi pulse: the readout's phase, threshold, levels and fidelity."""
     if p.scan('state', GE) == 'e':
         q.pi()
+    p.sync()
     q.measure()
 
 
@@ -209,6 +219,7 @@ def reset_check(p, q, rounds=1):
         q.pi()
     if use == 'with':
         q.reset(rounds)
+    p.sync()
     q.measure()
 
 
@@ -260,10 +271,10 @@ def rb(p, q, depths=(1, 10, 25, 50, 100, 200), sequences=8, others=(), seed=1):
     """Randomized benchmarking. ``others``: qubits that run random sequences of their own at the same time; the one that is read is ``q``."""
     k = p.scan('sequence', range(sequences))
     n = p.scan('depth', depths)
-    with p.together():
-        for i, x in enumerate([q, *others]):
-            for name, phase in clifford_sequence(n, np.random.default_rng([seed, k, n, i])):
-                x.play(name, phase=phase)
+    for i, x in enumerate([q, *others]):                                         # each on its own clock, so all at the same time
+        for name, phase in clifford_sequence(n, np.random.default_rng([seed, k, n, i])):
+            x.play(name, phase=phase)
+    p.sync()
     q.measure()
 
 
@@ -282,8 +293,11 @@ def chevron(p, q, line, span=2.0, top=1 * us, points=21, lengths=31, gain=None, 
     f = p.sweep('detuning', -span / 2, span / 2, points)
     t = p.sweep('length', 4 * sigma + 0.01, top, lengths)
     p.add(before if before is not None else q.setup and _pi(q))
+    p.sync()
     line.play(flat_top(t, sigma=sigma, gain=gain or line.swap.gain), freq=line.freq + f)
+    p.sync()
     p.add(after)
+    p.sync()
     q.measure()
 
 
@@ -291,11 +305,12 @@ def chevron(p, q, line, span=2.0, top=1 * us, points=21, lengths=31, gain=None, 
 def mode_t1(p, q, top=500 * us, points=41, before=None, after=None):
     """Lifetime of a mode: ``before`` puts an excitation in, ``after`` takes it back to the qubit."""
     if before is None or after is None:
-        raise ProgramError('mode_t1 needs before= and after=, e.g. before=q.pi().on(s4).swap(), after=s4.swap()')
+        raise ProgramError('mode_t1 needs before= and after=, e.g. before=q.pi().sync().on(s4).swap(), after=s4.swap()')
     t = p.sweep('time', 0, top, points)
     p.add(before)
     p.wait(t)
     p.add(after)
+    p.sync()
     q.measure()
 
 
@@ -312,7 +327,9 @@ def swap_train(p, q, lines, cycles=40, slot=None, phase_steps=None, before=None,
     p.add(before)
     p.wait(0.1)                                                                  # a train needs a moment to set its phases
     p.train([(x, 'swap') for x in lines], cycles=n, slot=slot or max(x.swap.length for x in lines) + 0.01, phase_steps=phase_steps)
+    p.sync()
     p.add(after)
+    p.sync()
     q.measure()
 
 

@@ -42,7 +42,7 @@ def _labels(p):
     """What the pulses of a train are called: their lines."""
     out, n = {}, 0
     for d in p.items:
-        for x in d['items'] if d['kind'] == 'together' else [d]:
+        for x in [d]:
             if x['kind'] == 'train':
                 name = x['name'] if not n else '%s%d' % (x['name'], n + 1)
                 out.update({'%s.%d' % (name, k): u for k, u in enumerate(x['uniq'])})

@@ -29,6 +29,12 @@ Differences from a tProc image:
     tone's phase frames hold these phases, one frame per pulse of the list, and pulse and phase tables stay small; 'table', they are worked out here. With
     'x': ['pulse', name, 'cycles' | 'slot']; pulse b's own numbers go by the name 'NAME.b'. With 'at' (us) it starts
     that long after the start of the train or pulse before it, on another tone at the same time;
+  * with 'clocks': True every tone keeps its own time (so do the trigger outputs; the readout's is its tone's): an item starts when the one before it
+    on the same tone has ended, whatever the others do, also if they share a DAC. {'type': 'sync'} brings all of them to the time of the last one,
+    {'type': 'sync', 'gens': [..]} those named; {'type': 'delay', 't': us, 'gen': tone} moves one on, and without 'gen' it is a sync and then the
+    time for all. There is no gap between items then, and no 'at' except a trigger's. A reset reads on the readout's clock; its pulse
+    comes when the outcome is known, or when its tone is free if that is later;
+  * 'offsets': {tone: us} holds everything on a tone back by a fixed time (cables), after all of the above, in whole G cycles;
   * a reset's pi pulse comes read_wait + wait after its window, but not before DECIDE G cycles after it.
 What is not made raises ``Unsupported`` with its name, before anything plays."""
 import hashlib
@@ -94,6 +100,11 @@ class Compiler:
         self.names = {}
         self._reset_cfg()
         self._scan()
+        self.offsets = {self.lane(k): self.cyc(float(x)) for k, x in (self.cfg.get('offsets') or {}).items()}
+        if any(x < 0 for x in self.offsets.values()):
+            raise ValueError("'offsets' hold a tone back: 0 or more, counted from the earliest one")
+        i = self.read['index']                                                   # windows start on even cycles
+        self.offsets[i] = 2 * round(self.offsets.get(i, 0) / 2)
         self._trace_cfg()
         self._weights_cfg()
 
@@ -124,6 +135,11 @@ class Compiler:
             have = [t['name'] for t in trig.triggers(self.desc)]
             raise ValueError('this image has no trigger output %r; it has %s' % (x, ', '.join(have) or 'none ([[triggers]] in its configuration)'))
         return t
+
+    def lane(self, x):
+        """The player behind a tone or a trigger output: what has a clock of its own."""
+        t = trig.find(self.desc, x) if isinstance(x, str) else None
+        return self.tone(x)['index'] if t is None else t['target']
 
     def out_name(self, t):
         """The name of a player: a tone's index, or a trigger output's command target."""
@@ -321,12 +337,23 @@ class Compiler:
             self.names[s['name']] = s
             self.shaped(self.tone(s['gen']), s)
         for s in self.cfg.get('seq', []):
+            if self.cfg.get('clocks') and 'at' in s and s['type'] != 'trigger':
+                raise ValueError("with 'clocks' a pulse has no 'at': give its tone a delay")
             if s['type'] == 'train':
                 self._train_scan(s)
             elif s['type'] == 'measure':
                 self._known(s, {'type', 'freq', 'gain', 'phase', 'pulse_length'}, 'a measure item')
             elif s['type'] == 'acquire':
                 raise Unsupported("QICK II backend: 'acquire' items are not made yet")
+            elif s['type'] == 'sync':
+                self._known(s, {'type', 'gens'}, 'a sync item')
+                if not self.cfg.get('clocks'):
+                    raise ValueError("a sync item needs 'clocks': True; without it every item follows the one before")
+                [self.lane(x) for x in s.get('gens') or []]
+            elif s['type'] == 'delay' and s.get('gen') is not None:
+                if not self.cfg.get('clocks'):
+                    raise ValueError("a delay of one tone needs 'clocks': True")
+                self.lane(s['gen'])
             elif s['type'] not in ('pulse', 'delay', 'reset', 'trigger', 'train'):
                 raise ValueError('unknown sequence item type %r' % s['type'])
 
@@ -473,8 +500,56 @@ class Compiler:
                 e = max(e, int(np.ceil(t + wl)))
             return e
 
+        def clocks():
+            """The items when every tone keeps its own time: (start of the final readout, end of everything)."""
+            now, base, nm = {}, 0, 0                                             # base: where the last sync of all put those that did nothing since
+            at = lambda i: now.get(i, base)                                      # noqa: E731
+            read = self.read['index']
+            for s in self.cfg.get('seq', []):
+                ty = s['type']
+                if ty in ('pulse', 'train'):
+                    p = self.names[s['same_as']] if s.get('same_as') else s
+                    t = self.tone(p['gen'])
+                    now[t['index']] = play(t, p, at(t['index'])) if ty == 'pulse' else train(s, at(t['index']))
+                elif ty == 'trigger':
+                    i = self.trig(s['out'])['target']
+                    trigger(s, at(i))
+                    now[i] = max(at(i), sum(trigs[i][-1][:2]))
+                elif ty == 'delay' and s.get('gen') is not None:
+                    i, n = self.lane(s['gen']), max(0, self.cyc(float(v(s['t']))))
+                    now[i] = at(i) + n
+                    if s.get('tag'):
+                        tags[s['tag']] = n / g
+                elif ty == 'delay' or ty == 'sync' and not s.get('gens'):
+                    n = max(0, self.cyc(float(v(s.get('t', 0)))))
+                    base, now = max([base, *now.values()]) + n, {}
+                    if s.get('tag'):
+                        tags[s['tag']] = n / g
+                elif ty == 'sync':
+                    which = [self.lane(x) for x in s['gens']]
+                    now.update(dict.fromkeys(which, max(at(i) for i in which)))
+                elif ty == 'measure':
+                    now[read] = readout(2 * -(-at(read) // 2), s, 'ro_m%d' % nm)
+                    nm += 1
+                else:
+                    r = self.rst
+                    for j in range(r['rounds']):
+                        if j and r['ef']:
+                            i = self.tone(r['ef']['gen'])['index']
+                            now[i] = now[read] = play(self.tone(r['ef']['gen']), r['ef'], max(at(i), at(read)))
+                        now[read] = readout(2 * -(-at(read) // 2), {}, 'ro_rst', phase=r['phase'], bit=True)
+                        t = self.tone(r['pi']['gen'])
+                        i = t['index']
+                        known = now[read] + max(self.cyc(r['read_wait'] + r['wait']), DECIDE + max(0, self.offsets[read] - self.offsets.get(i, 0)))
+                        now[i] = play(t, r['pi'], max(at(i), known), only_if=len(wins) - 1) + self.cyc(AFTER)
+                        if j + 1 < r['rounds']:
+                            now[read] = max(now[read], now[i])
+            return at(read), max([base, *now.values()])
+
         after, nm, group, tags = False, 0, None, {}
-        for s in self.cfg.get('seq', []):
+        if self.cfg.get('clocks'):
+            ref, end = clocks()
+        for s in [] if self.cfg.get('clocks') else self.cfg.get('seq', []):
             ty = s['type']
             if ty == 'pulse':
                 p = self.names[s['same_as']] if s.get('same_as') else s
@@ -543,13 +618,23 @@ class Compiler:
         for t, x in trigs.items():
             pulses += [(t, a, dict(gain=m, dur=16 * n)) for a, n, m in trig.merge(x)]
             end = max([end] + [a + n for a, n, _ in x])
+        win_t = [(w['t'] - ref) / g for w in wins[-nw:]]
+        off = self.offsets
+        if any(off.values()):
+            hold = lambda x: [(y[0], y[1] + off.get(y[0], 0), *y[2:]) for y in x]                   # noqa: E731
+            pulses, marks, loops = hold(pulses), hold(marks), hold(loops)
+            decide = [(n, t, [(a + off.get(t, 0), p) for a, p in rec]) for n, t, rec in decide]
+            ledger = {(t, a + off.get(t, 0)): p for (t, a), p in ledger.items()}
+            for w in wins:
+                w['t'] += off[self.read['index']]
+            end += max(off.values())
         period = 2 * int(np.ceil((end + float(self.cfg.get('relax') or 0) * g) / 2)) + 200
         lead = max(LEAD, 2000 + SEND * nw) if 1 < nw <= self.adc.get('window_queue', 4) else LEAD
         if lead > LEAD:                                                          # sent early enough, and a shot's windows only once the last one's have run
             period = max(period, 2 * (max(int(np.ceil(x['t'] + x['length'])) for x in wins) // 2) + lead + 1000)
         self._check(pulses, decide, wins)
         return dict(lead=lead, ledger=ledger, pulses=pulses, loops=loops, decide=decide, wins=wins, period=period, played=played, tags=tags, marks=marks,
-                    win_t=[(w['t'] - ref) / g for w in wins[-nw:]], win_length=wins[-1]['length'] / g)
+                    win_t=win_t, win_length=wins[-1]['length'] / g)
 
     def _check(self, pulses, decide, wins):
         by = {}

@@ -218,7 +218,7 @@ class Line:
         return Chain(self).play(pulse, **change)
 
     def wait(self, t):
-        """Inside ``with p.together():``, this line waits."""
+        """This line waits; the others go on. (p.wait(t) is for all of them.)"""
         return Chain(self).wait(t)
 
     def __repr__(self):
@@ -254,7 +254,9 @@ class Chain:
     """A program in one line: every step gives back the program so far, and the next one is added to it.
 
         t = sweep(0, 20*us, 81)
-        q1.half().wait(t).half(phase=180*t).measure().run(shots=1000)
+        q1.half().wait(t).half(phase=180*t).sync().measure().run(shots=1000)
+
+    Lines play at the same time here too: ``.sync()`` puts what follows after all that was before, on every line.
 
     Pulses go by their names (``.pi()``) or by ``.play(...)``; ``.on(s4)`` goes on with another line. A chain never changes: a beginning can be kept and
     used again (``ready = q1.reset().pi()``, then ``ready.wait(t).measure()``), and two can be added. Inside ``with Program()`` the steps go into that program."""
@@ -294,22 +296,20 @@ class Chain:
 
         def f(p):
             for _ in range(rounds):
+                p.sync(line)
                 m = p.measure(line)
                 with p.if_(m.excited):
                     p.play(line, 'pi')
+            p.sync(line)
         return self._then(f)
+
+    def sync(self, *lines):
+        """What follows starts when everything before it has ended, on every line (or on those given)."""
+        return self._then(lambda p: p.sync(*lines))
 
     def on(self, line):
-        """Go on with another line; what follows comes after what was before."""
+        """Go on with another line. It plays at the same time, unless there is a ``.sync()`` between."""
         return Chain(line, self._steps, self._live) if self._steps or self._live else Chain(line)
-
-    def together(self, *chains):
-        """Chains that start at the same time: q1.half().together(q1.pi(), q2.pi())."""
-        def f(p):
-            with p.together():
-                for c in chains:
-                    c._into(p)
-        return self._then(f)
 
     def train(self, pulses, cycles, slot, phase_steps=None):
         """Pulses in turn, one per slot, the whole list ``cycles`` times (Program.train)."""
@@ -367,8 +367,9 @@ TAKEN = {x for x in dir(Chain) if not x.startswith('_')} | {'readout', 'pulses',
 class Setup:
     """What is connected and how it is calibrated: ``setup.q1``, ``setup.q1.pi``. Kept as JSON; ``set`` changes a value by its path."""
 
-    def __init__(self, image, qubits=None, lines=None, runner=None, simulated=None, path=None):
+    def __init__(self, image, qubits=None, lines=None, runner=None, simulated=None, path=None, offsets=None):
         self.image, self.runner, self.simulated, self.path, self._desc = image, runner, simulated or {}, path, None
+        self.offsets = dict(offsets or {})                                       # {tone: us}: a fixed delay of its cable, that no program mentions
         self.qubits = {k: Qubit(self, k, v) for k, v in (qubits or {}).items()}
         self.lines = {k: Line(self, k, v) for k, v in (lines or {}).items()}
         both = set(self.qubits) & set(self.lines)
@@ -378,7 +379,7 @@ class Setup:
     @classmethod
     def load(cls, path, **k):
         d = json.load(open(path))
-        return cls(**dict({x: d[x] for x in ('image', 'qubits', 'lines', 'simulated') if x in d}, path=path, **k))
+        return cls(**dict({x: d[x] for x in ('image', 'qubits', 'lines', 'simulated', 'offsets') if x in d}, path=path, **k))
 
     @classmethod
     def demo(cls):
@@ -401,7 +402,7 @@ class Setup:
         self.path = path
 
     def to_dict(self):
-        return dict(image=self.image, qubits={k: q.to_dict() for k, q in self.qubits.items()}, lines={k: q.to_dict() for k, q in self.lines.items()}, simulated=self.simulated)
+        return dict(image=self.image, qubits={k: q.to_dict() for k, q in self.qubits.items()}, lines={k: q.to_dict() for k, q in self.lines.items()}, simulated=self.simulated, offsets=self.offsets)
 
     def __getattr__(self, a):
         if a.startswith('_') or a in ('qubits', 'lines'):
@@ -411,6 +412,9 @@ class Setup:
     def set(self, path, value):
         """setup.set('q1.pi.gain', 0.081); returns what was there."""
         name, *rest = path.split('.')
+        if name == 'offsets' and rest:                                           # setup.set('offsets.qubit.drive', 4*ns)
+            old, self.offsets['.'.join(rest)] = self.offsets.get('.'.join(rest), 0.0), value
+            return old
         line = pick(name, {**self.lines, **self.qubits}, 'qubit or line')
         if rest in (['freq'], ['T1'], ['tone']):
             old = getattr(line, rest[0])
@@ -461,19 +465,21 @@ class Measurement:
 
 
 class Program:
-    """What happens, in order: each item starts when the one before it has ended, unless it is inside ``with p.together():``.
+    """What happens. Every tone keeps its own time: an item starts when the one before it on the same tone has ended, whatever the others do.
+    ``p.sync()`` brings them together, ``p.wait(t)`` does that and then waits.
 
         with Program() as p:
             g = p.sweep('gain', 0, 0.2, 41)
             q1.play('pi', gain=g)
+            p.sync()
             q1.measure()
 
-    The last item is a measurement. Between shots the program waits ``relax`` (default: 5 T1 of the measured qubit; 5 us when it begins with a reset)."""
+    A qubit's drive and its readout are two tones, and lines that share a tone take turns. The last item is a measurement. Between shots the program waits ``relax`` (default: 5 T1 of the measured qubit; 5 us when it begins with a reset)."""
     _open = []
 
     def __init__(self, setup=None, relax=None, scan=None):
         self.setup, self.relax, self.items, self.sweeps, self.scans = setup, relax, [], [], {}
-        self._scan, self._group, self._if, self._n = scan, None, None, 0
+        self._scan, self._if = scan, None
 
     @classmethod
     def now(cls):
@@ -532,8 +538,6 @@ class Program:
         self._meet(d)
         if self._if is not None:
             self._if.append(d)
-        elif self._group is not None:
-            self._group.append(d)
         else:
             self.items.append(d)
 
@@ -554,18 +558,24 @@ class Program:
         self._add(kind='pulse', line=line, pulse=p, name=p.name or p.shape)
 
     def wait(self, t, line=None):
-        """Nothing for ``t`` us: from the end of the item before to the start of the next."""
+        """All lines: when everything so far has ended, nothing for ``t`` us. With a line (``q1.wait(t)``) only that one waits."""
         if min(ends(t)) < 0:
             raise ProgramError('wait(%r): a time below 0' % (t,))
-        if self._group is not None and line is None:
-            raise ProgramError('inside p.together() a line waits, not the program: q1.wait(%r)' % (t,))
-        if self._group is None and line is not None and self._if is None:
-            line = None
+        if line is not None:
+            self._own(line)
         self._add(kind='wait', t=t, line=line)
+
+    def sync(self, *lines):
+        """What follows starts when everything so far has ended: on all lines, or on the ones given (a qubit counts with its readout)."""
+        for x in lines:
+            if not isinstance(x, Line):
+                raise ProgramError('p.sync takes lines (q1, s4) or nothing, not %r; to wait as well: p.wait(t)' % (x,))
+            self._own(x)
+        self._add(kind='sync', line=None, lines=lines)
 
     def measure(self, line, name=None, **change):
         self._own(line)
-        if self._group is not None or self._if is not None:
+        if self._if is not None:
             raise ProgramError('measure after the "with" block, not inside it')
         bad = set(change) - {'freq', 'gain'}
         if bad:
@@ -575,7 +585,7 @@ class Program:
         return m
 
     def trigger(self, out, length, pins=None, at=0.0):
-        """Raise pins of a trigger output for ``length`` us when the next item starts (``at`` us later or, below 0, earlier). It takes no time in the order."""
+        """Raise pins of a trigger output for ``length`` us. A trigger output is a line of its own: it starts when its last one has ended, or at the last sync (``at`` us later or, below 0, earlier)."""
         self._add(kind='trigger', line=None, out=out, length=length, pins=pins, at=at)
 
     def train(self, pulses, cycles, slot, phase_steps=None, name='train'):
@@ -588,7 +598,7 @@ class Program:
             plays.append(p.but(freq=line.freq) if p.freq is None else p)
             lines.append(line)
         if len({x.tone for x in lines}) != 1:
-            raise ProgramError('the pulses of a train share one tone; these are on %s. Use p.together() for trains on several' % ', '.join(sorted({x.tone for x in lines})))
+            raise ProgramError('the pulses of a train share one tone; these are on %s. Write one train per tone: they play at the same time' % ', '.join(sorted({x.tone for x in lines})))
         names = [x.name for x in lines]
         uniq = list(dict.fromkeys(names))
         for a, b in phase_steps or {}:
@@ -609,10 +619,6 @@ class Program:
         self._add(kind='raw', line=None, item=item)
 
     # -- blocks
-    def together(self):
-        """with p.together(): the lines start at the same time; what is on one line stays in order. The block lasts as long as its longest line."""
-        return _Together(self)
-
     def if_(self, cond):
         """with p.if_(m.excited): a pulse that plays only when the measurement just made found the qubit excited."""
         return _If(self, cond)
@@ -633,8 +639,26 @@ class Program:
         except ValueError as e:
             raise ProgramError(str(e)) from e
 
+    def at_once(self, plan=None):
+        """Qubits that are driven while they are read, at some point of the sweep: {name: us}. Usually a forgotten sync."""
+        plan, out = plan or self.plan(), {}
+        q = next(d['line'] for d in self.items if d['kind'] in ('measure', 'reset'))
+        t, read = plan.c.tone(q.tone)['index'], plan.c.read['index']
+        for r in (plan.rows[0], plan.rows[-1]):
+            a, b = ([(m[1], m[1] + m[2]) for m in r['marks'] if m[0] == i] for i in (t, read))
+            n = sum(max(0, min(x[1], y[1]) - max(x[0], y[0])) for x in a for y in b)
+            if n:
+                out[q.name] = max(out.get(q.name, 0), n / plan.c.g)
+        return out
+
+    def warn(self, plan=None):
+        import warnings
+        for name, t in self.at_once(plan).items():
+            warnings.warn('%s is driven during its readout for %.3g us. If that is not meant, put p.sync() (in one line: .sync()) before measure()' % (name, t), stacklevel=3)
+
     def draw(self, **k):
         from .draw import draw
+        self.warn()
         return draw(self, **k)
 
     def __str__(self):
@@ -658,29 +682,11 @@ def _say(d, pad=''):
         return pad + '%s: measure, and if excited play %s' % (d['line'].name, d['play']['name'])
     if k == 'train':
         return pad + '%s: train %s, %s times, one pulse every %s us' % (d['line'].tone, ' '.join(d['uniq'][i] for i in d['order']), d['cycles'], d['slot'])
-    if k == 'together':
-        return pad + 'together:\n' + '\n'.join(_say(x, pad + '  ') for x in d['items'])
+    if k == 'sync':
+        return pad + 'sync' + (' ' + ', '.join(x.name for x in d['lines']) if d['lines'] else '')
     if k == 'trigger':
         return pad + 'trigger %s for %s us' % (d['out'], d['length'])
     return pad + 'raw %s' % d['item']
-
-
-class _Together:
-    def __init__(self, p):
-        self.p = p
-
-    def __enter__(self):
-        if self.p._group is not None or self.p._if is not None:
-            raise ProgramError('p.together() does not go inside another block')
-        self.p._group = []
-
-    def __exit__(self, et, *e):
-        g, self.p._group = self.p._group, None
-        if et is None and g:
-            bad = [x for x in g if x['kind'] not in ('pulse', 'wait', 'train')]
-            if bad:
-                raise ProgramError('p.together() takes pulses, waits and trains; %s goes before or after it' % bad[0]['kind'])
-            self.p.items.append(dict(kind='together', line=None, items=g))
 
 
 class _If:
@@ -693,7 +699,7 @@ class _If:
         if not self.cond.value:
             raise ProgramError('p.if_(~m.excited) is not made yet: only m.excited')
         last = self.p.items[-1] if self.p.items else {}
-        if self.p._group is not None or last.get('m') is not self.cond.m:
+        if last.get('m') is not self.cond.m:
             raise ProgramError('p.if_ follows its measurement directly: for now nothing can be between the two')
         self.p._if = []
 
@@ -768,34 +774,6 @@ class _Lower:
             self.use(d[k], ['pulse', name, k] if k == 'cycles' else None)
         return dict(type='train', name=name, gen=d['line'].tone, pulses=pulses, order=d['order'], matrix=d['matrix'], cycles=self.plain(d['cycles']), slot=self.plain(d['slot']), **more)
 
-    def together(self, d, ntrain):
-        """Offsets of every pulse from the first one: in whole cycles, so that they are exact."""
-        at, out, ref = {}, [], None
-        for x in d['items']:
-            tone = x['line'].tone                                                # two lines on one tone follow each other
-            t = at.get(tone, 0)
-            if t is None:
-                raise ProgramError('inside p.together() nothing can follow a pulse or wait of swept length on %s' % tone)
-            if x['kind'] == 'wait':
-                if isinstance(x['t'], Swept):
-                    raise ProgramError('a swept wait inside p.together() is not made yet: put the wait before or after the block')
-                at[tone] = t + int(round(x['t'] * self.g))
-                continue
-            if x['kind'] == 'train':
-                item, n = self.train(x, ntrain), None
-                ntrain += 1
-            else:
-                item, n = self.pulse(x), x['pulse'].cycles(self.g)
-            at[tone] = None if n is None else t + n
-            out.append((t, item))
-        zero = [i for i, (t, _) in enumerate(out) if t == 0]
-        if not out:
-            return []
-        if not zero:
-            raise ProgramError('every line in p.together() begins with a wait: put the shortest before the block')
-        ref = out.pop(zero[0])[1]
-        return [ref] + [dict(i, at=t / self.g) for t, i in out]
-
     def ro(self, line, change=None):
         r = line.readout
         miss = [k for k in ('tone', 'input', 'freq', 'gain', 'length') if r.get(k) is None and k not in (change or {})]
@@ -808,24 +786,23 @@ class _Lower:
         p = self.p
         if not p.items:
             raise ProgramError('the program is empty')
-        if p.items[-1]['kind'] != 'measure':
-            raise ProgramError('the program must end with a measurement: nothing after the last one would be seen (the last item is: %s)' % _say(p.items[-1]))
-        final = p.items[-1]
+        last = max([k for k, d in enumerate(p.items) if d['kind'] == 'measure'], default=None)
+        late = p.items[-1] if last is None else next((d for d in p.items[last + 1:] if d['kind'] in ('sync', 'wait', 'reset')), None)
+        if late is not None:
+            raise ProgramError('the program must end with a measurement: nothing after the last one would be seen (here: %s)' % _say(late))
+        final = p.items[last]
         who = {(x['line'].readout.get('tone'), x['line'].readout.get('input')) for x in p.items if x['kind'] in ('measure', 'reset')}
         if len(who) > 1 or len({x['line'].name for x in p.items if x['kind'] in ('measure', 'reset')}) > 1:
             raise ProgramError('one program reads one qubit for now (this one: %s). Drive as many as you like, and run it once per qubit that is read'
                                % ', '.join(sorted({x['line'].name for x in p.items if x['kind'] in ('measure', 'reset')})))
-        reset, closed, ntrain, nm, nw = None, True, 0, 0, 0
-        for d in p.items[:-1]:
+        reset, ntrain, nm, nw = None, 0, 0, 0
+        for d in p.items[:last] + p.items[last + 1:]:                            # (what follows the last one without a sync plays beside it)
             k = d['kind']
-            if k not in ('wait', 'raw') and not closed:
-                self.seq.append(dict(type='delay', t=0.0))                       # right after the one before, with no gap
-            closed = k in ('wait', 'reset', 'trigger')
             if k == 'pulse':
                 self.seq.append(self.pulse(d))
             elif k == 'wait':
                 nw += 1
-                self.seq.append(dict(type='delay', t=self.use(d['t'], ['time', 'wait%d' % nw]), tag='wait%d' % nw))
+                self.seq.append(dict(type='delay', t=self.use(d['t'], ['time', 'wait%d' % nw]), tag='wait%d' % nw, **({'gen': d['line'].tone} if d['line'] else {})))
             elif k == 'measure':
                 m = d['m']
                 self.seq.append(dict(type='measure', **{a: self.use(b, ['measure', nm, a]) for a, b in m.change.items()}))
@@ -842,16 +819,14 @@ class _Lower:
             elif k == 'train':
                 self.seq.append(self.train(d, ntrain))
                 ntrain += 1
-            elif k == 'together':
-                self.seq += self.together(d, ntrain)
-                ntrain += sum(x['kind'] == 'train' for x in d['items'])
+            elif k == 'sync':
+                tones = [t for x in d['lines'] for t in (x.tone, x.readout.get('tone') if isinstance(x, Qubit) else None) if t]
+                self.seq.append(dict(type='sync', **(dict(gens=list(dict.fromkeys(tones))) if tones else {})))
             elif k == 'trigger':
                 it = dict(type='trigger', out=d['out'], length=self.use(d['length']), at=self.use(d['at']))
                 self.seq.append(dict(it, **({} if d['pins'] is None else dict(pins=d['pins']))))
             else:
                 self.seq.append(dict(d['item']))
-        if not closed:
-            self.seq.append(dict(type='delay', t=0.0))
         ro = self.ro(final['line'], final['m'].change)
         for a, b in final['m'].change.items():
             ro[a] = self.use(b, ['pulse', 'ro', a])
@@ -866,9 +841,11 @@ class _Lower:
                 relax = 5.0 * line.T1
             else:
                 raise ProgramError('how long between shots? %s has no T1 yet: give relax= (us), or set %s.T1' % (line.name, line.name))
-        c = dict(ro=ro, seq=self.seq, reps=max(1, int(round(shots / rounds))), rounds=int(rounds), relax=float(relax))
+        c = dict(clocks=True, ro=ro, seq=self.seq, reps=max(1, int(round(shots / rounds))), rounds=int(rounds), relax=float(relax))
         if reset:
             c['reset'] = reset
+        if p.setup.offsets:
+            c['offsets'] = dict(p.setup.offsets)
         for s, k in zip(p.sweeps, ('steps', 'steps2')):
             c[k] = s.points
         if self.axis:

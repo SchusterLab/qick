@@ -42,47 +42,139 @@ def test_items_follow_each_other_without_a_gap(S):
         q.half()
         p.wait(1 * us)
         q.pi()
+        p.sync()
         q.measure()
     a, b, c, r = starts(p)
     g = S.desc["clocks"]["G_MHz"]
     assert b[1] == a[1] + a[2] and c[1] == b[1] + b[2] + round(g) and 0 <= r[1] - (c[1] + c[2]) <= 1       # (readouts start on even cycles)
 
 
-def test_together(S):
-    q, x = S.q1, S.q2
+def when(p, k=-1):
+    """{name: [(start, end), ..]} in cycles."""
+    at = {}
+    for n, t, c in starts(p, k):
+        at.setdefault(n, []).append((t, t + c))
+    return at
+
+
+def test_every_tone_keeps_its_own_time(S):
+    q, x, a, g = S.q1, S.q2, S.s4, S.desc["clocks"]["G_MHz"]
+    S.set("s5.tone", "coupler.b")                                                # a and b: two tones of one DAC
     with Program() as p:
         q.pi()
-        with p.together():
-            q.half()
-            q.pi()
-            x.wait(50 * ns)
-            x.pi()
+        q.half()
+        x.wait(50 * ns)
+        x.pi()
+        a.swap()
+        S.s5.swap()
+        p.sync(q, x)
+        x.half()
+        a.swap()
+        p.sync()
         q.measure()
-    m = starts(p)
-    at = {}
-    for n, t, k in m:
-        at.setdefault(n, []).append((t, k))
-    (first, second), (half,), (other,) = at["q1.pi"], at["q1.half"], at["q2.pi"]
-    assert half[0] == first[0] + first[1] and second[0] == half[0] + half[1] and other[0] == half[0] + round(0.05 * S.desc["clocks"]["G_MHz"])
-    assert m[-1][1] >= max(t + k for _, t, k in m[:-1])
+    m = when(p)
+    (pi,), (half,), (xpi,), (xhalf,), (one, two), (other,), (ro,) = (m[k] for k in ("q1.pi", "q1.half", "q2.pi", "q2.half", "s4.swap", "s5.swap", "ro"))
+    assert pi[0] == 0 and half[0] == pi[1] and xpi[0] == round(0.05 * g) and one[0] == other[0] == 0 and two[0] == one[1]
+    assert xhalf[0] == max(half[1], xpi[1]) and ro[0] - max(xhalf[1], two[1]) in (0, 1)
+
+
+def test_swept_waits_on_several_lines(S):
+    """Each has its own; what follows on a line moves with its line only."""
+    q, x, g = S.q1, S.q2, S.desc["clocks"]["G_MHz"]
+    with Program() as p:
+        t = p.sweep("time", 0, 2 * us, 5)
+        q.half()
+        q.wait(t)
+        q.half()
+        x.wait(1 * us - t / 2)
+        x.pi()
+        p.sync()
+        q.measure()
+    for k, v in enumerate(np.linspace(0, 2, 5)):
+        m = when(p, k)
+        end = m["q1.half"][0][1]
+        assert abs(m["q1.half"][1][0] - end - v * g) <= 1 and abs(m["q2.pi"][0][0] - (1 - v / 2) * g) <= 1
+        assert m["ro"][0][0] - max(m["q1.half"][1][1], m["q2.pi"][0][1]) in (0, 1)
+    assert np.allclose(p.plan().x, np.linspace(0, 2, 5), atol=2e-3)
+
+
+def test_a_forgotten_sync_is_told(S):
+    q = S.q1
+    with pytest.warns(UserWarning, match="q1 is driven during its readout"):
+        q.pi().measure().simulate(5, live=False)
+    with Program() as p:                                                         # another line beside the readout is nobody's mistake
+        q.pi()
+        p.sync()
+        q.measure()
+        S.s4.swap()
+    assert not p.at_once() and when(p)["s4.swap"][0][0] in (when(p)["ro"][0][0], when(p)["ro"][0][0] - 1)
+
+
+def test_a_reset_waits_for_its_outcome(S):
+    q, g = S.q1, S.desc["clocks"]["G_MHz"]
+    p = q.pi().reset().half().sync().measure().program()
+    r = p.plan().rows[0]
+    w, m = r["wins"][0], when(p)
+    assert w["t"] >= m["q1.pi"][0][1] and m["q1.pi"][1][0] >= w["t"] + w["length"] + 0.5 * g and m["q1.half"][0][0] >= m["q1.pi"][1][1]
+    busy = q.measure()
+    del busy
+    with Program() as p:                                                         # a tone that is still playing when the outcome is known finishes first
+        c = S.q1.measure()
+        with p.if_(c.excited):
+            S.q1.pi()
+        S.s4.wait(9)
+        S.s4.swap()
+        p.sync()
+        q.measure()
+    m = when(p)
+    assert abs(m["s4.swap"][0][0] - 9 * g) <= 1 and m["q1.pi"][0][0] < 9 * g < m["ro"][0][0]
+
+
+def test_offsets_hold_a_line_back(S):
+    q, x, g = S.q1, S.q2, S.desc["clocks"]["G_MHz"]
+
+    def go():
+        with Program() as p:
+            p.trigger("trig0", 0.1) if S.desc.get("triggers") else None
+            q.pi()
+            x.pi()
+            p.sync()
+            m = q.measure()
+            with p.if_(m.excited):
+                q.pi()
+            p.sync()
+            q.measure()
+        return p
+    a, n = when(go()), round(4 * ns * g)
+    S.set("offsets.manipulate.m1", 4 * ns)
+    S.set("offsets.readout.tone", 11 * ns)
+    p = go()
+    b, k = when(p), 2 * round(11 * ns * g / 2)
+    assert b["q2.pi"][0][0] - a["q2.pi"][0][0] == n and b["ro_rst"][0][0] - a["ro_rst"][0][0] == k and b["q1.pi"][0] == a["q1.pi"][0]
+    assert b["q1.pi"][1][0] - (b["ro_rst"][0][0] + 1) > 600 and p.description()["offsets"] == S.to_dict()["offsets"]
+    S.set("offsets.manipulate.m1", -1 * ns)
+    with pytest.raises(ProgramError, match="0 or more"):
+        go().plan()
 
 
 def test_one_line_is_the_same_program(S):
     q = S.q1
     t = sweep(0, 20 * us, 21, "time")
-    one = q.half().wait(t).half(phase=180 * t).measure()
+    one = q.half().wait(t).half(phase=180 * t).sync().measure()
     with Program() as p:
         t = p.sweep("time", 0, 20 * us, 21)
         q.half()
         p.wait(t)
         q.half(phase=180 * t)
+        p.sync()
         q.measure()
-    assert one.program().description() == p.description() == ex.ramsey(q, points=21).description()[0]
+    assert p.description() == ex.ramsey(q, points=21).description()[0]
+    assert starts(one.program()) == starts(p) and starts(one.program(), 0) == starts(p, 0)
     ready = q.reset().pi()
-    a, b = ready.measure(), ready.wait(5).measure()                              # a beginning is not changed by what follows it
-    assert len(a.program().items) == 3 and len(b.program().items) == 4
+    a, b = ready.measure(), ready.wait(5).sync().measure()                              # a beginning is not changed by what follows it
+    assert len(a.program().items) == 5 and len(b.program().items) == 7
     assert len((q.pi().repeat(4) + q.measure()).program().items) == 5
-    assert [d["line"].name for d in q.pi().on(S.s4).swap().on(q).measure().program().items] == ["q1", "s4", "q1"]
+    assert [d["line"] and d["line"].name for d in q.pi().sync().on(S.s4).swap().sync().on(q).measure().program().items] == ["q1", None, "s4", None, "q1"]
 
 
 def test_reset(S):
@@ -92,10 +184,11 @@ def test_reset(S):
         with p.if_(m.excited):
             q.pi()
         q.half()
+        p.sync()
         q.measure()
     d = p.description()
-    assert [s["type"] for s in d["seq"] if s["type"] != "delay"] == ["reset", "pulse"] and d["reset"]["threshold"] == -0.3 and d["relax"] == 5.0
-    assert q.reset().half().measure().program().description() == d
+    assert [s["type"] for s in d["seq"] if s["type"] != "sync"] == ["reset", "pulse"] and d["reset"]["threshold"] == -0.3 and d["relax"] == 5.0
+    assert starts(q.reset().half().sync().measure().program()) == starts(p)
     p.plan()
 
 
@@ -104,6 +197,7 @@ def test_axis_is_what_was_played(S):
     with Program() as p:
         d = p.sweep("detuning", -1, 1, 5)
         q.pi(freq=q.freq + d)
+        p.sync()
         q.measure()
     low = ex.core._Lower(p)
     desc = low.desc(1, 1, False)
@@ -123,13 +217,14 @@ WRONG = {
     "nanoseconds": (lambda p, S: S.q1.play(gauss(35, gain=0.1)), r"35\*ns"),
     "gain": (lambda p, S: S.q1.pi(gain=1.2), "fraction of full scale"),
     "a second pulse of the same name": (lambda p, S: S.set("q1.measure", gauss(0.01)), "cannot be called"),
+    "sync on a time": (lambda p, S: p.sync(0.5), r"p\.wait"),
     "swept shape": (lambda p, S: S.q1.pi(drag=p.sweep("d", 0, 1, 3)), r"p\.scan"),
     "swept product": (lambda p, S: p.sweep("a", 0, 1, 3) * p.sweep("b", 0, 1, 3), "plain numbers"),
     "if on a sweep": (lambda p, S: 1 if p.sweep("a", 0, 1, 3) > 0.5 else 0, "ordinary numbers"),
     "if on an outcome": (lambda p, S: 1 if S.q1.measure().excited else 0, "p.if_"),
     "negative wait": (lambda p, S: p.wait(p.sweep("t", -1, 1, 3)), "below 0"),
     "unused sweep": (lambda p, S: (p.sweep("t", 0, 1, 3), S.q1.measure()), "not used"),
-    "no end": (lambda p, S: (S.q1.measure(), S.q1.pi()), "must end with a measurement"),
+    "no end": (lambda p, S: (S.q1.measure(), p.sync(), S.q1.pi()), "must end with a measurement"),
     "two readouts": (lambda p, S: (S.q1.measure(), S.q2.measure()), "one program reads one qubit"),
     "wrong field": (lambda p, S: S.q1.pi(lenght=3), "no lenght"),
     "three sweeps": (lambda p, S: [p.sweep(x, 0, 1, 3) for x in "abc"], "two sweeps"),
@@ -152,8 +247,8 @@ def test_mistakes_are_told_in_words(S, what):
 def test_a_failed_program_leaves_nothing_open(S):
     with pytest.raises(ProgramError):
         with Program() as p:
-            with p.together():
-                S.q1.play("nothing")
+            S.q1.pi()
+            S.q1.play("nothing")
     with pytest.raises(ProgramError, match="inside"):
         Program.now()
 
@@ -198,7 +293,7 @@ T = {
     "reset_check": (lambda S: ex.reset_check(S.q1), 300, lambda r: r.population[0, 1] > 0.9 and r.values.left_from_e < 0.12 and r.values.left_from_g < 0.05),
     "rb": (lambda S: ex.rb(S.q1, depths=(1, 10, 30), sequences=3, others=[S.q2]), 60, lambda r: r.iq.shape == (3, 3) and 0 < r.values.error_per_clifford < 0.05),
     "chevron": (lambda S: ex.chevron(S.q1, S.s4, points=5, lengths=7), 10, lambda r: r.iq.shape == (5, 7) and np.allclose(r.axes["detuning"], np.linspace(-1, 1, 5), atol=1e-4)),
-    "mode_t1": (lambda S: ex.mode_t1(S.q1, before=S.q1.pi().on(S.s4).swap(), after=S.s4.swap(), points=7), 50, lambda r: r.fit.tau > 0),
+    "mode_t1": (lambda S: ex.mode_t1(S.q1, before=S.q1.pi().sync().on(S.s4).swap(), after=S.s4.swap(), points=7), 50, lambda r: r.fit.tau > 0),
     "swap_train": (lambda S: ex.swap_train(S.q1, [S.s4, S.s5], cycles=6, phase_steps={("s4", "s5"): 2.0}), 10, lambda r: list(r.axes["cycles"]) == list(range(7))),
 }
 
@@ -245,6 +340,7 @@ def test_own_experiment_and_named_measurements(S):
     def twice(p, q, gains=(0.0, 0.08)):
         g = p.scan("gain", gains)
         q.pi(gain=g)
+        p.sync()
         q.measure("first")
         q.measure()
     r = twice(S.q1).simulate()
@@ -279,5 +375,5 @@ def test_drawings(S):
         ax = e.draw()
         assert "q1 readout\n(readout.tone)" in [t.get_text() for t in ax.get_yticklabels()]
         ax.figure.canvas.draw()
-    S.q1.play(const(1, gain=0.1)).measure().draw()
+    S.q1.play(const(1, gain=0.1)).sync().measure().draw()
     ex.readout_levels(S.q1).simulate(50).plot().figure.canvas.draw()

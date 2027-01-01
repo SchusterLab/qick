@@ -3,7 +3,7 @@
 Most experiments are a few pulses and a readout. So there are three levels, and most people never leave the first:
 
 1. **Templates**: `ex.rabi(setup.q1).run()`. Each comes with its live preview and its analysis.
-2. **A program in one line**, or a few: `q1.half().wait(t).half().measure().run()`. The templates are written this way, so a new experiment starts as a copy of the nearest one.
+2. **A program in one line**, or a few: `q1.half().wait(t).half().sync().measure().run()`. The templates are written this way, so a new experiment starts as a copy of the nearest one.
 3. **The low-level description** under both, a plain dictionary. Agents can write it directly, and labdev, the lab's measurement system, takes the same one.
 
 This is a draft (branch `lab/qick2-api`, `qick_lib/qick/qick2/experiments/`). Everything on this page was run on the simulator. Nothing here has run on a board through this layer yet.
@@ -53,13 +53,37 @@ r.plot()
 r.apply()
 ```
 
+## When things play
+
+One rule, everywhere: **every tone keeps its own time.** A pulse starts when the one before it on the same tone has ended, whatever the other tones do, even if they share a DAC. To put things on different tones in order, say so:
+
+| | |
+|---|---|
+| `p.sync()` | everything after this starts when everything before it has ended |
+| `p.sync(q1, q2)` | the same for these only; a qubit counts with its readout |
+| `p.wait(t)` | a sync, and then `t` more, for all |
+| `q1.wait(t)` | only this line waits |
+
+```python
+with ex.Program() as p:
+    q1.half().pi().half()          # q1's own time
+    setup.q2.wait(60*ns).pi()      # q2's, beside it
+    p.sync()
+    q1.measure()
+p.draw()
+```
+
+A qubit's drive and its readout are two tones, so a measurement needs a sync before it. Forget it, and the picture shows the overlap and a warning tells you. Lines that share a tone, like `s4` and `s5` here, take turns: one tone plays one pulse at a time.
+
+Cables of different length are not a program's business. Measure the delay once and put it into the setup, `setup.set('offsets.qubit.drive', 4*ns)`: everything on that tone is held back by it, in whole clock cycles (1.8 ns on this image).
+
 ## A program in one line
 
-Each step gives back the program so far. A Ramsey experiment, in which the second pulse turns by 180 degrees per us. That looks like a detuning of 0.5 MHz, so the fringes show 0.5 MHz minus the 0.15 MHz by which the setup is wrong:
+Each step gives back the program so far. The same rule holds, so there is a `.sync()` before the measurement. A Ramsey experiment, in which the second pulse turns by 180 degrees per us. That looks like a detuning of 0.5 MHz, so the fringes show 0.5 MHz minus the 0.15 MHz by which the setup is wrong:
 
 ```python
 t = sweep(0, 20*us, 61, 'time')
-ramsey = q1.half().wait(t).half(phase=180*t).measure()
+ramsey = q1.half().wait(t).half(phase=180*t).sync().measure()
 ramsey.draw()
 ```
 
@@ -73,12 +97,12 @@ A beginning can be kept and used again. Here: reset the qubit, excite it, and se
 
 ```python
 ready = q1.reset().pi()
-r = ready.wait(sweep(0, 150*us, 31, 'time')).measure().simulate(300, fit='decay')
+r = ready.wait(sweep(0, 150*us, 31, 'time')).sync().measure().simulate(300, fit='decay')
 r.plot()
 print(r)
 ```
 
-`.on(setup.s4)` goes on with another line, `.repeat(8)` repeats, `a + b` joins two.
+`.on(setup.s4)` goes on with another line (beside the first, unless there is a `.sync()` between), `.repeat(8)` repeats, `a + b` joins two.
 
 ## Your own experiment
 
@@ -91,7 +115,8 @@ def blink(p, q, pulses=6, points=31):
     g = p.sweep('gain', 0.92 * q.pi.gain, 1.08 * q.pi.gain, points)     # stepped through on the board
     for _ in range(pulses):
         q.pi(gain=g)
-        p.wait(50*ns)
+        q.wait(50*ns)
+    p.sync()
     q.measure()
 
 @blink.analysis
@@ -110,20 +135,11 @@ An outcome can decide what plays next, on the board:
 ```python
 with ex.Program() as p:
     q1.pi()
+    p.sync()
     m = q1.measure()
     with p.if_(m.excited):
         q1.pi()
-    q1.measure()
-p.draw()
-```
-
-Lines can play at the same time. Each keeps its own order:
-
-```python
-with ex.Program() as p:
-    with p.together():
-        q1.half().pi().half()
-        setup.q2.wait(60*ns).pi()
+    p.sync()
     q1.measure()
 p.draw()
 ```
@@ -204,14 +220,13 @@ class Ramsey(AveragerProgramV2):
 
 ```text
 t = sweep(0, 20*us, 81)
-q1.half().wait(t).half(phase=180*t).measure().run()
+q1.half().wait(t).half(phase=180*t).sync().measure().run()
 ```
 
 ## What does not work yet
 
 - **One qubit is read per program.** You can drive as many as you like, and run once per qubit that is read. The firmware can do more; the compiler under this cannot yet.
 - **Conditions:** one pulse, directly after its measurement, only on "excited".
-- **Sweeps:** a wait inside `p.together()` can't be swept.
 - **The readout signal against time, several readout windows and readout weights** exist in the low-level description, but not here.
 - **A pulse can't be given a phase frame of its own** outside `p.train` (what `swap_train` uses).
 - **The simulator** has one qubit. The pulses of other lines are checked, but nothing physical answers them.

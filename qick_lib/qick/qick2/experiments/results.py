@@ -129,7 +129,7 @@ class Ready:
         low = [_Lower(p) for _, p in ps]
         cfgs = [x.desc(shots, rounds, keep) for x in low]
         for (scan, p) in (ps[0], ps[-1]):                                        # refused here, in words, rather than on the board
-            p.plan()
+            p.warn(p.plan())
         r = Result(self, ps, low, shots)
         show = live if callable(live) else Live() if live else None
 
