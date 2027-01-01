@@ -50,7 +50,7 @@ def rabi(p, q, top=None, points=41, pulse='pi'):
 
 @rabi.analysis
 def _(r):
-    f, name = r.fit('cosine'), r._ready.settings['pulse']
+    f, name = r.fit('cosine'), r.settings.pulse
     r.propose(name + '.gain', f.half_period * (0.5 if name == 'half' else 1))
 
 
@@ -83,7 +83,7 @@ def fine_gain(p, q, pulses=8, points=31, pulse='pi'):
 @fine_gain.analysis
 def _(r):
     r.fit('parabola')
-    r.propose(r._ready.settings['pulse'] + '.gain', r.fit.center)
+    r.propose(r.settings.pulse + '.gain', r.fit.center)
 
 
 @experiment(unit=dict(drag='us'))
@@ -100,7 +100,7 @@ def drag(p, q, values=None, pairs=8, pulse='pi'):
 @drag.analysis
 def _(r):
     r.fit('parabola')
-    r.propose(r._ready.settings['pulse'] + '.drag', r.fit.center)
+    r.propose(r.settings.pulse + '.drag', r.fit.center)
 
 
 @experiment(unit=dict(phase='deg'))
@@ -121,7 +121,7 @@ def pi_phase(p, q, blocks=8, points=31):
 def _(r):
     a, b = (r.fit('cosine', r.x, y, freq=1 / 360.0) for y in r.signal)
     turn = (b.phase - a.phase + (180 if a.amp * b.amp < 0 else 0) + 180) % 360 - 180
-    angle = -turn / (2 * r._ready.settings['blocks'])
+    angle = -turn / (2 * r.settings.blocks)
     r.propose('pi.phase', (r.line.pi.phase or 0) - angle)
     return dict(pi_turned_deg=angle)
 
@@ -155,7 +155,7 @@ def ramsey(p, q, top=20 * us, points=81, detuning=0.5):
 @ramsey.analysis
 def _(r):
     f = r.fit('ramsey')
-    r.propose('freq', r.line.freq + r._ready.settings['detuning'] - f.freq)
+    r.propose('freq', r.line.freq + r.settings.detuning - f.freq)
     return dict(T2_star=f.tau)
 
 

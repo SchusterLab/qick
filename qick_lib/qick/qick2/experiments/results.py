@@ -194,6 +194,7 @@ class Result:
     def __init__(self, ready, ps, low, shots):
         self.experiment, self.line, self.setup, self.n = ready.name, ready.line, ready.setup, shots
         self._ready, self._low, self.raw = ready, low, []
+        self.settings = Values(ready.settings)                                   # what the experiment was called with: r.settings.pulse
         self.values, self.proposals, self.fit, self.time = Values(), {}, _Fitter(self), datetime.datetime.now().isoformat(timespec='seconds')
         p = ps[0][1]
         self._scan = {k: np.array(v) if not isinstance(v[0], str) else np.array(v, object) for k, v in p.scans.items()}
