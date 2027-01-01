@@ -130,6 +130,63 @@ def test_a_reset_waits_for_its_outcome(S):
     assert abs(m["s4.swap"][0][0] - 9 * g) <= 1 and m["q1.pi"][0][0] < 9 * g < m["ro"][0][0]
 
 
+def test_conditions(S):
+    """On an earlier measurement, for e or g, several pulses on several lines, used twice; the time passes either way."""
+    q, a, g = S.q1, S.s4, S.desc["clocks"]["G_MHz"]
+    with Program() as p:
+        q.pi()
+        p.sync()
+        first = q.measure("first")
+        p.wait(1 * us)
+        q.half()
+        p.sync()
+        second = q.measure("second")
+        with p.if_(first.excited):
+            q.pi()
+            a.wait(100 * ns)
+            a.swap()
+        with p.if_(~second.excited):
+            q.half()
+            q.half()
+        a.swap()
+        with p.if_(first.excited):
+            a.swap()
+        p.sync()
+        q.measure()
+    r, m = p.plan().rows[0], when(p)
+    need = [(w, len(rec), want) for w, _, rec, want in r["decide"]]
+    assert sorted(need) == sorted([(0, 1, 1), (0, 3, 1), (1, 2, 0), (0, 3, 1)])
+    ends = [w["t"] + w["length"] for w in r["wins"]]
+    assert m["q1.half"][1][0] >= ends[1] + 600 and m["ro"][0][0] >= max(m["q1.half"][2][1], m["s4.swap"][-1][1])
+    z = Simulated(S, p, 200)
+    assert z.each["first"].shape == (200,) and abs(len(z.shots) - 200) == 0
+    iq, left = z.where(first="e", second="g")
+    assert 0.3 < left < 0.7 and np.isfinite(iq) and 0.9 < z.where(first="e")[1] <= 1
+
+
+def Simulated(S, p, shots, **k):
+    return ex.core.Chain(S.q1, (lambda q: (q.items.extend(p.items), q.sweeps.extend(p.sweeps)),)).experiment().simulate(shots, live=False, keep_shots=True, **k)
+
+
+def test_what_a_condition_does(S):
+    """A pi pulse for 'not excited' and one for 'excited', from g and from e: the qubit always ends where it should."""
+    q, out = S.q1, []
+    for prep in (0, 1):
+        for want in (0, 1):
+            with Program() as p:
+                if prep:
+                    q.pi()
+                p.sync()
+                m = q.measure()
+                with p.if_(m.excited if want else ~m.excited):
+                    q.pi()
+                p.sync()
+                q.measure()
+            r = Simulated(S, p, 150)
+            out.append(float(np.mean(r._pop(r.iq))))
+    assert np.allclose(out, [1, 0, 1, 0], atol=0.12), out                       # from g: not excited -> e, excited -> stays g; from e: stays e, -> g
+
+
 def test_offsets_hold_a_line_back(S):
     q, x, g = S.q1, S.q2, S.desc["clocks"]["G_MHz"]
 
@@ -150,8 +207,8 @@ def test_offsets_hold_a_line_back(S):
     S.set("offsets.readout.tone", 11 * ns)
     p = go()
     b, k = when(p), 2 * round(11 * ns * g / 2)
-    assert b["q2.pi"][0][0] - a["q2.pi"][0][0] == n and b["ro_rst"][0][0] - a["ro_rst"][0][0] == k and b["q1.pi"][0] == a["q1.pi"][0]
-    assert b["q1.pi"][1][0] - (b["ro_rst"][0][0] + 1) > 600 and p.description()["offsets"] == S.to_dict()["offsets"]
+    assert b["q2.pi"][0][0] - a["q2.pi"][0][0] == n and b["ro_m0"][0][0] - a["ro_m0"][0][0] == k and b["q1.pi"][0] == a["q1.pi"][0]
+    assert b["q1.pi"][1][0] - (b["ro_m0"][0][0] + 1) > 600 and p.description()["offsets"] == S.to_dict()["offsets"]
     S.set("offsets.manipulate.m1", -1 * ns)
     with pytest.raises(ProgramError, match="0 or more"):
         go().plan()
@@ -172,7 +229,7 @@ def test_one_line_is_the_same_program(S):
     assert starts(one.program()) == starts(p) and starts(one.program(), 0) == starts(p, 0)
     ready = q.reset().pi()
     a, b = ready.measure(), ready.wait(5).sync().measure()                              # a beginning is not changed by what follows it
-    assert len(a.program().items) == 5 and len(b.program().items) == 7
+    assert len(a.program().items) == 6 and len(b.program().items) == 8
     assert len((q.pi().repeat(4) + q.measure()).program().items) == 5
     assert [d["line"] and d["line"].name for d in q.pi().sync().on(S.s4).swap().sync().on(q).measure().program().items] == ["q1", None, "s4", None, "q1"]
 
@@ -187,7 +244,7 @@ def test_reset(S):
         p.sync()
         q.measure()
     d = p.description()
-    assert [s["type"] for s in d["seq"] if s["type"] != "sync"] == ["reset", "pulse"] and d["reset"]["threshold"] == -0.3 and d["relax"] == 5.0
+    assert [s["type"] for s in d["seq"] if s["type"] != "sync"] == ["measure", "pulse", "pulse"] and d["seq"][0]["threshold"] == -0.3 and d["relax"] == 5.0
     assert starts(q.reset().half().sync().measure().program()) == starts(p)
     p.plan()
 
@@ -228,7 +285,8 @@ WRONG = {
     "two readouts": (lambda p, S: (S.q1.measure(), S.q2.measure()), "one program reads one qubit"),
     "wrong field": (lambda p, S: S.q1.pi(lenght=3), "no lenght"),
     "three sweeps": (lambda p, S: [p.sweep(x, 0, 1, 3) for x in "abc"], "two sweeps"),
-    "far condition": (lambda p, S: [m := S.q1.measure(), p.wait(1), p.if_(m.excited).__enter__()], "follows its measurement directly"),
+    "a condition from elsewhere": (lambda p, S: p.if_(ex.core.Measurement(S.q1, None, {}).excited).__enter__(), "of this program"),
+    "measure in a condition": (lambda p, S: [m := S.q1.measure(), p.if_(m.excited).__enter__(), S.q1.measure()], "not inside it"),
     "no readout": (lambda p, S: S.s4.swap().measure(), "no readout"),
     "scan outside": (lambda p, S: p.scan("n", [1, 2]), "@experiment"),
     "a train on two tones": (lambda p, S: p.train([(S.s4, "swap"), (S.q1, "pi")], 3, 0.3), "share one tone"),

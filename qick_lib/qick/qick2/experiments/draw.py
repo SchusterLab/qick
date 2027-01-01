@@ -77,14 +77,14 @@ def draw(p, at=1.0, ax=None, title=None, unit=None):
     colors = {'read': '#555555'}
     for m in r['marks']:
         colors.setdefault(label(m[3]), COLORS[(len(colors) - 1) % len(COLORS)])
-    full = {t: max([abs(q['gain']) for x in (first, r) for i, _, q in x['pulses'] if i == t and q.get('dur')] + [abs(q['gain']) for _, i, rec in r['decide'] for _, q in rec if i == t] + [1])
+    full = {t: max([abs(q['gain']) for x in (first, r) for i, _, q in x['pulses'] if i == t and q.get('dur')] + [abs(q['gain']) for _, i, rec, _ in r['decide'] for _, q in rec if i == t] + [1])
             for t in lanes}
 
     def shape(x, m):
         """(us from the pulse's start, height) of a mark of row x."""
         t, a, k, _, _ = m
         recs = [(b, q) for i, b, q in x['pulses'] if i == t and a <= b < a + k and q.get('dur')]
-        recs += [(b, q) for _, i, rec in x['decide'] for b, q in rec if i == t and a <= b < a + k]
+        recs += [(b, q) for _, i, rec, _ in x['decide'] for b, q in rec if i == t and a <= b < a + k]
         xs, ys = [0.0], [0.0]
         for b, q in sorted(recs, key=lambda y: y[0]):
             e = plan.envelopes[t][16 * q['env']:16 * q['env'] + q['dur']]
@@ -104,7 +104,7 @@ def draw(p, at=1.0, ax=None, title=None, unit=None):
             x1, y1 = shape(first, first['marks'][k])
             if len(x1) != len(x) or not np.allclose(y1, y, atol=0.01):
                 ax.plot(to(a / g + np.minimum(x1, x[-1])), y0 + 0.72 * y1, color=c, lw=0.8, ls=':')
-        mid, text = float(to(a / g + x[-1] / 2)), label(name) + (' if e' if cond else '')
+        mid, text = float(to(a / g + x[-1] / 2)), label(name) + (' if ' + cond if cond else '')
         texts.setdefault(t, []).append((mid, text))
     for w in r['wins']:
         ax.plot(to(np.array([w['t'], w['t'] + w['length']]) / g), [row[read] - 0.12] * 2, color='#222222', lw=4, solid_capstyle='butt')

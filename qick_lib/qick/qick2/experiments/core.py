@@ -298,6 +298,7 @@ class Chain:
             for _ in range(rounds):
                 p.sync(line)
                 m = p.measure(line)
+                m.hidden = True
                 with p.if_(m.excited):
                     p.play(line, 'pi')
             p.sync(line)
@@ -461,7 +462,7 @@ class Excited:
 
 class Measurement:
     def __init__(self, line, name, change):
-        self.line, self.name, self.change, self.excited = line, name, change, Excited(self)
+        self.line, self.name, self.change, self.excited, self.decides, self.hidden = line, name, change, Excited(self), False, False
 
 
 class Program:
@@ -537,9 +538,10 @@ class Program:
     def _add(self, **d):
         self._meet(d)
         if self._if is not None:
-            self._if.append(d)
-        else:
-            self.items.append(d)
+            if d['kind'] not in ('pulse', 'wait', 'sync') or d['kind'] == 'wait' and d['line'] is None:
+                raise ProgramError('inside p.if_ there are pulses, waits of one line (q1.wait(t)) and syncs; not: %s' % _say(d))
+            d['on'] = self._if
+        self.items.append(d)
 
     def play(self, line, pulse, **change):
         self._own(line)
@@ -620,7 +622,8 @@ class Program:
 
     # -- blocks
     def if_(self, cond):
-        """with p.if_(m.excited): a pulse that plays only when the measurement just made found the qubit excited."""
+        """with p.if_(m.excited): pulses that play only when that measurement found the qubit excited; ``~m.excited``: only when not. They start when the
+        outcome is known, at the earliest, and take their time either way, so nothing after them moves."""
         return _If(self, cond)
 
     # -- the description
@@ -642,7 +645,7 @@ class Program:
     def at_once(self, plan=None):
         """Qubits that are driven while they are read, at some point of the sweep: {name: us}. Usually a forgotten sync."""
         plan, out = plan or self.plan(), {}
-        q = next(d['line'] for d in self.items if d['kind'] in ('measure', 'reset'))
+        q = next(d['line'] for d in self.items if d['kind'] == 'measure')
         t, read = plan.c.tone(q.tone)['index'], plan.c.read['index']
         for r in (plan.rows[0], plan.rows[-1]):
             a, b = ([(m[1], m[1] + m[2]) for m in r['marks'] if m[0] == i] for i in (t, read))
@@ -672,14 +675,14 @@ class Program:
 
 def _say(d, pad=''):
     k = d['kind']
+    if 'on' in d:
+        pad += 'if %s %s: ' % (d['on'].m.name or d['on'].m.line.name, 'excited' if d['on'].value else 'not excited')
     if k == 'pulse':
         return pad + '%s: %s %r' % (d['line'].name, d['name'], d['pulse'])
     if k == 'wait':
         return pad + '%swait %s us' % (d['line'].name + ': ' if d['line'] else '', d['t'] if isinstance(d['t'], Swept) else '%g' % d['t'])
     if k == 'measure':
         return pad + '%s: measure' % d['line'].name + (' (%s)' % d['m'].name if d['m'].name else '')
-    if k == 'reset':
-        return pad + '%s: measure, and if excited play %s' % (d['line'].name, d['play']['name'])
     if k == 'train':
         return pad + '%s: train %s, %s times, one pulse every %s us' % (d['line'].tone, ' '.join(d['uniq'][i] for i in d['order']), d['cycles'], d['slot'])
     if k == 'sync':
@@ -695,23 +698,16 @@ class _If:
 
     def __enter__(self):
         if not isinstance(self.cond, Excited):
-            raise ProgramError('p.if_ takes the outcome of a measurement: m = q1.measure(), then p.if_(m.excited)')
-        if not self.cond.value:
-            raise ProgramError('p.if_(~m.excited) is not made yet: only m.excited')
-        last = self.p.items[-1] if self.p.items else {}
-        if last.get('m') is not self.cond.m:
-            raise ProgramError('p.if_ follows its measurement directly: for now nothing can be between the two')
-        self.p._if = []
+            raise ProgramError('p.if_ takes the outcome of a measurement: m = q1.measure(), then p.if_(m.excited) or p.if_(~m.excited)')
+        if self.p._if is not None:
+            raise ProgramError('p.if_ inside p.if_ is not made yet')
+        if not any(d.get('m') is self.cond.m for d in self.p.items):
+            raise ProgramError('p.if_ takes a measurement of this program')
+        self.cond.m.decides = True
+        self.p._if = self.cond
 
-    def __exit__(self, et, *e):
-        x, self.p._if = self.p._if, None
-        if et is None:
-            if len(x) != 1 or x[0]['kind'] != 'pulse':
-                raise ProgramError('p.if_ holds exactly one pulse for now (%d items here)' % len(x))
-            last = self.p.items.pop()
-            if last['m'].name or last['m'].change:
-                raise ProgramError('a measurement that decides takes no name and no changes for now')
-            self.p.items.append(dict(kind='reset', line=last['line'], play=x[0]))
+    def __exit__(self, *e):
+        self.p._if = None
 
 
 class _Lower:
@@ -740,7 +736,7 @@ class _Lower:
                     self.axis = dict(rank=rank, x=ref, k=x.k, c=x.c)
         return None if x is None else self.plain(x)
 
-    def pulse(self, d, full=False, **more):
+    def pulse(self, d, **more):
         p, line = d['pulse'], d['line']
         it = dict(type='pulse', gen=line.tone, style=p.shape, phase=0.0)
         base, n = '%s.%s' % (line.name, d['name']), 1
@@ -754,7 +750,7 @@ class _Lower:
             n += 1
             name = '%s#%d' % (base, n)
         if name in self.names:
-            return dict(it, name=name) if full else dict(type='pulse', same_as=name, **more)
+            return dict(type='pulse', same_as=name, **more)
         self.names[name] = it
         for k in ('freq', 'gain', 'length', 'phase'):
             self.use(p.k.get(k), ['pulse', name, k])
@@ -787,35 +783,34 @@ class _Lower:
         if not p.items:
             raise ProgramError('the program is empty')
         last = max([k for k, d in enumerate(p.items) if d['kind'] == 'measure'], default=None)
-        late = p.items[-1] if last is None else next((d for d in p.items[last + 1:] if d['kind'] in ('sync', 'wait', 'reset')), None)
+        late = p.items[-1] if last is None else next((d for d in p.items[last + 1:] if d['kind'] in ('sync', 'wait') or 'on' in d), None)
         if late is not None:
             raise ProgramError('the program must end with a measurement: nothing after the last one would be seen (here: %s)' % _say(late))
         final = p.items[last]
-        who = {(x['line'].readout.get('tone'), x['line'].readout.get('input')) for x in p.items if x['kind'] in ('measure', 'reset')}
-        if len(who) > 1 or len({x['line'].name for x in p.items if x['kind'] in ('measure', 'reset')}) > 1:
+        who = {(x['line'].readout.get('tone'), x['line'].readout.get('input')) for x in p.items if x['kind'] == 'measure'}
+        if len(who) > 1 or len({x['line'].name for x in p.items if x['kind'] == 'measure'}) > 1:
             raise ProgramError('one program reads one qubit for now (this one: %s). Drive as many as you like, and run it once per qubit that is read'
-                               % ', '.join(sorted({x['line'].name for x in p.items if x['kind'] in ('measure', 'reset')})))
-        reset, ntrain, nm, nw = None, 0, 0, 0
+                               % ', '.join(sorted({x['line'].name for x in p.items if x['kind'] == 'measure'})))
+        ntrain, nm, nw, decided = 0, 0, 0, {}
         for d in p.items[:last] + p.items[last + 1:]:                            # (what follows the last one without a sync plays beside it)
-            k = d['kind']
+            k, on = d['kind'], {}
+            if 'on' in d and k != 'sync':
+                on = {'if': [decided[id(d['on'].m)], int(d['on'].value)]}
             if k == 'pulse':
-                self.seq.append(self.pulse(d))
+                self.seq.append(self.pulse(d, **on))
             elif k == 'wait':
                 nw += 1
-                self.seq.append(dict(type='delay', t=self.use(d['t'], ['time', 'wait%d' % nw]), tag='wait%d' % nw, **({'gen': d['line'].tone} if d['line'] else {})))
+                self.seq.append(dict(type='delay', t=self.use(d['t'], ['time', 'wait%d' % nw]), tag='wait%d' % nw, **({'gen': d['line'].tone} if d['line'] else {}), **on))
             elif k == 'measure':
-                m = d['m']
-                self.seq.append(dict(type='measure', **{a: self.use(b, ['measure', nm, a]) for a, b in m.change.items()}))
+                m, more = d['m'], {}
+                if m.decides:
+                    r = d['line'].readout
+                    if r.get('threshold') is None:
+                        raise ProgramError('%s has no threshold, so the board cannot tell excited from not: run readout_levels(%s) first and apply it' % (d['line'].name, d['line'].name))
+                    decided[id(m)] = 'm%d' % nm
+                    more = dict(name='m%d' % nm, threshold=float(r['threshold']), settle=float(r.get('ringdown', 0.5)))
+                self.seq.append(dict(type='measure', **{a: self.use(b, ['measure', nm, a]) for a, b in m.change.items()}, **more))
                 nm += 1
-            elif k == 'reset':
-                r = d['line'].readout
-                if r.get('threshold') is None:
-                    raise ProgramError('%s has no threshold, so the board cannot tell excited from not: run readout_levels(%s) first and apply it' % (d['line'].name, d['line'].name))
-                one = dict(threshold=float(r['threshold']), phase=float(r.get('phase', 0.0)), pi=self.pulse(d['play'], full=True), wait=float(r.get('ringdown', 0.5)))
-                if reset not in (None, one):
-                    raise ProgramError('every reset of a program plays the same pulse for now')
-                reset = one
-                self.seq.append(dict(type='reset'))
             elif k == 'train':
                 self.seq.append(self.train(d, ntrain))
                 ntrain += 1
@@ -835,15 +830,13 @@ class _Lower:
             raise ProgramError('sweep %s is not used by anything' % ', '.join(idle))
         line, relax = final['line'], p.relax
         if relax is None:
-            if p.items[0]['kind'] == 'reset':
+            if next((d['m'].decides for d in p.items if d['kind'] != 'sync' and d.get('m')), False) and next(d for d in p.items if d['kind'] != 'sync')['kind'] == 'measure':
                 relax = 5.0
             elif line.T1:
                 relax = 5.0 * line.T1
             else:
                 raise ProgramError('how long between shots? %s has no T1 yet: give relax= (us), or set %s.T1' % (line.name, line.name))
         c = dict(clocks=True, ro=ro, seq=self.seq, reps=max(1, int(round(shots / rounds))), rounds=int(rounds), relax=float(relax))
-        if reset:
-            c['reset'] = reset
         if p.setup.offsets:
             c['offsets'] = dict(p.setup.offsets)
         for s, k in zip(p.sweeps, ('steps', 'steps2')):

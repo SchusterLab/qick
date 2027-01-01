@@ -144,6 +144,25 @@ with ex.Program() as p:
 p.draw()
 ```
 
+A condition can use any earlier measurement of the shot, more than once, for excited or (`~`) for not. Its block may hold several pulses, also on other lines. They start when the outcome is known and take their time either way, so nothing after them moves:
+
+```python
+with ex.Program() as p:
+    q1.half()
+    p.sync()
+    m = q1.measure('check')
+    with p.if_(m.excited):
+        q1.pi()
+        setup.s4.swap()
+    with p.if_(~m.excited):
+        q1.half()
+    p.sync()
+    q1.measure()
+p.draw()
+```
+
+To sort shots afterwards instead, name the earlier measurement and keep the single shots: `r.where(check='g')` gives the average over the shots in which it found g, and the fraction that is left.
+
 `p.sweep` is stepped through by the board: at most two, in equal steps. `p.scan` builds the program again for each value and gives an ordinary number, so it can be a loop count, a pulse shape or a random seed.
 
 Randomized benchmarking is the same kind of program, here with a second qubit running its own random sequence:
@@ -226,7 +245,7 @@ q1.half().wait(t).half(phase=180*t).sync().measure().run()
 ## What does not work yet
 
 - **One qubit is read per program.** You can drive as many as you like, and run once per qubit that is read. The firmware can do more; the compiler under this cannot yet.
-- **Conditions:** one pulse, directly after its measurement, only on "excited".
+- **Conditions:** on one measurement at a time (not "both excited"), and only pulses, waits and syncs inside. An if and its opposite play one after the other, not in the same place.
 - **The readout signal against time, several readout windows and readout weights** exist in the low-level description, but not here.
 - **A pulse can't be given a phase frame of its own** outside `p.train` (what `swap_train` uses).
 - **The simulator** has one qubit. The pulses of other lines are checked, but nothing physical answers them.

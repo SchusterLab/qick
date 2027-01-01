@@ -94,8 +94,8 @@ class Machine:
 
         def want(rr):
             got = dict(pulses)
-            for w, tone, n in cond:
-                got[tone] += n * int(rr[w]['bit'])
+            for w, tone, n, need in cond:
+                got[tone] += n * (int(rr[w]['bit']) == need)
             return got
         job = dict(tag=tags, t=t, seconds=secs, pulses=want, tail=(max(r['period'] for r in ch.rows)) / (plan.c.g * 1e6) if secs < 1 else 0.01)
         n = np.array([w['n'] for r in ch.rows for w in r['wins']], float)
@@ -193,7 +193,7 @@ class Fake:
                    for e in plays[c.out_name(i)].pulses] if c.out_name(i) in plays else [] for i in ch.tables}
         want, wins, at = {i: [] for i in ch.tables}, [], 0
         for x in ch.rows:
-            for i, t, p in x['pulses'] + ([(i, t, p) for _, i, rec in x['decide'] for t, p in rec] if bit else []):
+            for i, t, p in x['pulses'] + [(i, t, p) for _, i, rec, need in x['decide'] if need == bit for t, p in rec]:
                 if p['dur']:
                     want[i].append((at + t, p.get('freq', 0), x['ledger'].get((i, t), p.get('phase', 0)), p['gain'], p.get('env', 0), p['dur']))
             wins += [at + w['t'] for w in x['wins']]
@@ -228,9 +228,11 @@ class Fake:
 
     def run(self, plan, ch, passes, tags, t):
         if id(ch) not in self.done:
-            self.done[id(ch)] = self.emulate(ch, 1) if any(r['decide'] for r in ch.rows) else self.emulate(ch, 0)
-            if any(r['decide'] for r in ch.rows):
-                self.emulate(ch, 0)
+            self.done[id(ch)] = self.emulate(ch, 0)
+            if any(r['decide'] for r in ch.rows):                                # everything that can play, from the two runs together
+                (a, off), (b, off1) = self.done[id(ch)], self.emulate(ch, 1)
+                one = {i: {(e['T'], e['gain'], e['env']): dict(e, t=e['t'] + (off1[i] - off[i]) // 16) for e in b[i]} for i in b}
+                self.done[id(ch)] = ({i: sorted({**one[i], **{(e['T'], e['gain'], e['env']): e for e in a[i]}}.values(), key=lambda e: e['T']) for i in a}, off)
         got, off = self.done[id(ch)]
         c, f, rr = plan.c, self.f, []
         rt = c.read['index']
@@ -265,7 +267,7 @@ class Fake:
         """P(e) at window ``upto``: from g at the shot's start, or from the state ``last`` the window before found."""
         t1 = r['wins'][upto]['t']
         t0 = r['wins'][upto - 1]['t'] if upto else -1
-        skip = {(i, t) for w, i, rec in r['decide'] if not bits.get(w) for t, _ in rec}
+        skip = {(i, t) for w, i, rec, need in r['decide'] if bits.get(w, 1 - need) != need for t, _ in rec}
         ev = [dict(e) for i in tones for e in mine.get(i, []) if t0 <= e['T'] < t1 and (i, e['T']) not in skip]
         key = (id(r), upto, last, tuple(sorted(e['T'] for e in ev)))
         if key not in self.__dict__.setdefault('_pe', {}):

@@ -24,7 +24,7 @@ import sys
 
 import numpy as np
 
-from .core import Line, Program, ProgramError, Pulse, Setup, _Lower
+from .core import pick, Line, Program, ProgramError, Pulse, Setup, _Lower
 from .fits import Fit, Values, number
 from .runners import Simulator
 
@@ -201,6 +201,7 @@ class Result:
         self._sweeps = {s.name: s.values for s in p.sweeps}
         self.axes = dict(self._scan, **self._sweeps)
         self._shape = tuple(len(v) for v in self._sweeps.values())
+        self._ps = ps
         self.iq = np.full((len(ps),) + self._shape, np.nan + 0j)
         self.progress, self.shots, self.measured, self._snapshot = 0.0, None, {}, self.setup.to_dict()
         final = p.items[-1]
@@ -221,23 +222,43 @@ class Result:
     def _fill(self, out):
         self.raw = out
         flat = self.iq.reshape((-1,) + self._shape)
-        names = [d['m'].name for d in self._ready.program().items if d['kind'] == 'measure']
-        reads = []
+        names = [[d['m'].name or ('m%d' % (j + 1) if not d['m'].hidden else None) for j, d in enumerate([d for d in p.items if d['kind'] == 'measure'])] for _, p in self._ps]
+        every = [n for n in dict.fromkeys(n for x in names for n in x) if n]
         for k, d in enumerate(out):
             flat[k] = (d['i'] + 1j * d['q']).reshape(self._shape)
-            if 'reads_i' in d:
-                reads.append((d['reads_i'] + 1j * d['reads_q']).reshape((-1,) + self._shape))
         if 'x' in out[0] and self._low[0].axis and self._sweeps:
             name = next(iter(self._sweeps))
             self.axes[name] = self._sweeps[name] = self._low[0].played_axis(out[0]['x'])
-        if reads:
-            z = np.array(reads)
-            for j, n in enumerate(names):
-                self.measured[n or 'm%d' % (j + 1)] = z[:, j].reshape(self.iq.shape)
+        if any('reads_i' in d for d in out):                                     # a measurement that one value of a scan does not have is nan there
+            for n in every:
+                z = [(d['reads_i'] + 1j * d['reads_q'])[x.index(n)] if n in x and 'reads_i' in d else np.full(self._shape, np.nan + 0j) for x, d in zip(names, out)]
+                self.measured[n] = np.array([y.reshape(self._shape) for y in z]).reshape(self.iq.shape)
         if all('si' in d for d in out):
             s = [(d['si'] + 1j * d['sq']).reshape((-1,) + self._shape) for d in out]
             self.shots = np.moveaxis(np.array(s), 1, -1).reshape(self.iq.shape + (-1,))     # the last axis counts shots
+        self.each = {}                                                           # with single shots: those of every measurement
+        if all('shots_i' in d for d in out):
+            z = [np.moveaxis((d['shots_i'] + 1j * d['shots_q']).reshape((-1,) + self._shape + (d['shots_i'].shape[-1],)), 0, -2) for d in out]
+            for n in every:
+                if all(n in x for x in names):
+                    self.each[n] = np.array([y[..., x.index(n)] for x, y in zip(names, z)]).reshape(self.iq.shape + (-1,))
         self.progress = 1.0
+
+    def where(self, **found):
+        """The average over the shots in which an earlier measurement came out as wanted: r.where(herald='g'), r.where(parity='e', herald='g').
+        Needs single shots (keep_shots=True) and the threshold of the readout. Also gives the fraction that is left: (averages, fraction)."""
+        if not self.each:
+            raise ProgramError('r.where needs the single shots: run(keep_shots=True), or @experiment(keep_shots=True)')
+        thr, keep = self.line.readout.get('threshold'), np.ones(self.shots.shape, bool)
+        if thr is None:
+            raise ProgramError('%s has no threshold: run readout_levels first and apply it' % self.line.name)
+        for name, state in found.items():
+            if state not in ('g', 'e'):
+                raise ProgramError("r.where(%s='g') or ='e'" % name)
+            keep &= (pick(name, self.each, 'measurement').real >= thr) == (state == 'e')
+        n = keep.sum(-1)
+        with np.errstate(invalid='ignore', divide='ignore'):
+            return np.where(keep, self.shots, 0).sum(-1) / n, n / keep.shape[-1]
 
     def __getitem__(self, name):
         """The average of a named measurement, or an axis."""

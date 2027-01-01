@@ -34,6 +34,9 @@ Differences from a tProc image:
     {'type': 'sync', 'gens': [..]} those named; {'type': 'delay', 't': us, 'gen': tone} moves one on, and without 'gen' it is a sync and then the
     time for all. There is no gap between items then, and no 'at' except a trigger's. A reset reads on the readout's clock; its pulse
     comes when the outcome is known, or when its tone is free if that is later;
+  * with 'clocks', {'type': 'measure', 'name': n, 'threshold': x, 'settle': us} has an outcome (I >= x per sample), known settle us after its window
+    (at least DECIDE cycles), and a pulse or a delay of one tone with 'if': [n, 1 or 0] starts then at the earliest. The pulse plays when the outcome
+    is that; its time passes either way, so the rest of the shot does not move;
   * 'offsets': {tone: us} holds everything on a tone back by a fixed time (cables), after all of the above, in whole G cycles;
   * a reset's pi pulse comes read_wait + wait after its window, but not before DECIDE G cycles after it.
 What is not made raises ``Unsupported`` with its name, before anything plays."""
@@ -50,6 +53,9 @@ PARAMS = 2048                     # the RAM's end that is not ours (parameters, 
 LEAD = 3000                       # G cycles an event is sent before its time
 SEND = 300                        # G cycles the conductor needs to send a window (measured on BF5: about 240)
 DECIDE = 600                      # G cycles from the end of a reset's window to its pulse, at least
+READY = 350                       # G cycles from the end of a window to where the conductor has its outcome, at most
+EACH = 250                        # G cycles the conductor takes for one conditional block
+AHEAD = 1500                      # what is due this soon after a conditional block is sent before its outcome is waited for
 JOIN = 1200                       # pulses of a tone closer than this are one block of the player
 RESULTS = 1000                    # windows of one run: the readout's memory holds 1024
 BINS = 128                        # bins of an averaged trace at most, unless trace_dt asks for more
@@ -76,7 +82,7 @@ def value(v, k, n, k2, n2):
 
 RO_KEYS = {'gen', 'nqz', 'ch', 'freq', 'gain', 'length', 'pulse_length', 'trig_offset', 'phase', 'phrst', 'ro_phrst', 'windows', 'window_gap',
            'with', 'adc_freq', 'weights', 'mixer_freq', 'lo'}
-PULSE_KEYS = {'type', 'name', 'gen', 'nqz', 'style', 'freq', 'gain', 'phase', 'length', 'sigma', 'nsigma', 'at', 'same_as', 'span', 'taper', 'amp',
+PULSE_KEYS = {'type', 'if', 'name', 'gen', 'nqz', 'style', 'freq', 'gain', 'phase', 'length', 'sigma', 'nsigma', 'at', 'same_as', 'span', 'taper', 'amp',
               'env_phase', 'drag', 'phrst', 'mixer_freq'}
 TRAIN_KEYS = {'type', 'name', 'gen', 'pulses', 'order', 'cycles', 'slot', 'matrix', 'keep', 'at'}
 TRIG_KEYS = {'type', 'name', 'out', 'pins', 'length', 'at'}
@@ -336,13 +342,21 @@ class Compiler:
                 raise ValueError('two different pulses are named %r' % s['name'])
             self.names[s['name']] = s
             self.shaped(self.tone(s['gen']), s)
+        decides = []
         for s in self.cfg.get('seq', []):
             if self.cfg.get('clocks') and 'at' in s and s['type'] != 'trigger':
                 raise ValueError("with 'clocks' a pulse has no 'at': give its tone a delay")
+            if s.get('if') is not None:
+                if s['type'] not in ('pulse', 'delay') or s['if'][0] not in decides or s['if'][1] not in (0, 1):
+                    raise ValueError("'if': [name of an earlier measure item with a threshold, 1 or 0], on a pulse or a delay of one tone; here %s" % (s['if'],))
             if s['type'] == 'train':
                 self._train_scan(s)
             elif s['type'] == 'measure':
-                self._known(s, {'type', 'freq', 'gain', 'phase', 'pulse_length'}, 'a measure item')
+                self._known(s, {'type', 'freq', 'gain', 'phase', 'pulse_length', 'name', 'threshold', 'settle'}, 'a measure item')
+                if s.get('threshold') is not None:
+                    if not self.cfg.get('clocks') or not s.get('name'):
+                        raise ValueError("a measure item with a threshold needs a name and 'clocks': True")
+                    decides.append(s['name'])
             elif s['type'] == 'acquire':
                 raise Unsupported("QICK II backend: 'acquire' items are not made yet")
             elif s['type'] == 'sync':
@@ -381,7 +395,8 @@ class Compiler:
         v = lambda x: value(x, k, self.steps, k2, self.steps2)                    # noqa: E731
         ro, g = self.ro, self.g
         pulses, wins, decide, played, trigs, ledger, loops = [], [], [], {}, {}, {}, []      # ledger: (tone, cycle) -> phase, where a frame holds it
-        marks = []                                                               # (tone, start, cycles, name, conditional): for drawings
+        marks = []                                                               # (tone, start, cycles, name, '' or the outcome it needs, 'e' or 'g'): for drawings
+        cond = {}                                                                # tone -> (window, outcome) its last pulse needed
         ref = end = 0
 
         def trigger(s, at):
@@ -417,7 +432,7 @@ class Compiler:
                 for j, b in enumerate(s['order']):
                     t0 = at + (c * len(s['order']) + j) * slot
                     rec, upd = recs[b]
-                    marks.append((i, t0, rec[-1][0] + rec[-1][1]['dur'] // 16, '%s.%d' % (s['name'], b), False))
+                    marks.append((i, t0, rec[-1][0] + rec[-1][1]['dur'] // 16, '%s.%d' % (s['name'], b), ''))
                     for q, (a0, p) in enumerate(rec):
                         if frames:
                             ledger[i, t0 + a0] = (p['phase'] + led[b]) % 2 ** 32
@@ -434,14 +449,19 @@ class Compiler:
                 end += 2
             return end
 
-        def play(t, s, at, only_if=None):
-            """A pulse item at cycle `at`: its end. only_if: number of the window whose bit decides."""
+        def play(t, s, at, only_if=None, want=1):
+            """A pulse item at cycle `at`: its end. only_if: number of the window whose bit decides; want: what it has to be."""
             n, rec = record(t, s, at)
-            marks.append((t['index'], at, n, s['name'], only_if is not None))
+            marks.append((t['index'], at, n, s['name'], '' if only_if is None else 'ge'[want]))
             if only_if is None:
                 pulses.extend((t['index'], a0, p) for a0, p in rec)
             else:
-                decide.append((only_if, t['index'], rec))
+                last = next((d for d in reversed(decide) if d[1] == t['index']), None)
+                if cond.get(t['index']) == (only_if, want) and last and at - last[2][-1][0] < JOIN:
+                    last[2].extend(rec)                                          # one block for pulses that hang on the same outcome
+                else:
+                    decide.append((only_if, t['index'], rec, want))
+            cond[t['index']] = None if only_if is None else (only_if, want)
             return at + n
 
         def record(t, s, at):
@@ -473,7 +493,7 @@ class Compiler:
             played[s['name']] = dict(freq=((fw / 2 ** 32) + round(f / self.fs - fw / 2 ** 32)) * self.fs, gain=w['gain'] / 32767.0, phase=ph, length=n / g)
             return n, rec
 
-        def readout(at, over, name, phase=None, bit=False, windows=1, trace=None):
+        def readout(at, over, name, phase=None, bit=None, windows=1, trace=None):
             """The readout pulse at `at` and its window(s): the end of both."""
             f = float(v(over.get('freq', ro['freq'])))
             fw, pinc, f = matched(f, self.fs, self.fsa)
@@ -495,8 +515,8 @@ class Compiler:
                 step, first = int(round(wl)), part * windows
             for j in range(first, first + windows):
                 t = at + 2 * int(round(trig * g / 2)) + j * step
-                thr = int(round(self.rst['threshold'] * n * (2 if self.weights else 1))) if bit else (1 << 47) - 1
-                wins.append(dict(t=t, pinc=pinc, phase=0, n=n, thr=thr, kind='r' if bit else 'm', length=wl))
+                thr = int(round(bit * n * (2 if self.weights else 1))) if bit is not None else (1 << 47) - 1
+                wins.append(dict(t=t, pinc=pinc, phase=0, n=n, thr=thr, kind='m' if bit is None else 'r' if name == 'ro_rst' else 'd', length=wl))
                 e = max(e, int(np.ceil(t + wl)))
             return e
 
@@ -504,20 +524,35 @@ class Compiler:
             """The items when every tone keeps its own time: (start of the final readout, end of everything)."""
             now, base, nm = {}, 0, 0                                             # base: where the last sync of all put those that did nothing since
             at = lambda i: now.get(i, base)                                      # noqa: E731
-            read = self.read['index']
+            read, known = self.read['index'], {}                                 # known: measurement -> (its window, when its outcome can be used)
+            usable = lambda i, end, us: end + max(self.cyc(us), DECIDE + max(0, self.offsets[read] - self.offsets.get(i, 0)))      # noqa: E731
+            cpu = 0                                                              # when the conductor is done with the conditional blocks so far
             for s in self.cfg.get('seq', []):
                 ty = s['type']
                 if ty in ('pulse', 'train'):
                     p = self.names[s['same_as']] if s.get('same_as') else s
                     t = self.tone(p['gen'])
-                    now[t['index']] = play(t, p, at(t['index'])) if ty == 'pulse' else train(s, at(t['index']))
+                    i, t0, c = t['index'], at(t['index']), None
+                    if s.get('if'):
+                        w, e, us = known[s['if'][0]]
+                        t0, c = max(t0, usable(i, e, us)), (w, int(s['if'][1]))
+                        if cond.get(i) != c:                                     # (the same outcome again on this tone: one block with the last)
+                            o = self.offsets.get(i, 0)
+                            cpu = max(cpu, e + self.offsets[read] + READY, t0 + o - LEAD) + EACH
+                            t0 = max(t0, cpu + DECIDE - READY - EACH - o)
+                    if cond.get(i) != c and t0 == at(i) and t0:                  # another command to the player: a little room
+                        t0 += self.cyc(AFTER)
+                    if ty == 'pulse':
+                        now[i] = play(t, p, t0, *(c or ()))
+                    else:
+                        now[i], cond[i] = train(s, t0), None
                 elif ty == 'trigger':
                     i = self.trig(s['out'])['target']
                     trigger(s, at(i))
                     now[i] = max(at(i), sum(trigs[i][-1][:2]))
                 elif ty == 'delay' and s.get('gen') is not None:
                     i, n = self.lane(s['gen']), max(0, self.cyc(float(v(s['t']))))
-                    now[i] = at(i) + n
+                    now[i] = (max(at(i), usable(i, *known[s['if'][0]][1:])) if s.get('if') else at(i)) + n
                     if s.get('tag'):
                         tags[s['tag']] = n / g
                 elif ty == 'delay' or ty == 'sync' and not s.get('gens'):
@@ -529,7 +564,9 @@ class Compiler:
                     which = [self.lane(x) for x in s['gens']]
                     now.update(dict.fromkeys(which, max(at(i) for i in which)))
                 elif ty == 'measure':
-                    now[read] = readout(2 * -(-at(read) // 2), s, 'ro_m%d' % nm)
+                    now[read] = readout(2 * -(-at(read) // 2), s, 'ro_m%d' % nm, bit=s.get('threshold'))
+                    if s.get('threshold') is not None:
+                        known[s['name']] = (len(wins) - 1, now[read], float(s.get('settle') or 0))
                     nm += 1
                 else:
                     r = self.rst
@@ -537,11 +574,10 @@ class Compiler:
                         if j and r['ef']:
                             i = self.tone(r['ef']['gen'])['index']
                             now[i] = now[read] = play(self.tone(r['ef']['gen']), r['ef'], max(at(i), at(read)))
-                        now[read] = readout(2 * -(-at(read) // 2), {}, 'ro_rst', phase=r['phase'], bit=True)
+                        now[read] = readout(2 * -(-at(read) // 2), {}, 'ro_rst', phase=r['phase'], bit=r['threshold'])
                         t = self.tone(r['pi']['gen'])
                         i = t['index']
-                        known = now[read] + max(self.cyc(r['read_wait'] + r['wait']), DECIDE + max(0, self.offsets[read] - self.offsets.get(i, 0)))
-                        now[i] = play(t, r['pi'], max(at(i), known), only_if=len(wins) - 1) + self.cyc(AFTER)
+                        now[i] = play(t, r['pi'], max(at(i), usable(i, now[read], r['read_wait'] + r['wait'])), only_if=len(wins) - 1) + self.cyc(AFTER)
                         if j + 1 < r['rounds']:
                             now[read] = max(now[read], now[i])
             return at(read), max([base, *now.values()])
@@ -598,7 +634,7 @@ class Compiler:
                     if j and r['ef']:
                         ref = max(end, play(self.tone(r['ef']['gen']), r['ef'], ref)) + self.cyc(AFTER)
                     ref = 2 * -(-ref // 2)
-                    end = readout(ref, {}, 'ro_rst', phase=r['phase'], bit=True)
+                    end = readout(ref, {}, 'ro_rst', phase=r['phase'], bit=r['threshold'])
                     ref = end + max(self.cyc(r['read_wait'] + r['wait']), DECIDE)
                     end = play(self.tone(r['pi']['gen']), r['pi'], ref, only_if=len(wins) - 1)
                     ref = end = end + self.cyc(AFTER)
@@ -623,7 +659,7 @@ class Compiler:
         if any(off.values()):
             hold = lambda x: [(y[0], y[1] + off.get(y[0], 0), *y[2:]) for y in x]                   # noqa: E731
             pulses, marks, loops = hold(pulses), hold(marks), hold(loops)
-            decide = [(n, t, [(a + off.get(t, 0), p) for a, p in rec]) for n, t, rec in decide]
+            decide = [(n, t, [(a + off.get(t, 0), p) for a, p in rec], want) for n, t, rec, want in decide]
             ledger = {(t, a + off.get(t, 0)): p for (t, a), p in ledger.items()}
             for w in wins:
                 w['t'] += off[self.read['index']]
@@ -638,7 +674,7 @@ class Compiler:
 
     def _check(self, pulses, decide, wins):
         by = {}
-        for t, at, p in pulses + [(t, at, p) for _, t, rec in decide for at, p in rec]:
+        for t, at, p in pulses + [(t, at, p) for _, t, rec, _ in decide for at, p in rec]:
             if p['dur']:                                                         # (an entry of duration 0 only changes a phase)
                 by.setdefault(t, []).append((at, at + p['dur'] // 16))
         for t, x in by.items():
@@ -676,6 +712,10 @@ class Compiler:
         loops = {}
         for t, at, n, reps in sorted(row['loops']):
             loops.setdefault(t, []).append((at, n, reps))
+        cuts = {}                                                                # a conditional pulse in between: not one block
+        for _, t, rec, _ in row['decide']:
+            cuts.setdefault(t, []).append(rec[0][0])
+        near = lambda t, seg, at: self._near(seg, at) and not any(seg[0] < x <= at and not (seg[1] and x <= seg[0] + seg[1][-1][0]) for x in cuts.get(t, ()))      # noqa: E731
         for t, at, p in sorted(row['pulses'], key=lambda x: (x[0], x[1])):
             b, inside = by.setdefault(t, []), next((x for x in loops.get(t, ()) if x[0] <= at < x[0] + x[1] * x[2]), None)
             # b: [[start, [segment, ..]], ..], a segment [start, entries, length, reps]; the segments of one event follow each other without a gap
@@ -685,13 +725,13 @@ class Compiler:
                     continue
                 if not (b and b[-1][1][-1][0] == t0 and b[-1][1][-1][3] == reps):
                     seg = [t0, [], n, reps]
-                    if b and self._near(b[-1][1][-1], t0):
+                    if b and near(t, b[-1][1][-1], t0):
                         self._close(b[-1][1][-1], t0)
                         b[-1][1].append(seg)
                     else:
                         b.append([t0, [seg]])
                 b[-1][1][-1][1].append((at - t0, fix(p)))
-            elif b and self._near(b[-1][1][-1], at):
+            elif b and near(t, b[-1][1][-1], at):
                 seg = b[-1][1][-1]
                 if seg[3] > 1:
                     seg = [seg[0] + seg[2] * seg[3], [], None, 1]
@@ -700,14 +740,19 @@ class Compiler:
             else:
                 b.append([at, [[at, [(0, fix(p))], None, 1]]])
         for t, bs in by.items():
-            ev += [(at, 1, t, tuple((tuple(e), n, reps) for _, e, n, reps in segs)) for at, segs in bs]
-        for i, t, rec in row['decide']:
-            ev.append((rec[0][0], 4, t, ((tuple((at - rec[0][0], fix(p)) for at, p in rec), None, 1),)))
+            ev += [(at, 1, t, tuple((tuple(e), n, reps) for _, e, n, reps in segs), None) for at, segs in bs]
+        for i, t, rec, want in row['decide']:
+            ev.append((rec[0][0], 4, t, ((tuple((at - rec[0][0], fix(p)) for at, p in rec), None, 1),), (i, want)))
             if len(rec) and rec[-1][0] - rec[0][0] > 60000:
                 raise Unsupported('a reset pulse longer than 100 us')
         for x in row['wins']:
-            ev.append((x['t'], 3 if x['kind'] == 'r' else 2, self.adc['target'], (x['pinc'], x['phase'], x['n'], x['thr'], int(self.weights is not None))))
-        return sorted(ev, key=lambda e: (e[0], e[1]))
+            ev.append((x['t'], 3 if x['kind'] in 'rd' else 2, self.adc['target'], (x['pinc'], x['phase'], x['n'], x['thr'], int(self.weights is not None)), None))
+        ev.sort(key=lambda e: (e[0], e[1]))
+        for k in reversed([k for k, e in enumerate(ev) if e[1] == 4]):
+            while k + 1 < len(ev) and ev[k + 1][1] != 4 and ev[k + 1][2] != ev[k][2] and ev[k + 1][0] <= ev[k][0] + AHEAD:
+                ev[k], ev[k + 1] = ev[k + 1], ev[k]
+                k += 1
+        return ev
 
 
 def matched(f, fs_dac, fs_adc):
@@ -738,7 +783,7 @@ class Chunk:
         pu = {t: dict(x) for t, x in self.pulses.items()}
         bl = {t: dict(x) for t, x in self.blocks.items()}
         tp = dict(self.tpl)
-        for _, op, t, x in ev:
+        for _, op, t, x, _ in ev:
             if op in (1, 4):
                 p, b = pu.setdefault(t, {}), bl.setdefault(t, {})
                 for e, _, _ in x:
@@ -771,28 +816,38 @@ class Chunk:
         self.events = []
         for row, ev in zip(self.rows, self.ev):
             self.events += [len(ev), row['period']]
-            for at, op, t, x in ev:
-                self.events += [op | t << 4 | (chain(self.blocks[t], x) if op in (1, 4) else self.tpl[x]) << 12, at]
+            bits, n, used = [], 0, set()                                         # windows with an outcome, in the order they are sent; those a pulse has asked for
+            for at, op, t, x, on in ev:
+                if op == 4:
+                    back = len(bits) - 1 - bits.index(on[0])
+                    if back > 63:
+                        raise Unsupported('a condition on a measurement more than 63 measurements ago')
+                    if back or on[1] == 0 or on[0] in used:
+                        op = 5 | back << 20 | (on[1] == 0) << 28
+                    used.add(on[0])
+                elif op != 1:
+                    bits += [n] if op == 3 else []
+                    n += 1
+                self.events += [op | t << 4 | (chain(self.blocks[t], x) if op in (1, 4) or op & 15 == 5 else self.tpl[x]) << 12, at]
         return self
 
     def params(self, passes):
         return [passes * len(self.rows), max(r['lead'] for r in self.rows), len(self.rows)]
 
     def expected(self, passes):
-        """(tags, window times after the first one's (G), pulses per tone without the resets', reset pulses [(window, tone, pulses)], seconds)."""
+        """(tags, window times after the first one's (G), pulses per tone without the conditional ones, those [(window, tone, pulses, outcome they need)], seconds)."""
         tags, t, T, n, count, cond = [], [], 0, 0, {k: 0 for k in self.tables}, []
         for _ in range(passes):
             for row, ev in zip(self.rows, self.ev):
-                last = None
-                for at, op, tg, x in ev:
+                first = n
+                for at, op, tg, x, on in ev:
                     if op == 1:
                         count[tg] += sum(reps * sum(dict(w)['dur'] > 0 for _, w in e) for e, _, reps in x)                  # (an entry that only changes a phase is not counted)
                     elif op == 4:
-                        cond.append((last, tg, len(x[0][0])))
+                        cond.append((first + on[0], tg, sum(dict(w)['dur'] > 0 for _, w in x[0][0]), on[1]))
                     else:
                         tags.append(0x8000 | (n & 0x3ff) << 4 if op == 3 else 0x4000 | (n & 0x1ff) << 4 | 4)
                         t.append(T + at)
-                        last = n if op == 3 else last
                         n += 1
                 T += row['period']
         return tags, np.array(t) - t[0], count, cond, T / (self.c.g * 1e6)
