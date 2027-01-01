@@ -3362,3 +3362,14 @@ So on hardware the new generator's case rests on what it costs and enables (fewe
 - A train that is turned round every n cycles (180 degrees added, order reversed) cancels a wrong amplitude but not a wrong phase step, so it is the sensitive test for the phase steps.
 - `q2t29_lanes`: `gap_ns` (a rest after every gate), `half_only` (no 180 degree gates), `pi_phase_deg`. On a line that saturates, a short pi pulse has another phase than the half pi pulses. Trains of only one kind do not show it;
   half pi, n x [pi, -half pi, -half pi], half pi with a swept phase does (the fringe moves by twice the offset per block).
+
+## 2026-12-31 Experiments for people: first draft of an API for QICK II
+
+- `qick.qick2.experiments` (guide `slab/notes/qick2-experiments.md`): templates (17: resonator to benchmarking and swap trains) with live preview and analysis, a small language they are written in, programs in one line
+  (every step returns the program so far; a chain never changes, so a beginning can be reused), and underneath the sequence description agents and labdev already use. Nothing new in the firmware or the board program.
+- The lab head's points that set the shape: a human-usable API before distribution; preview, run data and analysis easy to specify; most work is done from templates, so a broad set of them comes first; one-line programs.
+- `simulate()`: the image's emulator plus one simulated qubit. Every template returns what is planted there (tests). Nothing has run on a board through this layer yet.
+- Found by building the guide from running code: a parabola whose optimum lay outside the scan was called trusted and would have been applied. Now refused, as is a cosine over less than half a period.
+- Emulator: `Player.run` passes over cycles in which nothing can happen (waits between shots). A 41-point Ramsey: 60 s before, 2 s now. Same log, flags and final state as stepping every cycle on 240 random cases with faults
+  and waits; not used when a player has streams.
+- Open: reading several qubits in one program (compiler and board program have one final readout), other conditions than one pulse after its measurement, traces, labdev, a run on a board.

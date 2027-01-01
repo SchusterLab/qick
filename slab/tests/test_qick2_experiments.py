@@ -1,0 +1,283 @@
+"""The experiments for people (qick.qick2.experiments): programs say what they mean, mistakes are told in words, and every template gives back
+what is planted in the simulated qubit."""
+import json
+import os
+import sys
+
+import numpy as np
+import pytest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "..", "qick_lib"))
+pytest.importorskip("scipy")
+from test_qick2_cal import pytestmark                                            # noqa: E402,F401
+from qick.qick2 import experiments as ex                                         # noqa: E402
+from qick.qick2.experiments import Program, ProgramError, const, flat_top, gauss, ns, sweep, us   # noqa: E402
+
+
+@pytest.fixture
+def S():
+    swap = lambda: dict(swap=flat_top(60 * ns, sigma=5 * ns, gain=0.13))         # noqa: E731
+    return ex.Setup(
+        "bf5",
+        qubits=dict(
+            q1=dict(tone="qubit.drive", freq=3563.6, T1=40.0, pulses=dict(pi=gauss(35 * ns, gain=0.08, drag=-0.5 * ns), half=gauss(35 * ns, gain=0.04, drag=-0.5 * ns)),
+                    readout=dict(tone="readout.tone", input="ro0", freq=750.1, gain=0.05, length=1.5, pulse_length=1.8, delay=0.2, phase=270.0, threshold=-0.3,
+                                 levels=[[-16.9, -27.5], [16.5, -27.5]])),
+            q2=dict(tone="manipulate.m1", freq=3400.0, pulses=dict(pi=gauss(20 * ns, gain=0.1), half=gauss(20 * ns, gain=0.05)))),
+        lines=dict(s4=dict(tone="coupler.a", freq=868.6, pulses=swap()), s5=dict(tone="coupler.a", freq=1044.8, pulses=swap())),
+        simulated=dict(f_q=3563.7, f_r=750.4, pi_amp=0.08, t1=40.0, t2=20.0, noise=0.05))
+
+
+# ---------------------------------------------------------------------------------------- programs
+def starts(p, k=-1):
+    """(name, start, length) in cycles of what a point of the sweep plays."""
+    return [(m[3], m[1], m[2]) for m in p.plan().rows[k]["marks"]]
+
+
+def test_items_follow_each_other_without_a_gap(S):
+    q = S.q1
+    with Program() as p:
+        q.pi()
+        q.half()
+        p.wait(1 * us)
+        q.pi()
+        q.measure()
+    a, b, c, r = starts(p)
+    g = S.desc["clocks"]["G_MHz"]
+    assert b[1] == a[1] + a[2] and c[1] == b[1] + b[2] + round(g) and 0 <= r[1] - (c[1] + c[2]) <= 1       # (readouts start on even cycles)
+
+
+def test_together(S):
+    q, x = S.q1, S.q2
+    with Program() as p:
+        q.pi()
+        with p.together():
+            q.half()
+            q.pi()
+            x.wait(50 * ns)
+            x.pi()
+        q.measure()
+    m = starts(p)
+    at = {}
+    for n, t, k in m:
+        at.setdefault(n, []).append((t, k))
+    (first, second), (half,), (other,) = at["q1.pi"], at["q1.half"], at["q2.pi"]
+    assert half[0] == first[0] + first[1] and second[0] == half[0] + half[1] and other[0] == half[0] + round(0.05 * S.desc["clocks"]["G_MHz"])
+    assert m[-1][1] >= max(t + k for _, t, k in m[:-1])
+
+
+def test_one_line_is_the_same_program(S):
+    q = S.q1
+    t = sweep(0, 20 * us, 21, "time")
+    one = q.half().wait(t).half(phase=180 * t).measure()
+    with Program() as p:
+        t = p.sweep("time", 0, 20 * us, 21)
+        q.half()
+        p.wait(t)
+        q.half(phase=180 * t)
+        q.measure()
+    assert one.program().description() == p.description() == ex.ramsey(q, points=21).description()[0]
+    ready = q.reset().pi()
+    a, b = ready.measure(), ready.wait(5).measure()                              # a beginning is not changed by what follows it
+    assert len(a.program().items) == 3 and len(b.program().items) == 4
+    assert len((q.pi().repeat(4) + q.measure()).program().items) == 5
+    assert [d["line"].name for d in q.pi().on(S.s4).swap().on(q).measure().program().items] == ["q1", "s4", "q1"]
+
+
+def test_reset(S):
+    q = S.q1
+    with Program() as p:
+        m = q.measure()
+        with p.if_(m.excited):
+            q.pi()
+        q.half()
+        q.measure()
+    d = p.description()
+    assert [s["type"] for s in d["seq"] if s["type"] != "delay"] == ["reset", "pulse"] and d["reset"]["threshold"] == -0.3 and d["relax"] == 5.0
+    assert q.reset().half().measure().program().description() == d
+    p.plan()
+
+
+def test_axis_is_what_was_played(S):
+    q = S.q1
+    with Program() as p:
+        d = p.sweep("detuning", -1, 1, 5)
+        q.pi(freq=q.freq + d)
+        q.measure()
+    low = ex.core._Lower(p)
+    desc = low.desc(1, 1, False)
+    x = low.played_axis(p.plan().x)
+    assert desc["x"] == ["pulse", "q1.pi", "freq"] and np.allclose(x, np.linspace(-1, 1, 5), atol=1e-5) and not np.array_equal(x, np.linspace(-1, 1, 5))
+
+
+def test_phase_is_added_to_the_pulses_own(S):
+    q = S.q1
+    S.set("q1.pi.phase", -3.0)
+    q.pi(phase=90).measure().program().description()["seq"][0]["phase"] == 87.0
+    assert q.pi(phase=90).measure().program().description()["seq"][0]["phase"] == 87.0 and q.pi().measure().program().description()["seq"][0]["phase"] == -3.0
+
+
+WRONG = {
+    "no pulse of that name": (lambda p, S: S.q1.play("p"), "no pulse of q1 'p'.*did you mean 'pi'"),
+    "nanoseconds": (lambda p, S: S.q1.play(gauss(35, gain=0.1)), r"35\*ns"),
+    "gain": (lambda p, S: S.q1.pi(gain=1.2), "fraction of full scale"),
+    "a second pulse of the same name": (lambda p, S: S.set("q1.measure", gauss(0.01)), "cannot be called"),
+    "swept shape": (lambda p, S: S.q1.pi(drag=p.sweep("d", 0, 1, 3)), r"p\.scan"),
+    "swept product": (lambda p, S: p.sweep("a", 0, 1, 3) * p.sweep("b", 0, 1, 3), "plain numbers"),
+    "if on a sweep": (lambda p, S: 1 if p.sweep("a", 0, 1, 3) > 0.5 else 0, "ordinary numbers"),
+    "if on an outcome": (lambda p, S: 1 if S.q1.measure().excited else 0, "p.if_"),
+    "negative wait": (lambda p, S: p.wait(p.sweep("t", -1, 1, 3)), "below 0"),
+    "unused sweep": (lambda p, S: (p.sweep("t", 0, 1, 3), S.q1.measure()), "not used"),
+    "no end": (lambda p, S: (S.q1.measure(), S.q1.pi()), "must end with a measurement"),
+    "two readouts": (lambda p, S: (S.q1.measure(), S.q2.measure()), "one program reads one qubit"),
+    "wrong field": (lambda p, S: S.q1.pi(lenght=3), "no lenght"),
+    "three sweeps": (lambda p, S: [p.sweep(x, 0, 1, 3) for x in "abc"], "two sweeps"),
+    "far condition": (lambda p, S: [m := S.q1.measure(), p.wait(1), p.if_(m.excited).__enter__()], "follows its measurement directly"),
+    "no readout": (lambda p, S: S.s4.swap().measure(), "no readout"),
+    "scan outside": (lambda p, S: p.scan("n", [1, 2]), "@experiment"),
+    "a train on two tones": (lambda p, S: p.train([(S.s4, "swap"), (S.q1, "pi")], 3, 0.3), "share one tone"),
+}
+
+
+@pytest.mark.parametrize("what", WRONG)
+def test_mistakes_are_told_in_words(S, what):
+    f, says = WRONG[what]
+    with pytest.raises(ProgramError, match=says):
+        with Program() as p:
+            f(p, S)
+        p.plan()
+
+
+def test_a_failed_program_leaves_nothing_open(S):
+    with pytest.raises(ProgramError):
+        with Program() as p:
+            with p.together():
+                S.q1.play("nothing")
+    with pytest.raises(ProgramError, match="inside"):
+        Program.now()
+
+
+def test_setup_is_a_file(S, tmp_path):
+    f = str(tmp_path / "s.json")
+    S.save(f)
+    T = ex.Setup.load(f)
+    assert T.to_dict() == S.to_dict() == json.loads(json.dumps(S.to_dict()))
+    assert T.set("q1.pi.gain", 0.07) == 0.08 and T.q1.pi.gain == 0.07 and S.q1.pi.gain == 0.08
+    with pytest.raises(ProgramError, match="did you mean 'q1'"):
+        T.q11
+    with pytest.raises(ProgramError, match="readout setting"):
+        T.set("q1.readout.treshold", 1)
+
+
+def test_random_cliffords_are_undone():
+    u = {("half", a): None for a in range(4)}
+    assert len(ex.library.CLIFFORDS) == 24 and np.mean([len(c[0]) for c in ex.library.CLIFFORDS]) < 1.9 and u
+    rot = lambda t, a: np.array([[np.cos(t / 2), -1j * np.exp(-1j * a) * np.sin(t / 2)], [-1j * np.exp(1j * a) * np.sin(t / 2), np.cos(t / 2)]])      # noqa: E731
+    for k in range(20):
+        m = np.eye(2)
+        for n, a in ex.library.clifford_sequence(k, np.random.default_rng(k)):
+            m = rot(np.pi if n == "pi" else np.pi / 2, np.radians(a)) @ m
+        assert abs(abs(np.trace(m)) - 2) < 1e-9
+
+
+# ---------------------------------------------------------------------------------------- templates against the simulated qubit
+T = {
+    "rabi": (lambda S: ex.rabi(S.q1), 300, lambda r: abs(r.proposals["q1.pi.gain"] - 0.08) < 0.002),
+    "fine_gain": (lambda S: ex.fine_gain(S.q1, points=15), 300, lambda r: abs(r.proposals["q1.pi.gain"] - 0.08) < 0.0006),
+    "t1": (lambda S: ex.t1(S.q1, points=21), 300, lambda r: abs(r.fit.tau - 40) < 6),
+    "ramsey": (lambda S: ex.ramsey(S.q1, points=61), 300, lambda r: abs(r.proposals["q1.freq"] - 3563.7) < 0.005 and 14 < r.values.T2_star < 28),
+    "echo": (lambda S: ex.echo(S.q1, points=15), 300, lambda r: abs(r.values.T2_echo - 20) < 5),
+    "cpmg": (lambda S: ex.echo(S.q1, points=15, pulses=4), 300, lambda r: abs(r.values.T2_echo - 20) < 5),
+    "resonator": (lambda S: ex.resonator(S.q1, points=51), 60, lambda r: abs(r.fit.center - 750.4) < 0.05),
+    "spectroscopy": (lambda S: ex.spectroscopy(S.q1, points=61, span=4, gain=0.0005), 100, lambda r: abs(r.fit.center - 3563.7) < 0.06),
+    "rabi_length": (lambda S: ex.rabi_length(S.q1, points=31), 100, lambda r: r.ok),
+    "pi_phase": (lambda S: ex.pi_phase(S.q1, blocks=4, points=13), 300, lambda r: abs(r.values.pi_turned_deg) < 1),
+    "drag": (lambda S: ex.drag(S.q1, values=np.linspace(-2, 0, 7) * ns), 200, lambda r: -2 * ns < r.fit.center < 0),
+    "readout_levels": (lambda S: ex.readout_levels(S.q1), 1000, lambda r: r.values.fidelity > 0.97 and np.allclose(r.iq.imag, r.iq.imag[0], atol=2) and r.shots.shape == (2, 1000)),
+    "reset_check": (lambda S: ex.reset_check(S.q1), 300, lambda r: r.population[0, 1] > 0.9 and r.values.left_from_e < 0.12 and r.values.left_from_g < 0.05),
+    "rb": (lambda S: ex.rb(S.q1, depths=(1, 10, 30), sequences=3, others=[S.q2]), 60, lambda r: r.iq.shape == (3, 3) and 0 < r.values.error_per_clifford < 0.05),
+    "chevron": (lambda S: ex.chevron(S.q1, S.s4, points=5, lengths=7), 10, lambda r: r.iq.shape == (5, 7) and np.allclose(r.axes["detuning"], np.linspace(-1, 1, 5), atol=1e-4)),
+    "mode_t1": (lambda S: ex.mode_t1(S.q1, before=S.q1.pi().on(S.s4).swap(), after=S.s4.swap(), points=7), 50, lambda r: r.fit.tau > 0),
+    "swap_train": (lambda S: ex.swap_train(S.q1, [S.s4, S.s5], cycles=6, phase_steps={("s4", "s5"): 2.0}), 10, lambda r: list(r.axes["cycles"]) == list(range(7))),
+}
+
+
+def test_every_template_is_here():
+    assert set(ex.library.ALL) <= set(T)
+
+
+@pytest.mark.parametrize("name", T)
+def test_template(S, name):
+    make, shots, good = T[name]
+    e = make(S)
+    assert str(e) and e.seconds(1) > 0
+    r = e.simulate(shots)
+    assert good(r), r
+
+
+def test_result_apply_save_and_own_analysis(S, tmp_path, capsys):
+    S.set("q1.pi.gain", 0.07)
+    seen = []
+    r = ex.rabi(S.q1, points=31).simulate(300, live=lambda r: seen.append((r.progress, r.iq.copy())))
+    assert len(seen) > 3 and seen[0][0] < 0.5 and np.isfinite(seen[0][1]).all() and seen[-1][0] == 1
+    assert "apply() sets q1.pi.gain: 0.07 -> 0.0" in repr(r)
+    r.apply()
+    assert abs(S.q1.pi.gain - 0.08) < 0.002 and "q1.pi.gain: 0.07 -> " in capsys.readouterr().out
+    a, n = ex.load(r.save(str(tmp_path)))
+    assert np.array_equal(a["iq"], r.iq) and n["setup"]["qubits"]["q1"]["pulses"]["pi"]["gain"] == 0.07 and n["fit"]["ok"] and n["description"][0]["steps"] == 31
+    r.analyse(lambda r: dict(top=float(r.population.max())))
+    assert r.values.top > 0.9 and not r.proposals
+    flat = ex.rabi(S.q1, top=0.0005, points=31).simulate(20)
+    with pytest.raises(ProgramError, match="not applied"):
+        flat.apply()
+
+
+def test_a_fit_that_missed_is_not_trusted():
+    x = np.linspace(0.06, 0.1, 31)
+    a, b = ex.Fit("parabola", x, 1 - 500 * (x - 0.14) ** 2), ex.Fit("cosine", x, np.cos(2 * np.pi * 5 * x) + 1e-3 * np.cos(900 * x))
+    assert not a.ok and "outside the scan" in a.why and not b.ok
+    assert ex.Fit("parabola", x, 1 - 500 * (x - 0.08) ** 2 + 1e-3 * np.cos(900 * x)).ok
+
+
+def test_own_experiment_and_named_measurements(S):
+    @ex.experiment(show="population", shots=100)
+    def twice(p, q, gains=(0.0, 0.08)):
+        g = p.scan("gain", gains)
+        q.pi(gain=g)
+        q.measure("first")
+        q.measure()
+    r = twice(S.q1).simulate()
+    first = r._pop(r["first"])
+    assert first.shape == (2,) and first[0] < 0.1 and first[1] > 0.9 and r.population[1] > 0.85
+
+
+def test_the_board_runner():
+    """Rounds are separate runs, averaged here; the reason of a refusal is the last line of stderr."""
+    import io
+
+    class Client:
+        n = 0
+
+        def run(self, entry, args, image=None):
+            assert entry == "qexp" and args[0] == "--cfg-z"
+            self.n += 1
+            b = io.BytesIO()
+            np.savez(b, i=np.full(3, float(self.n)), q=np.zeros(3), x=np.arange(3))
+            return dict(returncode=0, files={"out.npz": b.getvalue()}) if self.n < 5 else dict(returncode=3, files={}, stderr="noise\nthe gain is beyond full scale\n")
+    b, seen = ex.Board(Client()), []
+    d = b.run([dict(rounds=4)], lambda k, done, n, iq: seen.append((done, n, iq[0].real)))
+    assert d[0]["i"][0] == 2.5 and seen == [(1, 4, 1.0), (2, 4, 1.5), (3, 4, 2.0), (4, 4, 2.5)] and d[0]["round_i"].shape == (4, 3)
+    with pytest.raises(ex.RunError, match="beyond full scale"):
+        b.run([dict(rounds=1)])
+
+
+def test_drawings(S):
+    mpl = pytest.importorskip("matplotlib")
+    mpl.use("Agg")
+    for e in (ex.ramsey(S.q1), ex.reset_check(S.q1), ex.swap_train(S.q1, [S.s4, S.s5], cycles=3), ex.rb(S.q1, others=[S.q2], depths=(3,)), ex.chevron(S.q1, S.s4)):
+        ax = e.draw()
+        assert "q1 readout\n(readout.tone)" in [t.get_text() for t in ax.get_yticklabels()]
+        ax.figure.canvas.draw()
+    S.q1.play(const(1, gain=0.1)).measure().draw()
+    ex.readout_levels(S.q1).simulate(50).plot().figure.canvas.draw()

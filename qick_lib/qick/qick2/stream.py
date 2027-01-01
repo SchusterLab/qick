@@ -267,6 +267,10 @@ class StreamPlayer(Player):
     """``player_emu.Player`` with stream blocks. ``stream``: indices of the stream blocks (their
     table length is ignored, reps = number of segments); ``opens``: block -> descriptor."""
 
+    @property
+    def can_jump(self):                  # the reader works every cycle: no cycle is passed over when there are streams
+        return not self.stream
+
     def __init__(self, tables: Tables, streams: Sequence[bytes], stream=(), opens: Dict[int, int] = None,
                  ring: int = 16384, reader=None):
         self.reader = reader                                      # () -> Reader; default: one over ``streams``

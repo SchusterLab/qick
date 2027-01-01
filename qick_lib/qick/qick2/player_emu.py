@@ -473,9 +473,14 @@ class _Tok:
     snap: List[int]
 
 
+JUMP_MARGIN = 64                     # cycles before the next event from which every one is stepped
+
+
 class Player:
     """One tone player. ``run(ncycles, inputs)`` from reset; ``inputs`` maps cycle -> Inp
     (or is a list with one Inp per cycle)."""
+
+    can_jump = True                      # False in a player whose step does something every cycle
 
     def __init__(self, tables: Tables):
         self.tb = tables
@@ -842,14 +847,41 @@ class Player:
         self.t += 1
         return rs
 
-    def run(self, ncycles: int, inputs: Union[Dict[int, Inp], Sequence[Inp], None] = None) -> Result:
-        """Reset and run ``ncycles`` cycles."""
+    def run(self, ncycles: int, inputs: Union[Dict[int, Inp], Sequence[Inp], None] = None, jump: bool = True) -> Result:
+        """Reset and run ``ncycles`` cycles. jump: pass over cycles in which nothing can happen (the result is the same)."""
         self.reset()
         get = (inputs.get if isinstance(inputs, dict)
                else (lambda t: inputs[t] if inputs is not None and t < len(inputs) else None))
-        for t in range(ncycles):
-            self.step(get(t))
+        if not (jump and self.can_jump) or not (inputs is None or isinstance(inputs, dict)):
+            for t in range(ncycles):
+                self.step(get(t))
+            return Result(self.log, self.flags, self.first, self.cfg)
+        times = sorted(t for t in inputs or {} if t >= 0) + [ncycles]
+        k = 0
+        while self.t < ncycles:
+            self.step(get(self.t))
+            while times[k] < self.t and k < len(times) - 1:
+                k += 1
+            self.t = max(self.t, min(self._quiet_until() - JUMP_MARGIN, times[k]))
         return Result(self.log, self.flags, self.first, self.cfg)
+
+    def _quiet_until(self) -> int:
+        """The first cycle at which something can happen without a command (the current one if that is not certain): until then
+        every step would leave all but the time as it is. Used by ``run`` to pass over waits."""
+        c, t, f = self.cfg, self.t, self.fifo
+        if self.fins or any(self.rate) or any(tk.ep is None or tk.arr > t for tk in f) or (self.desc and len(f) < c.fifo):
+            return t
+        h = self._horizon()
+        if any(x != h for x in self.hz):
+            return t
+        due = [T - c.kE for _, T in self.spend.values()] + [T - c.kE for T, _, _ in self.pend] + [n for _, _, n in self.pend if n > t]
+        if f:
+            due.append(f[0].S)
+        elif h is not None:
+            due.append(h[0])
+        if self.mode is not None:
+            due.append(self.mode.base + self.mode.blk.len - c.kE - (c.dlead if isinstance(self.mode.blk.next, Lookup) else 0))
+        return min(due) if due else 1 << 62
 
 
 # ----------------------------------------------------------------------------- the overlap rule

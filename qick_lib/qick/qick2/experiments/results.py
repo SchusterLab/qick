@@ -1,0 +1,421 @@
+"""Experiments: a program with what to show while it runs and how to read the answer, and the results they give.
+
+    @experiment(show='population')
+    def rabi(p, q, top=0.2, points=41):
+        g = p.sweep('gain', 0, top, points)
+        q.play('pi', gain=g)
+        q.measure()
+
+    @rabi.analysis
+    def _(r):
+        r.fit('cosine')
+        r.propose('pi.gain', r.fit.half_period)
+
+    e = rabi(setup.q1, top=0.15)      # nothing runs yet
+    e.draw(); e.simulate(); r = e.run(shots=2000)
+    r.x, r.population, r.fit.half_period; r.plot(); r.apply()"""
+import datetime
+import functools
+import inspect
+import itertools
+import json
+import os
+import sys
+
+import numpy as np
+
+from .core import Line, Program, ProgramError, Pulse, Setup, _Lower
+from .fits import Fit, Values, number
+from .runners import Simulator
+
+SHOW = {'population': 'excited population (needs the readout levels)', 'projected': 'along the direction in which the points differ most', 'amplitude': '|I + iQ|',
+        'phase': 'phase, its straight line removed (degrees)', 'quadratures': 'I and Q', 'shots': 'single shots in the I, Q plane'}
+
+
+class Experiment:
+    """Made by @experiment. Called with a qubit and settings, it gives a ``Ready`` one."""
+
+    def __init__(self, f, show='auto', shots=1000, keep_shots=False, unit=None):
+        functools.update_wrapper(self, f)
+        if show != 'auto' and show not in SHOW:
+            raise ProgramError('show=%r: one of %s' % (show, ', '.join(SHOW)))
+        self.f, self.show, self.shots, self.keep_shots, self.unit, self.analyse = f, show, shots, keep_shots, unit or {}, None
+        p = list(inspect.signature(f).parameters)
+        self.__signature__ = inspect.signature(f).replace(parameters=list(inspect.signature(f).parameters.values())[1:])
+        if not p:
+            raise ProgramError('%s(p, q, ...): the first argument is the program' % f.__name__)
+
+    def analysis(self, f):
+        """Decorator: what to make of the result. It may return more values (a dict)."""
+        self.analyse = f
+        return f
+
+    def __call__(self, *a, **k):
+        relax = k.pop('relax', None)
+        b = self.__signature__.bind(*a, **k)
+        b.apply_defaults()
+        return Ready(self, b, relax)
+
+
+def experiment(f=None, **k):
+    return Experiment(f) if f is not None else lambda f: Experiment(f, **k)
+
+
+class Ready:
+    """An experiment with its settings: ``draw``, ``simulate``, ``run``, ``print(...)``."""
+
+    def __init__(self, kind, bound, relax=None):
+        self.kind, self.bound, self.relax = kind, bound, relax
+        self.name, self.settings = kind.__name__, dict(bound.arguments)
+        self.setup = next((v.setup for v in self._lines()), None)
+        if self.setup is None:
+            raise ProgramError('%s: give it a qubit, e.g. %s(setup.q1)' % (self.name, self.name))
+        self.line = next(self._lines())
+
+    def _lines(self):
+        for v in self.bound.arguments.values():
+            for x in v if isinstance(v, (list, tuple)) else [v]:
+                if isinstance(x, Line):
+                    yield x
+
+    def program(self, **scan):
+        """The program at one value of each scan (the first, unless given)."""
+        p = Program(self.setup, relax=self.relax, scan=scan)
+        with p:
+            self.kind.f(p, *self.bound.args, **self.bound.kwargs)
+        return p
+
+    def programs(self):
+        """[(scan values, program), ..]: one per combination of scanned values."""
+        first = self.program()
+        names = list(first.scans)
+        if not names:
+            return [({}, first)]
+        return [(dict(zip(names, v)), self.program(**dict(zip(names, v)))) for v in itertools.product(*first.scans.values())]
+
+    def description(self, **k):
+        """The low-level descriptions, one per program."""
+        return [p.description(**k) for _, p in self.programs()]
+
+    def draw(self, **k):
+        scan = {a: k.pop(a) for a in list(k) if a in self.program().scans}
+        return self.program(**scan).draw(title=k.pop('title', self.name), unit=self.kind.unit, **k)
+
+    def seconds(self, shots=None):
+        """How long it plays."""
+        n = shots or self.kind.shots
+        return sum(p.plan().seconds(n) for _, p in self.programs())
+
+    def __str__(self):
+        p = self.program()
+        return '%s on %s%s\n%s' % (self.name, self.line.name, ''.join('\nscan %s: %s' % (k, ', '.join(map(str, v[:12])) + (', ..' if len(v) > 12 else '')) for k, v in p.scans.items()), p)
+
+    __repr__ = __str__
+
+    def simulate(self, shots=None, **k):
+        """The same on the emulator with a simulated qubit: no board needed."""
+        return self.run(shots, on=Simulator(self.setup.image, dict(self.setup.simulated, **k.pop('qubit', {}))), **k)
+
+    def run(self, shots=None, rounds=None, live=True, on=None, keep_shots=None):
+        """Run it and analyse the result. live: show the average as it builds up (a function of a Result: call that instead). on: another runner than the setup's."""
+        on = on or self.setup.runner
+        if on is None:
+            raise ProgramError('this setup has no board: setup.runner = Board(client), or use .simulate()')
+        shots = int(shots or self.kind.shots)
+        keep = self.kind.keep_shots if keep_shots is None else keep_shots
+        ps = self.programs()
+        if rounds is None:
+            rounds = 1 if not live or keep or len(ps) > 1 or len(ps[0][1].sweeps) == 2 else min(10, max(1, shots // 50))
+        low = [_Lower(p) for _, p in ps]
+        cfgs = [x.desc(shots, rounds, keep) for x in low]
+        for (scan, p) in (ps[0], ps[-1]):                                        # refused here, in words, rather than on the board
+            p.plan()
+        r = Result(self, ps, low, shots)
+        show = live if callable(live) else Live() if live else None
+
+        def on_round(k, done, n, iq):
+            if show is not None:
+                r._partial(k, iq, (k + done / n) / len(ps))
+                show(r)
+        r._fill(on.run(cfgs, on_round))
+        r.analyse()
+        if show is not None and hasattr(show, 'finish'):
+            show.finish(r)
+        return r
+
+
+class Inline(Ready):
+    """A program written in one line, as an experiment."""
+
+    def __init__(self, chain, name, show, fit, relax):
+        k = Experiment(lambda p, q: None, show=show or 'auto')
+        k.__name__ = name
+        k.analyse = (lambda r: r.fit(fit) and None) if fit else None
+        self.chain = chain
+        super().__init__(k, k.__signature__.bind(chain._line), relax)
+
+    def program(self, **scan):
+        return self.chain.program(relax=self.relax)
+
+
+class _Fitter:
+    """r.fit('cosine') fits; afterwards r.fit.half_period are its values."""
+
+    def __init__(self, r):
+        self._r, self._last = r, None
+
+    def __call__(self, model, x=None, y=None, **k):
+        r = self._r
+        y = r.signal if y is None else np.asarray(y)
+        if y.ndim > 1 and x is None:
+            raise ProgramError('fit takes one curve; this result has the axes %s: give x= and y=' % ', '.join(r.axes))
+        self._last = Fit(model, r.x if x is None else x, y, **k)
+        self._last.y = y
+        return self._last
+
+    def __bool__(self):
+        return self._last is not None
+
+    def __getattr__(self, a):
+        if a.startswith('_'):
+            raise AttributeError(a)
+        if self._last is None:
+            raise AttributeError('nothing has been fitted yet: r.fit("cosine")')
+        return getattr(self._last, a)
+
+    def __repr__(self):
+        return repr(self._last) if self._last else 'no fit'
+
+
+class Result:
+    """What came back. ``axes`` {name: values}, ``x`` the last axis, ``iq`` complex averages in the order of the axes, ``signal`` (what ``show`` names),
+    ``population``, ``shots`` if kept, ``values`` from the analysis."""
+
+    def __init__(self, ready, ps, low, shots):
+        self.experiment, self.line, self.setup, self.n = ready.name, ready.line, ready.setup, shots
+        self._ready, self._low, self.raw = ready, low, []
+        self.values, self.proposals, self.fit, self.time = Values(), {}, _Fitter(self), datetime.datetime.now().isoformat(timespec='seconds')
+        p = ps[0][1]
+        self._scan = {k: np.array(v) if not isinstance(v[0], str) else np.array(v, object) for k, v in p.scans.items()}
+        self._sweeps = {s.name: s.values for s in p.sweeps}
+        self.axes = dict(self._scan, **self._sweeps)
+        self._shape = tuple(len(v) for v in self._sweeps.values())
+        self.iq = np.full((len(ps),) + self._shape, np.nan + 0j)
+        self.progress, self.shots, self.measured, self._snapshot = 0.0, None, {}, self.setup.to_dict()
+        final = p.items[-1]
+        r = final['line'].readout
+        self.unchanged = not final['m'].change and r.get('levels') is not None
+        self.levels = [complex(*z) for z in r['levels']] if r.get('levels') else None
+        self.text = str(ready)
+        self._fold()
+
+    def _fold(self):
+        s = tuple(len(v) for v in self._scan.values()) + self._shape
+        self.iq = self.iq.reshape(s)
+
+    def _partial(self, k, iq, frac):
+        self.iq.reshape((-1,) + self._shape)[k] = iq.reshape(self._shape)
+        self.progress = frac
+
+    def _fill(self, out):
+        self.raw = out
+        flat = self.iq.reshape((-1,) + self._shape)
+        names = [d['m'].name for d in self._ready.program().items if d['kind'] == 'measure']
+        reads = []
+        for k, d in enumerate(out):
+            flat[k] = (d['i'] + 1j * d['q']).reshape(self._shape)
+            if 'reads_i' in d:
+                reads.append((d['reads_i'] + 1j * d['reads_q']).reshape((-1,) + self._shape))
+        if 'x' in out[0] and self._low[0].axis and self._sweeps:
+            name = next(iter(self._sweeps))
+            self.axes[name] = self._sweeps[name] = self._low[0].played_axis(out[0]['x'])
+        if reads:
+            z = np.array(reads)
+            for j, n in enumerate(names):
+                self.measured[n or 'm%d' % (j + 1)] = z[:, j].reshape(self.iq.shape)
+        if all('si' in d for d in out):
+            s = [(d['si'] + 1j * d['sq']).reshape((-1,) + self._shape) for d in out]
+            self.shots = np.moveaxis(np.array(s), 1, -1).reshape(self.iq.shape + (-1,))     # the last axis counts shots
+        self.progress = 1.0
+
+    def __getitem__(self, name):
+        """The average of a named measurement, or an axis."""
+        if name in self.measured:
+            return self.measured[name]
+        if name in self.axes:
+            return self.axes[name]
+        raise KeyError('%r: there is %s' % (name, ', '.join(list(self.measured) + list(self.axes))))
+
+    @property
+    def x(self):
+        return list(self.axes.values())[-1] if self.axes else np.zeros(1)
+
+    @property
+    def population(self):
+        """Excited fraction, from the readout levels of the setup."""
+        if not self.unchanged:
+            raise ProgramError('no population: %s' % ('this experiment changes the readout' if self.levels else 'run readout_levels(%s) and apply it first' % self.line.name))
+        return self._pop(self.iq)
+
+    def _pop(self, z):
+        g, e = self.levels
+        return ((z - g) * np.conj(e - g)).real / abs(e - g) ** 2
+
+    def view(self, show):
+        """The data the way ``show`` names it."""
+        z = self.iq
+        if show == 'auto':
+            show = 'population' if self.unchanged else 'projected'
+        if show == 'population' and not self.unchanged:
+            show = 'projected'
+        if show == 'population':
+            return show, self._pop(z)
+        if show == 'amplitude':
+            return show, np.abs(z)
+        if show == 'phase':
+            return show, np.degrees(self._phase(z))
+        if show == 'quadratures':
+            return show, z
+        ok = z[np.isfinite(z)]
+        d = ok - ok.mean() if len(ok) else ok
+        a = np.angle(np.sum(d ** 2)) / 2 if len(ok) else 0.0
+        return 'projected', ((z - (ok.mean() if len(ok) else 0)) * np.exp(-1j * a)).real
+
+    def _phase(self, z):
+        ph = np.unwrap(np.angle(z))
+        if z.ndim == 1 and len(z) > 2:
+            n = np.arange(len(z))
+            ph = ph - np.polyval(np.polyfit(n, ph, 1), n)
+        return ph
+
+    @property
+    def signal(self):
+        return self.view(self._ready.kind.show if self._ready.kind.show in ('population', 'projected', 'amplitude', 'phase') else 'auto')[1]
+
+    def propose(self, path, value):
+        """In an analysis: a new value for the setup, e.g. ('pi.gain', 0.081) for this experiment's qubit. ``apply()`` writes it."""
+        self.proposals[path if path.split('.')[0] in {**self.setup.qubits, **self.setup.lines} else '%s.%s' % (self.line.name, path)] = value
+
+    def analyse(self, f=None):
+        """Run the analysis (again, or another one)."""
+        f = f or self._ready.kind.analyse
+        self.values, self.proposals = Values(), {}
+        if f is not None:
+            self.values.update(f(self) or {})
+        return self
+
+    @property
+    def ok(self):
+        return not self.fit or self.fit.ok
+
+    def apply(self, anyway=False):
+        """Put the proposed values into the setup (setup.save() keeps them). Refused when the fit is not to be trusted."""
+        if not self.proposals:
+            raise ProgramError('%s proposes nothing for the setup' % self.experiment)
+        if not self.ok and not anyway:
+            raise ProgramError('not applied: %s. Look at r.plot(); r.apply(anyway=True) does it all the same' % self.fit.why)
+        for k, v in self.proposals.items():
+            old = self.setup.set(k, v)
+            print('%s: %s -> %s' % (k, _short(old), _short(v)))
+        return self
+
+    def plot(self, ax=None, **k):
+        from .draw import plot
+        return plot(self, ax, **k)
+
+    def __repr__(self):
+        s = ['%s on %s, %d shots%s' % (self.experiment, self.line.name, self.n, '' if self.progress == 1 else ' (%.0f%% done)' % (100 * self.progress))]
+        if self.fit:
+            s.append('fit: %r' % self.fit)
+        s += ['%s = %s' % (k, _short(v)) for k, v in self.values.items()]
+        s += ['apply() sets %s: %s -> %s' % (k, _short(_old(self.setup, k)), _short(v)) for k, v in self.proposals.items()]
+        return '\n'.join(s)
+
+    def save(self, folder='data'):
+        """NAME.npz (axes, iq, shots, raw arrays) and NAME.json (program, setup at the time, values). Gives back the path without the ending."""
+        os.makedirs(folder, exist_ok=True)
+        base = os.path.join(folder, '%s_%s_%s' % (self.time.replace(':', '').replace('-', ''), self.experiment, self.line.name))
+        f, n = base, 1
+        while os.path.exists(f + '.npz'):
+            n += 1
+            f = '%s_%d' % (base, n)
+        a = {'axis_' + k: np.asarray(v, float) if np.asarray(v).dtype != object else np.array([str(x) for x in v]) for k, v in self.axes.items()}
+        a.update({'raw%d_%s' % (k, n): v for k, d in enumerate(self.raw) for n, v in d.items()})
+        np.savez(f + '.npz', iq=self.iq, **a, **({} if self.shots is None else dict(shots=self.shots)))
+        with open(f + '.json', 'w') as h:
+            json.dump(dict(experiment=self.experiment, qubit=self.line.name, time=self.time, shots=self.n, axes=list(self.axes), program=self.text, settings={k: str(v) for k, v in self._ready.settings.items()},
+                           description=self._ready.description(shots=self.n), setup=self._snapshot, values=_json(self.values), proposals=_json(self.proposals),
+                           fit=None if not self.fit else dict(model=str(self.fit.model), values=_json(self.fit.values), errors=_json(self.fit.err), ok=self.fit.ok)), h, indent=1)
+        return f
+
+
+def load(path):
+    """A saved result as (arrays, notes): dicts of what save() wrote."""
+    path = path[:-4] if path.endswith('.npz') else path
+    return dict(np.load(path + '.npz')), json.load(open(path + '.json'))
+
+
+def _old(setup, path):
+    a, *rest = path.split('.')
+    line = {**setup.lines, **setup.qubits}[a]
+    if rest[0] in ('freq', 'T1', 'tone'):
+        return getattr(line, rest[0])
+    if rest[0] == 'readout':
+        return line.readout.get(rest[1])
+    p = line.pulses.get(rest[0])
+    return p if len(rest) == 1 or p is None else getattr(p, rest[1])
+
+
+def _short(v):
+    if isinstance(v, (float, np.floating)):
+        return '%.6g' % v
+    if isinstance(v, (list, tuple, np.ndarray)) and len(v) < 5:
+        return '[%s]' % ', '.join(_short(x) for x in v)
+    return 'not set' if v is None else str(v)
+
+
+def _json(d):
+    def one(v):
+        if isinstance(v, Pulse):
+            return v.to_dict()
+        if isinstance(v, np.ndarray):
+            return v.tolist()
+        if isinstance(v, np.generic):
+            return v.item()
+        return [one(x) for x in v] if isinstance(v, (list, tuple)) else v
+    return {k: one(v) for k, v in d.items()}
+
+
+class Live:
+    """The preview: a figure that is drawn again after every round in a notebook, a line of text elsewhere."""
+
+    def __init__(self):
+        self.fig = self.handle = None
+        try:
+            from IPython import get_ipython
+            self.nb = getattr(get_ipython(), 'kernel', None) is not None
+        except ImportError:
+            self.nb = False
+
+    def __call__(self, r):
+        if self.nb:
+            from IPython.display import display
+            import matplotlib.pyplot as plt
+            if self.fig is None:
+                self.fig, self.ax = plt.subplots(figsize=(6, 3.6))
+            self.ax.clear()
+            r.plot(self.ax)
+            if self.handle is None:
+                self.handle = display(self.fig, display_id=True)
+            else:
+                self.handle.update(self.fig)
+        elif sys.stderr.isatty():
+            sys.stderr.write('\r%s: %3.0f%%' % (r.experiment, 100 * r.progress))
+
+    def finish(self, r):
+        if self.nb and self.fig is not None:
+            import matplotlib.pyplot as plt
+            self(r)
+            plt.close(self.fig)
+        elif sys.stderr.isatty():
+            sys.stderr.write('\r' + ' ' * 40 + '\r')

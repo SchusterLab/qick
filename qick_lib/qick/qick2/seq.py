@@ -354,6 +354,7 @@ class Compiler:
         v = lambda x: value(x, k, self.steps, k2, self.steps2)                    # noqa: E731
         ro, g = self.ro, self.g
         pulses, wins, decide, played, trigs, ledger, loops = [], [], [], {}, {}, {}, []      # ledger: (tone, cycle) -> phase, where a frame holds it
+        marks = []                                                               # (tone, start, cycles, name, conditional): for drawings
         ref = end = 0
 
         def trigger(s, at):
@@ -389,6 +390,7 @@ class Compiler:
                 for j, b in enumerate(s['order']):
                     t0 = at + (c * len(s['order']) + j) * slot
                     rec, upd = recs[b]
+                    marks.append((i, t0, rec[-1][0] + rec[-1][1]['dur'] // 16, '%s.%d' % (s['name'], b), False))
                     for q, (a0, p) in enumerate(rec):
                         if frames:
                             ledger[i, t0 + a0] = (p['phase'] + led[b]) % 2 ** 32
@@ -408,6 +410,7 @@ class Compiler:
         def play(t, s, at, only_if=None):
             """A pulse item at cycle `at`: its end. only_if: number of the window whose bit decides."""
             n, rec = record(t, s, at)
+            marks.append((t['index'], at, n, s['name'], only_if is not None))
             if only_if is None:
                 pulses.extend((t['index'], a0, p) for a0, p in rec)
             else:
@@ -545,7 +548,7 @@ class Compiler:
         if lead > LEAD:                                                          # sent early enough, and a shot's windows only once the last one's have run
             period = max(period, 2 * (max(int(np.ceil(x['t'] + x['length'])) for x in wins) // 2) + lead + 1000)
         self._check(pulses, decide, wins)
-        return dict(lead=lead, ledger=ledger, pulses=pulses, loops=loops, decide=decide, wins=wins, period=period, played=played, tags=tags,
+        return dict(lead=lead, ledger=ledger, pulses=pulses, loops=loops, decide=decide, wins=wins, period=period, played=played, tags=tags, marks=marks,
                     win_t=[(w['t'] - ref) / g for w in wins[-nw:]], win_length=wins[-1]['length'] / g)
 
     def _check(self, pulses, decide, wins):

@@ -68,6 +68,60 @@ def test_replay_lean_traces():
     assert 50 < nfault < len(cases) - 50 and npulses > 3000
 
 
+# --- passing over waits changes nothing --------------------------------------------------
+
+def _waits_case(rng, ledger):
+    """Random tables and commands with long waits in them: some clean, many with a fault."""
+    cfg = Cfg(ledger=ledger, nFrames=3)
+    tb = Tables(cfg)
+    n = [tb.pulse(freq=rng.getrandbits(32), phase=rng.getrandbits(32), gain=rng.randrange(30000), dur=16 * rng.choice([1, 3, 40]), frame=rng.randrange(3),
+                  inc=rng.getrandbits(32), when=rng.choice(['none', 'before', 'after', 'set']), toff=rng.choice([None, None, None, 1])) for _ in range(6)]
+    nb = 5
+    for b in range(nb):
+        L, k = rng.choice([30, 100, 700, 3000]), rng.choice([0, 1, 2, 5, 45])
+        dts = sorted(rng.sample(range(L), min(k, L)))
+        nxt = rng.choice([Stop(), Stop(), Fixed(rng.randrange(nb)), Lookup((0,), (rng.randrange(nb), None)), Loop(rng.randrange(3), rng.randrange(1, 4), rng.randrange(nb), None)])
+        tb.block([(rng.choice(n), d) for d in dts], length=L, reps=rng.choice([1, 1, 2, 4]), lvl=rng.choice([None, 0, 1]), next=nxt)
+    tb.step(1, 0, rng.choice([0, 2, 50]))
+    if ledger and rng.random() < 0.3:
+        tb.frame_load([1, 2, 3], [0, rng.randrange(9), 0])
+    inputs, t = {}, rng.randrange(5)
+    for _ in range(rng.randrange(1, 8)):
+        c = rng.choice(['start', 'at', 'at', 'slot', 'slot_at', 'frame', 'bus'])
+        i = inputs.setdefault(t, Inp(cmds=[], bus=[]))
+        late = rng.choice([-5, 0, 3, 40, 900, 5000])
+        if c == 'start':
+            i.cmds.append(Cmd.start(rng.randrange(nb)))
+        elif c == 'at':
+            i.cmds.append(Cmd.start_at(rng.randrange(nb), t + cfg.cnotice + late))
+        elif c == 'slot':
+            i.cmds.append(Cmd.slot(1, rng.randrange(60)))
+        elif c == 'slot_at':
+            i.cmds.append(Cmd.slot_at(1, rng.randrange(60), t + cfg.kE + late))
+        elif c == 'frame':
+            i.cmds.append(Cmd('frame', rng.randrange(3), rng.getrandbits(32)))
+        else:
+            i.bus.append((0, rng.random() < 0.5))
+        t += rng.choice([1, 20, 64, 65, 66, 200, 2500])
+    return tb, inputs, t + 6000
+
+
+@pytest.mark.parametrize("part", range(4))
+def test_passing_over_waits_changes_nothing(part):
+    rng, skipped, faults, pulses = random.Random(100 + part), 0, 0, 0
+    for _ in range(60):
+        tb, inputs, n = _waits_case(rng, rng.random() < 0.5)
+        a, b = Player(tb), Player(tb)
+        steps = []
+        step = b.step
+        b.step = lambda inp=None: (steps.append(0), step(inp))[1]
+        x, y = a.run(n, inputs, jump=False), b.run(n, inputs)
+        assert x.log == y.log and vars(x.flags) == vars(y.flags) and x.first == y.first and a.t == b.t == n
+        assert (a.frames, a.base, a.busy, a.hz) == (b.frames, b.base, b.busy, b.hz)
+        skipped, faults, pulses = skipped + n - len(steps), faults + x.flags.any(), pulses + len(x.pulses)
+    assert skipped > 100000 and 5 < faults < 58 and pulses > 200
+
+
 # --- a long RB-like sequence, a pulse every clock ---------------------------------------
 
 def test_rb_pulse_every_clock():
