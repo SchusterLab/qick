@@ -49,7 +49,7 @@ def _(r):
 # ------------------------------------------------------------------------------------------------ pulses
 @experiment
 def rabi(p, q, top=None, points=41, pulse='pi', before=None, after=None):
-    """Excitation against the gain of a pulse. The next transition up: rabi(q, pulse='pi_ef', before=q.pi(), after=q.pi())."""
+    """Excitation against the gain of a pulse. For the pi pulse it proposes the half pi pulse's gain too, in the ratio they had. The next transition up: rabi(q, pulse='pi_ef', before=q.pi(), after=q.pi())."""
     g = p.sweep('gain', 0, top or min(1.0, 2.5 * (q.pulse(pulse).gain or 0.1)), points)
     p.add(before)
     p.sync()
@@ -66,7 +66,11 @@ def _(r):
     first = (-f.phase % 180) / 360 / f.freq                                      # where the first turning point is. Not half the period: a line that saturates
     if first < 0.25 / f.freq:                                                    # turns the qubit less and less per gain
         first += 0.5 / f.freq
-    r.propose(name + '.gain', first * (0.5 if name == 'half' else 1))
+    new = first * (0.5 if name == 'half' else 1)
+    half, old = r.line.pulses.get('half'), r.line.pulses[name].gain if name in r.line.pulses else None
+    if name == 'pi' and half is not None and half.gain and old:                  # the half pi pulse goes with it, in the ratio they had
+        r.propose('half.gain', new * half.gain / old)
+    r.propose(name + '.gain', new)
     return dict(first_maximum=first)
 
 
@@ -202,7 +206,7 @@ def _(r):
 # ------------------------------------------------------------------------------------------------ readout and reset
 @experiment(show='shots', shots=4000, keep_shots=True)
 def readout_levels(p, q):
-    """Single shots after nothing and after a pi pulse: the readout's phase, threshold, levels and fidelity."""
+    """Single shots after nothing and after a pi pulse: the readout's phase, threshold, levels and fidelity. Calibrate the pi pulse first (rabi): 'excited' is defined as what it makes."""
     if p.scan('state', GE) == 'e':
         q.pi()
     p.sync()
@@ -321,7 +325,7 @@ def chevron(p, q, line, span=2.0, top=1 * us, points=21, lengths=31, gain=None, 
 def mode_t1(p, q, top=500 * us, points=41, before=None, after=None):
     """Lifetime of a mode: ``before`` puts an excitation in, ``after`` takes it back to the qubit."""
     if before is None or after is None:
-        raise ProgramError('mode_t1 needs before= and after=, e.g. before=q.pi().sync().on(s4).swap(), after=s4.swap()')
+        raise ProgramError('mode_t1 needs before= and after=, e.g. before=q.pi().then(s4).swap(), after=s4.swap()')
     t = p.sweep('time', 0, top, points)
     p.add(before)
     p.wait(t)

@@ -736,3 +736,40 @@ def test_silence_is_broken(S):
     assert S.q2.readout["freq"] == 751.0 and S.tones["coupler.a"] == ["s4", "s5"] and S.inputs == ["ro0"]
     with pytest.raises(ProgramError, match="unknown setting lenght"):
         S.set("q2.readout", dict(lenght=1.0))
+
+
+def test_a_program_uses_the_setup_as_it_is_when_it_runs(S):
+    """However it was written: one line, a with block, a train, a drive behind."""
+    q = S.q1
+    line = q.half().sync().measure()
+    with Program() as block:
+        q.pi(phase=90)
+        with block.behind(S.q2, gain=0.01):
+            block.wait(50 * ns)
+        block.train([(S.s4, "swap"), (S.s5, S.s5.swap)], 2, 0.1)
+        block.sync()
+        q.measure()
+    fixed = q.half.but(gain=0.01)().sync().measure()
+    block.times()
+    for k, v in {"q1.half.gain": 0.06, "q1.pi.gain": 0.09, "q1.freq": 3570.0, "q2.freq": 3410.0, "s5.swap.gain": 0.2, "s4.freq": 900.0}.items():
+        S.set(k, v)
+    near = lambda x, v: abs(x - v) < 1e-3                                         # noqa: E731
+    a = line.times()[0]
+    assert near(a["gain"], 0.06) and near(a["freq"], 3570)
+    t = {x["plays"] + x["line"]: x for x in block.times()}
+    assert near(t["piq1"]["gain"], 0.09) and t["piq1"]["phase"] == 90 and near(t["piq1"]["freq"], 3570)
+    assert near(t["swaps5"]["gain"], 0.2) and near(t["swaps4"]["freq"], 900) and near(next(x for x in block.times() if x["line"] == "q2")["freq"], 3410)
+    assert near(fixed.times()[0]["gain"], 0.01)                                  # what was changed by hand stays
+
+
+def test_small_mistakes_of_newcomers(S):
+    q = S.q1
+    with pytest.raises(ProgramError, match="two axes are called 'x'"):
+        q.pi(gain=sweep(0, 0.1, 5), phase=sweep(0, 360, 9)).sync().measure().times()
+    with pytest.raises(ProgramError, match="nothing before it"):
+        q.sync()
+    assert q.readout.freq == 750.1 and q.readout.ringdown is None
+    x = q.half().wait(t := sweep(0, 2, 5, "t")).half(phase=360 * t + 5).sync().measure().times()
+    assert x[1]["swept"] == ["phase"] and x[1]["phase"] == 5 and "5.0*" in str(x)
+    r = ex.rabi(q).simulate(300, live=False)
+    assert r.proposals["q1.half.gain"] == pytest.approx(r.proposals["q1.pi.gain"] / 2)

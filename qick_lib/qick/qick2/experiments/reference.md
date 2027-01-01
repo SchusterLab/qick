@@ -10,7 +10,7 @@ Each gives an experiment: `.draw()`, `.times()`, `.simulate()`, `.run()`. All ta
 
 - `ex.resonator(q, span=5.0, points=101, excited=False)`: Readout resonator: signal against the readout frequency.
 - `ex.spectroscopy(q, span=20.0, points=101, length=10.0, gain=0.01, center=None, before=None, after=None)`: Qubit line: a long weak pulse, its frequency swept. Another transition: center=3420, before=q.pi(), after=q.pi().
-- `ex.rabi(q, top=None, points=41, pulse='pi', before=None, after=None)`: Excitation against the gain of a pulse. The next transition up: rabi(q, pulse='pi_ef', before=q.pi(), after=q.pi()).
+- `ex.rabi(q, top=None, points=41, pulse='pi', before=None, after=None)`: Excitation against the gain of a pulse. For the pi pulse it proposes the half pi pulse's gain too, in the ratio they had. The next transition up: rabi(q, pulse='pi_ef', before=q.pi(), after=q.pi()).
 - `ex.rabi_length(q, top=1.0, points=51, gain=0.05, sigma=0.005, freq=None)`: Excitation against the length of a flat-topped pulse.
 - `ex.fine_gain(q, pulses=8, points=31, pulse='pi')`: The gain of the pi pulse, from many of them in a row: an error adds up. `pulses` is even.
 - `ex.drag(q, values=None, pairs=8, pulse='pi')`: DRAG: pairs of pi and -pi, whose remaining error is smallest at the right value.
@@ -18,7 +18,7 @@ Each gives an experiment: `.draw()`, `.times()`, `.simulate()`, `.run()`. All ta
 - `ex.t1(q, top=None, points=41)`: Decay of the excited state.
 - `ex.ramsey(q, top=20.0, points=81, detuning=0.5)`: Two half pi pulses; the second turns with the time, which looks like a detuning (MHz).
 - `ex.echo(q, top=40.0, points=41, pulses=1)`: Hahn echo; with more pulses CPMG. The time is the whole time between the half pi pulses.
-- `ex.readout_levels(q)`: Single shots after nothing and after a pi pulse: the readout's phase, threshold, levels and fidelity.
+- `ex.readout_levels(q)`: Single shots after nothing and after a pi pulse: the readout's phase, threshold, levels and fidelity. Calibrate the pi pulse first (rabi): 'excited' is defined as what it makes.
 - `ex.reset_check(q, rounds=1)`: What a reset leaves, starting in g and in e, without it and with it.
 - `ex.rb(q, depths=(1, 10, 25, 50, 100, 200), sequences=8, others=(), seed=1)`: Randomized benchmarking. `others`: qubits that run random sequences of their own at the same time; the one that is read is `q`.
 - `ex.chevron(q, line, span=2.0, top=1.0, points=21, lengths=31, gain=None, sigma=0.005, before=None, after=None)`: A swap: what is left in the qubit against the frequency and the length of a drive on `line`. before, after: one-line programs, e.g. q.pi().
@@ -59,8 +59,9 @@ Readout settings: `delay`, `freq`, `gain`, `input`, `length`, `levels`, `phase`,
 - `(..).reset(rounds=1)`: Measure, and flip the qubit if it was excited; a sync of its drive and readout on both sides.
 - `(..).sync(*lines)`: What follows starts when everything before it has ended, on every line (or on those given).
 - `(..).turn(angle)`: What this line plays from here on is turned by so many degrees more (a virtual Z).
-- `(..).then(line=None)`: A sync, and on with that line: q1.pi().then(s4).swap().then(q1).measure().
-- `(..).on(line)`: Go on with another line. It plays at the same time, unless there is a `.sync()` between. Lines on one tone cannot: they take turns, and a warning says so.
+- `(..).then(line=None)`: When everything before has ended, on every line: a sync, and on with that line. q1.pi().then(s4).swap().then(q1).measure().
+- `(..).beside(line)`: Go on with another line that plays at the same time as what was before: both start from the last sync. (After a sync: simply goes on with that line.) Lines on one tone cannot: they take turns, and a warning says so.
+- `(..).on(line)`: Go on with another line that plays at the same time as what was before: both start from the last sync. (After a sync: simply goes on with that line.) Lines on one tone cannot: they take turns, and a warning says so.
 - `(..).train(pulses, cycles, slot, phase_steps=None)`: Pulses in turn, one per slot, the whole list `cycles` times (Program.train).
 - `(..).repeat(n)`: All of it, n times.
 - `(..).experiment(name='program', show=None, fit=None, relax=None)`: The same as an experiment: with what to show while it runs, and a fit.
@@ -135,7 +136,7 @@ What came back. `axes` {name: values}, `x` the last axis, `iq` complex averages 
 
 ## The timetable
 
-A list of dicts, one per pulse and recording window, in order of time: `start`, `end` (us), `tone`, `line`, `plays`, `gain`, `phase` (deg), `freq` (MHz) and `when`: '' always, 'e' or 'g': only for that outcome. `print(...)` shows it as a table; `of('s4')` keeps one line's.
+A list of dicts, one per pulse and recording window, in order of time: `start`, `end` (us), `tone`, `line`, `plays`, `gain`, `phase` (deg), `freq` (MHz), `when`: '' always, 'e' or 'g': only for that outcome, and `swept`: which of gain, phase and freq change in the sweep (a * in the table). `print(...)` shows it as a table; `of('s4')` keeps one line's.
 
 ## Fits
 

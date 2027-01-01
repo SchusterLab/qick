@@ -41,17 +41,21 @@ e.draw()
 Then run it on the simulator, and look at the result:
 
 ```python
-ex.readout_levels(q1).simulate().apply()     # once: what excited and not excited look like
 r = e.simulate(shots=500)
 r.plot()
 print(r)
 ```
 
-The last line says what it would change in the setup. Nothing changes until you say so:
+The last lines say what it would change in the setup: the gain of `pi`, and of `half` with it. Nothing changes until you say so:
 
 ```python
 r.apply()
-setup.set('q1.half.gain', q1.pi.gain / 2)
+```
+
+Now that the pi pulse is right, show the setup what excited and not excited look like. From here on results are populations:
+
+```python
+ex.readout_levels(q1).simulate().apply()
 ```
 
 ## 2. Write your own
@@ -108,7 +112,7 @@ mine.add('s4', tone='coupler.a', freq=868.6, pulses=dict(swap=flat_top(60*ns, si
 mine
 ```
 
-Anything with a `readout` can be measured. Everything else is a line: a storage mode, a sideband, a coupler. Change a value with `mine.set('q1.pi.gain', 0.09)`, keep the setup with `mine.save('mine.json')`, and get it back with `ex.Setup.load('mine.json')`.
+`T1` sets how long to wait between shots. Anything with a `readout` can be measured. Everything else is a line: a storage mode, a sideband, a coupler. Change a value with `mine.set('q1.pi.gain', 0.09)`, keep the setup with `mine.save('mine.json')`, and get it back with `ex.Setup.load('mine.json')`. To try your setup on the simulator, say what the simulated qubit is like: `mine.simulated.update(f_q=3563.9, pi_amp=0.08, sigma_us=0.035, t1=40, t2=30)`.
 
 The usual order for a new qubit: `resonator`, `spectroscopy`, `rabi`, `readout_levels`, `ramsey`, `fine_gain`. Apply each before the next.
 

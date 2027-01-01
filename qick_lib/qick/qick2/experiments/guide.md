@@ -48,12 +48,13 @@ print(r)
 
 The analysis proposes values. They go into the setup only when you apply them. A fit that can't be trusted is refused: too much scatter, an optimum outside the scan, less than half a period.
 
+The half pi pulse goes with it, in the ratio the two had.
+
 ```python
 r.apply()
-setup.set('q1.half.gain', q1.pi.gain / 2)
 ```
 
-Calibrate the readout once, and from then on results are populations, and the board can tell excited from not:
+Calibrate the readout once the pi pulse is right, since that defines what excited means, and from then on results are populations, and the board can tell excited from not:
 
 ```python
 r = ex.readout_levels(q1).simulate()
@@ -137,7 +138,7 @@ r.plot()
 print(r)
 ```
 
-`.on(setup.s7)` goes on with another line, beside the first (if both are on one tone they can only take turns, and a warning says so), `.then(setup.s4)` goes on with it after everything before has ended, `.repeat(8)` repeats, `a + b` joins two.
+`.beside(setup.s7)` goes on with another line at the same time as the first (if both are on one tone they can only take turns, and a warning says so), `.then(setup.s4)` goes on with it after everything before has ended, `.repeat(8)` repeats, `a + b` joins two.
 
 ## Your own experiment
 

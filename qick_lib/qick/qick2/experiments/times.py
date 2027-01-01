@@ -4,7 +4,7 @@ import numpy as np
 
 class Times(list):
     """A list of dicts, one per pulse and recording window, in order of time: ``start``, ``end`` (us), ``tone``, ``line``, ``plays``, ``gain``, ``phase`` (deg),
-    ``freq`` (MHz) and ``when``: '' always, 'e' or 'g': only for that outcome. ``print(...)`` shows it as a table; ``of('s4')`` keeps one line's."""
+    ``freq`` (MHz), ``when``: '' always, 'e' or 'g': only for that outcome, and ``swept``: which of gain, phase and freq change in the sweep (a * in the table). ``print(...)`` shows it as a table; ``of('s4')`` keeps one line's."""
     head = ''
 
     def of(self, line):
@@ -17,7 +17,7 @@ class Times(list):
     def __str__(self, most=60):
         rows = [('start us', 'end us', 'tone', 'line', 'plays', 'gain', 'phase', 'MHz')]
         for x in self:
-            num = lambda k, f: '' if x[k] is None else f % x[k]                  # noqa: E731
+            num = lambda k, f: '' if x[k] is None else f % x[k] + ('*' if k in x['swept'] else '')                  # noqa: E731
             rows.append(('%.4f' % x['start'], '%.4f' % x['end'], x['tone'], x['line'], x['plays'] + (' if ' + x['when'] if x['when'] else ''),
                          num('gain', '%.4g'), num('phase', '%.1f'), num('freq', '%.3f')))
         cut = len(rows) - 1 > most
@@ -32,9 +32,21 @@ class Times(list):
 
 
 def times(p, at=1.0):
-    """The timetable of a program at one point of its sweep, 0 (first) to 1 (last)."""
+    """The timetable of a program at one point of its sweep, 0 (first) to 1 (last; of two sweeps the second runs inside the first)."""
     plan = p.plan()
-    g, k = plan.c.g, int(round(at * (len(plan.rows) - 1)))
+    out, n2 = _row(p, plan, at), p.sweeps[1].points if len(p.sweeps) == 2 else 1
+    for x in out:
+        x['swept'] = []
+    for k in {0, 1, n2} if p.sweeps else ():                                     # against the first points: an end of a sweep alone can hide it (360 degrees)
+        for x, y, z in zip(out, _row(p, plan, k=k), _row(p, plan, k=0)):
+            x['swept'] += [f for f in ('gain', 'phase', 'freq') if y[f] is not None and z[f] is not None and abs(y[f] - z[f]) > 1e-6 and f not in x['swept']]
+    if any(x['swept'] for x in out):
+        out.head += '; * changes in the sweep'
+    return out
+
+
+def _row(p, plan, at=1.0, k=None):
+    g, k = plan.c.g, int(round(at * (len(plan.rows) - 1))) if k is None else min(k, len(plan.rows) - 1)
     r, tones, read = plan.rows[k], p.setup.desc['tones'], plan.c.read['index']
     reads = [d for d in p.items if d['kind'] == 'measure']
     trains, n = {}, 0
