@@ -39,7 +39,7 @@ print(r)
 print(r.fit.ok, r.population[:3])
 ```
 
-`run()` is `simulate()` on the board. Check `r.fit.ok` before you use a fitted value; `r.apply()` refuses an untrusted one.
+`run()` is `simulate()` on the board. Say what the run is for: `run(title='T1 of q1 after the warm-up')`, not only which experiment it is; labdev shows it and refuses jobs without a description. Check `r.fit.ok` before you use a fitted value; `r.apply()` refuses an untrusted one.
 
 ## How to say it
 

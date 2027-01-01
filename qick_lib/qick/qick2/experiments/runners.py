@@ -213,9 +213,10 @@ class Labdev:
     def _py(self, fn, *a, **k):
         return json.loads(self._ask('/api/py', dict(fn=fn, args=list(a), kwargs=k, files={}), timeout=400, again=fn in ('wait', 'cancel')))
 
-    def submit(self, _job, **params):
-        """One labdev job of its own library (not an experiment of ours), at the version the setup runs: its number."""
-        return self._py('submit', self.setup, _job, params, **({'session': self.session} if self.session else {}))
+    def submit(self, _job, about=None, **params):
+        """One labdev job of its own library (not an experiment of ours), at the version the setup runs: its number. about: what it is for, which labdev asks of every job (120 characters)."""
+        about = ' '.join(str(about or params.get('title') or _job).split())
+        return self._py('submit', self.setup, _job, params, description=about if len(about) <= 120 else about[:117] + '...', **({'session': self.session} if self.session else {}))
 
     def wait(self, job, look=None):
         """The job's row once it is done; its error is raised. look(k, done, rounds, iq) gets the running averages, where the board's server sends them.
@@ -247,7 +248,7 @@ class Labdev:
 
     def load(self, image):
         """Load an image of the board's store: 'bf5-trig' for QICK II, another name to go back."""
-        r = self.wait(self.submit('qmeas.boardjobs:board_mode', to='qick', image=image))
+        r = self.wait(self.submit('qmeas.boardjobs:board_mode', about='Load the image %s for QICK II programs, or put back the usual one' % image, to='qick', image=image))
         return r.get('summary')
 
     def _cli(self, *words):

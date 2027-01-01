@@ -24,7 +24,7 @@ import sys
 
 import numpy as np
 
-from .core import ends, pick, Line, Program, ProgramError, Pulse, Setup, _Lower
+from .core import ends, pick, Line, Program, ProgramError, Pulse, Setup, _Lower, _say
 from .fits import Fit, Values, number
 from .runners import Simulator
 
@@ -141,6 +141,11 @@ class Ready:
             q.readout.clear()
             q.readout.update(mine)
 
+    def _says(self, p):
+        """What runs, when nobody said what for: rabi on q1: gain 0 to 0.275, 41 points."""
+        axes = ['%s %g to %g, %d points' % (s.name, s.start, s.stop, s.points) for s in p.sweeps] + ['%d values of %s' % (len(v), k) for k, v in p.scans.items()]
+        return '%s on %s: %s' % (self.name.replace('_', ' ') if self.name != 'program' else 'QICK II program', self.line.name, '; '.join(axes) or ', '.join(dict.fromkeys(_say(d) for d in p.items if d['kind'] in ('pulse', 'train')))[:80] or 'single point')
+
     def _unanswered(self, qubit):
         """Say which lines the one simulated qubit takes no notice of."""
         import warnings
@@ -158,7 +163,7 @@ class Ready:
                           % (q['f_q'], ', '.join(names)), stacklevel=3)
 
     def run(self, shots=None, rounds=None, live=True, on=None, keep_shots=None, title=None):
-        """Run it and analyse the result. title: a few words that labdev shows for the run. live: show the average as it builds up (a function of a Result: call that instead). on: another runner than the setup's."""
+        """Run it and analyse the result. title: what this run is for, in a few words ("T1 of q1 after the warm-up"): labdev asks that of every job and shows it in its lists. Without one it says what runs. live: show the average as it builds up (a function of a Result: call that instead). on: another runner than the setup's."""
         on = on or self.setup.runner
         if on is None:
             raise ProgramError('this setup has no board: use .simulate(), or give it one: setup.board = dict(setup=.., image=..)')
@@ -179,7 +184,7 @@ class Ready:
                 r._partial(k, iq, (k + done / n) / len(ps))
                 show(r)
         if hasattr(on, 'title'):
-            on.title = title or '%s on %s' % (self.name.replace('_', ' '), self.line.name)
+            on.title = title or self._says(ps[0][1])
         setters = ps[0][1].setters
         if setters and not isinstance(on, Simulator):                            # instruments that move with a scan: one value after the other
             out, now = [], {}

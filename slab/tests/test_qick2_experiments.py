@@ -676,7 +676,7 @@ def test_labdev_runner():
     got = []
     out = r.run([dict(reps=10, rounds=2)], lambda *a: got.append(a[:3]))
     assert out[0]['i'].tolist() == [1, 1] and got == [(0, 1, 2), (0, 2, 2)] and r.last.endswith('/run/cabc1')
-    assert seen[0][1]['args'][2]['image'] == 'i' and seen[0][1]['kwargs'] == dict(session='s') and seen[-1][1]['add'] == ['qick2']
+    assert seen[0][1]['args'][2]['image'] == 'i' and seen[0][1]['kwargs'] == dict(session='s', description='QICK II program') and seen[-1][1]['add'] == ['qick2']
     trouble['fail'] = 1
     with pytest.raises(ex.RunError, match='the board is cold'):
         r.run([dict(reps=10)])

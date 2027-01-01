@@ -124,7 +124,7 @@ The same program, `run()` instead of `simulate()`. The setup has to name its boa
 setup.board = dict(setup='bf5', image='bf5-trig', home='v2l')   # home: the image to put back afterwards
 setup.start(hours=2)                         # reserves the board and loads the image
 ex.readout_levels(setup.q1).run().apply()    # after every load: the readout's phase has changed
-r = ramsey.run(1000, fit='ramsey')
+r = ramsey.run(1000, fit='ramsey', title='Ramsey of q1 after the new LO power')     # what it is for, a few words
 setup.runner.last                            # the run's page
 setup.finish()                               # puts the other image back and frees the board
 ```
