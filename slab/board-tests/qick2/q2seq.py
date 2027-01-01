@@ -271,7 +271,7 @@ class Fake:
         def plays(i, e):
             x = (i, e['T'])
             return x in need[1] and bits.get(need[1][x]) == 1 if e.get('one') else x not in need[0] or bits.get(need[0][x]) == 0
-        ev = [dict(e) for i in tones for e in mine.get(i, []) if t0 <= e['T'] < t1 and plays(i, e)]
+        ev = [dict(e, mem=self.sims[i].env) if i in self.sims else dict(e) for i in tones for e in mine.get(i, []) if t0 <= e['T'] < t1 and plays(i, e)]
         key = (id(r), upto, last, tuple(sorted((e['T'], bool(e.get('one'))) for e in ev)))
         if key not in self.__dict__.setdefault('_pe', {}):
             i = tones[0]

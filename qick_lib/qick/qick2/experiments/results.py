@@ -141,6 +141,35 @@ class Ready:
             q.readout.clear()
             q.readout.update(mine)
 
+    def collect(self, run, on=None):
+        """The result of a run that labdev keeps (its code or link), read and analysed again: of this experiment with the same settings. A job that was
+        cancelled gives the values of the scan it had finished."""
+        on, ps = on or self.setup.runner, self.programs()
+        out = on.fetch(run, len(ps))
+        n = next((k for k, o in enumerate(out) if o is None), len(out))
+        if not n:
+            raise ProgramError('run %s had finished nothing' % run)
+        if n < len(ps):
+            if len(ps[0][1].scans) != 1:                                         # an inner scan only ever whole
+                inner = len(ps) // len(next(iter(ps[0][1].scans.values())))
+                n -= n % inner
+                if not n:
+                    raise ProgramError('run %s had not finished one value of %s' % (run, next(iter(ps[0][1].scans))))
+            else:
+                inner = 1
+            first = next(iter(ps[0][1].scans))
+            for _, p in ps:
+                p.scans[first] = p.scans[first][:n // inner]
+                if first in p.labels:
+                    p.labels[first] = p.labels[first][:n // inner]
+        ps = ps[:n]
+        low = [_Lower(p) for _, p in ps]
+        for x in low:
+            x.desc(self.kind.shots, 1, self.kind.keep_shots)
+        r = Result(self, ps, low, self.kind.shots)
+        r._fill(out[:n])
+        return r.analyse()
+
     def _says(self, p):
         """What runs, when nobody said what for: rabi on q1: gain 0 to 0.275, 41 points."""
         axes = ['%s %g to %g, %d points' % (s.name, s.start, s.stop, s.points) for s in p.sweeps] + ['%d values of %s' % (len(v), k) for k, v in p.scans.items()]

@@ -326,10 +326,10 @@ class QubitSim:
               + (ev['frate'] * (k * (k - 1) // 2)) % c.emask) % c.emask // R
         th = np.array([float(x) for x in th])
         g = np.clip(np.array([(ev['gain'] * R + ev['grate'] * int(x)) // R for x in k], dtype=float), -32768, 32767)
-        a0 = 16 * ev['env']
+        a0, env = 16 * ev['env'], ev.get('mem', self.env)       # mem: the envelope memory of another tone
         E = np.zeros(n, dtype=complex)
-        m = max(0, min(n, len(self.env) - a0))
-        E[:m] = self.env[a0:a0 + m]
+        m = max(0, min(n, len(env) - a0))
+        E[:m] = env[a0:a0 + m]
         ph_q = np.fmod(self.fqw * (ev['tAbs'] - t_ref + np.arange(n, dtype=float)), 2 ** 32)
         return g / 32767.0 * E / 32767.0 * np.exp(2j * np.pi * (th - ph_q) / 2 ** 32)
 
@@ -345,7 +345,7 @@ class QubitSim:
         is a rotation about z of the three levels)."""
         if ev['frate'] == 0 and ev['grate'] == 0:
             cache = self.__dict__.setdefault('_ucache', {})
-            key = (ev['gain'], ev['env'], ev['dur'], ev['freq'])
+            key = (ev['gain'], ev['env'], ev['dur'], ev['freq'], id(ev.get('mem')))
             phi = self._phi(ev, t_ref)
             if key in cache:
                 U0, phi0 = cache[key]
@@ -357,7 +357,10 @@ class QubitSim:
         return self._pulse_unitary(ev, t_ref)
 
     def _pulse_unitary(self, ev, t_ref):
-        e = self.eps(ev, t_ref)
+        return self._unitary(self.eps(ev, t_ref))
+
+    def _unitary(self, e):
+        """The unitary of a drive given sample by sample."""
         s = self.step
         m = len(e) // s
         e = e[:m * s].reshape(m, s).mean(axis=1)
@@ -422,8 +425,26 @@ class QubitSim:
             evs = sorted(events, key=lambda e: e['tAbs'])
             t_ref = evs[0]['tAbs']
             t = t_ref
+            ends = lambda ev: ev['tAbs'] + 16 * ((ev['dur'] + 15) // 16)                 # noqa: E731
+            groups = []                                         # pulses of several tones that overlap act together: their drives add
             for ev in evs:
+                if groups and ev['tAbs'] < max(map(ends, groups[-1])):
+                    groups[-1].append(ev)
+                else:
+                    groups.append([ev])
+            for group in groups:
+                ev = group[0]
                 rho = self.wait(rho, (ev['tAbs'] - t) / self.fs)
+                if len(group) > 1:
+                    t = max(map(ends, group))
+                    e = np.zeros(int(t - ev['tAbs']), dtype=complex)
+                    for x in group:
+                        k = int(x['tAbs'] - ev['tAbs'])
+                        y = self.eps(x, t_ref)
+                        e[k:k + len(y)] += y
+                    U = self._unitary(e)
+                    rho = self.decay(U @ rho @ np.conj(U.T), len(e) / self.fs)
+                    continue
                 if ev['gain'] != 0 or ev['grate'] != 0:
                     U = self.pulse_unitary(ev, t_ref)
                     rho = U @ rho @ np.conj(U.T)

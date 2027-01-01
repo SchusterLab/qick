@@ -105,6 +105,7 @@ Readout settings: `delay`, `freq`, `gain`, `input`, `length`, `levels`, `phase`,
 - `e.times(at=1.0, **scan)`: The timetable (Program.times), at one value of each scan: e.times(N=4).
 - `e.seconds(shots=None)`: How long it plays.
 - `e.simulate(shots=None, **k)`: The same on the emulator with a simulated qubit: no board needed. A setup calibrated on a board reads the simulated qubit with the calibration under simulated['readout'], made once: readout_levels(q).simulate().apply() on a copy, here done by itself.
+- `e.collect(run, on=None)`: The result of a run that labdev keeps (its code or link), read and analysed again: of this experiment with the same settings. A job that was cancelled gives the values of the scan it had finished.
 - `e.run(shots=None, rounds=None, live=True, on=None, keep_shots=None, title=None)`: Run it and analyse the result. title: what this run is for, in a few words ("T1 of q1 after the warm-up"): labdev asks that of every job and shows it in its lists. Without one it says what runs. live: show the average as it builds up (a function of a Result: call that instead). on: another runner than the setup's.
 
 `show=` is one of:

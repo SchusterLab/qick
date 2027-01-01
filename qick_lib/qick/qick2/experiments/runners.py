@@ -240,6 +240,7 @@ class Labdev:
                     break
         except KeyboardInterrupt:
             self._py('cancel', job)
+            print('labdev job %s is cancelled. What it had finished is kept: find its run on the setup\'s page, then experiment.collect(\'RUN\')' % job)
             raise
         self.jobs.append(r.get('code') or job)
         if r['status'] != 'done':
@@ -284,15 +285,24 @@ class Labdev:
         z = pack(cfgs)
         r = self.wait(self.submit('qmeas.boardjobs:board_run', title=self.title or 'QICK II program', entry='q2seq', args=['--cfg', 'z:' + z] + self.cards, timeout_s=self.timeout, **({'image': self.image} if self.image else {})), on_round)
         code = r.get('code') or r['id']
-        self.last = '%s/run/%s' % ((self._env.get('LABDEV_URL') or self.URL).rstrip('/'), code)
-        a = json.loads(self._ask('/api/runs/%s/data?max_points=100000000' % code, timeout=300, late=90))['arrays']
+        out = self.fetch(code, len(cfgs))
         if self.tags:
             self._ask('/api/runs/%s/tags' % code, dict(add=self.tags, remove=[]), again=True)
+        if None in [o if o is None else 1 for o in out]:
+            raise RunError('run %s has no result %d: see %s' % (code, [o is None for o in out].index(True), self.last))
+        return out
+
+    def fetch(self, code, n):
+        """The results of a run that labdev keeps, one per program; None for those it did not get to (a job that was cancelled)."""
+        code = str(code).rstrip('/').rsplit('/', 1)[-1]
+        self.last = '%s/run/%s' % ((self._env.get('LABDEV_URL') or self.URL).rstrip('/'), code)
+        a = json.loads(self._ask('/api/runs/%s/data?max_points=100000000' % code, timeout=300, late=90))['arrays']
         out = []
-        for k in range(len(cfgs)):
+        for k in range(n):
             v = a.get('file__seq_%d.npz' % k)
             if v is None:
-                raise RunError('run %s has no result %d: see %s' % (code, k, self.last))
+                out.append(None)
+                continue
             v = v.get('values', v.get('data')) if isinstance(v, dict) else v
             out.append(dict(np.load(io.BytesIO(bytes(v)))))
         return out

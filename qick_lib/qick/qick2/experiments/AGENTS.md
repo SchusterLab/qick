@@ -56,6 +56,7 @@ print(r.fit.ok, r.population[:3])
 | a virtual Z | `q1.turn(90)` |
 | if excited | `with p.if_(m.excited):`, otherwise `with p.else_():` |
 | reset | `q1.reset()` |
+| a long scan that may be stopped | `p.scan` outside, `p.sweep` inside; `labdev cancel` keeps what is finished, `r = e.collect('RUN')` reads it |
 
 A `with` block for programs with structure:
 

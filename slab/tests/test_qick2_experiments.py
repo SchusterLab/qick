@@ -773,3 +773,43 @@ def test_small_mistakes_of_newcomers(S):
     assert x[1]["swept"] == ["phase"] and x[1]["phase"] == 5 and "5.0*" in str(x)
     r = ex.rabi(q).simulate(300, live=False)
     assert r.proposals["q1.half.gain"] == pytest.approx(r.proposals["q1.pi.gain"] / 2)
+
+
+def test_the_simulated_qubit_hears_tones_together(S):
+    """Pulses of two tones that overlap add up, and each tone plays its own shape."""
+    S.lines["x"] = ex.core.Line(S, "x", dict(tone="manipulate.m1", freq=3563.7))
+    q, x = S.q1, S.lines["x"]
+    S.set("q1.freq", 3563.7)
+    half = gauss(35 * ns, gain=0.04)
+    both = q.play(half).beside(x).play(half).sync().on(q).measure().simulate(300, live=False)
+    assert both.population > 0.95                                                # two halves at once are a pi pulse
+    against = q.play(half).beside(x).play(half, phase=180).sync().on(q).measure().simulate(300, live=False)
+    assert against.population < 0.05                                             # and cancel with opposite phase
+    other = q.play(const(20 * ns, gain=0.0001)).then(x).play(half).play(half).then(q).measure().simulate(300, live=False)
+    assert other.population > 0.95                                               # the Gaussian is found in x's memory, not in q1's
+    far = q.pi().then(x).play(flat_top(1 * us, sigma=25 * ns, gain=0.05), freq=3603.7).beside(S.s4).play(flat_top(1 * us, sigma=25 * ns, gain=0.05)).then(q).measure()
+    assert far.simulate(300, live=False).population > 0.9                        # two drives that hit nothing leave the qubit alone
+
+
+def test_a_stopped_job_keeps_what_it_finished(S):
+    @ex.experiment(show="quadratures", shots=20)
+    def two(p, q, outer=(10, 20, 30), inner=None):
+        n = p.scan("outer", outer)
+        m = p.scan("inner", inner) if inner else 0
+        q.pi(gain=p.sweep("gain", 0, 0.1, 4))
+        p.wait((n + m) * ns)
+        q.measure()
+
+    class Kept:
+        def __init__(self, n):
+            self.n = n
+
+        def fetch(self, code, n):
+            return [dict(i=np.full(4, k + 1.0), q=np.zeros(4)) if k < self.n else None for k in range(n)]
+    r = two(S.q1).collect("abc", on=Kept(2))
+    assert r.axes["outer"].tolist() == [10, 20] and r.iq.shape == (2, 4) and r.iq[1, 0] == 2
+    r = two(S.q1, inner=(1, 2)).collect("abc", on=Kept(5))                       # the third outer value had only half of its inner ones
+    assert r.axes["outer"].tolist() == [10, 20] and r.iq.shape == (2, 2, 4)
+    assert two(S.q1).collect("abc", on=Kept(3)).iq.shape == (3, 4)
+    with pytest.raises(ProgramError, match="finished nothing"):
+        two(S.q1).collect("abc", on=Kept(0))
