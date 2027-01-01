@@ -137,7 +137,18 @@ class Ready:
             if show is not None:
                 r._partial(k, iq, (k + done / n) / len(ps))
                 show(r)
-        r._fill(on.run(cfgs, on_round))
+        setters = ps[0][1].setters
+        if setters and not isinstance(on, Simulator):                            # instruments that move with a scan: one value after the other
+            out, now = [], {}
+            for k, (scan, _) in enumerate(ps):
+                for n, f in setters.items():
+                    if n not in now or now[n] != scan[n]:
+                        f(scan[n])
+                        now[n] = scan[n]
+                out += on.run([cfgs[k]], lambda _, *a, k=k: on_round(k, *a))
+            r._fill(out)
+        else:
+            r._fill(on.run(cfgs, on_round))
         r.analyse()
         if show is not None and hasattr(show, 'finish'):
             show.finish(r)
@@ -197,10 +208,14 @@ class Result:
         self.settings = Values(ready.settings)                                   # what the experiment was called with: r.settings.pulse
         self.values, self.proposals, self.fit, self.time = Values(), {}, _Fitter(self), datetime.datetime.now().isoformat(timespec='seconds')
         p = ps[0][1]
-        self._scan = {k: np.array(v) if not isinstance(v[0], str) else np.array(v, object) for k, v in p.scans.items()}
+        def axis(k, v):
+            v = p.labels.get(k) or [x.name if isinstance(x, (Line, Pulse)) else x for x in v]
+            return np.array(v) if all(isinstance(x, (int, float, complex, np.number)) for x in v) else np.array([x if isinstance(x, str) else str(x) for x in v], object)
+        self._scan = {k: axis(k, v) for k, v in p.scans.items()}
         self._sweeps = {s.name: s.values for s in p.sweeps}
         self.axes = dict(self._scan, **self._sweeps)
         self._shape = tuple(len(v) for v in self._sweeps.values())
+        self._trace = [d for d in p.items if d['kind'] == 'measure'][-1]['m'].change.get('trace')
         self._ps = ps
         self.iq = np.full((len(ps),) + self._shape, np.nan + 0j)
         self.progress, self.shots, self.measured, self._snapshot = 0.0, None, {}, self.setup.to_dict()
@@ -216,11 +231,18 @@ class Result:
         self.iq = self.iq.reshape(s)
 
     def _partial(self, k, iq, frac):
+        if self._trace:
+            self.progress = frac
+            return
         self.iq.reshape((-1,) + self._shape)[k] = iq.reshape(self._shape)
         self.progress = frac
 
     def _fill(self, out):
         self.raw = out
+        if self._trace:                                                          # the last axis is the time in the window
+            self._shape = (len(out[0]['x']),)
+            self.axes['time'] = out[0]['x']
+            self.iq = np.full(tuple(len(v) for v in self._scan.values()) + self._shape, np.nan + 0j)
         flat = self.iq.reshape((-1,) + self._shape)
         names = [[d['m'].name or ('m%d' % (j + 1) if not d['m'].hidden else None) for j, d in enumerate([d for d in p.items if d['kind'] == 'measure'])] for _, p in self._ps]
         every = [n for n in dict.fromkeys(n for x in names for n in x) if n]

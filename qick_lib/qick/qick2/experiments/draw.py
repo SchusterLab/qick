@@ -199,7 +199,16 @@ def plot(r, ax=None, show=None):
         show, y = r.view('auto' if show == 'shots' else show)
         x = r.x
         numbers = np.asarray(x).dtype != object
-        pos = np.asarray(x, float) if numbers else np.arange(len(x))
+        pos = np.asarray(x, float) if numbers and not np.iscomplexobj(x) else np.arange(len(x))
+        if r.axes and np.iscomplexobj(x):                                        # a scan of complex numbers: the plane
+            z = np.real(y).reshape(-1, len(x)).mean(0)
+            im = ax.scatter(np.real(x), np.imag(x), c=z, cmap='viridis', s=60)
+            ax.figure.colorbar(im, ax=ax, label=LABEL.get(show, show))
+            ax.set_aspect('equal')
+            ax.set_xlabel('Re %s' % names[-1])
+            ax.set_ylabel('Im %s' % names[-1])
+            ax.set_title('%s on %s' % (r.experiment, r.line.name), fontsize=10, loc='left')
+            return ax
         if not r.axes:
             y = np.atleast_1d(y)
             ax.plot([0], [np.real(y).ravel()[0]], 'o', color=COLORS[0])

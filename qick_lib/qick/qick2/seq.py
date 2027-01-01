@@ -38,6 +38,8 @@ Differences from a tProc image:
     (at least DECIDE cycles), and a pulse or a delay of one tone with 'if': [n, 1 or 0] starts then at the earliest. The pulse plays when the outcome
     is that; its time passes either way, so the rest of the shot does not move. {'type': 'either'}, items for one outcome, {'type': 'else'}, items for
     the other, {'type': 'end'}: both begin at the same time, and what follows comes after the longer one;
+  * with 'clocks', {'type': 'behind', 'pulse': {a const or flat_top pulse without a length}, 'guard': us} starts a pulse that lasts until {'type': 'release'}
+    or, without one, until the shot's last readout has ended, and guard more. Syncs and waits of all leave its tone out meanwhile;
   * 'offsets': {tone: us} holds everything on a tone back by a fixed time (cables), after all of the above, in whole G cycles;
   * a reset's pi pulse comes read_wait + wait after its window, but not before DECIDE G cycles after it.
 What is not made raises ``Unsupported`` with its name, before anything plays."""
@@ -55,7 +57,7 @@ LEAD = 3000                       # G cycles an event is sent before its time
 SEND = 300                        # G cycles the conductor needs to send a window (measured on BF5: about 240)
 DECIDE = 600                      # G cycles from the end of a reset's window to its pulse, at least
 READY = 350                       # G cycles from the end of a window to where the conductor has its outcome, at most
-EACH = 250                        # G cycles the conductor takes for one conditional block
+EACH = 250                        # G cycles the conductor takes to send one block
 AHEAD = 1500                      # what is due this soon after a conditional block is sent before its outcome is waited for
 JOIN = 1200                       # pulses of a tone closer than this are one block of the player
 RESULTS = 1000                    # windows of one run: the readout's memory holds 1024
@@ -107,6 +109,7 @@ class Compiler:
         self.names = {}
         self._reset_cfg()
         self._scan()
+        self.slack = {}                                                          # window -> cycles its outcome is used later than it could be, so that the conductor keeps up
         self.offsets = {self.lane(k): self.cyc(float(x)) for k, x in (self.cfg.get('offsets') or {}).items()}
         if any(x < 0 for x in self.offsets.values()):
             raise ValueError("'offsets' hold a tone back: 0 or more, counted from the earliest one")
@@ -365,8 +368,14 @@ class Compiler:
                 if not self.cfg.get('clocks'):
                     raise ValueError("a sync item needs 'clocks': True; without it every item follows the one before")
                 [self.lane(x) for x in s.get('gens') or []]
-            elif s['type'] in ('either', 'else', 'end') and self.cfg.get('clocks'):
+            elif s['type'] in ('either', 'else', 'end', 'release') and self.cfg.get('clocks'):
                 pass
+            elif s['type'] == 'behind' and self.cfg.get('clocks'):
+                p = s['pulse']
+                if p['style'] not in ('const', 'flat_top'):
+                    raise ValueError('a pulse behind others is const or flat_top')
+                self.names[p['name']] = p
+                self.shaped(self.tone(p['gen']), p)
             elif s['type'] == 'delay' and s.get('gen') is not None:
                 if not self.cfg.get('clocks'):
                     raise ValueError("a delay of one tone needs 'clocks': True")
@@ -455,6 +464,8 @@ class Compiler:
         def play(t, s, at, only_if=None, want=1):
             """A pulse item at cycle `at`: its end. only_if: number of the window whose bit decides; want: what it has to be."""
             n, rec = record(t, s, at)
+            if not rec:
+                return at
             marks.append((t['index'], at, n, s['name'], '' if only_if is None else 'ge'[want]))
             if only_if is None:
                 pulses.extend((t['index'], a0, p) for a0, p in rec)
@@ -474,12 +485,15 @@ class Compiler:
             w = dict(freq=fw, phase=self.turns(ph), gain=self.gain_word(gain, s['name']))
             a = self.shaped(t, s)
             if a is None or s['style'] == 'flat_top':
-                n = max(1, self.cyc(float(v(s['length']))))
+                n = self.cyc(float(v(s['length'])))
+                n = max(1, n) if a or n or not self.cfg.get('clocks') else 0     # (with 'clocks' a constant pulse of length 0 is none)
                 a0, most = self.flat(t)
                 rec, at0, left = [], at, n
                 up = a[1] // 2 if a else 0
                 if up:
-                    if n < 2 * up + 2:
+                    if abs(n - 2 * up) < 2:                                      # the ramps alone
+                        n = 2 * up
+                    elif n < 2 * up + 2:
                         raise ValueError('flat_top %r: %.4f us leave no flat part between its two ramps (%.4f us)' % (s['name'], n / g, 2 * up / g))
                     rec.append((at, dict(w, env=a[0], dur=16 * up)))
                     at0, left = at + up, n - 2 * up
@@ -490,6 +504,7 @@ class Compiler:
                     rec.append((at0, dict(w, env=a0, dur=16 * m)))
                     at0, left = at0 + m, left - m
                 if up:
+                    at0 = at + n - up
                     rec.append((at0, dict(w, env=a[0] + up, dur=16 * up)))
             else:
                 n, rec = a[1], [(at, dict(w, env=a[0], dur=16 * a[1]))]
@@ -523,27 +538,38 @@ class Compiler:
                 e = max(e, int(np.ceil(t + wl)))
             return e
 
+        held = {}                                                                # tone -> (start, item) of a pulse that lasts as long as what is in front of it
+
+        def release(now, end):
+            for i, (t0, s) in held.items():
+                n = end + self.cyc(float(s.get('guard') or 0)) - t0
+                now[i] = play(self.tone(i), dict(s['pulse'], length=max(n, 1) / g), t0)
+            held.clear()
+
         def clocks():
             """The items when every tone keeps its own time: (start of the final readout, end of everything)."""
             now, base, nm = {}, 0, 0                                             # base: where the last sync of all put those that did nothing since
             at = lambda i: now.get(i, base)                                      # noqa: E731
             read, known = self.read['index'], {}                                 # known: measurement -> (its window, when its outcome can be used)
             usable = lambda i, end, us: end + max(self.cyc(us), DECIDE + max(0, self.offsets[read] - self.offsets.get(i, 0)))      # noqa: E731
-            forked = False                                                       # within either/else/end the conductor goes through both
-            cpu = 0                                                              # when the conductor is done with the conditional blocks so far
             for s in self.cfg.get('seq', []):
                 ty = s['type']
-                if ty in ('pulse', 'train'):
+                if s.get('gen') is not None or s.get('same_as'):
+                    i = self.lane(self.names[s['same_as']]['gen'] if s.get('same_as') else s['gen'])
+                    if i in held:
+                        raise ValueError('%s is busy with the pulse behind this' % self.out_name(i))
+                if ty == 'behind':
+                    i = self.lane(s['pulse']['gen'])
+                    held[i] = (at(i), s)
+                elif ty == 'release':
+                    release(now, max([base, *(x for i, x in now.items() if i not in held)]))
+                elif ty in ('pulse', 'train'):
                     p = self.names[s['same_as']] if s.get('same_as') else s
                     t = self.tone(p['gen'])
                     i, t0, c = t['index'], at(t['index']), None
                     if s.get('if'):
                         w, e, us = known[s['if'][0]]
                         t0, c = max(t0, usable(i, e, us)), (w, int(s['if'][1]))
-                        if cond.get(i) != c:                                     # (the same outcome again on this tone: one block with the last)
-                            o = self.offsets.get(i, 0)
-                            cpu = max(cpu, e + self.offsets[read] + READY, t0 + o - LEAD) + EACH * (2 if forked else 1)
-                            t0 = max(t0, cpu + DECIDE - READY - EACH - o)
                     if cond.get(i) != c and t0 == at(i) and t0:                  # another command to the player: a little room
                         t0 += self.cyc(AFTER)
                     if ty == 'pulse':
@@ -551,16 +577,16 @@ class Compiler:
                     else:
                         now[i], cond[i] = train(s, t0), None
                 elif ty == 'either':
-                    fork, forked = (dict(now), base, dict(cond), cpu), True
+                    fork = dict(now), base, dict(cond)
                 elif ty == 'else':
                     one = (now, base)
-                    now, base, cond_, cpu = dict(fork[0]), fork[1], *fork[2:]
+                    now, base, cond_ = dict(fork[0]), fork[1], fork[2]
                     cond.clear()
                     cond.update(cond_)
                 elif ty == 'end':                                                # (two commands for one tone at the same time, and one of them plays)
                     a, b = one[0], dict(now)
                     now = {i: max(a.get(i, one[1]), b.get(i, base)) for i in {**a, **b}}
-                    base, forked = max(base, one[1]), False
+                    base = max(base, one[1])
                 elif ty == 'trigger':
                     i = self.trig(s['out'])['target']
                     trigger(s, at(i))
@@ -572,7 +598,7 @@ class Compiler:
                         tags[s['tag']] = n / g
                 elif ty == 'delay' or ty == 'sync' and not s.get('gens'):
                     n = max(0, self.cyc(float(v(s.get('t', 0)))))
-                    base, now = max([base, *now.values()]) + n, {}
+                    base, now = max([base, *(x for i, x in now.items() if i not in held)]) + n, {}
                     if s.get('tag'):
                         tags[s['tag']] = n / g
                 elif ty == 'sync':
@@ -581,7 +607,7 @@ class Compiler:
                 elif ty == 'measure':
                     now[read] = readout(2 * -(-at(read) // 2), s, 'ro_m%d' % nm, bit=s.get('threshold'))
                     if s.get('threshold') is not None:
-                        known[s['name']] = (len(wins) - 1, now[read], float(s.get('settle') or 0))
+                        known[s['name']] = (len(wins) - 1, now[read] + self.slack.get(len(wins) - 1, 0), float(s.get('settle') or 0))
                     nm += 1
                 else:
                     r = self.rst
@@ -659,6 +685,10 @@ class Compiler:
         ref = 2 * -(-ref // 2)
         nw = self.trace['burst'] if self.trace else int(ro.get('windows') or 1)
         end = max(end, readout(ref, {}, 'ro', windows=nw, trace=self.trace))
+        if held:
+            late = {}
+            release(late, end)
+            end = max([end, *late.values()])
         for x in wins[-nw:]:
             x['kind'] = 'f'
         for p in ro.get('with') or []:
@@ -719,6 +749,25 @@ class Compiler:
             if seg[2] < 6:                                                       # (the player fetches the next block during this one)
                 raise ValueError('a train starts %d cycles after what is before it on its tone, at least 6 are needed: put a short delay between them' % seg[2])
 
+    def behind_time(self, row):
+        """(window, cycles) for what the conductor would send too late because it waited for that window's outcome, or None."""
+        cpu, last, ends = None, None, [x['t'] + x['length'] for x in row['wins']]
+        if not row['decide']:
+            return None
+        for at, op, _, _, on in self.blocks(row):
+            start = at - row['lead']
+            if op == 4:
+                ready = ends[on[0]] + READY
+                if ready >= max(start, cpu if cpu is not None else ready):
+                    last = on[0]
+                start = max(start, ready)
+            if last is None:                                                     # (before the first wait everything is sent well ahead)
+                continue
+            cpu = max(start, cpu if cpu is not None else start) + (EACH if op in (1, 4) else SEND)
+            if cpu > at:
+                return last, int(np.ceil(cpu - at))
+        return None
+
     def blocks(self, row):
         """A row's events in the order they are sent: [(time, op, target, what)], what a window or the blocks played one after the other:
         ((entries (dt, pulse), length or None (as short as it can be), repeats), ..)."""
@@ -763,10 +812,21 @@ class Compiler:
         for x in row['wins']:
             ev.append((x['t'], 3 if x['kind'] in 'rd' else 2, self.adc['target'], (x['pinc'], x['phase'], x['n'], x['thr'], int(self.weights is not None)), None))
         ev.sort(key=lambda e: (e[0], e[1]))
-        for k in reversed([k for k, e in enumerate(ev) if e[1] == 4]):
-            while k + 1 < len(ev) and ev[k + 1][1] != 4 and ev[k + 1][2] != ev[k][2] and ev[k + 1][0] <= ev[k][0] + AHEAD:
-                ev[k], ev[k + 1] = ev[k + 1], ev[k]
-                k += 1
+        k = 0
+        while k < len(ev):                                                       # the conductor sends nothing while it waits for an outcome: what is due soon goes first
+            if ev[k][1] == 4:
+                busy, first, keep, j = {ev[k][2]}, [], [], k + 1                 # (what comes after on the same tone stays after)
+                while j < len(ev) and ev[j][0] <= ev[k][0] + AHEAD:
+                    e = ev[j]
+                    if e[1] == 4 or e[2] in busy:
+                        busy.add(e[2])
+                        keep.append(e)
+                    else:
+                        first.append(e)
+                    j += 1
+                ev[k:j] = first + [ev[k]] + keep
+                k += len(first)
+            k += 1
         return ev
 
 
@@ -872,6 +932,15 @@ class Plan:
     def __init__(self, desc, cfg, player_cfg):
         self.c, self.cfg = c, cfg = Compiler(desc, cfg), cfg
         self.rows = [c.row(0, 0, j) for j in range(c.trace['rows'])] if c.trace else [c.row(k, k2) for k in range(c.steps) for k2 in range(c.steps2)]
+        for _ in range(60):
+            late = [x for x in map(c.behind_time, self.rows) if x]
+            if not late:
+                break
+            for w in {x[0] for x in late}:
+                c.slack[w] = c.slack.get(w, 0) + 2 * -(-max(n for v, n in late if v == w) // 2)
+            self.rows = [c.row(k, k2) for k in range(c.steps) for k2 in range(c.steps2)]
+        else:
+            raise Unsupported('QICK II backend: too much hangs on outcomes here for the conductor to keep up; put waits between')
         self.reps, self.rounds = int(cfg['reps']), int(cfg.get('rounds') or 1)
         if c.trace:                                                              # labdev counts a trace's shots in rounds of one
             self.reps, self.rounds = self.reps * self.rounds, 1

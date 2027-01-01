@@ -243,6 +243,138 @@ def test_any_shape(S):
     assert abs(abs(e).max() - 32767) < 40 and np.allclose(np.interp(k, np.linspace(0, 1, 41), np.unwrap(np.angle(z))), np.unwrap(np.angle(e)), atol=0.02)
 
 
+def test_a_drive_behind(S):
+    """It lasts as long as its block, whatever is swept; syncs in the block do not wait for it."""
+    q, a, g = S.q1, S.s4, S.desc["clocks"]["G_MHz"]
+    with Program() as p:
+        t = p.sweep("time", 0, 2 * us, 3)
+        q.pi()
+        p.sync()
+        with p.behind(a, gain=0.05, rise=10 * ns, guard=100 * ns):
+            with p.series():
+                q.half()
+                q.half()
+            p.wait(t)
+            q.pi()
+        q.half()
+        with p.behind(a, gain=0.05):
+            p.sync()
+            q.measure()
+    for k, v in enumerate((0, 1, 2)):
+        m, r = when(p, k), p.plan().rows[k]
+        (one,), (two,) = (x for n, x in m.items() if "behind" in n)
+        assert one[0] == m["q1.pi"][0][1] and abs(one[1] - m["q1.pi"][1][1] - 0.1 * g) <= 1 and abs(one[1] - one[0] - (v + 0.1) * g - 3 * m["q1.pi"][0][1]) <= 3
+        assert m["q1.half"][2][0] == m["q1.pi"][1][1] and two[0] == one[1] and abs(two[1] - r["wins"][-1]["t"] - r["wins"][-1]["length"]) <= 0.31 * g
+    with pytest.raises(ProgramError, match="busy"):
+        with Program() as p:
+            with p.behind(a, gain=0.05):
+                a.swap()
+                q.measure()
+        p.plan()
+
+
+def test_phases_follow_a_line(S):
+    q, a, b = S.q1, S.s4, S.s5
+    with Program() as p:
+        p.phase_steps({("s4", "s5"): 5.0, ("s4", "s4"): 1.0})
+        a.turn(30)
+        for _ in range(2):
+            a.swap()
+            b.swap()
+        p.wait(0.1)
+        p.train([(a, "swap"), (b, "swap"), (b, b.swap.but(phase=180))], cycles=3, slot=0.08)
+        p.wait(0.1)
+        a.swap()
+        p.sync()
+        q.measure()
+    d = p.description()["seq"]
+    full = {x["name"]: x["phase"] for x in d if x["type"] == "pulse" and "name" in x}
+    ph = [full[x.get("name") or x["same_as"]] for x in d if x["type"] == "pulse"]
+    t = next(x for x in d if x["type"] == "train")
+    assert ph == [30, 0, 36, 0, 42 + 3 * 11] and t["pulses"][0]["phase"] == 42 and t["matrix"][0] == [1, 5, 5]
+    Simulated(S, p, 5)
+    with Program() as p:
+        t = p.sweep("time", 0, 1, 3)
+        q.half()
+        q.wait(t)
+        q.turn(360 * 0.5 * t)
+        q.half()
+        p.sync()
+        q.measure()
+    assert p.description()["seq"][2]["phase"] == {"sweep": [0.0, 180.0]}
+
+
+def test_lengths_from_nothing(S):
+    q, a = S.q1, S.s4
+    with Program() as p:
+        a.play(const(p.sweep("length", 0, 0.1, 3), gain=0.1))
+        a.swap(flat=p.sweep("flat", 0, 0.1, 3))
+        p.sync()
+        q.measure()
+    d = Simulated(S, p, 3)
+    r = p.plan().rows
+    assert d.iq.shape == (3, 3) and len(r[0]["marks"]) == 2 and len(r[-1]["marks"]) == 3 and abs(S.s4.swap.flat - 0.04) < 1e-9
+
+
+def test_trace(S):
+    @ex.experiment
+    def ring(p, q, freqs=(750.1, 751.0)):
+        q.measure(freq=p.scan("frequency", freqs), trace=True, length=1.0)
+    r = ring(S.q1).simulate(64)
+    assert r.iq.shape == (2, len(r.axes["time"])) and len(r.axes["time"]) > 20 and np.isfinite(r.iq).all()
+
+
+def test_pieces_lines_and_labels(S):
+    S.add("cavity", readout=dict(tone="readout.tone", input="ro0", freq=750.1, gain=0.05, length=1.0))
+    S.cavity.measure().program(relax=1).plan()
+    said = []
+
+    @ex.experiment
+    def bits(p, q, before):
+        line = p.scan("mode", [S.s4, S.s5])
+        x = p.scan("current", [0.0, 1.0], set=said.append)
+        p.add(before)
+        line.swap(detune=0.5 * x)
+        p.sync()
+        q.measure()
+    r = bits(S.q1, [S.q1.pi, None, lambda p: p.sync(), S.q1.half()]).simulate(3)
+    assert list(r.axes["mode"]) == ["s4", "s5"] and said == [] and len(r._ps[0][1].items) == 6
+    import threading
+    other = []
+    with Program() as p:
+        threading.Thread(target=lambda: other.append(len(Program._now.open))).start()
+    assert other == [0]
+
+
+def test_nothing_is_late(S):
+    """Random programs with conditions, on the emulator: everything in time."""
+    S.set("s5.tone", "coupler.b")
+    play = [S.q1.half, S.q1.pi, S.s4.swap, S.s5.swap, S.q2.pi]
+    for k in range(int(os.environ.get("LATE_SEEDS", 6))):
+        rng = np.random.default_rng(k)
+        with Program() as p:
+            m = []
+            for _ in range(14):
+                c = rng.integers(0, 10)
+                if c < 2:
+                    p.sync()
+                    m.append(S.q1.measure())
+                elif c < 5 and m:
+                    with p.if_(m[-1].excited if rng.random() < 0.5 else ~m[int(rng.integers(len(m)))].excited):
+                        for x in rng.choice(5, rng.integers(1, 3)):
+                            play[x]()
+                elif c < 7:
+                    p.sync()
+                else:
+                    play[rng.integers(5)]()
+            p.sync()
+            S.q1.measure()
+        import warnings
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            Simulated(S, p, 2)
+
+
 def test_offsets_hold_a_line_back(S):
     q, x, g = S.q1, S.q2, S.desc["clocks"]["G_MHz"]
 
@@ -332,7 +464,7 @@ WRONG = {
     "a second pulse of the same name": (lambda p, S: S.set("q1.measure", gauss(0.01)), "cannot be called"),
     "sync on a time": (lambda p, S: p.sync(0.5), r"p\.wait"),
     "swept shape": (lambda p, S: S.q1.pi(drag=p.sweep("d", 0, 1, 3)), r"p\.scan"),
-    "swept product": (lambda p, S: p.sweep("a", 0, 1, 3) * p.sweep("b", 0, 1, 3), "plain numbers"),
+    "swept product": (lambda p, S: p.sweep("a", 0, 1, 3) + p.sweep("b", 0, 1, 3), "plain numbers"),
     "if on a sweep": (lambda p, S: 1 if p.sweep("a", 0, 1, 3) > 0.5 else 0, "ordinary numbers"),
     "if on an outcome": (lambda p, S: 1 if S.q1.measure().excited else 0, "p.if_"),
     "negative wait": (lambda p, S: p.wait(p.sweep("t", -1, 1, 3)), "below 0"),

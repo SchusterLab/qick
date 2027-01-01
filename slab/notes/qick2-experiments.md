@@ -189,6 +189,21 @@ And swaps with two modes in turn, repeated by the hardware. A swap of `s5` also 
 ex.swap_train(q1, [setup.s4, setup.s5], cycles=5, before=q1.pi(), phase_steps={('s4', 's5'): 2.0}).draw()
 ```
 
+## Less common things
+
+| | |
+|---|---|
+| `with p.behind(line, gain=0.05, freq=4990):` | a drive that is on for as long as the block, readout included; syncs in the block leave it out |
+| `s4.turn(30)` | everything `s4` plays later is turned by 30 degrees; may be swept, `s4.turn(360*drift*t)` |
+| `p.phase_steps({('s4', 's5'): 2.0})` | from here on every pulse of `s5` turns `s4` by 2 degrees, in plain pulses and in trains |
+| `q1.measure(trace=True, length=3*us, delay=0)` | the signal against time |
+| `q1.readout_pulse(gain=0.02)` | the readout's tone alone, nothing recorded |
+| `p.scan('current', values, set=source)` | `source(value)` is called before each value's program runs |
+| `s4.swap(flat=t)`, `s4.swap(detune=d)` | the flat part without its ramps, from 0; an offset to the pulse's own frequency |
+| `p.add(x)` | a piece: a one-line program, a pulse, a function of `p`, a list of these, or `None` |
+| `setup.add('coupler', tone=.., freq=.., pulses=..)` | another line |
+| `ex.shaped(length, samples)` | any pulse shape |
+
 ## What you get back
 
 | | |
@@ -258,7 +273,8 @@ q1.half().wait(t).half(phase=180*t).sync().measure().run()
 
 - **One qubit is read per program.** You can drive as many as you like, and run once per qubit that is read. The firmware can do more; the compiler under this cannot yet.
 - **Conditions:** on one measurement at a time (not "both excited"), and only pulses, waits and syncs inside.
-- **The readout signal against time, several readout windows and readout weights** exist in the low-level description, but not here.
-- **A pulse can't be given a phase frame of its own** outside `p.train` (what `swap_train` uses).
+- **Several readout windows and readout weights** exist in the low-level description, but not here.
+- **A train** runs on one tone.
+- **Nothing can play after the last measurement** once there was a sync.
 - **The simulator** has one qubit. The pulses of other lines are checked, but nothing physical answers them.
 - **Real boards:** the runner for the board server is tested against a stand-in only, and labdev isn't connected.

@@ -6,6 +6,7 @@ import copy
 import difflib
 import json
 import os
+import threading
 
 import numpy as np
 
@@ -39,6 +40,8 @@ class Swept:
         return float(x)
 
     def __add__(self, x):
+        if isinstance(x, Swept) and x.sweep is self.sweep:
+            return Swept(self.sweep, self.k + x.k, self.c + x.c)
         return Swept(self.sweep, self.k, self.c + self._number(x))
 
     def __mul__(self, x):
@@ -49,7 +52,7 @@ class Swept:
         return self * -1
 
     def __sub__(self, x):
-        return self + -self._number(x)
+        return self + -x
 
     def __rsub__(self, x):
         return -self + x
@@ -106,6 +109,11 @@ class Pulse:
 
     def __init__(self, shape, name=None, **k):
         pick(shape, SHAPES, 'pulse shape')
+        if k.get('flat') is not None:
+            if shape != 'flat_top' or k.get('length') is not None or k.get('sigma') is None or min(ends(k['flat'])) < 0:
+                raise ProgramError('flat= is the flat part of a flat_top, 0 or more, instead of length=; sigma= says how long the ramps are')
+            k['length'] = k['flat'] + k['sigma'] * (k.get('nsigma') or 4)
+        k.pop('flat', None)
         bad = set(k) - SHAPES[shape] - COMMON
         if bad:
             raise ProgramError('a %s pulse has no %s. It takes: %s' % (shape, ', '.join(sorted(bad)), ', '.join(sorted(SHAPES[shape] | COMMON))))
@@ -116,7 +124,8 @@ class Pulse:
             if isinstance(k.get(x), Swept):
                 raise ProgramError('%s changes the shape, which is loaded before the program runs: use p.scan(...) for it, not p.sweep(...)' % x)
         for x in ('sigma', 'length'):
-            if k.get(x) is not None and min(ends(k[x])) <= 0:
+            low = min(ends(k[x])) if k.get(x) is not None else 1
+            if low < 0 or low == 0 and not (x == 'length' and shape == 'const'):
                 raise ProgramError('%s of a pulse is %r: it must be more than 0 us' % (x, k[x]))
             if x in k and x == 'sigma' and k[x] > 5:
                 raise ProgramError('sigma = %g us: times are in us, write %g*ns for nanoseconds' % (k[x], k[x]))
@@ -129,12 +138,19 @@ class Pulse:
             raise AttributeError(a)
         if a in self.k:
             return self.k[a]
+        if a == 'flat' and self.shape == 'flat_top':
+            return self.length - self.sigma * (self.nsigma or 4)
         if a in SHAPES[self.shape] | COMMON:
             return None
         raise AttributeError('a %s pulse has no %r' % (self.shape, a))
 
     def but(self, **k):
-        return Pulse(self.shape, self.name, **dict(self.k, **k))
+        have = dict(self.k)
+        if 'flat' in k:
+            have.pop('length', None)
+        p = Pulse(self.shape, self.name, **dict(have, **k))
+        p.line = self.line
+        return p
 
     def __call__(self, **change):
         """q1.pi() is q1.play('pi')."""
@@ -160,8 +176,8 @@ def gauss(sigma, gain=None, drag=None, **k):
     return Pulse('gauss', sigma=sigma, gain=gain, drag=drag, **k)
 
 
-def flat_top(length, sigma, gain=None, drag=None, **k):
-    """Constant, with Gaussian ramps of 2 sigma each inside ``length``. drag: on the ramps."""
+def flat_top(length=None, sigma=None, gain=None, drag=None, **k):
+    """Constant, with Gaussian ramps of 2 sigma each inside ``length``; or ``flat=``, the flat part alone (0: only the ramps). drag: on the ramps."""
     return Pulse('flat_top', length=length, sigma=sigma, gain=gain, drag=drag, **k)
 
 
@@ -187,15 +203,17 @@ class Line:
     def __init__(self, setup, name, d):
         d = copy.deepcopy(d)
         self.setup, self.name = setup, name
-        if 'tone' not in d:
+        if 'tone' not in d and not (isinstance(self, Qubit) and d.get('readout')):
             raise ProgramError("%s needs 'tone', the output of the image that drives it" % name)
-        self.tone, self.freq, self.T1 = d.pop('tone'), d.pop('freq', None), d.pop('T1', None)
+        self.tone, self.freq, self.T1 = d.pop('tone', None), d.pop('freq', None), d.pop('T1', None)
         self.pulses = {k: self._pulse(k, v) for k, v in d.pop('pulses', {}).items()}
         self._rest(d)
 
     def _pulse(self, k, v):
         if k in TAKEN or not k.isidentifier():
             raise ProgramError('a pulse cannot be called %r' % k)
+        if isinstance(v, Pulse) and v.line is not None:
+            v = v.but()
         v = v.to_dict() if isinstance(v, Pulse) else dict(v)
         p = Pulse(v.pop('shape', 'gauss'), k, **v)
         p.line = self
@@ -224,12 +242,16 @@ class Line:
 
     # what it does inside a program
     def play(self, pulse, **change):
-        """Play a pulse by name, or one made on the spot; ``gain=``, ``freq=``, ``length=`` replace its own, ``phase=`` is added to it."""
+        """Play a pulse by name, or one made on the spot; ``gain=``, ``freq=``, ``length=`` replace its own, ``phase=`` and ``detune=`` (MHz) are added to it."""
         return Chain(self).play(pulse, **change)
 
     def wait(self, t):
         """This line waits; the others go on. (p.wait(t) is for all of them.)"""
         return Chain(self).wait(t)
+
+    def turn(self, angle):
+        """Every later pulse of this line is turned by so many degrees more: a virtual Z, or a known drift (s4.turn(360 * drift * t))."""
+        return Chain(self).turn(angle)
 
     def __repr__(self):
         return '<%s %s on %s, %s MHz, pulses: %s>' % (type(self).__name__, self.name, self.tone, self.freq, ', '.join(self.pulses) or 'none')
@@ -255,6 +277,12 @@ class Qubit(Line):
         """Read the qubit. ``freq=`` and ``gain=`` replace the calibrated ones."""
         return Chain(self).measure(name, **change)
 
+    def readout_pulse(self, length=None, gain=None, **k):
+        """The readout's tone alone, as a pulse: nothing is recorded (pumping the resonator, dephasing)."""
+        r = self.readout
+        x = Line(self.setup, self.name + ' readout', dict(tone=r.get('tone'), freq=r.get('freq')))
+        return Chain(x).play(const(length or r.get('pulse_length') or r['length'], gain=r.get('gain') if gain is None else gain), **k)
+
     def reset(self, rounds=1):
         """Measure, and flip the qubit if it was excited."""
         return Chain(self).reset(rounds)
@@ -273,7 +301,7 @@ class Chain:
 
     def __init__(self, line, steps=(), live=None):
         self._line, self._steps = line, tuple(steps)
-        self._live = live or (Program._open[-1] if Program._open and not steps else None)
+        self._live = live or (Program._now.open[-1] if Program._now.open and not steps else None)
 
     def _then(self, f, line=None):
         line = line or self._line
@@ -284,7 +312,7 @@ class Chain:
 
     def play(self, pulse, **change):
         line = self._line
-        line.pulse(pulse).but(**{k: v for k, v in change.items() if k != 'phase'})      # what is wrong is told here, not when the program is used
+        line.pulse(pulse).but(**{k: v for k, v in change.items() if k not in ('phase', 'detune')})      # what is wrong is told here, not when the program is used
         return self._then(lambda p: p.play(line, pulse, **change))
 
     def wait(self, t):
@@ -317,6 +345,10 @@ class Chain:
     def sync(self, *lines):
         """What follows starts when everything before it has ended, on every line (or on those given)."""
         return self._then(lambda p: p.sync(*lines))
+
+    def turn(self, angle):
+        line = self._line
+        return self._then(lambda p: p.turn(line, angle))
 
     def then(self, line=None):
         """A sync, and on with that line: q1.pi().then(s4).swap().then(q1).measure()."""
@@ -424,6 +456,13 @@ class Setup:
             raise AttributeError(a)
         return pick(a, {**self.lines, **self.qubits}, 'qubit or line')
 
+    def add(self, name, **d):
+        """A new line, or with readout= a qubit: S.add('coupler', tone='coupler.a', freq=900, pulses=dict(swap=flat_top(..))). Without tone= it can only be read."""
+        if name in self.qubits or name in self.lines or hasattr(type(self), name) or not name.isidentifier():
+            raise ProgramError('a line cannot be called %r: it is taken' % name)
+        (self.qubits if 'readout' in d else self.lines)[name] = x = (Qubit if 'readout' in d else Line)(self, name, d)
+        return x
+
     def set(self, path, value):
         """setup.set('q1.pi.gain', 0.081); returns what was there."""
         name, *rest = path.split('.')
@@ -479,6 +518,11 @@ class Measurement:
         self.line, self.name, self.change, self.excited, self.decides, self.hidden = line, name, change, Excited(self), False, False
 
 
+class _Open(threading.local):
+    def __init__(self):
+        self.open = []
+
+
 class Program:
     """What happens. Every tone keeps its own time: an item starts when the one before it on the same tone has ended, whatever the others do.
     ``p.sync()`` brings them together, ``p.wait(t)`` does that and then waits.
@@ -490,24 +534,25 @@ class Program:
             q1.measure()
 
     A qubit's drive and its readout are two tones, and lines that share a tone take turns. The last item is a measurement. Between shots the program waits ``relax`` (default: 5 T1 of the measured qubit; 5 us when it begins with a reset)."""
-    _open = []
+    _now = _Open()
 
     def __init__(self, setup=None, relax=None, scan=None):
         self.setup, self.relax, self.items, self.sweeps, self.scans = setup, relax, [], [], {}
         self._scan, self._if, self._last_if, self._series = scan, None, None, []
+        self.setters, self.labels, self.steps = {}, {}, {}
 
     @classmethod
     def now(cls):
-        if not cls._open:
+        if not cls._now.open:
             raise ProgramError('play, wait and measure belong inside "with Program() as p:" or an @experiment')
-        return cls._open[-1]
+        return cls._now.open[-1]
 
     def __enter__(self):
-        Program._open.append(self)
+        Program._now.open.append(self)
         return self
 
     def __exit__(self, *e):
-        Program._open.pop()
+        Program._now.open.pop()
         return False
 
     # -- values
@@ -520,12 +565,17 @@ class Program:
         self.sweeps.append(Sweep(name, start, stop, points))
         return self.sweeps[-1]
 
-    def scan(self, name, values):
+    def scan(self, name, values, set=None, labels=None):
         """An ordinary number, one value after the other: the program is built again for each. For anything a sweep cannot do
-        (loop counts, pulse shapes, uneven steps, random sequences)."""
+        (loop counts, pulse shapes, uneven steps, random sequences). set: a function called with the value before its program runs (a current
+        source); labels: what the axis says."""
         if self._scan is None:
             raise ProgramError('p.scan builds the program once per value, so it only works inside an @experiment')
         self.scans[name] = list(values)
+        if set is not None:
+            self.setters[name] = set
+        if labels is not None:
+            self.labels[name] = list(labels)
         return self._scan.get(name, self.scans[name][0])
 
     # -- items
@@ -568,7 +618,7 @@ class Program:
     def play(self, line, pulse, **change):
         self._own(line)
         p = line.pulse(pulse)
-        add = change.pop('phase', None)
+        add, detune = change.pop('phase', None), change.pop('detune', None)
         if change:
             p = p.but(**change)
         if add is not None:
@@ -579,7 +629,22 @@ class Program:
             if line.freq is None:
                 raise ProgramError('%s has no frequency: give freq=, or set %s.freq' % (line.name, line.name))
             p = p.but(freq=line.freq)
+        if detune is not None:
+            p = p.but(freq=p.freq + detune)
         self._add(kind='pulse', line=line, pulse=p, name=p.name or p.shape)
+
+    def turn(self, line, angle):
+        """What ``line`` plays from here on is turned by ``angle`` degrees more."""
+        self._own(line)
+        if self._if is not None:
+            raise ProgramError('a turn inside p.if_ is not made: the phases are worked out before the program runs')
+        self._add(kind='turn', line=line, angle=angle)
+
+    def phase_steps(self, steps):
+        """From here on every pulse of b turns a by so many degrees, {('s4', 's5'): 2.0}: what a swap does to the phase of the other modes. Also in trains."""
+        for a, b in steps:
+            pick(a, {**self.setup.lines, **self.setup.qubits} if self.setup else {a: 0}, 'line'), pick(b, {**self.setup.lines, **self.setup.qubits} if self.setup else {b: 0}, 'line')
+        self._add(kind='steps', line=None, steps=dict(steps))
 
     def wait(self, t, line=None):
         """All lines: when everything so far has ended, nothing for ``t`` us. With a line (``q1.wait(t)``) only that one waits."""
@@ -601,9 +666,9 @@ class Program:
         self._own(line)
         if self._if is not None:
             raise ProgramError('measure after the "with" block, not inside it')
-        bad = set(change) - {'freq', 'gain'}
+        bad = set(change) - {'freq', 'gain', 'length', 'pulse_length', 'delay', 'trace'}
         if bad:
-            raise ProgramError('measure takes freq= and gain=; %s belong%s to the setup (%s.readout)' % (', '.join(sorted(bad)), '' if len(bad) > 1 else 's', line.name))
+            raise ProgramError('measure takes freq=, gain=, length=, pulse_length=, delay= and trace=; %s belong%s to the setup (%s.readout)' % (', '.join(sorted(bad)), '' if len(bad) > 1 else 's', line.name))
         m = Measurement(line, name, change)
         self._add(kind='measure', line=line, m=m)
         return m
@@ -614,7 +679,8 @@ class Program:
 
     def train(self, pulses, cycles, slot, phase_steps=None, name='train'):
         """Pulses in turn on one tone, one per ``slot`` us, the whole list ``cycles`` times: [(s4, 'swap'), (s5, 'swap')]. Any length; the board repeats it.
-        phase_steps {('s4', 's5'): deg}: what each pulse of s5 adds to the phase of every later pulse of s4."""
+        phase_steps {('s4', 's5'): deg}: what each pulse of s5 adds to the phase of every later pulse of s4. Given here they end with the
+        train; p.phase_steps(..) holds for everything that follows, trains too."""
         plays, lines = [], []
         for line, x in pulses:
             self._own(line)
@@ -624,19 +690,31 @@ class Program:
         if len({x.tone for x in lines}) != 1:
             raise ProgramError('the pulses of a train share one tone; these are on %s. Write one train per tone: they play at the same time' % ', '.join(sorted({x.tone for x in lines})))
         names = [x.name for x in lines]
-        uniq = list(dict.fromkeys(names))
         for a, b in phase_steps or {}:
-            pick(a, dict.fromkeys(uniq), 'line in this train'), pick(b, dict.fromkeys(uniq), 'line in this train')
-        for n in uniq:
-            if len({repr(p) for p, m in zip(plays, names) if m == n}) > 1:
-                raise ProgramError('a train plays one pulse per line; %s has two different ones' % n)
-        self._add(kind='train', line=lines[0], name=name, uniq=uniq, order=[uniq.index(n) for n in names], plays=[plays[names.index(n)] for n in uniq], cycles=cycles, slot=slot,
-                  matrix=[[float((phase_steps or {}).get((a, b), 0.0)) for b in uniq] for a in uniq])
+            pick(a, dict.fromkeys(names), 'line in this train'), pick(b, dict.fromkeys(names), 'line in this train')
+        kinds = list(dict.fromkeys((n, repr(p)) for n, p in zip(names, plays)))  # one entry per different pulse; a line may have several
+        which = [kinds.index((n, repr(p))) for n, p in zip(names, plays)]
+        self._add(kind='train', line=lines[0], name=name, uniq=[k[0] for k in kinds], order=which, plays=[plays[which.index(k)] for k in range(len(kinds))], cycles=cycles, slot=slot,
+                  steps=None if phase_steps is None else dict(phase_steps))
 
-    def add(self, chain):
-        """Everything of a one-line program, here: p.add(ready)."""
-        if chain is not None:
-            chain._into(self)
+    def add(self, x):
+        """A piece of program, here: a one-line program, a pulse (q1.pi), a function of p, a list of these, or None (nothing)."""
+        if isinstance(x, Chain):
+            x._into(self)
+        elif isinstance(x, Pulse):
+            x()
+        elif isinstance(x, (list, tuple)):
+            for y in x:
+                self.add(y)
+        elif callable(x):
+            x(self)
+        elif x is not None:
+            raise ProgramError('p.add takes a one-line program, a pulse, a function of p, a list of these or None, not %r' % (x,))
+
+    def behind(self, line, gain, freq=None, rise=None, guard=0.0, phase=0.0):
+        """with p.behind(M1, gain=0.05, freq=4990): a drive that is on for as long as the block lasts, and ``guard`` more. Syncs, waits and series in the
+        block leave it out. rise: with Gaussian ramps of this sigma. The block may hold the last measurement."""
+        return _Behind(self, line, gain, freq, rise, guard, phase)
 
     def raw(self, **item):
         """One item of the low-level description (qick.qick2.seq), as it is."""
@@ -676,9 +754,11 @@ class Program:
         """Qubits that are driven while they are read, at some point of the sweep: {name: us}. Usually a forgotten sync."""
         plan, out = plan or self.plan(), {}
         q = next(d['line'] for d in self.items if d['kind'] == 'measure')
+        if q.tone in (None, q.readout.get('tone')):
+            return out
         t, read = plan.c.tone(q.tone)['index'], plan.c.read['index']
         for r in (plan.rows[0], plan.rows[-1]):
-            a, b = ([(m[1], m[1] + m[2]) for m in r['marks'] if m[0] == i] for i in (t, read))
+            a, b = ([(m[1], m[1] + m[2]) for m in r['marks'] if m[0] == i and (i == t or m[3].startswith('ro'))] for i in (t, read))
             n = sum(max(0, min(x[1], y[1]) - max(x[0], y[0])) for x in a for y in b)
             if n:
                 out[q.name] = max(out.get(q.name, 0), n / plan.c.g)
@@ -717,6 +797,14 @@ def _say(d, pad=''):
         return pad + '%s: train %s, %s times, one pulse every %s us' % (d['line'].tone, ' '.join(d['uniq'][i] for i in d['order']), d['cycles'], d['slot'])
     if k in ('either', 'else', 'end'):
         return {'either': 'either', 'else': 'or', 'end': 'end of either/or'}[k]
+    if k == 'behind':
+        return pad + '%s on, behind what follows: %r' % (d['line'].name, {a: d['pulse'].k[a] for a in ('gain', 'freq', 'sigma') if a in d['pulse'].k})
+    if k == 'release':
+        return 'off again'
+    if k == 'turn':
+        return pad + '%s: from here on turned by %s deg' % (d['line'].name, d['angle'] if isinstance(d['angle'], Swept) else '%g' % d['angle'])
+    if k == 'steps':
+        return pad + 'phase steps %s' % d['steps']
     if k == 'sync':
         return pad + 'sync' + (' ' + ', '.join(x.name for x in d['lines']) if d['lines'] else '')
     if k == 'trigger':
@@ -740,6 +828,24 @@ class _If:
 
     def __exit__(self, *e):
         self.p._if, self.p._last_if = None, (self.cond, self.at, len(self.p.items))
+
+
+class _Behind:
+    def __init__(self, p, line, gain, freq, rise, guard, phase):
+        p._own(line)
+        if freq is None and line.freq is None:
+            raise ProgramError('%s has no frequency: give freq=' % line.name)
+        k = dict(gain=gain, freq=line.freq if freq is None else freq, phase=phase)
+        self.p, self.line, self.guard = p, line, guard
+        self.pulse = const(1.0, **k) if rise is None else flat_top(100.0, sigma=rise, **k)
+
+    def __enter__(self):
+        if self.p._if is not None or any(d['kind'] == 'behind' and d['line'].tone == self.line.tone for d in self.p.items[-1:]):
+            raise ProgramError('p.behind does not go inside p.if_')
+        self.p._add(kind='behind', line=self.line, pulse=self.pulse, guard=self.guard, name='behind')
+
+    def __exit__(self, *e):
+        self.p.items.append(dict(kind='release', line=None))
 
 
 class _Else:
@@ -775,7 +881,7 @@ class _Lower:
     """A program's items as the description of qick.qick2.seq."""
 
     def __init__(self, p):
-        self.p, self.names, self.axis, self.seq, self.used = p, {}, {}, [], set()
+        self.p, self.names, self.axis, self.seq, self.used, self.turned, self.steps = p, {}, {}, [], set(), {}, {}
         self.g = p.setup.desc['clocks']['G_MHz'] if p.setup else None
 
     def plain(self, x):
@@ -797,8 +903,17 @@ class _Lower:
                     self.axis = dict(rank=rank, x=ref, k=x.k, c=x.c)
         return None if x is None else self.plain(x)
 
+    def after(self, name, times=1, steps=None):
+        """A pulse of ``name`` was played so often: the others turn."""
+        for (a, b), x in (self.steps if steps is None else steps).items():
+            if b == name and x:
+                self.turned[a] = times * x + self.turned.get(a, 0.0)
+
     def pulse(self, d, **more):
         p, line = d['pulse'], d['line']
+        if line.name in self.turned:
+            p = p.but(phase=self.turned[line.name] + (0 if p.phase is None else p.phase))
+        self.after(line.name)
         it = dict(type='pulse', gen=line.tone, style=p.shape, phase=0.0)
         base, n = '%s.%s' % (line.name, d['name']), 1
         for k, v in p.k.items():
@@ -818,8 +933,10 @@ class _Lower:
         return dict(it, name=name, **more)
 
     def train(self, d, n, **more):
-        pulses = []
-        for p in d['plays']:
+        pulses, steps = [], self.steps if d['steps'] is None else d['steps']
+        for line, p in zip(d['uniq'], d['plays']):
+            if line in self.turned:
+                p = p.but(phase=self.turned[line] + (0 if p.phase is None else p.phase))
             it = dict(style=p.shape, phase=0.0, **p.k) if 'phase' not in p.k else dict(style=p.shape, **p.k)
             if 'drag' in it:
                 it['drag'] = it['drag'] * 1e3
@@ -829,7 +946,13 @@ class _Lower:
         name = d['name'] if not n else '%s%d' % (d['name'], n + 1)
         for k in ('cycles', 'slot'):
             self.use(d[k], ['pulse', name, k] if k == 'cycles' else None)
-        return dict(type='train', name=name, gen=d['line'].tone, pulses=pulses, order=d['order'], matrix=d['matrix'], cycles=self.plain(d['cycles']), slot=self.plain(d['slot']), **more)
+        for b in d['order'] if d['steps'] is None else ():                       # what is left of the phase steps after the train
+            self.after(d['uniq'][b], d['cycles'])
+        matrix = [[float(steps.get((a, b), 0.0)) for b in d['uniq']] for a in d['uniq']]
+        have = (next(t for t in self.p.setup.desc['tones'] if t['name'] == d['line'].tone).get('player') or {}).get('params') or {}
+        if len(pulses) > (int(have.get('NFRAMES', 8)) if have.get('FRAMES') else 0):
+            more['keep'] = 'table'                                               # more pulses than the tone has phase frames: worked out beforehand
+        return dict(type='train', name=name, gen=d['line'].tone, pulses=pulses, order=d['order'], matrix=matrix, cycles=self.plain(d['cycles']), slot=self.plain(d['slot']), **more)
 
     def ro(self, line, change=None):
         r = line.readout
@@ -844,7 +967,7 @@ class _Lower:
         if not p.items:
             raise ProgramError('the program is empty')
         items = list(p.items)
-        while len(items) > 1 and items[-1]['kind'] == 'sync':                    # (the end of a series)
+        while len(items) > 1 and items[-1]['kind'] in ('sync', 'release'):                    # (the end of a series)
             items.pop()
         last = max([k for k, d in enumerate(items) if d['kind'] == 'measure'], default=None)
         late = items[-1] if last is None else next((d for d in items[last + 1:] if d['kind'] in ('sync', 'wait') or 'on' in d), None)
@@ -873,12 +996,21 @@ class _Lower:
                         raise ProgramError('%s has no threshold, so the board cannot tell excited from not: run readout_levels(%s) first and apply it' % (d['line'].name, d['line'].name))
                     decided[id(m)] = 'm%d' % nm
                     more = dict(name='m%d' % nm, threshold=float(r['threshold']), settle=float(r.get('ringdown', 0.5)))
+                if set(m.change) & {'length', 'delay', 'trace'}:
+                    raise ProgramError('length=, delay= and trace= are for the last measurement of a program')
                 self.seq.append(dict(type='measure', **{a: self.use(b, ['measure', nm, a]) for a, b in m.change.items()}, **more))
                 nm += 1
             elif k == 'train':
                 self.seq.append(self.train(d, ntrain))
                 ntrain += 1
-            elif k in ('either', 'else', 'end'):
+            elif k == 'behind':
+                it = {a: b for a, b in self.pulse(dict(d, name='behind%d' % len(self.seq))).items() if a != 'length'}
+                self.seq.append(dict(type='behind', pulse=it, guard=float(d['guard'])))
+            elif k == 'turn':
+                self.turned[d['line'].name] = d['angle'] + self.turned.get(d['line'].name, 0.0)
+            elif k == 'steps':
+                self.steps = d['steps']
+            elif k in ('either', 'else', 'end', 'release'):
                 self.seq.append(dict(type=k))
             elif k == 'sync':
                 tones = [t for x in d['lines'] for t in (x.tone, x.readout.get('tone') if isinstance(x, Qubit) else None) if t]
@@ -890,7 +1022,10 @@ class _Lower:
                 self.seq.append(dict(d['item']))
         ro = self.ro(final['line'], final['m'].change)
         for a, b in final['m'].change.items():
-            ro[a] = self.use(b, ['pulse', 'ro', a])
+            if a != 'trace':
+                ro[{'delay': 'trig_offset'}.get(a, a)] = self.use(b, None if a in ('length', 'delay') else ['pulse', 'ro', {'pulse_length': 'length'}.get(a, a)])
+        if 'length' in final['m'].change and 'pulse_length' not in final['m'].change and not final['line'].readout.get('pulse_length'):
+            ro['pulse_length'] = ro['length']
         idle = [s.name for s in p.sweeps if s not in self.used]
         if idle:
             raise ProgramError('sweep %s is not used by anything' % ', '.join(idle))
@@ -911,6 +1046,10 @@ class _Lower:
             c['x'] = self.axis['x']
         if keep or len(p.sweeps) == 2:
             c['shots'] = True
+        if final['m'].change.get('trace'):
+            if p.sweeps or keep:
+                raise ProgramError('a trace is the average signal against time: no p.sweep and no single shots with it (p.scan is fine)')
+            c['decimated'] = True
         return c
 
     def played_axis(self, x):

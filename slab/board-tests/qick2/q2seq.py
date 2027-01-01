@@ -219,7 +219,7 @@ class Fake:
     def signal(self, w, reads, state):
         """The window's mean per sample with the qubit in ``state``."""
         f, c = self.f, self.plan.c
-        for p in reads:
+        for p in sorted(reads, key=lambda p: -p['T']):                           # the last one before the window
             if p['T'] <= w['t'] < p['T'] + p['dur'] / 16 + 1200:
                 miss = ((w['pinc'] - self.board.q2.ro_word_for(p['freq']) + 2 ** 31) % 2 ** 32 - 2 ** 31) / 2 ** 32
                 fr = p['freq'] / 2 ** 32 * c.fs
