@@ -63,7 +63,11 @@ def rabi(p, q, top=None, points=41, pulse='pi', before=None, after=None):
 @rabi.analysis
 def _(r):
     f, name = r.fit('cosine'), r.settings.pulse
-    r.propose(name + '.gain', f.half_period * (0.5 if name == 'half' else 1))
+    first = (-f.phase % 180) / 360 / f.freq                                      # where the first turning point is. Not half the period: a line that saturates
+    if first < 0.25 / f.freq:                                                    # turns the qubit less and less per gain
+        first += 0.5 / f.freq
+    r.propose(name + '.gain', first * (0.5 if name == 'half' else 1))
+    return dict(first_maximum=first)
 
 
 @experiment(unit=dict(length='us'))

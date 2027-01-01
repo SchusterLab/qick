@@ -153,12 +153,15 @@ class Labdev:
 
         setup.runner = Labdev('bf5', image='bf5-trig', session='my-session')
 
-    The last run's address is in ``last`` (a page with its data). ``load(image)`` loads an image: another one means the experiments of that one."""
+    The last run's address is in ``last`` (a page with its data). ``start()`` reserves the setup, sets ``instruments`` {name: {setting: value}} and loads the image;
+    ``finish()`` loads ``home``, the image everybody else uses, sets ``home_instruments`` and ends the reservation."""
     URL = 'https://labdev.circuitqed.com'
 
-    def __init__(self, setup, image=None, session=None, notebook=None, tags=('qick2',), agent=None, timeout=900, dac_att=None, adc_att=None):
+    def __init__(self, setup, image=None, session=None, notebook=None, tags=('qick2',), agent=None, timeout=900, dac_att=None, adc_att=None, home=None,
+                 instruments=None, home_instruments=None):
         self.setup, self.image, self.session, self.notebook, self.tags, self.timeout, self.last, self.jobs, self.title = setup, image, session, notebook, list(tags), timeout, None, [], None
         self.cards = [x for k, v in (('--dac-att', dac_att), ('--adc-att', adc_att)) if v is not None for x in [k] + [str(y) for y in (v if isinstance(v, (list, tuple)) else [v])]]
+        self.home, self.instruments, self.home_instruments = home, dict(instruments or {}), dict(home_instruments or {})
         self._env = self._find(agent)
 
     @staticmethod
@@ -246,6 +249,35 @@ class Labdev:
         """Load an image of the board's store: 'bf5-trig' for QICK II, another name to go back."""
         r = self.wait(self.submit('qmeas.boardjobs:board_mode', to='qick', image=image))
         return r.get('summary')
+
+    def _cli(self, *words):
+        """One of labdev's commands, as on the command line: its output."""
+        out, rc = [], None
+        for line in self._ask('/api/cli', dict(argv=list(words)), timeout=300).decode().splitlines():
+            if line.strip():
+                d = json.loads(line)
+                out.append(d.get('o') or d.get('e') or '')
+                rc = d.get('rc', rc)
+        out = ''.join(out).strip()
+        if rc:
+            raise RunError('labdev %s: %s' % (words[0], out or 'failed'))
+        return out
+
+    def _set(self, which):
+        for name, k in which.items():
+            self._cli('inst', self.setup, name, *['%s=%s' % x for x in k.items()])
+
+    def start(self, hours=2.0, note=''):
+        print(self._cli('reserve', self.setup, '--until', '%dm' % round(hours * 60), '--note', note or 'QICK II').splitlines()[0])
+        self._set(self.instruments)
+        if self.image:
+            print(self.load(self.image))
+
+    def finish(self):
+        if self.home:
+            print(self.load(self.home))
+        self._set(self.home_instruments)
+        print(self._cli('release', self.setup).splitlines()[0])
 
     def run(self, cfgs, on_round=None):
         z = pack(cfgs)

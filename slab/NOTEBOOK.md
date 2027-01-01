@@ -3,6 +3,17 @@
 Running log for the lab fork. Newest entry first. Record dead ends as well as
 results, and say where each number came from.
 
+## 2027-01-01: the experiments library on hardware
+
+Branch `lab/qick2-api`. First runs of `qick.qick2.experiments` on boards, through labdev (`Labdev` runner; about 3 s beyond the play time per run).
+BF5 (image bf5-trig, bitstream unchanged): every template, a condition, and trains of 1 and 2 modes. BFG1 (x16-slim): readout levels, Rabi, T1, Ramsey.
+Calibrations agree with those made by the board tests the day before.
+
+Found by using it: a 502 from the central server lost a run (now waited out); a setup calibrated on a board could not be simulated (the simulator now has its
+own readout calibration); rabi on the e-f transition needed the pi pulses around it (`before=`, `after=`); `reset_check` started the next shot 5 us after the
+last, so "g" was whatever the readout left; a notebook showed no picture when no average arrived during the run. The board server sends a run's output while it
+runs (`run_live`), which is what the preview needs.
+
 ## 2026-12-23 (evening): full 16-channel image with the slim channel meets timing
 
 Branch `lab/qick2-slim-player`, `firmware/qick2/configs/x16-slim.toml`, UID 0x7CCFACAA, source

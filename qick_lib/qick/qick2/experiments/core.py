@@ -414,8 +414,9 @@ TAKEN = {x for x in dir(Chain) if not x.startswith('_')} | {'readout', 'pulses',
 class Setup:
     """What is connected and how it is calibrated: ``setup.q1``, ``setup.q1.pi``. Kept as JSON; ``set`` changes a value by its path."""
 
-    def __init__(self, image, qubits=None, lines=None, runner=None, simulated=None, path=None, offsets=None):
-        self.image, self.runner, self.simulated, self.path, self._desc = image, runner, simulated or {}, path, None
+    def __init__(self, image, qubits=None, lines=None, runner=None, simulated=None, path=None, offsets=None, board=None):
+        self.image, self._runner, self.simulated, self.path, self._desc = image, runner, simulated or {}, path, None
+        self.board = dict(board or {})                                           # where run() goes: what Labdev(..) takes, e.g. dict(setup='bf5', image='bf5-trig')
         self.offsets = dict(offsets or {})                                       # {tone: us}: a fixed delay of its cable, that no program mentions
         self.qubits = {k: Qubit(self, k, v) for k, v in (qubits or {}).items()}
         self.lines = {k: Line(self, k, v) for k, v in (lines or {}).items()}
@@ -426,7 +427,7 @@ class Setup:
     @classmethod
     def load(cls, path, **k):
         d = json.load(open(path))
-        return cls(**dict({x: d[x] for x in ('image', 'qubits', 'lines', 'simulated', 'offsets') if x in d}, path=path, **k))
+        return cls(**dict({x: d[x] for x in ('image', 'qubits', 'lines', 'simulated', 'offsets', 'board') if x in d}, path=path, **k))
 
     @classmethod
     def demo(cls):
@@ -439,6 +440,34 @@ class Setup:
             lines=dict(s4=dict(tone='coupler.a', freq=868.6, pulses=swap), s5=dict(tone='coupler.a', freq=1044.8, pulses=swap)),
             simulated=dict(f_q=3563.75, f_r=750.4, pi_amp=0.08, sigma_us=0.035, t1=40.0, t2=30.0, noise=0.05))
 
+    @property
+    def runner(self):
+        """What run() runs on: made from ``board`` when it is first needed, or whatever was put here."""
+        if self._runner is None and self.board:
+            from .runners import Labdev
+            self._runner = Labdev(**self.board)
+        return self._runner
+
+    @runner.setter
+    def runner(self, x):
+        self._runner = x
+
+    def __repr__(self):
+        return '\n'.join(['image %s%s' % (self.image, ', board %s' % self.board.get('setup') if self.board else '')] + ['%-6s %s' % (k, repr(x)[1:-1]) for k, x in {**self.qubits, **self.lines}.items()])
+
+    def start(self, hours=2.0, note=''):
+        """Reserve the board and load this setup's image. Ends by itself after ``hours``; ``finish()`` ends it and puts back what was there for the others."""
+        return self._labdev().start(hours, note)
+
+    def finish(self):
+        """The image everybody else uses again, and the board free."""
+        return self._labdev().finish()
+
+    def _labdev(self):
+        if not hasattr(self.runner, 'start'):
+            raise ProgramError("this setup names no board: setup.board = dict(setup='bf5', image='bf5-trig', home='v2l')")
+        return self.runner
+
     def save(self, path=None):
         path = path or self.path
         if not path:
@@ -449,7 +478,7 @@ class Setup:
         self.path = path
 
     def to_dict(self):
-        return dict(image=self.image, qubits={k: q.to_dict() for k, q in self.qubits.items()}, lines={k: q.to_dict() for k, q in self.lines.items()}, simulated=self.simulated, offsets=self.offsets)
+        return dict(image=self.image, qubits={k: q.to_dict() for k, q in self.qubits.items()}, lines={k: q.to_dict() for k, q in self.lines.items()}, simulated=self.simulated, offsets=self.offsets, board=self.board)
 
     def __getattr__(self, a):
         if a.startswith('_') or a in ('qubits', 'lines'):

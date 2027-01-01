@@ -6,7 +6,7 @@ Most experiments are a few pulses and a readout. So there are three levels, and 
 2. **A program in one line**, or a few: `q1.half().wait(t).half().sync().measure().run()`. The templates are written this way, so a new experiment starts as a copy of the nearest one.
 3. **The low-level description** under both, a plain dictionary. Agents can write it directly, and labdev, the lab's measurement system, takes the same one.
 
-This is a draft (branch `lab/qick2-api`, `qick_lib/qick/qick2/experiments/`). Everything on this page was run on the simulator. Nothing here has run on a board through this layer yet.
+This is a draft (branch `lab/qick2-api`, `qick_lib/qick/qick2/experiments/`). Everything on this page was run on the simulator; the templates, conditions and trains have also run on two boards (1 January 2027).
 
 ## Start
 
@@ -52,6 +52,21 @@ r = ex.readout_levels(q1).simulate()
 r.plot()
 r.apply()
 ```
+
+## On a board
+
+A setup file can name its board. Then `run()` goes there through labdev, which makes it wait its turn and keeps the data:
+
+```text
+setup = ex.Setup.load('bf5.json')       # has board=dict(setup='bf5', image='bf5-trig', home='v2l')
+setup.start(hours=2)                    # reserves it and loads QICK II
+ex.readout_levels(setup.q).run().apply()     # after every load: the readout's phase has changed
+r = ex.rabi(setup.q).run()
+setup.runner.last                       # the run's page
+setup.finish()                          # the image everybody else uses, and the board is free
+```
+
+It needs a labdev token in `~/.config/labdev/`. The stop button (Ctrl-C) cancels the run.
 
 ## When things play
 
@@ -277,4 +292,4 @@ q1.half().wait(t).half(phase=180*t).sync().measure().run()
 - **A train** runs on one tone.
 - **Nothing can play after the last measurement** once there was a sync.
 - **The simulator** has one qubit. The pulses of other lines are checked, but nothing physical answers them.
-- **Real boards:** the runner for the board server is tested against a stand-in only, and labdev isn't connected.
+- **Real boards:** through labdev. The direct runner (`Board`, no labdev) is tested against a stand-in only.

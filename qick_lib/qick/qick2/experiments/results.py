@@ -116,7 +116,7 @@ class Ready:
         """The same on the emulator with a simulated qubit: no board needed. A setup calibrated on a board reads the simulated qubit with the calibration under
         simulated['readout'], made once: readout_levels(q).simulate().apply() on a copy, here done by itself."""
         on = Simulator(self.setup.image, dict({a: b for a, b in self.setup.simulated.items() if a != 'readout'}, **k.pop('qubit', {})))
-        if self.setup.runner is None:                                            # the simulator is all there is: its calibration is the setup's
+        if self.setup._runner is None and not self.setup.board:                                            # the simulator is all there is: its calibration is the setup's
             return self.run(shots, on=on, **k)
         q = next(d['line'] for d in reversed(self.program().items) if d['kind'] == 'measure')
         mine = dict(q.readout)
@@ -139,7 +139,7 @@ class Ready:
         """Run it and analyse the result. title: a few words that labdev shows for the run. live: show the average as it builds up (a function of a Result: call that instead). on: another runner than the setup's."""
         on = on or self.setup.runner
         if on is None:
-            raise ProgramError('this setup has no board: setup.runner = Board(client), or use .simulate()')
+            raise ProgramError('this setup has no board: use .simulate(), or give it one: setup.board = dict(setup=.., image=..)')
         shots = int(shots or self.kind.shots)
         keep = self.kind.keep_shots if keep_shots is None else keep_shots
         ps = self.programs()
@@ -478,7 +478,7 @@ class Live:
             sys.stderr.write('\r%s: %3.0f%%' % (r.experiment, 100 * r.progress))
 
     def finish(self, r):
-        if self.nb and self.fig is not None:
+        if self.nb:                                                              # also when nothing came while it ran
             import matplotlib.pyplot as plt
             self(r)
             plt.close(self.fig)
