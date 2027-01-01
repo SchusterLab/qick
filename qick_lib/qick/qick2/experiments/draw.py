@@ -1,6 +1,8 @@
 """Pictures of programs (what the compiler makes, not what was meant) and of results. Needs matplotlib."""
 import numpy as np
 
+from .core import Swept
+
 COLORS = ['#2a78d6', '#d9572b', '#2f9e6e', '#8a5bd1', '#c98a00', '#c2417f', '#4b7f8c', '#7a7a7a']
 
 
@@ -91,7 +93,7 @@ def draw(p, at=1.0, ax=None, title=None, unit=None):
             ys += list(np.abs(e[::s]) / 32767 * abs(q['gain']) / full[t])
         return np.array(xs + [k / g]), np.array(ys + [0.0])
     width = float(to(max(b for _, b in busy))) or 1.0
-    prev, hidden = {}, False
+    texts = {}
     for k, m in enumerate(r['marks']):
         t, a, _, name, cond = m
         x, y = shape(r, m)
@@ -103,17 +105,21 @@ def draw(p, at=1.0, ax=None, title=None, unit=None):
             if len(x1) != len(x) or not np.allclose(y1, y, atol=0.01):
                 ax.plot(to(a / g + np.minimum(x1, x[-1])), y0 + 0.72 * y1, color=c, lw=0.8, ls=':')
         mid, text = float(to(a / g + x[-1] / 2)), label(name) + (' if e' if cond else '')
-        if mid - prev.get(t, -9e9) > 0.012 * width * max(3, len(text)):
-            ax.text(mid, y0 + 0.77, text, ha='center', va='bottom', fontsize=8)
-            prev[t] = mid
-        else:
-            hidden = True                                                        # no room: a legend instead
+        texts.setdefault(t, []).append((mid, text))
     for w in r['wins']:
         ax.plot(to(np.array([w['t'], w['t'] + w['length']]) / g), [row[read] - 0.12] * 2, color='#222222', lw=4, solid_capstyle='butt')
     for i, b, q in r['pulses']:
         if i >= len(tones):
             ax.fill_between(to(np.array([b, b + q['dur'] // 16]) / g), row[i], row[i] + 0.6, color='#555555', alpha=0.5, lw=0)
-    if hidden:
+    legend = False
+    for t, x in texts.items():
+        x.sort()
+        if all(b[0] - a[0] > 0.006 * width * (2 + len(a[1]) + len(b[1])) for a, b in zip(x, x[1:])):
+            for mid, text in x:
+                ax.text(mid, row[t] + 0.77, text, ha='center', va='bottom', fontsize=8)
+        else:
+            legend = True                                                        # no room on this lane: the colors are explained instead
+    if legend:
         from matplotlib.patches import Patch
         ax.legend(handles=[Patch(color=c, alpha=0.6, label=x) for x, c in colors.items() if x != 'read'], fontsize=8, ncol=8, loc='upper right', bbox_to_anchor=(1, 1.22), frameon=False)
     gaps = _gaps(first['marks'], g) if same else []
@@ -134,6 +140,7 @@ def draw(p, at=1.0, ax=None, title=None, unit=None):
     for s in ('top', 'right', 'left'):
         ax.spines[s].set_visible(False)
     ax.tick_params(axis='y', length=0)
+    unit = dict({s.name: 'us' for d in p.items if d['kind'] == 'wait' and isinstance(d['t'], Swept) for s in [d['t'].sweep]}, **(unit or {}))
     notes = ['%s %g to %g%s' % (s.name, s.start, s.stop, ' ' + unit[s.name] if s.name in (unit or {}) else '') for s in p.sweeps] + ['%s = %s' % (k, (p._scan or {}).get(k, v[0])) for k, v in p.scans.items()]
     ax.set_title('  '.join(x for x in (title, '(%s%s)' % (', '.join(notes), '; drawn at the end of the sweep' if p.sweeps and at == 1 else '') if notes else '') if x), fontsize=10, loc='left')
     return ax
@@ -235,7 +242,7 @@ def plot(r, ax=None, show=None):
     elif r.values or r.proposals:
         v = dict(r.values) or {k.split('.', 1)[1]: v for k, v in r.proposals.items()}
         t += ': ' + ', '.join('%s = %s' % (k, '%.7g' % v if k.endswith('freq') else '%.3g' % v) + next((u for e, u in UNITS.items() if k.split('_')[0].split('.')[-1] == e), '') for k, v in list(v.items())[:2] if isinstance(v, (int, float, np.floating)))
-    ax.set_title(t, fontsize=10, loc='left')
+    ax.set_title(t if len(t) < 70 else t.rsplit(', ', 1)[0], fontsize=10, loc='left')
     for s in ('top', 'right'):
         ax.spines[s].set_visible(False)
     return ax

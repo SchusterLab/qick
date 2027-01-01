@@ -347,7 +347,7 @@ class Chain:
         return Inline(self, name, show, fit, relax)
 
     def draw(self, **k):
-        return self.program().draw(**k)
+        return self.experiment().draw(**k)
 
     def run(self, shots=1000, show=None, fit=None, relax=None, **k):
         return self.experiment(show=show, fit=fit, relax=relax).run(shots, **k)
