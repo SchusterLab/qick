@@ -1,0 +1,55 @@
+# BFG1 with three independent tones on the qubit line (DAC 12): the qubit's pulses and two drives whose difference bridges the gap to a two-level system.
+# They are summed at full rate (8601.6 MS/s, zone 1 to 4.3 GHz), each with its own frequency, gain, phase and timing. Full scale is for the sum: keep it
+# below 1. The line has a 6 GHz low-pass, which passes the images at 8.6 GHz - f of tones above 2.6 GHz. Readout as in the other BFG1 images:
+# DAC 00 (zone 2) and ADC 20. No triggers: the pins are not known to be free.
+name = "bfg1-pair"
+description = "BFG1: qubit drive and two more independent tones on DAC 12, readout tone DAC 00, readout on ADC 20, 3 phase frames, readout bits, conductor"
+floorplan = "none"
+place_directive = "ExtraNetDelay_high"
+dac_power = "20mA"   # as the stock image on BFG1: DAC_AVTT stays 2.5 V
+
+[clocks]
+N = 35
+
+[rf_board]
+present = false
+
+[conductor]
+memory_kb = 16
+cmd_slice = true
+stream = true
+
+[player]
+slim = true
+stream = true
+frames = true
+frame_count = 3
+bits = true
+
+[generator]
+pipe_out = 1
+
+[[channels]]
+name = "qubit"
+dac = "12"
+  [[channels.tones]]
+  name = "qubit.drive"
+  envelope_words = 4096
+  [[channels.tones]]
+  name = "pair.a"
+  envelope_words = 4096
+  [[channels.tones]]
+  name = "pair.b"
+  envelope_words = 4096
+
+[[channels]]
+name = "readout"
+dac = "00"
+  [[channels.tones]]
+  name = "readout.tone"
+  envelope_words = 4096
+
+[[readouts]]
+name = "ro0"
+adc = "20"
+window_queue = 16
