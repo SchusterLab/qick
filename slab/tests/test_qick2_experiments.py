@@ -3,6 +3,7 @@ what is planted in the simulated qubit."""
 import json
 import os
 import sys
+import warnings
 
 import numpy as np
 import pytest
@@ -959,3 +960,17 @@ def test_reset_of_its_own():
     assert r.population > 0.9                                                    # never above that threshold, so never flipped
     with pytest.raises(ex.ProgramError, match="one entry per round"):
         q.reset(3, pulses=["pi", "pi"])
+
+
+def test_a_drive_in_the_open_window_is_told():
+    """A pulse after the readout's pulse but before the end of its window: a sync was forgotten there too."""
+    s = ex.Setup.demo()
+    q = s.q1
+    s.set("q1.readouts.mid", dict(length=1.0, pulse_length=0.8, delay=0.4))
+    with pytest.warns(UserWarning, match="is driven during its readout"):
+        q.measure(readout="mid").wait(1.0).pi().sync().measure().times()
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        q.measure(readout="mid").sync().wait(1.0).pi().sync().measure().times()
+    w = ex.readout_weights(q).simulate(100, live=False)
+    assert "weights" in str(w) and len(str(w)) < 600

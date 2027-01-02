@@ -982,6 +982,7 @@ class Program:
         t, read = plan.c.tone(q.tone)['index'], plan.c.read['index']
         for r in (plan.rows[0], plan.rows[-1]):
             a, b = ([(m[1], m[1] + m[2]) for m in r['marks'] if m[0] == i and (i == t or m[3].startswith('ro'))] for i in (t, read))
+            b += [(max([w['t']] + [y[1] for y in b if y[0] <= w['t'] <= y[1]]), w['t'] + w['length']) for w in r['wins']]      # and the rest of each window, after its pulse
             n = sum(max(0, min(x[1], y[1]) - max(x[0], y[0])) for x in a for y in b)
             if n:
                 out[q.name] = max(out.get(q.name, 0), n / plan.c.g)

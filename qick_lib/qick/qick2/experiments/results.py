@@ -567,6 +567,8 @@ def _change(old, new):
 
 
 def _short(v):
+    if isinstance(v, dict) and {'i', 'q'} <= set(v):
+        return '%d weights' % len(v['i'])
     if isinstance(v, (float, np.floating)):
         return '%.6g' % v
     if isinstance(v, (list, tuple, np.ndarray)) and len(v) < 5:
