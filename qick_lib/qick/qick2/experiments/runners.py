@@ -153,7 +153,7 @@ class Labdev:
 
         setup.runner = Labdev('bf5', image='bf5-trig', session='my-session')
 
-    The last run's address is in ``last`` (a page with its data). ``start()`` reserves the setup, sets ``instruments`` {name: {setting: value}} and loads the image;
+    The last run's address is in ``last`` (a page with its data). ``start()`` reserves the setup, sets ``instruments`` {name: {setting: value}} and loads the image; every job carries them too;
     ``finish()`` loads ``home``, the image everybody else uses, sets ``home_instruments`` and ends the reservation."""
     URL = 'https://labdev.circuitqed.com'
 
@@ -216,7 +216,10 @@ class Labdev:
     def submit(self, _job, about=None, **params):
         """One labdev job of its own library (not an experiment of ours), at the version the setup runs: its number. about: what it is for, which labdev asks of every job (120 characters)."""
         about = ' '.join(str(about or params.get('title') or _job).split())
-        return self._py('submit', self.setup, _job, params, description=about if len(about) <= 120 else about[:117] + '...', **({'session': self.session} if self.session else {}))
+        more = {}
+        if self.instruments and params.get('image') != self.home:                # a job starts by setting the configuration's standing values: ours go with it, or it would undo start()
+            more['values'] = {'-': {'bias.%s.%s' % (i, k): v for i, x in self.instruments.items() for k, v in x.items()}}
+        return self._py('submit', self.setup, _job, params, description=about if len(about) <= 120 else about[:117] + '...', **({'session': self.session} if self.session else {}), **more)
 
     def wait(self, job, look=None):
         """The job's row once it is done; its error is raised. look(k, done, rounds, iq) gets the running averages, where the board's server sends them.

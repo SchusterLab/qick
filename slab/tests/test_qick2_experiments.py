@@ -985,3 +985,16 @@ def test_coherence_after_a_preparation(S, name, first):
     assert a[0] == (first, "") and b[-len(a):] == a and [y for y in b if y[1]] == [("pi", "e")] * 2
     assert after.program().description()["relax"] == 5.0 < plain.program().description()["relax"]
     assert after.times()[len(b) - len(a)]["start"] >= max(y["end"] for y in after.times()[:len(b) - len(a)])
+
+
+def test_instrument_settings_go_with_every_job(monkeypatch):
+    """A labdev job first sets the configuration's standing values: settings made once, at the start, would be gone in the first run."""
+    from qick.qick2.experiments import runners
+    monkeypatch.setattr(runners.Labdev, "_find", staticmethod(lambda agent: {}))
+    sent = []
+    monkeypatch.setattr(runners.Labdev, "_py", lambda self, fn, *a, **k: sent.append(k) or 1)
+    r = runners.Labdev("b", image="i", home="rollback", instruments={"readout_lo": {"power": 13}}, home_instruments={"readout_lo": {"power": 8}})
+    r.submit("m:f", image="i")
+    r.submit("m:g", image="rollback")                                                    # the others' image: with their values
+    runners.Labdev("b", image="i").submit("m:f", image="i")
+    assert [k.get("values") for k in sent] == [{"-": {"bias.readout_lo.power": 13}}, None, None]
