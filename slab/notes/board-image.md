@@ -22,6 +22,9 @@ Status: first plan, nothing built. The lab head (2026-12-20): "I actually think 
 - Two generations in the lab at once: PYNQ 2.7 boards run Python 3.8 (BF1, BFG1, metlab), PYNQ 3.x
   boards a newer one. Library and server code must stay 3.8-compatible, and fixes differ by image.
 - A fixed 128 MB CMA pool. On BF1, RISC-Q could not start until its host window was cut to 16 MB.
+- PYNQ (2.7 to 4.1.0) never frees a DMA buffer while the process lives. With the 128 MB pool, a server that had loaded about
+  40 images could load no more (BFG1, 2 January 2027). `qick/dma.py` works around it; an image of ours would carry the fixed
+  PYNQ and a larger pool, and restart the server by itself when it dies.
 - Device numbering that depends on the image (the DAC_AVTT expander's `/dev/gpiochipN`, B27 in
   UPSTREAM-LOG).
 - A large Ubuntu root with Jupyter and desktop parts we do not use. Slow boots, and every board
@@ -115,6 +118,9 @@ interface either way, so option 2 stays open and the fakes in the tests use the 
 - A board can go back to its previous SD image or A/B slot remotely.
 
 ## Choices for the lab head
+
+Asked for again on 2 January 2027, "low priority", "to make it really easy to install", and to be maintained. Unless told otherwise:
+PYNQ's build flow first, the ZCU216 first, A/B updates from the start. Needed from a person: a spare ZCU216 and its SD card.
 
 - Base: PYNQ's build flow first (recommended), or skip straight to our own layer?
 - Boards: which board types and which board first (an idle ZCU216 on the bench, not a fridge setup)?
