@@ -8,8 +8,8 @@ Generated from the code by `slab/tools/qick2_reference.py`; do not edit. How to 
 
 Each gives an experiment: `.draw()`, `.times()`, `.simulate()`, `.run()`. All take `relax=`, the time between shots.
 
-- `ex.resonator(q, span=5.0, points=101, excited=False)`: Readout resonator: signal against the readout frequency.
-- `ex.readout_frequency(q, span=3.0, points=61)`: The resonator with the qubit in g and in e: proposes the readout frequency at which the two signals are furthest apart. Needs a pi pulse.
+- `ex.resonator(q, span=5.0, points=101, excited=False, readout=None)`: Readout resonator: signal against the readout frequency. readout: for one of the qubit's named readouts.
+- `ex.readout_frequency(q, span=3.0, points=61, readout=None)`: The resonator with the qubit in g and in e: proposes the readout frequency at which the two signals are furthest apart. Needs a pi pulse.
 - `ex.spectroscopy(q, span=20.0, points=101, length=10.0, gain=0.01, center=None, before=None, after=None)`: Qubit line: a long weak pulse, its frequency swept. Another transition: center=3420, before=q.pi(), after=q.pi().
 - `ex.rabi(q, top=None, points=41, pulse='pi', before=None, after=None)`: Excitation against the gain of a pulse. For the pi pulse it proposes the half pi pulse's gain too, in the ratio they had. The next transition up: rabi(q, pulse='pi_ef', before=q.pi(), after=q.pi()).
 - `ex.rabi_length(q, top=1.0, points=51, gain=0.05, sigma=0.005, freq=None)`: Excitation against the length of a flat-topped pulse.
@@ -19,8 +19,9 @@ Each gives an experiment: `.draw()`, `.times()`, `.simulate()`, `.run()`. All ta
 - `ex.t1(q, top=None, points=41)`: Decay of the excited state.
 - `ex.ramsey(q, top=20.0, points=81, detuning=0.5)`: Two half pi pulses; the second turns with the time, which looks like a detuning (MHz).
 - `ex.echo(q, top=40.0, points=41, pulses=1)`: Hahn echo; with more pulses CPMG. The time is the whole time between the half pi pulses.
-- `ex.readout_levels(q)`: Single shots after nothing and after a pi pulse: the readout's phase, threshold, levels and fidelity. Calibrate the pi pulse first (rabi): 'excited' is defined as what it makes.
-- `ex.reset_check(q, rounds=1)`: What a reset leaves, starting in g and in e, without it and with it.
+- `ex.readout_levels(q, readout=None, after=None)`: Single shots after nothing and after a pi pulse: the readout's phase, threshold, levels and fidelity. Calibrate the pi pulse first (rabi): 'excited' is defined as what it makes. readout: for one of the qubit's named readouts. after: what always comes before it, e.g. after=q.pi_ef() when this readout looks at f instead of e.
+- `ex.readout_weights(q, readout=None, after=None)`: The signal during the window after nothing and after a pi pulse: proposes weights, large where the two are far apart. Then run readout_levels, which they change. readout, after: as there.
+- `ex.reset_check(q, rounds=1, pulses=None, readout=None, threshold=None)`: What a reset leaves, starting in g and in e, without it and with it.
 - `ex.rb(q, depths=(1, 10, 25, 50, 100, 200), sequences=8, others=(), seed=1)`: Randomized benchmarking. `others`: qubits that run random sequences of their own at the same time; the one that is read is `q`.
 - `ex.chevron(q, line, span=2.0, top=1.0, points=21, lengths=31, gain=None, sigma=0.005, before=None, after=None)`: A swap: what is left in the qubit against the frequency and the length of a drive on `line`. before, after: one-line programs, e.g. q.pi().
 - `ex.mode_t1(q, top=500.0, points=41, before=None, after=None)`: Lifetime of a mode: `before` puts an excitation in, `after` takes it back to the qubit.
@@ -46,18 +47,20 @@ Settings of each shape, also when a pulse is played (all take `freq`, `gain`, `p
 - `s4.play(pulse, **change)`: Play a pulse by name, or one made on the spot; `gain=`, `freq=`, `length=` replace its own, `phase=` and `detune=` (MHz) are added to it.
 - `s4.wait(t)`: This line waits; the others go on. (p.wait(t) is for all of them.)
 - `s4.turn(angle)`: Every later pulse of this line is turned by so many degrees more: a virtual Z, or a known drift (s4.turn(360 * drift * t)).
-- `q1.measure(name=None, **change)`: Read the qubit. `freq=` and `gain=` replace the calibrated ones.
+- `q1.set_readout(name, d)`: Another way to read this qubit, by what is different from `readout` (or, with like='mid', from another one).
+- `q1.reads(name=None)`: All settings of a readout: of `readout`, or of a named one with what it takes over. Levels, threshold, phase and weights are not taken over when the pulse or the window is another one.
+- `q1.measure(name=None, readout=None, **change)`: Read the qubit. readout='mid': with the settings of q1.readouts['mid']. `freq=`, `gain=` and so on replace the calibrated ones.
 - `q1.readout_pulse(length=None, gain=None, **k)`: The readout's tone alone, as a pulse: nothing is recorded (pumping the resonator, dephasing).
-- `q1.reset(rounds=1)`: Measure, and flip the qubit if it was excited.
+- `q1.reset(rounds=1, pulses=None, name=None, readout=None, **change)`: Measure, and flip the qubit if it was excited. Each round its own pulses: reset(pulses=['pi', ('pi', 'pi_ef'), 'pi']).
 
-Readout settings: `delay`, `freq`, `gain`, `input`, `length`, `levels`, `phase`, `pulse_length`, `ringdown`, `threshold`, `tone`.
+Readout settings: `delay`, `freq`, `gain`, `input`, `length`, `levels`, `phase`, `pulse_length`, `ringdown`, `segments`, `threshold`, `tone`, `weights`.
 
 ## A program in one line
 
 - `(..).play(pulse, **change)`: A pulse of this line, by name or made on the spot; q1.pi() is short for q1.play('pi'). What can be changed: see s4.play.
 - `(..).wait(t)`: This line waits for t us (after .then(..): the line it named).
-- `(..).measure(name=None, **change)`: Read the qubit; the name finds it in the result, r.excited(name). Put a .sync() before it.
-- `(..).reset(rounds=1)`: Measure, and flip the qubit if it was excited; a sync of its drive and readout on both sides.
+- `(..).measure(name=None, readout=None, **change)`: Read the qubit; the name finds it in the result, r.excited(name). readout: which of the qubit's named readouts. Put a .sync() before it.
+- `(..).reset(rounds=1, pulses=None, name=None, readout=None, **change)`: Measure, and flip the qubit if it was excited; a sync of its drive and readout on both sides. pulses: what to play when it was, one entry per round, e.g. ['pi', ('pi', 'pi_ef'), 'pi'] to bring back f too. name: finds the last round's measurement in the result. readout=, threshold=: as in measure.
 - `(..).sync(*lines)`: What follows starts when everything before it has ended, on every line (or on those given).
 - `(..).turn(angle)`: What this line plays from here on is turned by so many degrees more (a virtual Z).
 - `(..).then(line=None)`: When everything before has ended, on every line: a sync, and on with that line. q1.pi().then(s4).swap().then(q1).measure().
@@ -81,7 +84,7 @@ Readout settings: `delay`, `freq`, `gain`, `input`, `length`, `levels`, `phase`,
 - `p.phase_steps(steps)`: From here on every pulse of b turns a by so many degrees, {('s4', 's5'): 2.0}: what a swap does to the phase of the other modes. Also in trains.
 - `p.wait(t, line=None)`: All lines: when everything so far has ended, nothing for `t` us. With a line (`q1.wait(t)`) only that one waits.
 - `p.sync(*lines)`: What follows starts when everything so far has ended: on all lines, or on the ones given (a qubit counts with its readout).
-- `p.measure(line, name=None, **change)`: The same as q1.measure(..). Gives the measurement, whose `.excited` p.if_ takes.
+- `p.measure(line, name=None, readout=None, **change)`: The same as q1.measure(..). Gives the measurement, whose `.excited` p.if_ takes.
 - `p.trigger(out, length, pins=None, at=0.0)`: Raise pins of a trigger output for `length` us. A trigger output is a line of its own: it starts when its last one has ended, or at the last sync (`at` us later or, below 0, earlier).
 - `p.train(pulses, cycles, slot, phase_steps=None, name='train')`: Pulses in turn on one tone, one per `slot` us, the whole list `cycles` times: [(s4, 'swap'), (s5, 'swap')]. Any length; the board repeats it. phase_steps {('s4', 's5'): deg}: what each pulse of s5 adds to the phase of every later pulse of s4. Given here they end with the train; p.phase_steps(..) holds for everything that follows, trains too.
 - `p.add(x)`: A piece of program, here: a one-line program, a pulse (q1.pi), a function of p, a list of these, or None (nothing).
@@ -104,7 +107,7 @@ Readout settings: `delay`, `freq`, `gain`, `input`, `length`, `levels`, `phase`,
 - `e.description(**k)`: The low-level descriptions, one per program.
 - `e.draw(**k)`: A picture of what plays (at=0..1: where in the sweep), at one value of each scan: e.draw(N=4).
 - `e.times(at=1.0, **scan)`: The timetable (Program.times), at one value of each scan: e.times(N=4).
-- `e.seconds(shots=None)`: How long it plays.
+- `e.seconds(shots=None)`: About how long the board takes: what it plays, and the time around each of its runs (a run holds 1000 readout windows).
 - `e.simulate(shots=None, **k)`: The same on the emulator with a simulated qubit: no board needed. A setup calibrated on a board reads the simulated qubit with the calibration under simulated['readout'], made once: readout_levels(q).simulate().apply() on a copy, here done by itself.
 - `e.collect(run, on=None)`: The result of a run that labdev keeps (its code or link), read and analysed again: of this experiment with the same settings. A job that was cancelled gives the values of the scan it had finished.
 - `e.run(shots=None, rounds=None, live=True, on=None, keep_shots=None, title=None, relax=None)`: Run it and analyse the result. title: what this run is for, in a few words ("T1 of q1 after the warm-up"): labdev asks that of every job and shows it in its lists. Without one it says what runs. live: show the average as it builds up (a function of a Result: call that instead). on: another runner than the setup's. relax: us between shots.

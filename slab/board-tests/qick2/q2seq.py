@@ -107,7 +107,8 @@ class Machine:
             rr = self.runner.play(ch.params(passes), job, what)
         if rr is None:
             return None
-        z = np.array([complex(r['I'], r['Q']) for r in rr]).reshape(passes, -1) / n * (0.5 if plan.c.weights else 1.0)     # weights: labdev's scale, 2^-16 where the readout has 2^-15
+        half = np.array([0.5 if w['weighted'] else 1.0 for r in ch.rows for w in r['wins']])
+        z = np.array([complex(r['I'], r['Q']) for r in rr]).reshape(passes, -1) / n * half     # weights: labdev's scale, 2^-16 where the readout has 2^-15
         return z.reshape(passes, len(ch.rows), -1)
 
     def measure(self, cfg, k, of=1):
@@ -219,6 +220,11 @@ class Fake:
     def signal(self, w, reads, state):
         """The window's mean per sample with the qubit in ``state``."""
         f, c = self.f, self.plan.c
+        end = w['t'] + w['length']
+        parts = [(min(end, p['T'] + p['dur'] / 16) - max(w['t'], p['T']), p) for p in reads]
+        parts = [(n, p) for n, p in parts if n > 0]
+        if len(parts) > 1:                                                       # a pulse of segments: each for its part of the window
+            return sum(n * self.signal(dict(w, t=p['T'], length=0), [p], state) for n, p in parts) / sum(n for n, _ in parts)
         for p in sorted(reads, key=lambda p: -p['T']):                           # the last one before the window
             if p['T'] <= w['t'] < p['T'] + p['dur'] / 16 + 1200:
                 miss = ((w['pinc'] - self.board.q2.ro_word_for(p['freq']) + 2 ** 31) % 2 ** 32 - 2 ** 31) / 2 ** 32
@@ -255,7 +261,7 @@ class Fake:
                     st = int(self.rng.random() < pe_j)
                     z = self.signal(w, reads, st)
                     z += f['noise'] * 1000.0 * abs(reads[0]['gain'] if reads else 0) / 32767.0 * (self.rng.normal() + 1j * self.rng.normal()) * (0.0 if f['noise'] == 0 else 1.0)
-                    if plan.c.weights:                                           # a steady signal
+                    if w['weighted']:                                           # a steady signal
                         z *= (plan.c.weights['re'] + 1j * plan.c.weights['im']).mean() / 32768
                     bits[j] = int(z.real * w['n'] >= w['thr'])
                     rr.append(dict(tag=tags[k], A=int(t[k]) // 2, I=int(round(z.real * w['n'])), Q=int(round(z.imag * w['n'])), bit=bits[j], late=0, overlap=0))

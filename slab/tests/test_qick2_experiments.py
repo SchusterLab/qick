@@ -537,6 +537,7 @@ T = {
     "drag": (lambda S: ex.drag(S.q1, values=np.linspace(-2, 0, 7) * ns), 200, lambda r: -2 * ns < r.fit.center < 0),
     "readout_frequency": (lambda S: ex.readout_frequency(S.q1, points=41), 100, lambda r: r.ok and 749.6 < r.proposals["q1.readout.freq"] < 750.6 and abs(r.values.f_g - 750.4) < 0.05 and abs(r.values.f_e - 749.8) < 0.1),
     "readout_levels": (lambda S: ex.readout_levels(S.q1), 1000, lambda r: r.values.fidelity > 0.97 and np.allclose(r.iq.imag, r.iq.imag[0], atol=2) and r.shots.shape == (2, 1000)),
+    "readout_weights": (lambda S: ex.readout_weights(S.q1), 200, lambda r: 1 <= r.values.gain_in_snr < 1.1 and len(r.proposals["q1.readout.weights"]["i"]) == len(r.x) > 64),
     "reset_check": (lambda S: ex.reset_check(S.q1), 300, lambda r: r.population[0, 1] > 0.9 and r.values.left_from_e < 0.12 and r.values.left_from_g < 0.05),
     "rb": (lambda S: ex.rb(S.q1, depths=(1, 10, 30), sequences=3, others=[S.q2]), 60, lambda r: r.iq.shape == (3, 3) and 0 < r.values.error_per_clifford < 0.05),
     "chevron": (lambda S: ex.chevron(S.q1, S.s4, points=5, lengths=7), 10, lambda r: r.iq.shape == (5, 7) and np.allclose(r.axes["detuning"], np.linspace(-1, 1, 5), atol=1e-4)),
@@ -851,3 +852,110 @@ def test_drag_from_nothing(S):
         assert r.ok, r
         r.apply()
     assert r.err is not None and r.fit.err.center < 0.1 * ns and -1.5 * ns < S.q1.pi.drag < 0
+
+
+# ---------------------------------------------------------------------------------------------- several ways to read one qubit
+def test_named_readouts(tmp_path):
+    """What a named readout takes over, and that it keeps its place in the setup's file."""
+    s = ex.Setup.demo()
+    q = s.q1
+    s.set("q1.readout", dict(q.readout, levels=[[0, 0], [1, 0]], threshold=0.5, phase=30.0, pulse_length=1.7))
+    s.set("q1.readouts.mid", dict(length=1.0, gain=0.03))
+    s.set("q1.readouts.strict", dict(like="mid", threshold=0.9))
+    assert q.reads("mid").length == 1.0 and q.reads("mid").freq == q.readout.freq and q.reads("mid").levels is None and q.reads("mid").pulse_length is None and q.reads("mid").threshold is None
+    s.set("q1.readouts.mid.levels", [[0, 1], [2, 1]])
+    assert q.reads("strict").levels == [[0, 1], [2, 1]] and q.reads("strict").threshold == 0.9
+    assert s.set("q1.readouts.mid.weights", [1, 1j, -0.5]) is None and q.readouts["mid"].weights == dict(i=[0, -32766, 0], q=[32766, 0, -16383])
+    assert q.reads("mid").levels is None                                         # of the signal without weights
+    s.set("q1.readouts.mid.segments", [(0.2, 1), dict(length=0.8, gain=0.5, phase=90)])
+    f = str(tmp_path / "s.json")
+    s.save(f)
+    again = ex.Setup.load(f)
+    assert again.to_dict() == s.to_dict() and len(open(f).read().splitlines()) < 150
+    assert "3 values" in repr(again.q1.readouts) and "2 pieces" in repr(again.q1.readouts)
+    with pytest.raises(ex.ProgramError, match="circle"):
+        s.set("q1.readouts.mid.like", "strict")
+    assert q.reads("strict").gain == 0.03                                        # and nothing has changed
+    with pytest.raises(ex.ProgramError, match="no .*'soft'|soft"):
+        q.measure(readout="soft").times()
+    with pytest.raises(ex.ProgramError, match="unknown setting lenght"):
+        s.set("q1.readouts.x", dict(lenght=1))
+
+
+def test_each_measurement_its_own_window():
+    """Windows, gains, pieces and frequency of two measurements in one program, as they are compiled; a sweep of one does not move the other."""
+    s = ex.Setup.demo()
+    s.set("q1.readouts.mid", dict(length=1.0, gain=0.04, delay=0.3, segments=[(0.2, 1, 0), (0.4, 0.5, 90), (0.6, 0.25, -90)]))
+    q = s.q1
+    f = ex.sweep(q.readout.freq - 1, q.readout.freq + 1, 3)
+    p = q.measure("first", readout="mid").sync().pi().sync().measure("last", freq=f).program()
+    c = p.plan()
+    for r, df in zip(c.rows, (-1, 0, 1)):
+        g, (a, b) = c.c.g, r["wins"]
+        assert abs(a["length"] / g - 1.0) < 0.01 and abs(b["length"] / g - q.readout.length) < 0.01 and abs(a["t"] / g - 0.3) < 0.01
+        assert abs(r["played"]["ro_m0"]["freq"] - q.readout.freq) < 0.01 and abs(r["played"]["ro"]["freq"] - q.readout.freq - df) < 0.01
+        mine = [x for t, at, x in r["pulses"] if t == c.c.read["index"] and at < 1.25 * g]
+        long = [sum(x["dur"] for x in mine if x["gain"] == k) / 16 / g for k in sorted({x["gain"] for x in mine}, reverse=True)]      # (a long flat piece is two)
+        mine = [x for x, y in zip(mine, [None] + mine) if y is None or x["gain"] != y["gain"]]
+        assert np.allclose([x["gain"] / 32767 for x in mine], [0.04, 0.02, 0.01], atol=1e-4) and np.allclose(long, [0.2, 0.4, 0.6], atol=0.01)
+        assert np.allclose([(x["phase"] - mine[0]["phase"]) % 2 ** 32 / 2 ** 32 for x in mine], [0, 0.25, 0.75], atol=1e-6)
+    t = p.times()
+    assert [x["plays"] for x in t].count("read first") == 1
+
+
+def test_weights_for_one_of_two():
+    """Only the windows that have weights use them, and the other one is on the usual scale; one set per program."""
+    s = ex.Setup.demo()
+    q = s.q1
+    s.set("q1.readouts.mid", dict(length=1.0, weights=[1.0] * 64))
+    with pytest.raises(ex.ProgramError, match="readout weights; this window takes"):
+        q.measure(readout="mid").sync().measure().times()
+    n = q.measure(readout="mid").sync().measure().program
+    from qick.qick2 import seq
+    clocks = int(round(1.0 * s.desc["clocks"]["adc_fs_MSps"] / 8))
+    s.set("q1.readouts.mid.weights", [1.0] * clocks)
+    c = n().plan()
+    assert [w["weighted"] for w in c.rows[0]["wins"]] == [True, False] and isinstance(c, seq.Plan)
+    r = q.measure("a", readout="mid").sync().measure("b").simulate(300, qubit=dict(noise=0.0))
+    k = q.measure("a", length=1.0).sync().measure("b").simulate(300, qubit=dict(noise=0.0))
+    assert np.allclose(r["a"] * 65536 / 32766, k["a"], rtol=0.02) and np.allclose(r["b"], k["b"], rtol=0.02)
+    s.set("q1.readout.weights", [1j] * int(round(q.readout.length * s.desc["clocks"]["adc_fs_MSps"] / 8)))
+    with pytest.raises(ex.ProgramError, match="one set of weights"):
+        n().plan()
+
+
+def test_calibrate_a_named_readout():
+    """Weights and levels of a readout that is not the usual one, written where they belong; then both in one program, each read with its own levels."""
+    s = ex.Setup.demo()
+    q = s.q1
+    usual = ex.readout_levels(q).simulate(live=False).apply().values.fidelity     # (the demo's pi pulse is not quite right)
+    s.set("q1.readouts.mid", dict(length=1.0, gain=0.8 * q.readout.gain))
+    w = ex.readout_weights(q, readout="mid").simulate(live=False)
+    assert list(w.proposals) == ["q1.readouts.mid.weights"] and w.values.gain_in_snr >= 1
+    w.apply()
+    before = dict(q.readout)
+    r = ex.readout_levels(q, readout="mid").simulate(live=False)
+    assert set(r.proposals) == {"q1.readouts.mid.%s" % x for x in ("phase", "threshold", "levels")} and abs(r.values.fidelity - usual) < 0.05
+    r.apply()
+    assert dict(q.readout) == before
+    r = q.pi().sync().measure("a", readout="mid").sync().pi().sync().measure("b").simulate(2000, keep_shots=True)
+    assert r.excited("a") > 0.9 and r.excited("b") < 0.35 and abs(r.where(a="e")[1] - usual) < 0.05
+
+
+def test_reset_of_its_own():
+    """A reset with another readout, its own threshold and pulses per round; the last round can be looked at."""
+    s = ex.Setup.demo()
+    q = s.q1
+    ex.readout_levels(q).simulate(live=False).apply()
+    s.set("q1.readouts.quick", dict(length=1.0))
+    ex.readout_levels(q, readout="quick").simulate(live=False).apply()
+    s.set("q1.pi_ef", ex.gauss(20 * ex.ns, gain=0.1, freq=q.freq - 200))
+    x = q.pi().reset(pulses=["pi", ("pi", "pi_ef"), "pi"], readout="quick", name="reset").sync().measure()
+    names = [d["name"] for d in x.program().items if d["kind"] == "pulse"]
+    assert names == ["pi", "pi", "pi", "pi_ef", "pi"]
+    r = q.pi().reset(2, readout="quick", name="reset").sync().measure().simulate(1000, relax=5)
+    assert r.population < 0.1 and r.excited("reset") < 0.25
+    r = q.pi().reset(1, threshold=1e9).sync().measure().simulate(300, relax=300)
+    assert r.population > 0.9                                                    # never above that threshold, so never flipped
+    with pytest.raises(ex.ProgramError, match="one entry per round"):
+        q.reset(3, pulses=["pi", "pi"])

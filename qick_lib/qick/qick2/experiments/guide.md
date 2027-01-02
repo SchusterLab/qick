@@ -223,12 +223,34 @@ ex.swap_train(q1, [setup.s4, setup.s5], cycles=5, before=q1.pi(), phase_steps={(
 | `s4.turn(30)` | everything `s4` plays later is turned by 30 degrees; may be swept, `s4.turn(360*drift*t)` |
 | `p.phase_steps({('s4', 's5'): 2.0})` | from here on every pulse of `s5` turns `s4` by 2 degrees, in plain pulses and in trains |
 | `q1.measure(trace=True, length=3*us, delay=0)` | the signal against time |
+| `q1.measure('a', readout='mid')` | with the settings of `q1.readouts['mid']`, see below |
+| `q1.reset(pulses=['pi', ('pi', 'pi_ef'), 'pi'], name='reset')` | what to play in each round if the qubit was not in g; the name finds the last round in the result |
 | `q1.readout_pulse(gain=0.02)` | the readout's tone alone, nothing recorded |
 | `p.scan('current', values, set=source)` | `source(value)` is called before each value's program runs |
 | `s4.swap(flat=t)`, `s4.swap(detune=d)` | the flat part without its ramps, from 0; an offset to the pulse's own frequency |
 | `p.add(x)` | a piece: a one-line program, a pulse, a function of `p`, a list of these, or `None` |
 | `setup.add('coupler', tone=.., freq=.., pulses=..)` | another line |
 | `ex.shaped(length, samples)` | any pulse shape |
+
+## Several ways to read one qubit
+
+A quick readout in the middle of a program, a careful one at the end, a strict one for the reset: each has a name and its own calibration in the setup.
+
+```python
+setup.set('q1.readouts.mid', dict(length=1*us, gain=0.04))          # what is different from q1.readout
+ex.readout_weights(q1, readout='mid').simulate().apply()            # optional
+ex.readout_levels(q1, readout='mid').simulate().apply()             # its phase, threshold and levels
+setup.set('q1.readouts.strict', dict(like='mid', threshold=1.2 * q1.reads('mid').threshold))
+
+q1.reset(3, readout='strict').half().sync().measure('first', readout='mid').sync().measure('last').draw()
+```
+
+`q1.reads('mid')` gives all settings of a readout, with those it takes over. Levels, threshold, phase and weights are only taken over when pulse and window are the same. `readout_levels`, `readout_weights`, `readout_frequency`, `resonator` and `reset_check` take `readout=` and write what they find in the right place. If a readout looks at f instead of e, as after a pi pulse on the next transition, calibrate it that way: `readout_levels(q1, readout='final', after=q1.pi_ef())`.
+
+Two settings exist for every readout:
+
+- `segments=[(0.2, 1, 0), (0.6, 0.5, 90)]` makes the pulse of pieces: length in us, part of the readout's `gain`, degrees. For filling and emptying the resonator quickly.
+- `weights` says how much each part of the window counts. `readout_weights` finds them; you can also give complex numbers the signal is multiplied by, one per piece of the window, or the name of a `.npy` file. The readout holds one set, so a program's weighted measurements share it. After new weights, `readout_levels` has to run again, and the old levels are removed.
 
 ## What you get back
 
@@ -300,7 +322,8 @@ q1.half().wait(t).half(phase=180*t).sync().measure().run()
 
 - **One qubit is read per program.** You can drive as many as you like, and run once per qubit that is read. The firmware can do more; the compiler under this cannot yet.
 - **Conditions:** on one measurement at a time (not "both excited"), and only pulses, waits and syncs inside.
-- **Several readout windows and readout weights** exist in the low-level description, but not here.
+- **Several windows over one readout pulse** exist in the low-level description, but not here.
+- **Two different sets of readout weights** in one program.
 - **A train** runs on one tone.
 - **Nothing can play after the last measurement** once there was a sync.
 - **The simulator** has one qubit. The pulses of other lines are checked, but nothing physical answers them; a warning names them.

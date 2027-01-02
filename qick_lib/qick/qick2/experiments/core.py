@@ -6,6 +6,7 @@ import copy
 import difflib
 import json
 import os
+import re
 import threading
 
 import numpy as np
@@ -260,11 +261,57 @@ class Line:
         return '<%s %s on %s, %s MHz, pulses: %s>' % (type(self).__name__, self.name, self.tone, self.freq, ', '.join(self.pulses) or 'none')
 
 
-READOUT = {'tone', 'input', 'freq', 'gain', 'length', 'delay', 'phase', 'threshold', 'levels', 'pulse_length', 'ringdown'}
+READOUT = {'tone', 'input', 'freq', 'gain', 'length', 'delay', 'phase', 'threshold', 'levels', 'pulse_length', 'ringdown', 'segments', 'weights'}
+SHAPE = {'tone', 'input', 'freq', 'gain', 'length', 'delay', 'phase', 'pulse_length', 'segments', 'weights'}       # what the levels and the threshold depend on
+CHANGE = {'freq', 'gain', 'length', 'pulse_length', 'delay', 'segments', 'weights', 'threshold', 'trace'}          # what one measurement may change
+
+
+def _segments(x):
+    """[[length, gain, phase], ..] of a readout pulse in pieces; a piece may also be a dict."""
+    if not x:
+        return None
+    try:
+        x = [[float(v) for v in ((y['length'], y.get('gain', 1.0), y.get('phase', 0.0)) if isinstance(y, dict) else tuple(y) + (0.0,) * (3 - len(y)))] for y in x]
+        if any(len(y) != 3 or y[0] <= 0 for y in x):
+            raise ValueError
+    except (TypeError, KeyError, ValueError):
+        raise ProgramError("segments=[(length, gain, phase), ..]: times in us, gains as parts of the readout's gain, phases in degrees") from None
+    return x
+
+
+def _weights(x):
+    """Weights as the readout takes them: {'i': [..], 'q': [..]}, integers; the signal is multiplied by (q - j i) / 65536. Also taken: complex numbers the
+    signal is to be multiplied by (any scale), an integer array of the two columns i and q, and the name of a .npy file with either."""
+    if x is None or x is False or isinstance(x, (list, tuple)) and not len(x):
+        return None
+    if isinstance(x, dict) and {'i', 'q'} <= set(x) <= {'i', 'q', 'hash', 'scale'}:
+        return dict({k: v for k, v in x.items() if k == 'scale'}, i=[int(v) for v in x['i']], q=[int(v) for v in x['q']])
+    a = np.load(os.path.expanduser(x)) if isinstance(x, str) else np.asarray(x)
+    if a.ndim == 2 and a.shape[1] == 2 and np.all(a == np.rint(a)) and np.abs(a).max() > 1:
+        return dict(i=[int(v) for v in a[:, 0]], q=[int(v) for v in a[:, 1]])
+    if a.ndim != 1 or not a.size or not np.all(np.isfinite(a)) or not np.abs(a).max():
+        raise ProgramError('weights: complex numbers, one per piece of the window, or integers in two columns i, q')
+    a = a * 32766 / np.abs(a).max()
+    return dict(i=[int(v) for v in np.rint(-np.imag(a))], q=[int(v) for v in np.rint(np.real(a))])
 
 
 class Readout(dict):
     """The readout's settings: q1.readout.freq or q1.readout['freq']."""
+
+    def __init__(self, d=(), name='readout', extra=()):
+        super().__init__(d)
+        bad = set(self) - READOUT - set(extra)
+        if bad:
+            raise ProgramError('%s: unknown setting %s. It takes: %s' % (name, ', '.join(sorted(bad)), ', '.join(sorted(READOUT | set(extra)))))
+        for k in ('segments', 'weights'):
+            if k in self:
+                self[k] = self[k]
+
+    def __setitem__(self, k, v):
+        super().__setitem__(k, _segments(v) if k == 'segments' else _weights(v) if k == 'weights' else v)
+
+    def __repr__(self):
+        return '{%s}' % ', '.join('%s: %s' % (k, '%d values' % len(v['i']) if k == 'weights' and v else '%d pieces, %.4g us' % (len(v), sum(x[0] for x in v)) if k == 'segments' and v else repr(v)) for k, v in self.items())
 
     def __getattr__(self, a):
         if a.startswith('_'):
@@ -280,18 +327,51 @@ class Qubit(Line):
     """A line with a readout."""
 
     def _rest(self, d):
-        r = self.readout = Readout(d.pop('readout', {}))
-        bad = set(r) - READOUT
-        if bad:
-            raise ProgramError('%s.readout: unknown setting %s. It takes: %s' % (self.name, ', '.join(sorted(bad)), ', '.join(sorted(READOUT))))
+        self.readout, self.readouts = Readout(d.pop('readout', {}), self.name + '.readout'), {}
+        for k, v in d.pop('readouts', {}).items():
+            self.set_readout(k, v)
         super()._rest(d)
 
-    def to_dict(self):
-        return dict(super().to_dict(), readout=copy.deepcopy(dict(self.readout)))
+    def set_readout(self, name, d):
+        """Another way to read this qubit, by what is different from ``readout`` (or, with like='mid', from another one)."""
+        if not str(name).isidentifier():
+            raise ProgramError('a readout cannot be called %r' % (name,))
+        new = Readout(d, '%s.readouts.%s' % (self.name, name), ['like'])
+        old, self.readouts[name] = self.readouts.get(name), new
+        try:
+            self.reads(name)
+        except ProgramError:
+            self.readouts.pop(name) if old is None else self.readouts.update({name: old})
+            raise
 
-    def measure(self, name=None, **change):
-        """Read the qubit. ``freq=`` and ``gain=`` replace the calibrated ones."""
-        return Chain(self).measure(name, **change)
+    def reads(self, name=None):
+        """All settings of a readout: of ``readout``, or of a named one with what it takes over. Levels, threshold, phase and weights are not taken over when
+        the pulse or the window is another one."""
+        if name is None:
+            return self.readout
+        chain = []
+        while name is not None:
+            if name in chain:
+                raise ProgramError('%s.readouts: %s are like each other in a circle' % (self.name, ', '.join(chain)))
+            pick(name, self.readouts, 'readout of %s' % self.name)
+            chain.append(name)
+            name = self.readouts[name].get('like')
+        out = Readout(self.readout)
+        for n in reversed(chain):
+            d = {k: v for k, v in self.readouts[n].items() if k != 'like'}
+            if set(d) & SHAPE:
+                for k in ('levels', 'threshold', 'phase', 'weights') + (('pulse_length', 'segments') if {'length', 'pulse_length', 'segments'} & set(d) else ()):
+                    out.pop(k, None)
+            out.update(Readout(d))
+        return out
+
+    def to_dict(self):
+        d = dict(super().to_dict(), readout=copy.deepcopy(dict(self.readout)))
+        return dict(d, readouts={k: copy.deepcopy(dict(v)) for k, v in self.readouts.items()}) if self.readouts else d
+
+    def measure(self, name=None, readout=None, **change):
+        """Read the qubit. readout='mid': with the settings of q1.readouts['mid']. ``freq=``, ``gain=`` and so on replace the calibrated ones."""
+        return Chain(self).measure(name, readout, **change)
 
     def readout_pulse(self, length=None, gain=None, **k):
         """The readout's tone alone, as a pulse: nothing is recorded (pumping the resonator, dephasing)."""
@@ -299,9 +379,9 @@ class Qubit(Line):
         x = Line(self.setup, self.name + ' readout', dict(tone=r.get('tone'), freq=r.get('freq')))
         return Chain(x).play(const(length or r.get('pulse_length') or r['length'], gain=r.get('gain') if gain is None else gain), **k)
 
-    def reset(self, rounds=1):
-        """Measure, and flip the qubit if it was excited."""
-        return Chain(self).reset(rounds)
+    def reset(self, rounds=1, pulses=None, name=None, readout=None, **change):
+        """Measure, and flip the qubit if it was excited. Each round its own pulses: reset(pulses=['pi', ('pi', 'pi_ef'), 'pi'])."""
+        return Chain(self).reset(rounds, pulses, name, readout, **change)
 
 
 class Chain:
@@ -340,26 +420,31 @@ class Chain:
             raise ProgramError('wait(%r): a time below 0' % (t,))
         return self._then(lambda p: p.wait(t, line=line))
 
-    def measure(self, name=None, **change):
-        """Read the qubit; the name finds it in the result, r.excited(name). Put a .sync() before it."""
+    def measure(self, name=None, readout=None, **change):
+        """Read the qubit; the name finds it in the result, r.excited(name). readout: which of the qubit's named readouts. Put a .sync() before it."""
         line = self._line
         if not isinstance(line, Qubit):
             raise ProgramError('%s has no readout: .then(q1).measure()' % line.name)
         if self._live is not None:
-            return self._live.measure(line, name, **change)
-        return self._then(lambda p: p.measure(line, name, **change))
+            return self._live.measure(line, name, readout, **change)
+        return self._then(lambda p: p.measure(line, name, readout, **change))
 
-    def reset(self, rounds=1):
-        """Measure, and flip the qubit if it was excited; a sync of its drive and readout on both sides."""
+    def reset(self, rounds=1, pulses=None, name=None, readout=None, **change):
+        """Measure, and flip the qubit if it was excited; a sync of its drive and readout on both sides. pulses: what to play when it was, one entry per
+        round, e.g. ['pi', ('pi', 'pi_ef'), 'pi'] to bring back f too. name: finds the last round's measurement in the result. readout=, threshold=: as in measure."""
         line = self._line
+        each = ['pi'] * rounds if pulses is None else [pulses] if isinstance(pulses, (str, Pulse)) else list(pulses)
+        if pulses is not None and rounds not in (1, len(each)):
+            raise ProgramError('reset: pulses= has one entry per round; here %d for %d rounds' % (len(each), rounds))
 
         def f(p):
-            for _ in range(rounds):
+            for k, x in enumerate(each):
                 p.sync(line)
-                m = p.measure(line)
-                m.hidden = True
+                m = p.measure(line, name if k == len(each) - 1 else None, readout, **change)
+                m.hidden = m.name is None
                 with p.if_(m.excited):
-                    p.play(line, 'pi')
+                    for y in [x] if isinstance(x, (str, Pulse)) else x:
+                        p.play(line, y)
             p.sync(line)
         return self._then(f)
 
@@ -445,7 +530,7 @@ class Chain:
     __repr__ = __str__
 
 
-TAKEN = {x for x in dir(Chain) if not x.startswith('_')} | {'readout', 'pulses', 'pulse', 'set_pulse', 'to_dict', 'tone', 'freq', 'T1', 'name', 'setup'}
+TAKEN = {x for x in dir(Chain) if not x.startswith('_')} | {'readout', 'readouts', 'reads', 'set_readout', 'pulses', 'pulse', 'set_pulse', 'to_dict', 'tone', 'freq', 'T1', 'name', 'setup'}
 
 
 class Setup:
@@ -512,7 +597,7 @@ class Setup:
         if not path:
             raise ProgramError('give the setup a file: setup.save("my-setup.json")')
         with open(path + '.new', 'w') as f:
-            json.dump(self.to_dict(), f, indent=1)
+            f.write(re.sub(r'\[[-+.,\deE\s]*\]', lambda m: ' '.join(m.group().split()), json.dumps(self.to_dict(), indent=1)))      # (numbers in one line)
         os.replace(path + '.new', path)
         self.path = path
 
@@ -544,10 +629,15 @@ class Setup:
             old = getattr(line, rest[0])
             setattr(line, rest[0], value)
         elif rest == ['readout'] and isinstance(line, Qubit):
-            bad = set(value) - READOUT
-            if bad:
-                raise ProgramError('%s.readout: unknown setting %s. It takes: %s' % (name, ', '.join(sorted(bad)), ', '.join(sorted(READOUT))))
-            old, line.readout = line.readout, Readout(value)
+            old, line.readout = line.readout, Readout(value, name + '.readout')
+        elif rest[0] == 'readouts' and isinstance(line, Qubit) and len(rest) in (2, 3):      # setup.set('q1.readouts.mid', {..}), ('q1.readouts.mid.threshold', 3.1)
+            d = line.readouts.get(rest[1])
+            old = copy.deepcopy(d) if len(rest) == 2 else line.reads(rest[1]).get(rest[2])
+            if len(rest) == 3:
+                if d is None:
+                    raise ProgramError('%s has no readout %r yet: setup.set(%r, dict(..)) with what is different from %s.readout' % (name, rest[1], '.'.join([name] + rest[:2]), name))
+                value = dict({k: v for k, v in d.items() if rest[2] not in ('weights', 'segments') or k not in ('levels', 'threshold')}, **{rest[2]: value})
+            line.set_readout(rest[1], value)
         elif len(rest) == 1:
             old = line.pulses.get(rest[0])
             line.set_pulse(rest[0], value)
@@ -555,6 +645,8 @@ class Setup:
             pick(rest[1], dict.fromkeys(sorted(READOUT)), 'readout setting')
             old = line.readout.get(rest[1])
             line.readout[rest[1]] = value
+            if rest[1] in ('weights', 'segments'):                                # the signal is another one: readout_levels again
+                [line.readout.pop(k, None) for k in ('levels', 'threshold')]
         elif len(rest) == 2:
             p = line.pulse(rest[0])
             old = getattr(p, rest[1])
@@ -599,8 +691,23 @@ class Excited:
 
 
 class Measurement:
-    def __init__(self, line, name, change):
-        self.line, self.name, self.change, self.excited, self.decides, self.hidden = line, name, change, Excited(self), False, False
+    def __init__(self, line, name, change, readout=None):
+        self.line, self.name, self.change, self.excited, self.decides, self.hidden, self.readout = line, name, change, Excited(self), False, False, readout
+
+    @property
+    def settings(self):
+        """The readout's settings, as the setup has them now; what this measurement changes is in ``change``."""
+        return self.line.reads(self.readout)
+
+    @property
+    def threshold(self):
+        return self.change['threshold'] if self.change.get('threshold') is not None else self.settings.get('threshold')
+
+    @property
+    def levels(self):
+        """The signal in g and in e, or None: not calibrated, or this measurement is another one than what was calibrated."""
+        z = self.settings.get('levels')
+        return [complex(*x) for x in z] if z and not set(self.change) - {'threshold'} else None
 
 
 class _Open(threading.local):
@@ -775,15 +882,17 @@ class Program:
             self._own(x)
         self._add(kind='sync', line=None, lines=lines)
 
-    def measure(self, line, name=None, **change):
+    def measure(self, line, name=None, readout=None, **change):
         """The same as q1.measure(..). Gives the measurement, whose ``.excited`` p.if_ takes."""
         self._own(line)
         if self._if is not None:
             raise ProgramError('measure after the "with" block, not inside it')
-        bad = set(change) - {'freq', 'gain', 'length', 'pulse_length', 'delay', 'trace'}
+        bad = set(change) - CHANGE
         if bad:
-            raise ProgramError('measure takes freq=, gain=, length=, pulse_length=, delay= and trace=; %s belong%s to the setup (%s.readout)' % (', '.join(sorted(bad)), '' if len(bad) > 1 else 's', line.name))
-        m = Measurement(line, name, change)
+            raise ProgramError('measure takes %s; %s belong%s to the setup (%s.readout)' % (', '.join('%s=' % x for x in sorted(CHANGE)), ', '.join(sorted(bad)), '' if len(bad) > 1 else 's', line.name))
+        change.update({k: f(change[k]) for k, f in (('segments', _segments), ('weights', _weights)) if k in change})
+        line.reads(readout)
+        m = Measurement(line, name, change, readout)
         self._add(kind='measure', line=line, m=m)
         return m
 
@@ -935,7 +1044,7 @@ def _say(d, pad=''):
     if k == 'wait':
         return pad + '%swait %s us' % (d['line'].name + ': ' if d['line'] else '', d['t'] if isinstance(d['t'], Swept) else '%g' % d['t'])
     if k == 'measure':
-        return pad + '%s: measure' % d['line'].name + (' (%s)' % d['m'].name if d['m'].name else '')
+        return pad + '%s: measure' % d['line'].name + (' (%s)' % d['m'].name if d['m'].name else '') + (' with readout %s' % d['m'].readout if d['m'].readout else '')
     if k == 'train':
         return pad + '%s: train %s, %s times, one pulse every %s us' % (d['line'].tone, ' '.join(d['uniq'][i] for i in d['order']), d['cycles'], d['slot'])
     if k in ('either', 'else', 'end'):
@@ -1098,13 +1207,22 @@ class _Lower:
             more['keep'] = 'table'                                               # more pulses than the tone has phase frames: worked out beforehand
         return dict(type='train', name=name, gen=d['line'].tone, pulses=pulses, order=d['order'], matrix=matrix, cycles=self.plain(d['cycles']), slot=self.plain(d['slot']), **more)
 
-    def ro(self, line, change=None):
-        r = line.readout
-        miss = [k for k in ('tone', 'input', 'freq', 'gain', 'length') if r.get(k) is None and k not in (change or {})]
+    def ro(self, m):
+        """The low-level settings of a measurement, its changes as they were given (also sweeps)."""
+        line, r, change = m.line, m.settings, {k: v for k, v in m.change.items() if k not in ('trace', 'threshold')}
+        miss = [k for k in ('tone', 'input', 'freq', 'gain', 'length') if r.get(k) is None and change.get(k) is None]
         if miss:
             raise ProgramError("%s.readout lacks %s: setup.set('%s.readout', dict(tone=.., input=.., freq=.., gain=.., length=..)); setup.tones and setup.inputs say what there is" % (line.name, ', '.join(miss), line.name))
-        return dict(gen=r['tone'], ch=r['input'], freq=r.get('freq'), gain=r.get('gain'), length=float(r['length']), trig_offset=float(r.get('delay', 0.0)),
-                    pulse_length=float(r.get('pulse_length') or r['length']), phase=float(r.get('phase', 0.0)))
+        d = dict(gen=r['tone'], ch=r['input'], freq=r.get('freq'), gain=r.get('gain'), length=r.get('length'), trig_offset=r.get('delay') or 0.0, pulse_length=r.get('pulse_length'),
+                 phase=float(r.get('phase') or 0.0), segments=r.get('segments'), weights=r.get('weights'))
+        d.update({{'delay': 'trig_offset'}.get(k, k): v for k, v in change.items()})
+        if {'length', 'pulse_length'} & set(change) and 'segments' not in change:
+            d['segments'] = d['segments'] if 'pulse_length' not in change else None
+        if 'length' in change and 'weights' not in change or m.change.get('trace'):
+            d['weights'] = None                                                  # made for another window
+        if d['pulse_length'] is None:
+            d['pulse_length'] = d['length']
+        return {k: float(v) if k in ('length', 'trig_offset', 'pulse_length') and not isinstance(v, Swept) else v for k, v in d.items()}
 
     def desc(self, shots, rounds, keep):
         p = self.p
@@ -1122,7 +1240,8 @@ class _Lower:
         if len(who) > 1 or len({x['line'].name for x in p.items if x['kind'] == 'measure'}) > 1:
             raise ProgramError('one program reads one qubit for now (this one measures %s). Drive as many as you like, and run it once per qubit that is read'
                                % ' and '.join(sorted({x['line'].name for x in p.items if x['kind'] == 'measure'})))
-        ntrain, nm, nw, decided = 0, 0, 0, {}
+        ntrain, nm, nw, decided, base = 0, 0, 0, {}, self.ro(final['m'])
+        same = lambda a, b: a is b or not isinstance(a, Swept) and not isinstance(b, Swept) and a == b      # noqa: E731
         for d in items[:last] + items[last + 1:]:                            # (what follows the last one without a sync plays beside it)
             k, on = d['kind'], {}
             if 'on' in d and k != 'sync':
@@ -1135,14 +1254,17 @@ class _Lower:
             elif k == 'measure':
                 m, more = d['m'], {}
                 if m.decides:
-                    r = d['line'].readout
-                    if r.get('threshold') is None:
-                        raise ProgramError('%s has no threshold, so the board cannot tell excited from not: run readout_levels(%s) first and apply it' % (d['line'].name, d['line'].name))
+                    r, thr = m.settings, m.threshold
+                    if thr is None:
+                        raise ProgramError('%s has no threshold, so the board cannot tell excited from not: run readout_levels(%s%s) first and apply it'
+                                           % (d['line'].name, d['line'].name, ', readout=%r' % m.readout if m.readout else ''))
                     decided[id(m)] = 'm%d' % nm
-                    more = dict(name='m%d' % nm, threshold=float(r['threshold']), settle=float(r.get('ringdown', 0.5)))
-                if set(m.change) & {'length', 'delay', 'trace'}:
-                    raise ProgramError('length=, delay= and trace= are for the last measurement of a program')
-                self.seq.append(dict(type='measure', **{a: self.use(b, ['measure', nm, a]) for a, b in m.change.items()}, **more))
+                    more = dict(name='m%d' % nm, threshold=float(thr), settle=float(r.get('ringdown', 0.5)))
+                if m.change.get('trace'):
+                    raise ProgramError('trace= is for the last measurement of a program')
+                own = {a: self.use(b, ['measure', nm, a] if a in ('freq', 'gain', 'pulse_length') else None) if isinstance(b, Swept) else False if b is None else b
+                       for a, b in self.ro(m).items() if a not in ('gen', 'ch') and not same(b, base[a])}
+                self.seq.append(dict(type='measure', **own, **more))
                 nm += 1
             elif k == 'train':
                 self.seq.append(self.train(d, ntrain))
@@ -1164,12 +1286,8 @@ class _Lower:
                 self.seq.append(dict(it, **({} if d['pins'] is None else dict(pins=d['pins']))))
             else:
                 self.seq.append(dict(d['item']))
-        ro = self.ro(final['line'], final['m'].change)
-        for a, b in final['m'].change.items():
-            if a != 'trace':
-                ro[{'delay': 'trig_offset'}.get(a, a)] = self.use(b, None if a in ('length', 'delay') else ['pulse', 'ro', {'pulse_length': 'length'}.get(a, a)])
-        if 'length' in final['m'].change and 'pulse_length' not in final['m'].change and not final['line'].readout.get('pulse_length'):
-            ro['pulse_length'] = ro['length']
+        ro = {a: self.use(b, ['pulse', 'ro', {'pulse_length': 'length'}.get(a, a)] if a in ('freq', 'gain', 'pulse_length') and a in final['m'].change else None) if isinstance(b, Swept) else b
+              for a, b in base.items() if b is not None}
         idle = [s.name for s in p.sweeps if s not in self.used]
         if idle:
             raise ProgramError('sweep %s is not used by anything' % ', '.join(idle))

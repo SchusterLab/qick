@@ -18,6 +18,11 @@ Differences from a tProc image:
     128 of them allow, or 'trace_dt' (us) long; with 'shots' all bins are in one shot. 'x' is the start of each bin, 'dt' its length;
   * ro 'weights': labdev's (int16 columns i, q; the factor is q - j i, times 2^-16), one per readout clock (8 samples of the ADC, 3.6 ns at
     N = 36), or one per bin of an averaged or a per-shot trace of the same window;
+  * ro 'segments': [[length us, gain, deg], ..] makes the readout pulse of pieces without a gap: their gains are multiplied by ro 'gain', their phases
+    added to ro 'phase'; 'pulse_length' is then not used;
+  * a 'measure' item may have its own 'length', 'trig_offset', 'segments' and 'weights' beside freq, gain, phase and pulse_length; what it does not name is
+    the final readout's. 'weights': False is without, 'segments': False a constant pulse. The readout holds one set of weights, so the windows of a program
+    that have weights have the same;
   * {'type': 'trigger', 'out': 'trig0', 'pins': [0], 'length': us, 'at': us} in 'seq' sets pins of a trigger output high ([[triggers]] of the
     image; pins: positions or names, absent: all of the output's; length and at can be swept). 'at' (default 0, may be negative) counts from
     the start of the pulse group before it (the pulse without 'at' that later ones refer to), or, after a delay, a measurement or
@@ -60,6 +65,7 @@ READY = 350                       # G cycles from the end of a window to where t
 EACH = 250                        # G cycles the conductor takes to send one block
 AHEAD = 1500                      # what is due this soon after a conditional block is sent before its outcome is waited for
 JOIN = 1200                       # pulses of a tone closer than this are one block of the player
+EXTRA = 0.11                      # s a run takes besides what it plays (BF5, 1 Jan 2027: 0.06 to 0.2)
 RESULTS = 1000                    # windows of one run: the readout's memory holds 1024
 BINS = 128                        # bins of an averaged trace at most, unless trace_dt asks for more
 AFTER = 0.01                      # us between items that follow each other, as qexp
@@ -84,7 +90,8 @@ def value(v, k, n, k2, n2):
 
 
 RO_KEYS = {'gen', 'nqz', 'ch', 'freq', 'gain', 'length', 'pulse_length', 'trig_offset', 'phase', 'phrst', 'ro_phrst', 'windows', 'window_gap',
-           'with', 'adc_freq', 'weights', 'mixer_freq', 'lo'}
+           'with', 'adc_freq', 'weights', 'segments', 'mixer_freq', 'lo'}
+MEASURE_KEYS = {'type', 'name', 'freq', 'gain', 'phase', 'length', 'pulse_length', 'trig_offset', 'segments', 'weights', 'threshold', 'settle'}
 PULSE_KEYS = {'type', 'if', 'name', 'gen', 'nqz', 'style', 'freq', 'gain', 'phase', 'length', 'sigma', 'nsigma', 'at', 'same_as', 'span', 'taper', 'amp',
               'env_phase', 'drag', 'phrst', 'mixer_freq'}
 TRAIN_KEYS = {'type', 'name', 'gen', 'pulses', 'order', 'cycles', 'slot', 'matrix', 'keep', 'at'}
@@ -255,13 +262,13 @@ class Compiler:
         raise Unsupported('QICK II backend: pulse style %r' % (st,))
 
     # ---------------------------------------------------------------- traces and weights
-    def _clocks(self):
-        """The final window in readout clocks."""
-        return max(1, int(round(float(self.ro['length']) * self.fsa / 8)))
+    def _clocks(self, length=None):
+        """A window (the final one) in readout clocks."""
+        return max(1, int(round(float(self.ro['length'] if length is None else length) * self.fsa / 8)))
 
-    def _bins(self, most):
+    def _bins(self, most, length=None):
         """(clocks of a bin, bins) when the window is cut into at most ``most`` bins."""
-        n = self._clocks()
+        n = self._clocks(length)
         b = -(-n // most)
         return b, -(-n // b)
 
@@ -286,24 +293,30 @@ class Compiler:
         self.trace = dict(clocks=b, bins=nb, burst=min(q, nb), rows=-(-nb // min(q, nb)))
 
     def _weights_cfg(self):
-        self.weights, w = None, self.ro.get('weights')
+        self.weights, w, length = None, self.ro.get('weights') or None, self.ro['length']
+        own = [(x['weights'], x.get('length', length)) for x in self.cfg.get('seq', []) if x['type'] == 'measure' and x.get('weights')]
+        same = lambda a, b: a is b or all(np.array_equal(a[k], b[k]) for k in 'iq')      # noqa: E731
+        if any(not isinstance(x, dict) or 'i' not in x or 'q' not in x for x in ([w] if w else []) + [x for x, _ in own]):
+            raise ValueError('readout weights: {i, q} (int16)')
+        if w is None and own:
+            w, length = own[0]
         if w is None:
             return
-        if 'windows' in self.ro or self.trace or isinstance(self.ro['length'], dict):
+        if any(not same(w, x) for x, _ in own):
+            raise Unsupported('QICK II backend: readout %s holds one set of weights, and the measurements of this program have different ones' % self.adc['name'])
+        if 'windows' in self.ro or self.trace or isinstance(length, dict):
             raise ValueError('readout weights with readout windows, a trace or a swept length: not made')
-        if not isinstance(w, dict) or 'i' not in w or 'q' not in w:
-            raise ValueError("readout weights: {i, q} (int16), got %s" % (sorted(w) if isinstance(w, dict) else type(w).__name__))
         a = np.stack([np.asarray(w['i']), np.asarray(w['q'])], 1)
         if np.any(a != np.rint(a)) or np.abs(a).max() > 32766:
             raise ValueError('readout weights are integers with |w| <= 32766')
-        n, h = self._clocks(), hashlib.sha256(np.ascontiguousarray(a.astype('<i2')).tobytes()).hexdigest()[:16]
+        n, h = self._clocks(length), hashlib.sha256(np.ascontiguousarray(a.astype('<i2')).tobytes()).hexdigest()[:16]
         if w.get('hash') and w['hash'] != h:
             raise ValueError('readout weights: hash %s given, the arrays hash to %s' % (w['hash'], h))
         if n > self.adc.get('weight_clocks', 0):
             raise Unsupported('QICK II backend: readout %s holds weights for %d clocks, a window of %.4f us has %d' % (self.adc['name'], self.adc.get('weight_clocks', 0), n * 8 / self.fsa, n))
         fits = {n: 1}
         for most in (self._queue(), BINS):
-            b, nb = self._bins(most)
+            b, nb = self._bins(most, length)
             fits.setdefault(nb, b)
         if len(a) not in fits:
             raise ValueError('%d readout weights; this window takes %s' % (len(a), ' or '.join('%d (%.1f ns each)' % (k, b * 8e3 / self.fsa) for k, b in sorted(fits.items(), reverse=True))))
@@ -356,7 +369,7 @@ class Compiler:
             if s['type'] == 'train':
                 self._train_scan(s)
             elif s['type'] == 'measure':
-                self._known(s, {'type', 'freq', 'gain', 'phase', 'pulse_length', 'name', 'threshold', 'settle'}, 'a measure item')
+                self._known(s, MEASURE_KEYS, 'a measure item')
                 if s.get('threshold') is not None:
                     if not self.cfg.get('clocks') or not s.get('name'):
                         raise ValueError("a measure item with a threshold needs a name and 'clocks': True")
@@ -515,17 +528,30 @@ class Compiler:
             """The readout pulse at `at` and its window(s): the end of both."""
             f = float(v(over.get('freq', ro['freq'])))
             fw, pinc, f = matched(f, self.fs, self.fsa)
+            length = float(v(over.get('length', ro['length'])))
             pl = over.get('pulse_length', ro.get('pulse_length'))
-            n = max(8, 8 * int(round(float(v(ro['length'])) * self.fsa / 8)))
+            n = max(8, 8 * int(round(length * self.fsa / 8)))
             wl = n / self.fsa * g                                                # G cycles, not always whole
-            trig, gap = float(v(ro['trig_offset'])), float(ro.get('window_gap') or 0.0)
+            trig, gap = float(v(over.get('trig_offset', ro['trig_offset']))), float(ro.get('window_gap') or 0.0)
             step = 2 * int(np.ceil((wl + gap * g) / 2 - 1e-9))
             first = 0
-            L = float(v(pl)) if pl is not None else float(v(ro['length'])) if windows == 1 else ((windows - 1) * step + wl) / g
+            L = float(v(pl)) if pl is not None else length if windows == 1 else ((windows - 1) * step + wl) / g
             s = dict(style='const', name=name, freq=f, gain=over.get('gain', ro['gain']), phase=ro.get('phase') or 0 if phase is None else phase, length=L)
             if 'phase' in over:
                 s['phase'] = over['phase']
-            e = play(self.read, s, at)
+            segments, weighted = over.get('segments', ro.get('segments')), bool(over.get('weights', ro.get('weights')))
+            if weighted and len(self.weights['re']) * 8 != n:
+                raise ValueError('the readout weights are for a window of %.4f us, this one has %.4f us' % (len(self.weights['re']) * 8 / self.fsa, n / self.fsa))
+            if segments:
+                e, us, gain, ph, m = at, 0.0, float(v(s['gain'])), float(v(s['phase'] or 0)), len(marks)
+                for a, b, c in segments:
+                    us += float(a)
+                    if at + self.cyc(us) > e:
+                        e = play(self.read, dict(s, gain=gain * float(b), phase=ph + float(c), length=(at + self.cyc(us) - e) / g), e)
+                marks[m:] = [(self.read['index'], at, e - at, name, '')]
+                played[name].update(gain=gain, phase=ph, length=(e - at) / g)
+            else:
+                e = play(self.read, s, at)
             played[name]['freq'] = f
             if trace:                                                            # the pulse is as ever, the window is cut
                 n, windows = 8 * trace['clocks'], trace['burst']
@@ -533,8 +559,8 @@ class Compiler:
                 step, first = int(round(wl)), part * windows
             for j in range(first, first + windows):
                 t = at + 2 * int(round(trig * g / 2)) + j * step
-                thr = int(round(bit * n * (2 if self.weights else 1))) if bit is not None else (1 << 47) - 1
-                wins.append(dict(t=t, pinc=pinc, phase=0, n=n, thr=thr, kind='m' if bit is None else 'r' if name == 'ro_rst' else 'd', length=wl))
+                thr = int(round(bit * n * (2 if weighted else 1))) if bit is not None else (1 << 47) - 1
+                wins.append(dict(t=t, pinc=pinc, phase=0, n=n, thr=thr, kind='m' if bit is None else 'r' if name == 'ro_rst' else 'd', length=wl, weighted=weighted))
                 e = max(e, int(np.ceil(t + wl)))
             return e
 
@@ -810,7 +836,7 @@ class Compiler:
             if len(rec) and rec[-1][0] - rec[0][0] > 60000:
                 raise Unsupported('a reset pulse longer than 100 us')
         for x in row['wins']:
-            ev.append((x['t'], 3 if x['kind'] in 'rd' else 2, self.adc['target'], (x['pinc'], x['phase'], x['n'], x['thr'], int(self.weights is not None)), None))
+            ev.append((x['t'], 3 if x['kind'] in 'rd' else 2, self.adc['target'], (x['pinc'], x['phase'], x['n'], x['thr'], int(x['weighted'])), None))
         ev.sort(key=lambda e: (e[0], e[1]))
         k = 0
         while k < len(ev):                                                       # the conductor sends nothing while it waits for an outcome: what is due soon goes first
@@ -985,6 +1011,10 @@ class Plan:
     def seconds(self, reps):
         return reps * sum(r['period'] for r in self.rows) / (self.c.g * 1e6)
 
+    def runs(self, reps):
+        """How many runs the board makes of them: the readout's memory holds RESULTS windows."""
+        return sum(-(-reps // max(1, RESULTS // ch.nwin)) for ch in self.chunks)
+
 
 def mean(plan, z):
     """The final readout's average at each point: x of on_round."""
@@ -1010,7 +1040,7 @@ def collect(plan, z):
     if len(m) > 1:
         out.update(reads_i=m.real, reads_q=m.imag)
     if c.weights:
-        out.update(weights_hash=np.array(c.weights['hash']), weights_n=c.weights['n'], weights_scale=c.weights['scale'], weights_readouts=len(kinds) + 1 - nw)
+        out.update(weights_hash=np.array(c.weights['hash']), weights_n=c.weights['n'], weights_scale=c.weights['scale'], weights_readouts=sum(w['weighted'] for w in plan.rows[0]['wins']))
     if plan.x is not None:
         out['x'] = plan.x
     if 'windows' in c.ro:

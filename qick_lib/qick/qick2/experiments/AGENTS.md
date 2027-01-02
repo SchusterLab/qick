@@ -55,7 +55,8 @@ print(r.fit.ok, r.population[:3])
 | a phase or an offset on top of the calibrated one | `phase=90`, `detune=0.5` |
 | a virtual Z | `q1.turn(90)` |
 | if excited | `with p.if_(m.excited):`, otherwise `with p.else_():` |
-| reset | `q1.reset()` |
+| reset | `q1.reset()`; its own pulses per round, f too: `q1.reset(pulses=['pi', ('pi', 'pi_ef'), 'pi'], name='reset')` |
+| read in another way (shorter, stronger, shaped, weighted) | `q1.measure('first', readout='mid')`, `q1.reset(2, readout='mid')` |
 | a long scan that may be stopped | `p.scan` outside, `p.sweep` inside; `labdev cancel` keeps what is finished, `r = e.collect('RUN')` reads it |
 
 A `with` block for programs with structure:
@@ -109,6 +110,17 @@ e = many_swaps(q1, s4)
 print(e.times(swaps=3))
 ```
 
+Several ways to read one qubit. Name them in the setup, by what is different from `readout`. Levels, threshold, phase and weights are never taken over from a different pulse or window, so calibrate each:
+
+```python
+setup.set('q1.readouts.mid', dict(length=1*us, gain=0.04, segments=[(0.2, 1, 0), (0.8, 0.5, 0)]))    # (us, part of the gain, deg)
+ex.readout_weights(q1, readout='mid').simulate(live=False).apply()    # optional: weights over the window
+ex.readout_levels(q1, readout='mid').simulate(live=False).apply()
+setup.set('q1.readouts.strict', dict(like='mid', threshold=1.2 * q1.reads('mid').threshold))
+r = q1.reset(2, readout='strict').half().sync().measure('first', readout='mid').sync().measure('last').simulate(500, live=False)
+print(r.excited('first'), r.excited('last'))
+```
+
 A 2D sweep: the one used first is the outer axis. `r.iq` has the shape `(gain, phase)` here, `r.axes` holds both, `r.x` is the last one:
 
 ```python
@@ -131,6 +143,7 @@ Calibrated values are those of the setup **when the program runs**, not when it 
 - **Times are rounded to the clock** (1.8 ns on most images). `r.x` and `times()` say what really plays. With Gaussian ramps, the reported flat part can be a clock cycle off; the total length is right.
 - **A program that begins with a measurement or a reset** leaves only 5 us between shots. On a board, give `relax=` if the qubit should cool or modes should empty.
 - **After every load of an image** the readout's phase is different: run `readout_levels` again and apply it.
+- **One set of weights per program**: the readout has room for one. Measurements without weights can stand beside it.
 - **`s4.wait(t)` holds only `s4`'s tone.** `p.wait(t)` is a sync plus `t`, for all.
 - **Warnings count.** Overlapping drive and readout, shared tones and unanswered pulses are warnings, not errors.
 

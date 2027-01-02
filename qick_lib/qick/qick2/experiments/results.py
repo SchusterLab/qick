@@ -25,7 +25,7 @@ import sys
 
 import numpy as np
 
-from .core import ends, pick, Line, Program, ProgramError, Pulse, Setup, _Lower, _say
+from .core import ends, pick, Line, Program, ProgramError, Pulse, Readout, Setup, _Lower, _say
 from .fits import Fit, Resonance, Values, number
 from .runners import Simulator
 
@@ -109,9 +109,10 @@ class Ready:
         return self.program(**scan).times(at)
 
     def seconds(self, shots=None):
-        """How long it plays."""
+        """About how long the board takes: what it plays, and the time around each of its runs (a run holds 1000 readout windows)."""
+        from ..seq import EXTRA
         n = shots or self.kind.shots
-        return sum(p.plan().seconds(n) for _, p in self.programs())
+        return sum(x.seconds(n) + EXTRA * x.runs(n) for x in (p.plan() for _, p in self.programs()))
 
     def __str__(self):
         p = self.program()
@@ -125,25 +126,33 @@ class Ready:
         if k.get('relax') is not None:
             return self._with(k.pop('relax')).simulate(shots, **k)
         self._unanswered(k.get('qubit', {}))
-        on = Simulator(self.setup.image, dict({a: b for a, b in self.setup.simulated.items() if a != 'readout'}, **k.pop('qubit', {})))
+        on = Simulator(self.setup.image, dict({a: b for a, b in self.setup.simulated.items() if a.split(':')[0] != 'readout'}, **k.pop('qubit', {})))
         if self.setup._runner is None and not self.setup.board:                                            # the simulator is all there is: its calibration is the setup's
             return self.run(shots, on=on, **k)
-        q = next(d['line'] for d in reversed(self.program().items) if d['kind'] == 'measure')
-        mine = dict(q.readout)
+        used = [d['m'] for d in self.program().items if d['kind'] == 'measure']
+        q = used[-1].line
+        mine, named = Readout(q.readout), {k: Readout(v, extra=['like']) for k, v in q.readouts.items()}
         try:
-            if mine.get('levels') and self.name != 'readout_levels':
-                have = self.setup.simulated.get('readout')
-                key = [mine.get(x) for x in ('freq', 'gain', 'length', 'pulse_length', 'delay')]
-                if not have or have['of'] != key:
+            for n in dict.fromkeys(m.readout for m in used):
+                have_, key_ = 'readout' if n is None else 'readout:' + n, q.reads(n)
+                if not (key_.get('levels') or key_.get('threshold') is not None) or self.name == 'readout_levels':
+                    continue
+                have = self.setup.simulated.get(have_)
+                key = [key_.get(x) for x in ('freq', 'gain', 'length', 'pulse_length', 'delay', 'segments', 'weights')]
+                have = have if have and (have['of'] + [None] * 7)[:7] == key else None
+                if have is None:
                     from .library import readout_levels
-                    q.readout.update(phase=0.0)
-                    r = readout_levels(q).run(300, on=on, live=False)
-                    have = self.setup.simulated['readout'] = dict(of=key, **{x: r.proposals['%s.readout.%s' % (q.name, x)] for x in ('phase', 'threshold', 'levels')})
-                q.readout.update({x: v for x, v in have.items() if x != 'of'})
+                    q.readout.update(phase=0.0) if n is None else q.readouts[n].update(phase=0.0)
+                    r = readout_levels(q, readout=n).run(300, on=on, live=False)
+                    have = self.setup.simulated[have_] = dict(of=key, **{x: r.proposals['%s.%s.%s' % (q.name, 'readout' if n is None else 'readouts.' + n, x)] for x in ('phase', 'threshold', 'levels')})
+                for to in [q.readout if n is None else q.readouts[n]]:
+                    to.update({x: v for x, v in have.items() if x != 'of'})
             return self.run(shots, on=on, **k)
         finally:
             q.readout.clear()
             q.readout.update(mine)
+            q.readouts.clear()
+            q.readouts.update(named)
 
     def collect(self, run, on=None):
         """The result of a run that labdev keeps (its code or link), read and analysed again: of this experiment with the same settings. A job that was
@@ -311,12 +320,13 @@ class Result:
         self._shape = tuple(len(v) for v in self._sweeps.values())
         self._trace = [d for d in p.items if d['kind'] == 'measure'][-1]['m'].change.get('trace')
         self._ps = ps
+        self._levels = {id(d['m']): d['m'].levels for _, x in ps for d in x.items if d['kind'] == 'measure'}      # as they are now: an apply() later changes the setup
         self.iq = np.full((len(ps),) + self._shape, np.nan + 0j)
         self.progress, self.shots, self.measured, self._snapshot = 0.0, None, {}, self.setup.to_dict()
         final = [d for d in p.items if d['kind'] == 'measure'][-1]
-        r = final['line'].readout
-        self.unchanged = not final['m'].change and r.get('levels') is not None
-        self.levels = [complex(*z) for z in r['levels']] if r.get('levels') else None
+        self.readout_name, self.readout = final['m'].readout, copy.deepcopy(final['m'].settings)      # the readout of the last measurement
+        self.levels = [complex(*z) for z in self.readout['levels']] if self.readout.get('levels') else None
+        self.unchanged = final['m'].levels is not None
         self.text = str(ready)
         self._fold()
 
@@ -352,7 +362,9 @@ class Result:
         if all('si' in d for d in out):
             s = [(d['si'] + 1j * d['sq']).reshape((-1,) + self._shape) for d in out]
             self.shots = np.moveaxis(np.array(s), 1, -1).reshape(self.iq.shape + (-1,))     # the last axis counts shots
-        self.each = {}                                                           # with single shots: those of every measurement
+        self.each = {}                                                           # with single shots: those of every measurement, also if there is one
+        if self.shots is not None and all('shots_i' not in d for d in out) and len(every) == 1:
+            self.each[every[0]] = self.shots
         if all('shots_i' in d for d in out):
             z = [np.moveaxis((d['shots_i'] + 1j * d['shots_q']).reshape((-1,) + self._shape + (d['shots_i'].shape[-1],)), 0, -2) for d in out]
             for n in every:
@@ -365,13 +377,15 @@ class Result:
         Needs single shots (keep_shots=True) and the threshold of the readout. Also gives the fraction that is left: (averages, fraction)."""
         if not self.each:
             raise ProgramError('r.where needs the single shots: run(keep_shots=True), or @experiment(keep_shots=True)')
-        thr, keep = self.line.readout.get('threshold'), np.ones(self.shots.shape, bool)
-        if thr is None:
-            raise ProgramError('%s has no threshold: run readout_levels first and apply it' % self.line.name)
+        keep = np.ones(self.shots.shape, bool)
         for name, state in found.items():
             if state not in ('g', 'e'):
                 raise ProgramError("r.where(%s='g') or ='e'" % name)
-            keep &= (pick(name, self.each, 'measurement').real >= thr) == (state == 'e')
+            shots = pick(name, self.each, 'measurement')
+            thr = self._named(name).threshold
+            if thr is None:
+                raise ProgramError('%s has no threshold: run readout_levels first and apply it' % self.line.name)
+            keep &= (shots.real >= thr) == (state == 'e')
         n = keep.sum(-1)
         with np.errstate(invalid='ignore', divide='ignore'):
             return np.where(keep, self.shots, 0).sum(-1) / n, n / keep.shape[-1]
@@ -401,13 +415,23 @@ class Result:
         if name is None or name not in self.measured and not self.measured and name in [d['m'].name for d in self._ps[0][1].items if d['kind'] == 'measure']:
             return self.population
         pick(name, self.measured, 'measurement')
-        d = next((d for d in self._ps[0][1].items if d['kind'] == 'measure' and d['m'].name == name), None)
-        if self.levels is None or d is not None and d['m'].change:
-            raise ProgramError('no population for %s: %s' % (name, 'it changes the readout' if self.levels else 'run readout_levels(%s) and apply it first' % self.line.name))
-        return self._pop(self.measured[name])
+        m = self._named(name)
+        levels = self._levels.get(id(m))
+        if levels is None:
+            raise ProgramError('no population for %s: %s' % (name, 'it changes the readout' if m.settings.get('levels') else 'run readout_levels(%s%s) and apply it first' % (self.line.name, ', readout=%r' % m.readout if m.readout else '')))
+        return self._pop(self.measured[name], levels)
 
-    def _pop(self, z):
-        g, e = self.levels
+    def _named(self, name):
+        """The measurement of that name (m1, m2, .. for those without one), in the first value of a scan that has it."""
+        for _, p in self._ps:
+            ms = [d['m'] for d in p.items if d['kind'] == 'measure']
+            for j, m in enumerate(ms):
+                if name == (m.name or 'm%d' % (j + 1)):
+                    return m
+        raise ProgramError('no measurement %r' % name)
+
+    def _pop(self, z, levels=None):
+        g, e = levels or self.levels
         return ((z - g) * np.conj(e - g)).real / abs(e - g) ** 2
 
     def view(self, show):
@@ -444,6 +468,8 @@ class Result:
 
     def propose(self, path, value):
         """In an analysis: a new value for the setup, e.g. ('pi.gain', 0.081) for this experiment's qubit. ``apply()`` writes it."""
+        if self.readout_name and path.startswith('readout.'):                    # the one that was used
+            path = 'readouts.%s.%s' % (self.readout_name, path[8:])
         self.proposals[path if path.split('.')[0] in {**self.setup.qubits, **self.setup.lines} else '%s.%s' % (self.line.name, path)] = value
 
     def analyse(self, f=None):
@@ -504,7 +530,7 @@ class Result:
             f = '%s_%d' % (base, n)
         a = {'axis_' + k: np.asarray(v, float) if np.asarray(v).dtype != object else np.array([str(x) for x in v]) for k, v in self.axes.items()}
         a.update({'raw%d_%s' % (k, n): v for k, d in enumerate(self.raw) for n, v in d.items()})
-        np.savez(f + '.npz', iq=self.iq, **a, **({} if self.shots is None else dict(shots=self.shots)))
+        np.savez(f + '.npz', iq=self.iq, **a, **({} if self.shots is None else dict(shots=self.shots)), **{'shots_' + k: v for k, v in self.each.items()})
         with open(f + '.json', 'w') as h:
             json.dump(dict(experiment=self.experiment, qubit=self.line.name, time=self.time, shots=self.n, axes=list(self.axes), program=self.text, settings={k: str(v) for k, v in self._ready.settings.items()},
                            description=self._ready.description(shots=self.n), setup=self._snapshot, values=_json(self.values), proposals=_json(self.proposals),
@@ -525,6 +551,8 @@ def _old(setup, path):
         return getattr(line, rest[0])
     if rest[0] == 'readout':
         return line.readout.get(rest[1])
+    if rest[0] == 'readouts':
+        return line.readouts.get(rest[1]) if len(rest) == 2 else line.reads(rest[1]).get(rest[2])
     p = line.pulses.get(rest[0])
     return p if len(rest) == 1 or p is None else getattr(p, rest[1])
 

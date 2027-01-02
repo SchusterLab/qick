@@ -16,13 +16,14 @@ def _spread(p, n):
 
 # ------------------------------------------------------------------------------------------------ finding things
 @experiment(show='amplitude', unit=dict(frequency='MHz'))
-def resonator(p, q, span=5.0, points=101, excited=False):
-    """Readout resonator: signal against the readout frequency."""
-    f = p.sweep('frequency', q.readout['freq'] - span / 2, q.readout['freq'] + span / 2, points)
+def resonator(p, q, span=5.0, points=101, excited=False, readout=None):
+    """Readout resonator: signal against the readout frequency. readout: for one of the qubit's named readouts."""
+    c = q.reads(readout)['freq']
+    f = p.sweep('frequency', c - span / 2, c + span / 2, points)
     if excited:
         q.pi()
     p.sync()
-    q.measure(freq=f)
+    q.measure(readout=readout, freq=f)
 
 
 @resonator.analysis
@@ -32,14 +33,15 @@ def _(r):
 
 
 @experiment(show='amplitude', unit=dict(frequency='MHz'), curves=True)
-def readout_frequency(p, q, span=3.0, points=61):
+def readout_frequency(p, q, span=3.0, points=61, readout=None):
     """The resonator with the qubit in g and in e: proposes the readout frequency at which the two signals are furthest apart. Needs a pi pulse."""
     state = p.scan('state', GE)
-    f = p.sweep('frequency', q.readout['freq'] - span / 2, q.readout['freq'] + span / 2, points)
+    c = q.reads(readout)['freq']
+    f = p.sweep('frequency', c - span / 2, c + span / 2, points)
     if state == 'e':
         q.pi()
     p.sync()
-    q.measure(freq=f)
+    q.measure(readout=readout, freq=f)
 
 
 @readout_frequency.analysis
@@ -242,12 +244,14 @@ def _(r):
 
 # ------------------------------------------------------------------------------------------------ readout and reset
 @experiment(show='shots', shots=4000, keep_shots=True)
-def readout_levels(p, q):
-    """Single shots after nothing and after a pi pulse: the readout's phase, threshold, levels and fidelity. Calibrate the pi pulse first (rabi): 'excited' is defined as what it makes."""
+def readout_levels(p, q, readout=None, after=None):
+    """Single shots after nothing and after a pi pulse: the readout's phase, threshold, levels and fidelity. Calibrate the pi pulse first (rabi): 'excited' is defined as what it makes.
+    readout: for one of the qubit's named readouts. after: what always comes before it, e.g. after=q.pi_ef() when this readout looks at f instead of e."""
     if p.scan('state', GE) == 'e':
         q.pi()
+    p.add(after)
     p.sync()
-    q.measure()
+    q.measure(readout=readout)
 
 
 @readout_levels.analysis
@@ -259,7 +263,7 @@ def _(r):
     best = np.flatnonzero(wrong == wrong.min())
     thr = edges[best[len(best) // 2]]
     z = r.iq * turn
-    r.propose('readout.phase', float((r.line.readout.get('phase', 0.0) + np.degrees(np.angle(turn))) % 360))
+    r.propose('readout.phase', float(((r.readout.get('phase') or 0.0) + np.degrees(np.angle(turn))) % 360))
     r.propose('readout.threshold', float(thr))
     r.propose('readout.levels', [[float(v.real), float(v.imag)] for v in z])
     a, b = np.mean(g >= thr), np.mean(e < thr)
@@ -267,8 +271,27 @@ def _(r):
     return dict(fidelity=1 - wrong.min(), fidelity_err=np.hypot(da, db), g_read_as_e=a, g_read_as_e_err=da, e_read_as_g=b, e_read_as_g_err=db)
 
 
+@experiment(show='amplitude', shots=4000, unit=dict(time='us'), curves=True)
+def readout_weights(p, q, readout=None, after=None):
+    """The signal during the window after nothing and after a pi pulse: proposes weights, large where the two are far apart. Then run readout_levels, which
+    they change. readout, after: as there."""
+    if p.scan('state', GE) == 'e':
+        q.pi()
+    p.add(after)
+    p.sync()
+    q.measure(readout=readout, trace=True)
+
+
+@readout_weights.analysis
+def _(r):
+    w = np.conj(r.iq[1] - r.iq[0])
+    w = w * 32766 / np.abs(w).max()
+    r.propose('readout.weights', dict(i=np.rint(-w.imag).astype(int).tolist(), q=np.rint(w.real).astype(int).tolist()))
+    return dict(gain_in_snr=float(np.sqrt(len(w) * np.sum(np.abs(w) ** 2)) / abs(np.sum(w))))      # over no weights, for noise that is the same at all times
+
+
 @experiment(shots=2000)
-def reset_check(p, q, rounds=1):
+def reset_check(p, q, rounds=1, pulses=None, readout=None, threshold=None):
     """What a reset leaves, starting in g and in e, without it and with it."""
     if p.relax is None and q.T1:
         p.relax = 5 * q.T1                                                       # so that g is g: a program that starts with a reset would go on after 5 us
@@ -276,7 +299,7 @@ def reset_check(p, q, rounds=1):
     if p.scan('start', GE) == 'e':
         q.pi()
     if use == 'with':
-        q.reset(rounds)
+        q.reset(rounds, pulses, readout=readout, threshold=threshold)
     p.sync()
     q.measure()
 
