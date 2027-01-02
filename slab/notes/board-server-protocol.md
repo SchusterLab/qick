@@ -219,6 +219,7 @@ Client to board:
 | `run` | run one of the loaded image's entries (`run` role) | `entry`, `args`, `image`, `timeout_s` | `run_started`, then pushed `run_output`..., `run_done` |
 | `call` | call an allow-listed method on the board object (`run` role) | `target`, `method`, `args`, `kwargs`, `arrays` + body | `result` {`value`, `arrays`} + body |
 | `restart` | start the server program again, same command line (`run` role, logged); outputs idle first; refused while anything runs (`force` cancels queued jobs); the connection ends | `force`, `reason` | `restarting` {`cancelled_jobs`, `open_files`, `image`} |
+| `status` (added 2027-01-02) | as before, with the board's own numbers | | `board` {`uptime_s`, `cma_total_kb`, `cma_free_kb`, `available_kb`, `largest_free_kb`}, each left out where the kernel does not show it; records in `load_history` and the load reply carry `memory` {`needed`, `before`, `after`, `made_room`} in bytes |
 | `bye` | close | | `bye` |
 
 Board to client:
@@ -885,6 +886,7 @@ Every refusal is an `error` with a stable `code` and a human `message`.
 | `image_load_failed` | constructing `QickSoc` from the image raised | `traceback`, `image`, `load_id`, `previous` |
 | `board_loading` | an image load (or, for `rf_set`/`load_image`, another RF change) is in progress | |
 | `no_rf_board` | `rf_get`/`rf_set` on an image without RF cards, or a setting for a channel not on a card of the needed kind | `field` |
+| `low_memory` | `load_image` refused before reprogramming: the kernel has no contiguous piece for the bitstream, also after dropping caches and compacting; the image that was loaded still runs | `memory` {`needed`, `before`, `after_making_room`} (bytes), `load_id`, `image`, `previous` |
 | `rf_safe_failed` | `load_image` refused before reprogramming: a readout amplifier could not be confirmed off; nothing loaded | `record`, `load_id`, `image` |
 | `adc_flags` | `rf_set` applied, but an ADC is over range / over voltage at idle | `flags`, `flagged`, `flags_latched_before`, `record` |
 | `rf_failed` | an `rf_set` step raised; the later steps were not applied | `record` |

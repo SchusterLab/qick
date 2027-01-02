@@ -63,6 +63,8 @@ ERROR_CODES = {
     'board_loading': 'an image load is in progress',
     'internal': 'unexpected server error (traceback in "traceback")',
     'no_rf_board': 'the loaded image (or the channel named) has no QICK box RF card of the kind needed',
+    'low_memory': 'load_image refused before reprogramming: the kernel has no contiguous memory for the bitstream; the '
+                  'image that was loaded still runs (field memory)',
     'rf_safe_failed': 'load_image refused before reprogramming: the readout amplifiers could not be confirmed off '
                       '("record"); nothing was loaded (skip_rf_safe overrides)',
     'adc_flags': 'rf_set applied, but an ADC is over range or over voltage at idle ("record"; on over-voltage '

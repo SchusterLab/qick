@@ -40,6 +40,8 @@ from ..helpers import NpEncoder, tproc_queue_overflow_message
 from ..qick_asm import QickConfig
 from ..streamer import DataStreamer, iter_accumulated
 from .. import get_version
+from .. import dma
+from . import boardmem
 
 
 class ProgramError(Exception):
@@ -122,7 +124,9 @@ class QickSocBackend:
     is_fake = False
 
     def __init__(self, soc_factory=None, soc_kwargs=None, poll_interval=0.0005, soc_class='auto',
-                 overlay_factory=None, read_avtt=None, pl_bitfile=None):
+                 overlay_factory=None, read_avtt=None, pl_bitfile=None, memory=None):
+        self._old_buffers = []    # DMA buffers of images that are gone, kept until other firmware is in the fabric
+        self.memory = memory or boardmem.LoadMemory()   # room for the bitstream, checked before the old image goes
         self._factory = soc_factory or self._qicksoc_factory
         self._pl_bitfile = pl_bitfile or default_pl_bitfile
         self._overlay_factory = overlay_factory or pynq_overlay
@@ -204,16 +208,18 @@ class QickSocBackend:
         back; RfSafeFailed and nothing loaded if that fails, unless skip_before), the
         QickSoc dropped, then overlay_factory(bit_path) (pynq.Overlay). No QickSoc is built,
         so DAC_AVTT and the clocks are not touched. soccfg in the record is the description."""
-        rel = self.release(rf_policy)
-        t0 = time.monotonic()
         with self.hw_lock:
-            ov = self._overlay_factory(bit_path)
+            mem = self.memory.check(os.path.getsize(bit_path))      # raises NoContiguousMemory: nothing released
+            rel = self.release(rf_policy)
+            t0 = time.monotonic()
+            ov = self.memory.load(lambda: self._overlay_factory(bit_path), mem)
+            self._free_old_buffers()
             duration = time.monotonic() - t0
             self.overlay = ov
             self.description = description
         rf = None if rel['rf_before'] is None else {'procedure': 'before only (fabric-only image)',
                                                      'before': rel['rf_before']}
-        return {'soccfg': _plain(description if description is not None else {}), 'duration_s': duration,
+        return {'soccfg': _plain(description if description is not None else {}), 'duration_s': duration, 'memory': mem,
                 'reset': {'pl_reconfigured': True, 'clocks_reprogrammed': False, 'converters_restarted': True,
                           'tproc_memories_cleared': True, 'envelopes_cleared': True, 'program_cache_cleared': True,
                           'fabric_only': True, 'rf': _plain(rf)}}
@@ -235,6 +241,7 @@ class QickSocBackend:
         rf_rec = {'procedure': 'on' if pol['enabled'] else 'off', 'before': None, 'found_after_load': None,
                   'constructor': None, 'after': None}
         with self.hw_lock:
+            mem = self.memory.check(os.path.getsize(bit_path))      # raises NoContiguousMemory: nothing touched
             if self.soc is not None:
                 try:
                     self.idle()
@@ -252,7 +259,8 @@ class QickSocBackend:
             had_rf, old_rf = old_rf is not None, None       # old_rf holds the old soc too
             self._drop_soc()
             t0 = time.monotonic()
-            soc = self._factory(bit_path, True)
+            soc = self.memory.load(lambda: self._factory(bit_path, True), mem)
+            self._free_old_buffers()
             duration = time.monotonic() - t0
             self.soc = soc
             self.rf = self._make_rf(soc)
@@ -277,6 +285,7 @@ class QickSocBackend:
         return {
             'soccfg': _plain(soc.get_cfg()),
             'duration_s': duration,
+            'memory': mem,
             'reset': {
                 'pl_reconfigured': True,
                 'clocks_reprogrammed': clocks,
@@ -292,13 +301,22 @@ class QickSocBackend:
     def _drop_soc(self):
         """Let go of the loaded image's objects for real. QickSoc's readout thread refers to the QickSoc, and with it to every
         memory window PYNQ mapped (one open /dev/mem each): unless the thread ends, each load leaves them all behind and the
-        server runs out of file handles (seen after about 40 loads)."""
+        server runs out of file handles (seen after about 40 loads).
+
+        Its DMA buffers stay until _free_old_buffers(): the old firmware still runs, and a transfer that was armed
+        would write into memory the kernel has given to someone else."""
+        self._old_buffers += dma.live()
         streamer = getattr(self.soc, '_streamer', None)
         self.soc = self.rf = self.overlay = self.description = None
         if hasattr(streamer, 'close') and not streamer.close():
             print('board server: the readout thread of the previous image did not end; its file handles stay open', flush=True)
         del streamer
         gc.collect()            # soc, drivers and streamer refer to each other
+
+    def _free_old_buffers(self):
+        """Called once a new bitstream is in: nothing in the fabric knows the old addresses any more."""
+        self._old_buffers = []
+        gc.collect()
 
     def _constructor_note(self):
         from ..rfbox import LIBRARY_CONSTRUCTOR
@@ -324,7 +342,7 @@ class QickSocBackend:
                     rec = {'skipped': True, 'why': 'skip_rf_safe in the request'}
                 else:
                     rec = self.rf.before_load()       # raises RfSafeFailed: nothing released
-            self._drop_soc()          # also frees the QickSoc's DMA buffers: CMA memory the RISC-Q driver needs too
+            self._drop_soc()          # its DMA buffers go when the next image is in (_free_old_buffers)
         return {'rf_before': _plain(rec)}
 
     def attach(self, bit_path, hwh_path):
@@ -1020,7 +1038,8 @@ class FakeBackend(QickSocBackend):
             return ov
         super().__init__(soc_factory=fake_soc_factory_from_hwh(inject, self.rf_hardware), poll_interval=poll_interval,
                          overlay_factory=overlay, read_avtt=lambda: self.fake_avtt,
-                         pl_bitfile=lambda: self.fake_pl_bitfile)
+                         pl_bitfile=lambda: self.fake_pl_bitfile,
+                         memory=boardmem.LoadMemory(allocate=lambda n: True, make_room=lambda: None))
 
     def load_image(self, bit_path, hwh_path, rf_policy=None):
         rec = super().load_image(bit_path, hwh_path, rf_policy=rf_policy)

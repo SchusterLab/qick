@@ -2,7 +2,7 @@
 Drivers for the QICK Timed Processor (tProc).
 2024-5-22
 """
-from pynq.buffer import allocate
+from qick.dma import allocate
 import numpy as np
 from qick.ip import SocIP
 from qick.helpers import tproc_queue_overflows, tproc_queue_overflow_message, \

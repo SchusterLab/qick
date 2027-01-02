@@ -2,7 +2,7 @@
 Drivers for qick_processor Peripherals.
 2024-5-22
 """
-from pynq.buffer import allocate
+from qick.dma import allocate
 import numpy as np
 from qick.ip import SocIP
 
