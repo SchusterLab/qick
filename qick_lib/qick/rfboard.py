@@ -2,7 +2,7 @@ from .qick import QickSoc
 from .ip import SocIP
 from .drivers.hardware import *
 from .qick_asm import QickConfig
-from pynq.buffer import allocate
+from qick.dma import allocate
 import numpy as np
 import time
 from contextlib import contextmanager, suppress

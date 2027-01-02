@@ -43,6 +43,7 @@ from .backend import ProgramError, LimitError
 from . import rf as RF
 from . import riscq as RQ
 from . import images as IM
+from . import boardmem
 
 log = logging.getLogger('qick.boardserver')
 
@@ -89,6 +90,22 @@ def open_files():
         return {'open': len(os.listdir('/proc/self/fd')), 'limit': resource.getrlimit(resource.RLIMIT_NOFILE)[0]}
     except (OSError, ImportError, ValueError):
         return None
+
+
+def board_health():
+    """Uptime of the board and the memory its kernel has, in kB; fields that cannot be read are left out."""
+    out = {}
+    try:
+        with open('/proc/uptime') as f:
+            out['uptime_s'] = float(f.read().split()[0])
+    except (OSError, ValueError, IndexError):
+        pass
+    m = boardmem.read()
+    for name, key in (('cma_total_kb', 'cma_total'), ('cma_free_kb', 'cma_free'), ('available_kb', 'mem_available'),
+                      ('largest_free_kb', 'largest_free')):
+        if m.get(key) is not None:
+            out[name] = m[key] // 1024
+    return out
 
 
 def server_code_hash():
@@ -816,7 +833,8 @@ class BoardServer:
                    image=self._image_summary(), loading=self.loading_info, personality=self._personality(),
                    load_history=list(self.load_history)[-20:], run=self._run_summary(self.active_run),
                    recent_runs=list(self.run_history), busy=self.jobs.exclusive, calls=dict(self.call_counts),
-                   open_files=open_files(), **({} if self.pyro is None else {'pyro': self.pyro.status()}))
+                   open_files=open_files(), board=board_health(),
+                   **({} if self.pyro is None else {'pyro': self.pyro.status()}))
 
     # --- programs and jobs ---
 
@@ -1348,6 +1366,16 @@ class BoardServer:
                 raise RequestError('rf_safe_failed', 'load %s of %s refused, nothing loaded: %s (pass skip_rf_safe to '
                                    'load anyway)' % (load_id, meta['name'], e), record=e.record, load_id=load_id,
                                    image=meta['hash'])
+            except boardmem.NoContiguousMemory as e:
+                # nothing was touched: the previous image still runs
+                log.error('load %s refused: %s', load_id, e)
+                self.load_history.append({'state': 'refused', 'name': meta['name'], 'hash': meta['hash'], 'kind': kind,
+                                          'requested_by': label, 'reason': reason, 't': t_req, 'wall_time': time.time(),
+                                          'load_id': load_id, 'memory': e.record, 'previous': previous,
+                                          'error': {'code': 'low_memory', 'message': str(e)}})
+                raise RequestError('low_memory', 'load %s of %s refused, the previous image still runs: %s'
+                                   % (load_id, meta['name'], e), memory=e.record, load_id=load_id, image=meta['hash'],
+                                   previous=previous)
             except Exception as e:
                 tb = traceback.format_exc()
                 self.backend.image_hash = None
@@ -1383,6 +1411,7 @@ class BoardServer:
                'hwh_sha256': meta['hwh_sha256'], 'kind': kind, 'bundle_sha256': meta.get('bundle_sha256'),
                'entries': meta.get('entries') or {},
                'soccfg': res['soccfg'], 'duration_s': res['duration_s'],
+               'memory': dict(res.get('memory') or {}, after=boardmem.read()),
                'requested_by': label, 'reason': reason, 't': t_req, 'wall_time': time.time(), 'reset': reset,
                'load_id': load_id, 'previous': previous, 'allow_avtt': bool(allow_avtt),
                'avtt_before': avtt['avtt_before'], 'avtt_needed': avtt['avtt_needed'], 'avtt_after': avtt_after}

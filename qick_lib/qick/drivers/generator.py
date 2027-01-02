@@ -1,7 +1,7 @@
 """
 Drivers for signal generators: FPGA blocks that send data to DACs.
 """
-from pynq.buffer import allocate
+from qick.dma import allocate
 import numpy as np
 from qick.ip import SocIP
 

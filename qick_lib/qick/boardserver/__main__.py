@@ -225,7 +225,19 @@ def _serve(argv):
     log.warning('restarting')
     logging.shutdown()
     sys.stdout.flush()
+    close_inherited()
     os.execv(sys.executable, [sys.executable, '-m', 'qick.boardserver'] + argv)
+
+
+def close_inherited():
+    """Mark every file handle but 0, 1, 2 to close at exec. XRT opens /dev/dri/renderD128 without that mark, and the
+    DMA buffers of an open handle stay allocated: the restarted server would start with the old one's memory taken."""
+    for fd in map(int, os.listdir('/proc/self/fd')):
+        if fd > 2:
+            try:
+                os.set_inheritable(fd, False)
+            except OSError:
+                pass
 
 
 def _import_image(argv):

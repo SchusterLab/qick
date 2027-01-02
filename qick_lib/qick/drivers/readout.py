@@ -1,7 +1,7 @@
 """
 Drivers for readouts (FPGA blocks that receive data from ADCs) and buffers (blocks that receive data from readouts).
 """
-from pynq.buffer import allocate
+from qick.dma import allocate
 import numpy as np
 from qick.ip import SocIP, QickIP, DummyIP
 

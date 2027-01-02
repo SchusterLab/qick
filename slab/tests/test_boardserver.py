@@ -2555,3 +2555,106 @@ def test_start_image_of_the_config_file_wins(tmp_path, name, want):
     finally:
         p.kill()
         p.wait()
+
+
+# --- room for the bitstream (boardmem) ----------------------------------------
+
+class FakeKernel:
+    """answers: what successive trial allocations return."""
+    def __init__(self, answers):
+        self.answers, self.rooms, self.sizes = list(answers), 0, []
+
+    def memory(self):
+        from qick.boardserver.boardmem import LoadMemory
+
+        def allocate(n):
+            self.sizes.append(n)
+            return self.answers.pop(0)
+
+        def make_room():
+            self.rooms += 1
+        return LoadMemory(allocate=allocate, make_room=make_room,
+                          read=lambda: {'cma_total': 128 << 20, 'cma_free': 30 << 20, 'largest_free': None})
+
+
+@pytest.mark.parametrize('image', ['fake-b', 'fake-rf'])
+def test_load_refused_without_contiguous_memory(tmp_path, image):
+    b = Board(tmp_path)
+    try:
+        c = b.client()
+        soc, before = b.backend.soc, c.status()['image']
+        k = FakeKernel([False, False])
+        b.backend.memory = k.memory()
+        with pytest.raises(BoardError) as e:
+            c.load_image(image)
+        assert e.value.code == 'low_memory'
+        assert k.rooms == 1
+        assert b.backend.soc is soc and c.status()['image'] == before       # the old image still runs
+        last = c.status()['load_history'][-1]
+        assert last['state'] == 'refused' and last['error']['code'] == 'low_memory'
+        assert last['memory']['needed'] == k.sizes[0] > 0
+        b.backend.memory = FakeKernel([False, True]).memory()               # room after dropping caches
+        rec = c.load_image(image)
+        assert rec['name'] == image and rec['memory']['made_room'] is True
+    finally:
+        b.close()
+
+
+def test_load_tries_again_when_the_kernel_refuses(tmp_path):
+    """The check passed, the FPGA manager still got no memory: make room, once more; a second refusal is the error."""
+    b = Board(tmp_path)
+    try:
+        c = b.client()
+        k = FakeKernel([True, True])
+        b.backend.memory = k.memory()
+        real, fails = b.backend._factory, [1]
+
+        def factory(bit, download):
+            if fails and fails.pop():
+                raise OSError(12, 'Cannot allocate memory')
+            return real(bit, download)
+        b.backend._factory = factory
+        rec = c.load_image('fake-b')
+        assert rec['name'] == 'fake-b' and k.rooms == 1 and 'Cannot allocate' in rec['memory']['first_try']
+        fails[:] = [1, 1]
+        with pytest.raises(BoardError) as e:
+            c.load_image('fake-a')
+        assert e.value.code == 'image_load_failed'
+    finally:
+        b.close()
+
+
+def test_memory_check_that_breaks_does_not_stop_a_load():
+    from qick.boardserver.boardmem import LoadMemory
+
+    def broken(n):
+        raise AttributeError('another PYNQ')
+    rec = LoadMemory(allocate=broken, make_room=lambda: None, read=dict).check(100)
+    assert rec['ok'] is None and 'another PYNQ' in rec['check_failed']
+
+
+def test_status_tells_the_boards_memory(tmp_path):
+    b = Board(tmp_path)
+    try:
+        assert b.client().status()['board']['uptime_s'] > 0
+    finally:
+        b.close()
+
+
+def test_old_buffers_go_after_the_new_image_is_in(tmp_path, monkeypatch):
+    """The old firmware may still write into its buffers, so they are kept until other firmware is in the fabric."""
+    from qick.boardserver import backend as BE
+    b = Board(tmp_path)
+    try:
+        c, seen = b.client(), []
+        monkeypatch.setattr(BE.dma, 'live', lambda: ['buffer of the old image'])
+        real = b.backend._factory
+
+        def factory(bit, download):
+            seen.append(list(b.backend._old_buffers))
+            return real(bit, download)
+        b.backend._factory = factory
+        c.load_image('fake-b')
+        assert seen == [['buffer of the old image']] and b.backend._old_buffers == []
+    finally:
+        b.close()
