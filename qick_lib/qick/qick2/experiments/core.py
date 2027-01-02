@@ -532,8 +532,10 @@ class Setup:
         return x
 
     def set(self, path, value):
-        """setup.set('q1.pi.gain', 0.081); returns what was there."""
+        """setup.set('q1.pi.gain', 0.081); a new pulse: setup.set('q1.pi_ef', gauss(20*ns, gain=0.1)). Returns what was there."""
         name, *rest = path.split('.')
+        if rest[:1] == ['pulses']:                                               # as the file has it: q1.pulses.pi.gain
+            rest = rest[1:]
         if name == 'offsets' and rest:                                           # setup.set('offsets.qubit.drive', 4*ns)
             old, self.offsets['.'.join(rest)] = self.offsets.get('.'.join(rest), 0.0), value
             return old

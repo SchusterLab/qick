@@ -244,7 +244,7 @@ ex.swap_train(q1, [setup.s4, setup.s5], cycles=5, before=q1.pi(), phase_steps={(
 
 While it runs, a notebook shows the average build up. `live=f` calls your own function instead, `live=False` shows nothing. `show=` is one of population, projected, amplitude, phase, quadratures, shots.
 
-Fits: cosine, ramsey, decay, lorentzian, parabola, line, power, or a function of your own.
+Fits: cosine, ramsey, decay, lorentzian, parabola, valley (sin^2), line, power, resonance (of I and Q), or a function of your own.
 
 ## Mistakes
 

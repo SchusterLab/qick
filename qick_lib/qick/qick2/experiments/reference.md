@@ -9,11 +9,12 @@ Generated from the code by `slab/tools/qick2_reference.py`; do not edit. How to 
 Each gives an experiment: `.draw()`, `.times()`, `.simulate()`, `.run()`. All take `relax=`, the time between shots.
 
 - `ex.resonator(q, span=5.0, points=101, excited=False)`: Readout resonator: signal against the readout frequency.
+- `ex.readout_frequency(q, span=3.0, points=61)`: The resonator with the qubit in g and in e: proposes the readout frequency at which the two signals are furthest apart. Needs a pi pulse.
 - `ex.spectroscopy(q, span=20.0, points=101, length=10.0, gain=0.01, center=None, before=None, after=None)`: Qubit line: a long weak pulse, its frequency swept. Another transition: center=3420, before=q.pi(), after=q.pi().
 - `ex.rabi(q, top=None, points=41, pulse='pi', before=None, after=None)`: Excitation against the gain of a pulse. For the pi pulse it proposes the half pi pulse's gain too, in the ratio they had. The next transition up: rabi(q, pulse='pi_ef', before=q.pi(), after=q.pi()).
 - `ex.rabi_length(q, top=1.0, points=51, gain=0.05, sigma=0.005, freq=None)`: Excitation against the length of a flat-topped pulse.
 - `ex.fine_gain(q, pulses=8, points=31, pulse='pi')`: The gain of the pi pulse, from many of them in a row: an error adds up. `pulses` is even.
-- `ex.drag(q, values=None, pairs=8, pulse='pi')`: DRAG: pairs of pi and -pi, whose remaining error is smallest at the right value.
+- `ex.drag(q, values=None, pairs=None, pulse='pi')`: DRAG: pairs of pi and -pi, whose remaining error is smallest at the right value. Without a value to start from it looks wide, with 2 pairs; once the pulse has one, close to it with 8: so run and apply it twice.
 - `ex.pi_phase(q, blocks=8, points=31)`: The phase of the pi pulse against the half pi: on a line that saturates the stronger pulse comes out turned. Each block [pi, -half, -half] adds twice the angle.
 - `ex.t1(q, top=None, points=41)`: Decay of the excited state.
 - `ex.ramsey(q, top=20.0, points=81, detuning=0.5)`: Two half pi pulses; the second turns with the time, which looks like a detuning (MHz).
@@ -106,7 +107,7 @@ Readout settings: `delay`, `freq`, `gain`, `input`, `length`, `levels`, `phase`,
 - `e.seconds(shots=None)`: How long it plays.
 - `e.simulate(shots=None, **k)`: The same on the emulator with a simulated qubit: no board needed. A setup calibrated on a board reads the simulated qubit with the calibration under simulated['readout'], made once: readout_levels(q).simulate().apply() on a copy, here done by itself.
 - `e.collect(run, on=None)`: The result of a run that labdev keeps (its code or link), read and analysed again: of this experiment with the same settings. A job that was cancelled gives the values of the scan it had finished.
-- `e.run(shots=None, rounds=None, live=True, on=None, keep_shots=None, title=None)`: Run it and analyse the result. title: what this run is for, in a few words ("T1 of q1 after the warm-up"): labdev asks that of every job and shows it in its lists. Without one it says what runs. live: show the average as it builds up (a function of a Result: call that instead). on: another runner than the setup's.
+- `e.run(shots=None, rounds=None, live=True, on=None, keep_shots=None, title=None, relax=None)`: Run it and analyse the result. title: what this run is for, in a few words ("T1 of q1 after the warm-up"): labdev asks that of every job and shows it in its lists. Without one it says what runs. live: show the average as it builds up (a function of a Result: call that instead). on: another runner than the setup's. relax: us between shots.
 
 `show=` is one of:
 
@@ -119,7 +120,7 @@ Readout settings: `delay`, `freq`, `gain`, `input`, `length`, `levels`, `phase`,
 
 ## Results
 
-What came back. `axes` {name: values}, `x` the last axis, `iq` complex averages in the order of the axes, `signal` (what `show` names), `population`, `shots` if kept, `values` from the analysis.
+What came back. `axes` {name: values}, `x` the last axis, `iq` complex averages in the order of the axes, `signal` (what `show` names), `population`, `shots` if kept, `values` from the analysis and their errors in `err`, `proposals` {setting: value} (may be empty), which `apply()` writes.
 
 - `r.where(**found)`: The average over the shots in which an earlier measurement came out as wanted: r.where(herald='g'), r.where(parity='e', herald='g'). Needs single shots (keep_shots=True) and the threshold of the readout. Also gives the fraction that is left: (averages, fraction).
 - `r.x`: The values of the last axis.
@@ -154,7 +155,7 @@ What is connected and how it is calibrated: `setup.q1`, `setup.q1.pi`. Kept as J
 - `setup.finish()`: The image everybody else uses again, and the board free.
 - `setup.save(path=None)`: Into a file (the one it came from, unless given).
 - `setup.add(name, **d)`: A new line, or with readout= a qubit: S.add('coupler', tone='coupler.a', freq=900, pulses=dict(swap=flat_top(..))). Without tone= it can only be read.
-- `setup.set(path, value)`: setup.set('q1.pi.gain', 0.081); returns what was there.
+- `setup.set(path, value)`: setup.set('q1.pi.gain', 0.081); a new pulse: setup.set('q1.pi_ef', gauss(20*ns, gain=0.1)). Returns what was there.
 - `setup.users(tone)`: Names of what hangs on a tone: ['s4', 's5'], ['q1 readout'].
 - `setup.tones`: The image's tones, and what hangs on each: {'coupler.a': ['s4', 's5'], 'coupler.b': []}. `inputs` are its readouts.
 - `setup.inputs`: The image's readouts, for readout=dict(input=..).

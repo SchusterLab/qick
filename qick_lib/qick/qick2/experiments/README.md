@@ -114,7 +114,7 @@ mine
 
 `T1` sets how long to wait between shots. Anything with a `readout` can be measured. Everything else is a line: a storage mode, a sideband, a coupler. Change a value with `mine.set('q1.pi.gain', 0.09)`, keep the setup with `mine.save('mine.json')`, and get it back with `ex.Setup.load('mine.json')`. To try your setup on the simulator, say what the simulated qubit is like: `mine.simulated.update(f_q=3563.9, pi_amp=0.08, sigma_us=0.035, t1=40, t2=30)`.
 
-The usual order for a new qubit: `resonator`, `spectroscopy`, `rabi`, `readout_levels`, `ramsey`, `fine_gain`. Apply each before the next.
+The usual order for a new qubit: `resonator`, `spectroscopy`, `rabi`, `readout_frequency`, `readout_levels`, `ramsey`, `drag` (twice: wide, then close), `fine_gain`. Apply each before the next. On a board, try the readout at lower gain too, with a longer window: a strong readout can disturb the qubit, which shows in `reset_check`.
 
 ## 4. Run on a board
 

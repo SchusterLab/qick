@@ -3,9 +3,15 @@ nearest one and change it: everything here uses only what ``from qick.qick2.expe
 import numpy as np
 
 from .core import ProgramError, flat_top, us
+from .fits import Resonance
 from .results import Experiment, experiment
 
 GE = ['g', 'e']
+
+
+def _spread(p, n):
+    """The statistical error of a fraction p found in n shots."""
+    return float(np.sqrt(max(p * (1 - p), 1 / n) / n))
 
 
 # ------------------------------------------------------------------------------------------------ finding things
@@ -21,8 +27,30 @@ def resonator(p, q, span=5.0, points=101, excited=False):
 
 @resonator.analysis
 def _(r):
-    r.fit('lorentzian')
+    r.fit('resonance')
     r.propose('readout.freq', r.fit.center)
+
+
+@experiment(show='amplitude', unit=dict(frequency='MHz'), curves=True)
+def readout_frequency(p, q, span=3.0, points=61):
+    """The resonator with the qubit in g and in e: proposes the readout frequency at which the two signals are furthest apart. Needs a pi pulse."""
+    state = p.scan('state', GE)
+    f = p.sweep('frequency', q.readout['freq'] - span / 2, q.readout['freq'] + span / 2, points)
+    if state == 'e':
+        q.pi()
+    p.sync()
+    q.measure(freq=f)
+
+
+@readout_frequency.analysis
+def _(r):
+    g, e = Resonance(r.x, r.iq[0]), Resonance(r.x, r.iq[1])
+    r.fit._last = e if g.ok else g                                               # not to be trusted if one of them is not
+    r.fit._last.y = np.abs(r.iq)
+    x = np.linspace(r.x[0], r.x[-1], 2001)
+    apart = np.abs(g.signal(x) - e.signal(x))
+    r.propose('readout.freq', float(x[np.argmax(apart)]))
+    return dict(f_g=g.center, f_g_err=g.err.center, f_e=e.center, f_e_err=e.err.center, width=g.width, width_err=g.err.width)
 
 
 @experiment(unit=dict(frequency='MHz'))
@@ -109,10 +137,14 @@ def _(r):
 
 
 @experiment(unit=dict(drag='us'))
-def drag(p, q, values=None, pairs=8, pulse='pi'):
-    """DRAG: pairs of pi and -pi, whose remaining error is smallest at the right value."""
-    s = q.pulse(pulse).sigma
-    d = p.scan('drag', np.linspace(-0.08 * s, 0.03 * s, 23) if values is None else values)
+def drag(p, q, values=None, pairs=None, pulse='pi'):
+    """DRAG: pairs of pi and -pi, whose remaining error is smallest at the right value. Without a value to start from it looks wide, with 2 pairs; once the pulse
+    has one, close to it with 8: so run and apply it twice."""
+    s, have = q.pulse(pulse).sigma, q.pulse(pulse).drag
+    pairs = pairs or (8 if have else 2)
+    if values is None:                                                           # the error comes back after about 0.6 sigma / pairs: less than one such period
+        values = (have or -0.05 * s) + np.linspace(-0.24, 0.24, 21) * s / pairs
+    d = p.scan('drag', values)
     for _ in range(pairs):
         q.play(pulse, drag=d)
         q.play(pulse, drag=d, phase=180)
@@ -122,7 +154,11 @@ def drag(p, q, values=None, pairs=8, pulse='pi'):
 
 @drag.analysis
 def _(r):
-    r.fit('parabola')
+    f, y = r.fit('valley'), r.signal
+    if not r.unchanged:                                                          # without levels nobody knows which way is excited: the turning point nearest the middle
+        up = r.fit('valley', r.x, -y)
+        if abs(f.center - np.mean(r.x)) <= abs(up.center - np.mean(r.x)):
+            r.fit('valley')
     r.propose(r.settings.pulse + '.drag', r.fit.center)
 
 
@@ -181,7 +217,7 @@ def ramsey(p, q, top=20 * us, points=81, detuning=0.5):
 def _(r):
     f = r.fit('ramsey')
     r.propose('freq', r.line.freq + r.settings.detuning - f.freq)
-    return dict(T2_star=f.tau)
+    return dict(T2_star=f.tau, T2_star_err=f.err.tau)
 
 
 @experiment(unit=dict(time='us'))
@@ -200,7 +236,8 @@ def echo(p, q, top=40 * us, points=41, pulses=1):
 
 @echo.analysis
 def _(r):
-    return dict(T2_echo=r.fit('decay', offset=0.5).tau if r.unchanged else r.fit('decay').tau)
+    f = r.fit('decay', offset=0.5) if r.unchanged else r.fit('decay')
+    return dict(T2_echo=f.tau, T2_echo_err=f.err.tau)
 
 
 # ------------------------------------------------------------------------------------------------ readout and reset
@@ -225,7 +262,9 @@ def _(r):
     r.propose('readout.phase', float((r.line.readout.get('phase', 0.0) + np.degrees(np.angle(turn))) % 360))
     r.propose('readout.threshold', float(thr))
     r.propose('readout.levels', [[float(v.real), float(v.imag)] for v in z])
-    return dict(fidelity=1 - wrong.min(), g_read_as_e=np.mean(g >= thr), e_read_as_g=np.mean(e < thr))
+    a, b = np.mean(g >= thr), np.mean(e < thr)
+    da, db = _spread(a, len(g)), _spread(b, len(e))
+    return dict(fidelity=1 - wrong.min(), fidelity_err=np.hypot(da, db), g_read_as_e=a, g_read_as_e_err=da, e_read_as_g=b, e_read_as_g_err=db)
 
 
 @experiment(shots=2000)
@@ -245,7 +284,8 @@ def reset_check(p, q, rounds=1):
 @reset_check.analysis
 def _(r):
     if r.unchanged:
-        return dict(left_from_g=r.population[1, 0], left_from_e=r.population[1, 1])
+        g, e = r.population[1]
+        return dict(left_from_g=g, left_from_g_err=_spread(abs(g), r.n), left_from_e=e, left_from_e_err=_spread(abs(e), r.n))
 
 
 # ------------------------------------------------------------------------------------------------ gates
@@ -285,7 +325,7 @@ def clifford_sequence(depth, rng):
     return out + _BY_KEY[_KEY(m.conj().T)][0]
 
 
-@experiment(shots=200, unit=dict(depth='Cliffords'))
+@experiment(shots=200, unit=dict(depth='Cliffords'), curves=True)
 def rb(p, q, depths=(1, 10, 25, 50, 100, 200), sequences=8, others=(), seed=1):
     """Randomized benchmarking. ``others``: qubits that run random sequences of their own at the same time; the one that is read is ``q``."""
     k = p.scan('sequence', range(sequences))
@@ -302,7 +342,7 @@ def _(r):
     y = r.signal.mean(axis=0)
     f = r.fit('power', r.x, y, offset=0.5) if r.unchanged else r.fit('power', r.x, y)
     n = np.mean([len(c[0]) for c in CLIFFORDS])
-    return dict(error_per_clifford=(1 - abs(f.p)) / 2, error_per_pulse=(1 - abs(f.p)) / 2 / n)
+    return dict(error_per_clifford=(1 - abs(f.p)) / 2, error_per_clifford_err=f.err.p / 2, error_per_pulse=(1 - abs(f.p)) / 2 / n, error_per_pulse_err=f.err.p / 2 / n)
 
 
 # ------------------------------------------------------------------------------------------------ modes: swaps through a sideband or a coupler

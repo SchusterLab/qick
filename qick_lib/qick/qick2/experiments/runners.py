@@ -249,7 +249,7 @@ class Labdev:
 
     def load(self, image):
         """Load an image of the board's store: 'bf5-trig' for QICK II, another name to go back."""
-        r = self.wait(self.submit('qmeas.boardjobs:board_mode', about='Load the image %s for QICK II programs, or put back the usual one' % image, to='qick', image=image))
+        r = self.wait(self.submit('qmeas.boardjobs:board_mode', about='Load the image %s' % image + (' again, after QICK II work' if image == self.home else ' for QICK II programs'), to='qick', image=image))
         return r.get('summary')
 
     def _cli(self, *words):

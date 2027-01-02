@@ -535,6 +535,7 @@ T = {
     "rabi_length": (lambda S: ex.rabi_length(S.q1, points=31), 100, lambda r: r.ok),
     "pi_phase": (lambda S: ex.pi_phase(S.q1, blocks=4, points=13), 300, lambda r: abs(r.values.pi_turned_deg) < 1),
     "drag": (lambda S: ex.drag(S.q1, values=np.linspace(-2, 0, 7) * ns), 200, lambda r: -2 * ns < r.fit.center < 0),
+    "readout_frequency": (lambda S: ex.readout_frequency(S.q1, points=41), 100, lambda r: r.ok and 749.6 < r.proposals["q1.readout.freq"] < 750.6 and abs(r.values.f_g - 750.4) < 0.05 and abs(r.values.f_e - 749.8) < 0.1),
     "readout_levels": (lambda S: ex.readout_levels(S.q1), 1000, lambda r: r.values.fidelity > 0.97 and np.allclose(r.iq.imag, r.iq.imag[0], atol=2) and r.shots.shape == (2, 1000)),
     "reset_check": (lambda S: ex.reset_check(S.q1), 300, lambda r: r.population[0, 1] > 0.9 and r.values.left_from_e < 0.12 and r.values.left_from_g < 0.05),
     "rb": (lambda S: ex.rb(S.q1, depths=(1, 10, 30), sequences=3, others=[S.q2]), 60, lambda r: r.iq.shape == (3, 3) and 0 < r.values.error_per_clifford < 0.05),
@@ -562,9 +563,9 @@ def test_result_apply_save_and_own_analysis(S, tmp_path, capsys):
     seen = []
     r = ex.rabi(S.q1, points=31).simulate(300, live=lambda r: seen.append((r.progress, r.iq.copy())))
     assert len(seen) > 3 and seen[0][0] < 0.5 and np.isfinite(seen[0][1]).all() and seen[-1][0] == 1
-    assert "apply() sets q1.pi.gain: 0.07 -> 0.0" in repr(r)
+    assert "apply() sets q1.pi.gain: 0.0700 -> 0.0" in repr(r)
     r.apply()
-    assert abs(S.q1.pi.gain - 0.08) < 0.002 and "q1.pi.gain: 0.07 -> " in capsys.readouterr().out
+    assert abs(S.q1.pi.gain - 0.08) < 0.002 and "q1.pi.gain: 0.0700 -> " in capsys.readouterr().out
     a, n = ex.load(r.save(str(tmp_path)))
     assert np.array_equal(a["iq"], r.iq) and n["setup"]["qubits"]["q1"]["pulses"]["pi"]["gain"] == 0.07 and n["fit"]["ok"] and n["description"][0]["steps"] == 31
     r.analyse(lambda r: dict(top=float(r.population.max())))
@@ -813,3 +814,40 @@ def test_a_stopped_job_keeps_what_it_finished(S):
     assert two(S.q1).collect("abc", on=Kept(3)).iq.shape == (3, 4)
     with pytest.raises(ProgramError, match="finished nothing"):
         two(S.q1).collect("abc", on=Kept(0))
+
+
+def test_what_the_first_user_met(S, capsys):
+    """Notes of somebody who calibrated a qubit from nothing with it."""
+    q = S.q1
+    r = q.pi().sync().measure().simulate(20, live=False)
+    assert r.apply() is r and "proposes nothing" in capsys.readouterr().out and not r.proposals
+    assert ex.results._change(3563.5755, 3563.5812) == "3563.5755 -> 3563.5812 (+0.0057)" and ex.results._change(None, 0.5) == "not set -> 0.5"
+    assert ex.t1(q, points=5)._with(7.0).program().description()["relax"] == 7.0
+    assert ex.t1(q, points=5).simulate(5, live=False, relax=300.0).raw and q.half().measure().simulate(5, live=False, relax=300.0).raw
+    S.set("q1.pulses.pi_ef", gauss(20 * ns, gain=0.1))
+    assert S.set("q1.pulses.pi_ef.gain", 0.2) == 0.1 and q.pi_ef.gain == 0.2
+    r = ex.reset_check(q).simulate(200, live=False)
+    assert 0 < r.err.left_from_e < 0.05 and "left_from_e = " in repr(r) and "(" in repr(r).split("left_from_e = ")[1].split("\n")[0]
+
+
+def test_fits_of_dips_beside_peaks_and_of_valleys():
+    rng = np.random.default_rng(3)
+    x = np.linspace(746, 754, 81)
+    z = (900 * np.exp(1j) + 1500 * np.exp(2.5j) / (1 + 2j * (x - 750.12) / 0.48)) * np.exp(-2j * np.pi * (x - 750) * 0.21) + 60 + rng.normal(0, 40, (2, 81)).T @ [1, 1j]
+    f = ex.results.Resonance(x, z)
+    assert f.ok and abs(f.center - 750.12) < 0.02 and abs(f.width - 0.48) < 0.05 and 0 < f.err.center < 0.02
+    assert not ex.results.Resonance(x, rng.normal(0, 40, (2, 81)).T @ [1, 1j]).ok
+    x = np.linspace(-5, -2, 17)
+    y = 0.05 + 0.85 * np.sin(np.pi * (x + 3.63) / 2.6) ** 2 + rng.normal(0, 0.02, 17)
+    f = ex.Fit("valley", x, y)
+    assert f.ok and abs(f.center + 3.63) < 0.05 and abs(f.period - 2.6) < 0.2
+
+
+def test_drag_from_nothing(S):
+    """Wide and then close: what the simulated qubit wants."""
+    S.set("q1.pi", gauss(35 * ns, gain=0.08))
+    for _ in range(2):
+        r = ex.drag(S.q1).simulate(200, live=False)
+        assert r.ok, r
+        r.apply()
+    assert r.err is not None and r.fit.err.center < 0.1 * ns and -1.5 * ns < S.q1.pi.drag < 0

@@ -14,6 +14,7 @@
     e = rabi(setup.q1, top=0.15)      # nothing runs yet
     e.draw(); e.simulate(); r = e.run(shots=2000)
     r.x, r.population, r.fit.half_period; r.plot(); r.apply()"""
+import copy
 import datetime
 import functools
 import inspect
@@ -25,7 +26,7 @@ import sys
 import numpy as np
 
 from .core import ends, pick, Line, Program, ProgramError, Pulse, Setup, _Lower, _say
-from .fits import Fit, Values, number
+from .fits import Fit, Resonance, Values, number
 from .runners import Simulator
 
 SHOW = {'population': 'excited population (needs the readout levels)', 'projected': 'along the direction in which the points differ most', 'amplitude': '|I + iQ|',
@@ -35,18 +36,19 @@ SHOW = {'population': 'excited population (needs the readout levels)', 'projecte
 class Experiment:
     """Made by @experiment. Called with a qubit and settings, it gives a ``Ready`` one."""
 
-    def __init__(self, f, show='auto', shots=1000, keep_shots=False, unit=None):
+    def __init__(self, f, show='auto', shots=1000, keep_shots=False, unit=None, curves=False):
         functools.update_wrapper(self, f)
         if show != 'auto' and show not in SHOW:
             raise ProgramError('show=%r: one of %s' % (show, ', '.join(SHOW)))
         self.f, self.show, self.shots, self.keep_shots, self.unit, self.analyse = f, show, shots, keep_shots, unit or {}, None
+        self.curves = curves                                                     # two axes are drawn as curves, not as a map
         p = list(inspect.signature(f).parameters)
         self.__signature__ = inspect.signature(f).replace(parameters=list(inspect.signature(f).parameters.values())[1:])
         if not p:
             raise ProgramError('%s(p, q, ...): the first argument is the program' % f.__name__)
 
     def analysis(self, f):
-        """Decorator: what to make of the result. It may return more values (a dict)."""
+        """Decorator: what to make of the result. It may return more values (a dict); ``NAME_err`` is the error of NAME."""
         self.analyse = f
         return f
 
@@ -120,6 +122,8 @@ class Ready:
     def simulate(self, shots=None, **k):
         """The same on the emulator with a simulated qubit: no board needed. A setup calibrated on a board reads the simulated qubit with the calibration under
         simulated['readout'], made once: readout_levels(q).simulate().apply() on a copy, here done by itself."""
+        if k.get('relax') is not None:
+            return self._with(k.pop('relax')).simulate(shots, **k)
         self._unanswered(k.get('qubit', {}))
         on = Simulator(self.setup.image, dict({a: b for a, b in self.setup.simulated.items() if a != 'readout'}, **k.pop('qubit', {})))
         if self.setup._runner is None and not self.setup.board:                                            # the simulator is all there is: its calibration is the setup's
@@ -191,8 +195,15 @@ class Ready:
             warnings.warn('the simulator has one qubit, at %g MHz: it does not notice the pulses of %s. They are checked and take their time, but the result shows nothing of what they do'
                           % (q['f_q'], ', '.join(names)), stacklevel=3)
 
-    def run(self, shots=None, rounds=None, live=True, on=None, keep_shots=None, title=None):
-        """Run it and analyse the result. title: what this run is for, in a few words ("T1 of q1 after the warm-up"): labdev asks that of every job and shows it in its lists. Without one it says what runs. live: show the average as it builds up (a function of a Result: call that instead). on: another runner than the setup's."""
+    def _with(self, relax):
+        x = copy.copy(self)
+        x.relax = relax
+        return x
+
+    def run(self, shots=None, rounds=None, live=True, on=None, keep_shots=None, title=None, relax=None):
+        """Run it and analyse the result. title: what this run is for, in a few words ("T1 of q1 after the warm-up"): labdev asks that of every job and shows it in its lists. Without one it says what runs. live: show the average as it builds up (a function of a Result: call that instead). on: another runner than the setup's. relax: us between shots."""
+        if relax is not None:
+            return self._with(relax).run(shots, rounds, live, on, keep_shots, title)
         on = on or self.setup.runner
         if on is None:
             raise ProgramError('this setup has no board: use .simulate(), or give it one: setup.board = dict(setup=.., image=..)')
@@ -256,6 +267,10 @@ class _Fitter:
 
     def __call__(self, model, x=None, y=None, **k):
         r = self._r
+        if model == 'resonance':                                                 # of I and Q, not of what is shown
+            self._last = Resonance(r.x if x is None else x, r.iq if y is None else y)
+            self._last.y = np.abs(r.iq if y is None else y)
+            return self._last
         y = r.signal if y is None else np.asarray(y)
         if y.ndim > 1 and x is None:
             raise ProgramError('fit takes one curve; this result has the axes %s: give x= and y=' % ', '.join(r.axes))
@@ -279,13 +294,13 @@ class _Fitter:
 
 class Result:
     """What came back. ``axes`` {name: values}, ``x`` the last axis, ``iq`` complex averages in the order of the axes, ``signal`` (what ``show`` names),
-    ``population``, ``shots`` if kept, ``values`` from the analysis."""
+    ``population``, ``shots`` if kept, ``values`` from the analysis and their errors in ``err``, ``proposals`` {setting: value} (may be empty), which ``apply()`` writes."""
 
     def __init__(self, ready, ps, low, shots):
         self.experiment, self.line, self.setup, self.n = ready.name, ready.line, ready.setup, shots
         self._ready, self._low, self.raw = ready, low, []
         self.settings = Values(ready.settings)                                   # what the experiment was called with: r.settings.pulse
-        self.values, self.proposals, self.fit, self.time = Values(), {}, _Fitter(self), datetime.datetime.now().isoformat(timespec='seconds')
+        self.values, self.err, self.proposals, self.fit, self.time = Values(), Values(), {}, _Fitter(self), datetime.datetime.now().isoformat(timespec='seconds')
         p = ps[0][1]
         def axis(k, v):
             v = p.labels.get(k) or [x.name if isinstance(x, (Line, Pulse)) else x for x in v]
@@ -434,9 +449,11 @@ class Result:
     def analyse(self, f=None):
         """Run the analysis (again, or another one)."""
         f = f or self._ready.kind.analyse
-        self.values, self.proposals = Values(), {}
+        self.values, self.err, self.proposals = Values(), Values(), {}
         if f is not None:
-            self.values.update(f(self) or {})
+            out = f(self) or {}
+            self.values.update({k: v for k, v in out.items() if not k.endswith('_err')})
+            self.err.update({k[:-4]: v for k, v in out.items() if k.endswith('_err')})
         return self
 
     @property
@@ -447,12 +464,13 @@ class Result:
     def apply(self, anyway=False):
         """Put the proposed values into the setup (setup.save() keeps them). Refused when the fit is not to be trusted."""
         if not self.proposals:
-            raise ProgramError('%s proposes nothing for the setup' % self.experiment)
+            print('%s proposes nothing for the setup' % self.experiment)
+            return self
         if not self.ok and not anyway:
             raise ProgramError('not applied: %s. Look at r.plot(); r.apply(anyway=True) does it all the same' % self.fit.why)
         for k, v in self.proposals.items():
             old = self.setup.set(k, v)
-            print('%s: %s -> %s' % (k, _short(old), _short(v)))
+            print('%s: %s' % (k, _change(old, v)))
         return self
 
     def plot(self, ax=None, **k):
@@ -472,8 +490,8 @@ class Result:
                     pass
         if self.fit:
             s.append('fit: %r' % self.fit)
-        s += ['%s = %s' % (k, _short(v)) for k, v in self.values.items()]
-        s += ['apply() sets %s: %s -> %s' % (k, _short(_old(self.setup, k)), _short(v)) for k, v in self.proposals.items()]
+        s += [number(k, v, self.err.get(k)) if self.err.get(k) else '%s = %s' % (k, _short(v)) for k, v in self.values.items()]
+        s += ['apply() sets %s: %s' % (k, _change(_old(self.setup, k), v)) for k, v in self.proposals.items()]
         return '\n'.join(s)
 
     def save(self, folder='data'):
@@ -509,6 +527,15 @@ def _old(setup, path):
         return line.readout.get(rest[1])
     p = line.pulses.get(rest[0])
     return p if len(rest) == 1 or p is None else getattr(p, rest[1])
+
+
+def _change(old, new):
+    """Both with enough digits to see the difference."""
+    if all(isinstance(x, (int, float, np.integer, np.floating)) for x in (old, new)) and np.isfinite(new) and new != old:
+        n = max(0, 1 - int(np.floor(np.log10(abs(new - old)))))
+        if n <= 9:
+            return '%.*f -> %.*f (%+.2g)' % (n, old, n, new, new - old)
+    return '%s -> %s' % (_short(old), _short(new))
 
 
 def _short(v):

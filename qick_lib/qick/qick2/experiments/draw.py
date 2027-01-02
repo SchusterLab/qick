@@ -219,7 +219,7 @@ def plot(r, ax=None, show=None):
             ax.legend(fontsize=8)
         elif y.ndim == 1:
             ax.plot(pos, y, 'o', ms=3.5, color=COLORS[0])
-        elif y.ndim == 2 and y.shape[0] > 4 and y.shape[1] > 4 and not np.iscomplexobj(y) and numbers:
+        elif y.ndim == 2 and not r._ready.kind.curves and y.shape[0] > 4 and y.shape[1] > 4 and not np.iscomplexobj(y) and numbers:
             im = ax.pcolormesh(pos, np.asarray(list(r.axes.values())[-2], float), y, shading='nearest', cmap='viridis')
             ax.figure.colorbar(im, ax=ax, label=LABEL.get(show, show))
         else:
