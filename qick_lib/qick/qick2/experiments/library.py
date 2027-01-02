@@ -203,7 +203,7 @@ def pi_phase(p, q, blocks=8, points=31):
 def _(r):
     a, b = (r.fit('cosine', r.x, y, freq=1 / 360.0) for y in r.signal)
     turn = (b.phase - a.phase + (180 if a.amp * b.amp < 0 else 0) + 180) % 360 - 180
-    angle = -turn / (2 * r.settings.blocks)
+    angle = turn / (2 * r.settings.blocks)                                       # grows with pi.phase (simulated with a turned pi, and seen on a board)
     r.propose('pi.phase', (r.line.pi.phase or 0) - angle)
     return dict(pi_turned_deg=angle)
 

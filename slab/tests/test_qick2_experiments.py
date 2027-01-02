@@ -998,6 +998,17 @@ def test_instrument_settings_go_with_every_job(monkeypatch):
     r.submit("m:g", image="rollback")                                                    # the others' image: with their values
     runners.Labdev("b", image="i").submit("m:f", image="i")
     assert [k.get("values") for k in sent] == [{"-": {"bias.readout_lo.power": 13}}, None, None]
+    del sent[:]
+    runners.Labdev("b", image="i", target="q1", instruments={"readout_lo": {"power": 13}}).submit("m:f", image="i")      # the qubit's own values, ours on top
+    assert sent[0]["target"] == "q1" and sent[0]["values"] == {"q1": {"bias.readout_lo.power": 13}}
+
+
+@pytest.mark.parametrize("turned", [-3.0, 3.0])
+def test_pi_phase_goes_back_to_zero(S, turned):
+    """A pi pulse that is turned: the angle has its sign, and the proposal takes it back (it went the other way until 2 Jan 2027)."""
+    S.set("q1.pi.phase", turned)
+    r = ex.pi_phase(S.q1, blocks=4, points=13).simulate(300, live=False)
+    assert abs(r.values.pi_turned_deg - turned) < 0.5 and abs(r.proposals["q1.pi.phase"]) < 0.5
 
 
 def test_two_clouds_with_a_warm_qubit():

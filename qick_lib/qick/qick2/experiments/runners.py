@@ -153,15 +153,16 @@ class Labdev:
 
         setup.runner = Labdev('bf5', image='bf5-trig', session='my-session')
 
+    target: the qubit as labdev's configuration of the setup calls it ('q1'): its stored instrument values (an LO's frequency) are set by every job, with ours on top.
     The last run's address is in ``last`` (a page with its data). ``start()`` reserves the setup, sets ``instruments`` {name: {setting: value}} and loads the image; every job carries them too;
     ``finish()`` loads ``home``, the image everybody else uses, sets ``home_instruments`` and ends the reservation."""
     URL = 'https://labdev.circuitqed.com'
 
     def __init__(self, setup, image=None, session=None, notebook=None, tags=('qick2',), agent=None, timeout=900, dac_att=None, adc_att=None, home=None,
-                 instruments=None, home_instruments=None):
+                 instruments=None, home_instruments=None, target=None):
         self.setup, self.image, self.session, self.notebook, self.tags, self.timeout, self.last, self.jobs, self.title = setup, image, session, notebook, list(tags), timeout, None, [], None
         self.cards = [x for k, v in (('--dac-att', dac_att), ('--adc-att', adc_att)) if v is not None for x in [k] + [str(y) for y in (v if isinstance(v, (list, tuple)) else [v])]]
-        self.home, self.instruments, self.home_instruments = home, dict(instruments or {}), dict(home_instruments or {})
+        self.home, self.target, self.instruments, self.home_instruments = home, target, dict(instruments or {}), dict(home_instruments or {})
         self._env = self._find(agent)
 
     @staticmethod
@@ -217,8 +218,10 @@ class Labdev:
         """One labdev job of its own library (not an experiment of ours), at the version the setup runs: its number. about: what it is for, which labdev asks of every job (120 characters)."""
         about = ' '.join(str(about or params.get('title') or _job).split())
         more = {}
-        if self.instruments and params.get('image') != self.home:                # a job starts by setting the configuration's standing values: ours go with it, or it would undo start()
-            more['values'] = {'-': {'bias.%s.%s' % (i, k): v for i, x in self.instruments.items() for k, v in x.items()}}
+        if self.instruments and params.get('image') != self.home:                # a job sets the configuration's values for its target: ours go with it, or it would undo start()
+            more['values'] = {self.target or '-': {'bias.%s.%s' % (i, k): v for i, x in self.instruments.items() for k, v in x.items()}}
+        if self.target:
+            more['target'] = self.target
         return self._py('submit', self.setup, _job, params, description=about if len(about) <= 120 else about[:117] + '...', **({'session': self.session} if self.session else {}), **more)
 
     def wait(self, job, look=None):
