@@ -295,6 +295,16 @@ class Labdev:
             raise RunError('run %s has no result %d: see %s' % (code, [o is None for o in out].index(True), self.last))
         return out
 
+    def sent(self, code):
+        """The programs a run was asked to play, as they were sent; None if it was another kind of run."""
+        args = (self._ask_json('/api/runs/%s' % str(code).rstrip('/').rsplit('/', 1)[-1]).get('cfg') or {}).get('args') or []
+        x = next((b[2:] for a, b in zip(args, args[1:]) if a == '--cfg' and b.startswith('z:')), None)
+        x = x and json.loads(zlib.decompress(base64.b64decode(x)))
+        return x if isinstance(x, list) or not x else [x]
+
+    def _ask_json(self, path):
+        return json.loads(self._ask(path, again=True))
+
     def fetch(self, code, n):
         """The results of a run that labdev keeps, one per program; None for those it did not get to (a job that was cancelled)."""
         code = str(code).rstrip('/').rsplit('/', 1)[-1]

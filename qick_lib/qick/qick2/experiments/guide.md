@@ -208,6 +208,14 @@ p.draw()
 
 To sort shots afterwards instead, name the earlier measurement and keep the single shots: `r.where(check='g')` gives the average over the shots in which it found g, and the fraction that is left.
 
+To count instead of averaging, `r.fraction()` gives how many shots read e, its error and the number of shots, and takes the same conditions. For something rare, such as what a reset leaves, this is far more precise than the average signal:
+
+```python
+r = q1.measure('before').sync().pi().sync().measure('after').simulate(500, keep_shots=True)
+f, err, n = r.fraction('after', before='g')
+print('%.3f +- %.3f read e, of %d shots that began in g' % (f, err, n))
+```
+
 `p.sweep` is stepped through by the board: at most two, in equal steps. `p.scan` builds the program again for each value and gives an ordinary number, so it can be a loop count, a pulse shape or a random seed.
 
 Randomized benchmarking is the same kind of program, here with a second qubit running its own random sequence:
@@ -252,12 +260,14 @@ setup.set('q1.readouts.strict', dict(like='mid', threshold=1.2 * q1.reads('mid')
 q1.reset(3, readout='strict').half().sync().measure('first', readout='mid').sync().measure('last').draw()
 ```
 
+`readout_levels` also finds where the clouds of g and e lie and how wide they are. So a threshold can be given as a distance from one of them, and then it follows every new calibration: `threshold='3.2 sigma from g'` is further up and rarely takes a g for an e, `'2 sigma from e'` counts from the other side. It works in `setup.set('q1.readouts.strict', dict(threshold='3.2 sigma from g'))`, in `measure(threshold=..)` and in `reset(threshold=..)`. The calibration prints the distance of the clouds (`apart_sigma`) and how much of each was in e; a qubit that is warm at rest does not shift them.
+
 `q1.reads('mid')` gives all settings of a readout, with those it takes over. Levels, threshold, phase and weights are only taken over when pulse and window are the same. `readout_levels`, `readout_weights`, `readout_frequency`, `resonator` and `reset_check` take `readout=` and write what they find in the right place. If a readout looks at f instead of e, as after a pi pulse on the next transition, calibrate it that way: `readout_levels(q1, readout='final', after=q1.pi_ef())`.
 
 Two settings exist for every readout:
 
 - `segments=[(0.2, 1, 0), (0.6, 0.5, 90)]` makes the pulse of pieces: length in us, part of the readout's `gain`, degrees. For filling and emptying the resonator quickly.
-- `weights` says how much each part of the window counts. `readout_weights` finds them; you can also give complex numbers the signal is multiplied by, one per piece of the window, or the name of a `.npy` file. The readout holds one set, so a program's weighted measurements share it. After new weights, `readout_levels` has to run again, and the old levels are removed.
+- `weights` says how much each part of the window counts. `readout_weights` finds them; you can also give complex numbers the signal is multiplied by, one per piece of the window, or the name of a `.npy` file. `states=('g', 'f')` tells other states apart than g and e, for a readout where f lies close to one of them. The readout holds one set, so a program's weighted measurements share it. After new weights, `readout_levels` has to run again, and the old levels are removed.
 
 ## What you get back
 

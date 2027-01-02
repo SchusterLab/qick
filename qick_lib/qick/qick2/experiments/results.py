@@ -63,6 +63,26 @@ def experiment(f=None, **k):
     return Experiment(f) if f is not None else lambda f: Experiment(f, **k)
 
 
+def _differs(sent, now):
+    """The first differences between the programs of a run and ours, as text; how many shots there were does not matter."""
+    found = []
+
+    def look(a, b, path):
+        if isinstance(a, dict) and isinstance(b, dict):
+            for k in dict.fromkeys([*a, *b]):
+                if path or k not in ('reps', 'rounds', 'shots', 'relax'):
+                    look(a.get(k), b.get(k), path + [str(k)])
+        elif isinstance(a, list) and isinstance(b, list) and len(a) == len(b):
+            for k, (x, y) in enumerate(zip(a, b)):
+                look(x, y, path + [str(k)])
+        elif not (a == b or isinstance(a, (int, float)) and isinstance(b, (int, float)) and abs(a - b) <= 1e-9 * max(abs(a), abs(b))):
+            short = lambda z: z if isinstance(z, (int, float, str, type(None))) else '(..)'      # noqa: E731
+            found.append('%s was %s, is %s' % ('.'.join(path), short(a), short(b)))
+    for a, b in zip(sent or [], json.loads(json.dumps(now))):
+        look(a, b, [])
+    return ', '.join(list(dict.fromkeys(found))[:3])
+
+
 class Ready:
     """An experiment with its settings: ``draw``, ``simulate``, ``run``, ``print(...)``."""
 
@@ -144,7 +164,7 @@ class Ready:
                     from .library import readout_levels
                     q.readout.update(phase=0.0) if n is None else q.readouts[n].update(phase=0.0)
                     r = readout_levels(q, readout=n).run(300, on=on, live=False)
-                    have = self.setup.simulated[have_] = dict(of=key, **{x: r.proposals['%s.%s.%s' % (q.name, 'readout' if n is None else 'readouts.' + n, x)] for x in ('phase', 'threshold', 'levels')})
+                    have = self.setup.simulated[have_] = dict(of=key, **{x: r.proposals['%s.%s.%s' % (q.name, 'readout' if n is None else 'readouts.' + n, x)] for x in ('phase', 'threshold', 'levels', 'clouds')})
                 for to in [q.readout if n is None else q.readouts[n]]:
                     to.update({x: v for x, v in have.items() if x != 'of'})
             return self.run(shots, on=on, **k)
@@ -177,8 +197,12 @@ class Ready:
                     p.labels[first] = p.labels[first][:n // inner]
         ps = ps[:n]
         low = [_Lower(p) for _, p in ps]
-        for x in low:
-            x.desc(self.kind.shots, 1, self.kind.keep_shots)
+        now = [x.desc(self.kind.shots, 1, self.kind.keep_shots) for x in low]
+        other = _differs(getattr(on, 'sent', lambda run: None)(run), now)
+        if other:
+            import warnings
+            warnings.warn('run %s did not play what this experiment would play with the setup as it is now: %s. A phase it proposes, and populations, would be wrong: '
+                          'read it with the settings and the setup of then' % (run, other), stacklevel=2)
         r = Result(self, ps, low, self.kind.shots)
         r._fill(out[:n])
         return r.analyse()
@@ -375,20 +399,38 @@ class Result:
     def where(self, **found):
         """The average over the shots in which an earlier measurement came out as wanted: r.where(herald='g'), r.where(parity='e', herald='g').
         Needs single shots (keep_shots=True) and the threshold of the readout. Also gives the fraction that is left: (averages, fraction)."""
-        if not self.each:
-            raise ProgramError('r.where needs the single shots: run(keep_shots=True), or @experiment(keep_shots=True)')
-        keep = np.ones(self.shots.shape, bool)
-        for name, state in found.items():
-            if state not in ('g', 'e'):
-                raise ProgramError("r.where(%s='g') or ='e'" % name)
-            shots = pick(name, self.each, 'measurement')
-            thr = self._named(name).threshold
-            if thr is None:
-                raise ProgramError('%s has no threshold: run readout_levels first and apply it' % self.line.name)
-            keep &= (shots.real >= thr) == (state == 'e')
+        keep = self._kept(found)
         n = keep.sum(-1)
         with np.errstate(invalid='ignore', divide='ignore'):
             return np.where(keep, self.shots, 0).sum(-1) / n, n / keep.shape[-1]
+
+    def _kept(self, found):
+        if not self.each:
+            raise ProgramError('this needs the single shots: run(keep_shots=True), or @experiment(keep_shots=True)')
+        keep = np.ones(self.shots.shape, bool)
+        for name, state in found.items():
+            if state not in ('g', 'e'):
+                raise ProgramError("%s='g' or ='e', not %r" % (name, state))
+            keep &= self._read_e(name) == (state == 'e')
+        return keep
+
+    def _read_e(self, name):
+        """Which shots read e, as the board decides it: I >= threshold."""
+        shots, thr = pick(name, self.each, 'measurement'), self._named(name).threshold
+        if thr is None:
+            raise ProgramError('%s has no threshold: run readout_levels first and apply it' % self.line.name)
+        return shots.real >= thr
+
+    def fraction(self, name=None, **found):
+        """How many shots read e: (fraction, error, shots counted), of the measurement ``name`` (default: the last), among those in which others came out as
+        wanted: f, err, n = r.fraction(before='g'). Needs single shots and the readout's threshold. Misread shots count too: it is what the readout says. The
+        error is the statistical one, and not 0 if no shot read e."""
+        keep = self._kept(found)
+        y = self._read_e(list(self.each)[-1] if name is None else name) & keep
+        n = keep.sum(-1)
+        with np.errstate(invalid='ignore', divide='ignore'):
+            f = y.sum(-1) / n
+            return f, np.sqrt(np.maximum(f * (1 - f), 1 / n) / n), n
 
     def __getitem__(self, name):
         """The average of a named measurement, or an axis."""

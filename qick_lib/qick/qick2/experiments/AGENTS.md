@@ -57,6 +57,8 @@ print(r.fit.ok, r.population[:3])
 | if excited | `with p.if_(m.excited):`, otherwise `with p.else_():` |
 | reset | `q1.reset()`; its own pulses per round, f too: `q1.reset(pulses=['pi', ('pi', 'pi_ef'), 'pi'], name='reset')` |
 | read in another way (shorter, stronger, shaped, weighted) | `q1.measure('first', readout='mid')`, `q1.reset(2, readout='mid')` |
+| how many shots read e, under a condition | `f, err, n = r.fraction('last', before='g')` with `keep_shots=True` |
+| a stricter threshold that follows the calibration | `threshold='3.2 sigma from g'` in `measure`, `reset` or a named readout |
 | a long scan that may be stopped | `p.scan` outside, `p.sweep` inside; `labdev cancel` keeps what is finished, `r = e.collect('RUN')` reads it |
 
 A `with` block for programs with structure:

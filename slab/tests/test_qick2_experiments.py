@@ -936,7 +936,7 @@ def test_calibrate_a_named_readout():
     w.apply()
     before = dict(q.readout)
     r = ex.readout_levels(q, readout="mid").simulate(live=False)
-    assert set(r.proposals) == {"q1.readouts.mid.%s" % x for x in ("phase", "threshold", "levels")} and abs(r.values.fidelity - usual) < 0.05
+    assert set(r.proposals) == {"q1.readouts.mid.%s" % x for x in ("phase", "threshold", "levels", "clouds")} and abs(r.values.fidelity - usual) < 0.05
     r.apply()
     assert dict(q.readout) == before
     r = q.pi().sync().measure("a", readout="mid").sync().pi().sync().measure("b").simulate(2000, keep_shots=True)
@@ -998,3 +998,80 @@ def test_instrument_settings_go_with_every_job(monkeypatch):
     r.submit("m:g", image="rollback")                                                    # the others' image: with their values
     runners.Labdev("b", image="i").submit("m:f", image="i")
     assert [k.get("values") for k in sent] == [{"-": {"bias.readout_lo.power": 13}}, None, None]
+
+
+def test_two_clouds_with_a_warm_qubit():
+    """The centres are the clouds', not the averages, which a warm qubit and a pi pulse that misses pull together."""
+    from qick.qick2.experiments.library import two_clouds
+    rng = np.random.default_rng(3)
+    make = lambda n, e: np.where(rng.random(n) < e, 3.2, 0.0) + rng.normal(size=n)                  # noqa: E731
+    a, b = make(8000, 0.3), make(8000, 0.78)
+    g, e, s, w0, w1 = two_clouds(a, b)
+    assert abs(g) < 0.1 and abs(e - 3.2) < 0.1 and abs(s - 1) < 0.05 and abs(w0 - 0.3) < 0.03 and abs(w1 - 0.78) < 0.03
+    assert a.mean() > 0.8 and b.mean() < 2.7
+
+
+def test_threshold_as_a_distance_from_a_cloud(S):
+    q = S.q1
+    with pytest.raises(ProgramError, match="run readout_levels"):
+        q.reset(threshold="2 sigma from g").measure().program().description()
+    r = ex.readout_levels(q).simulate(2000, live=False)
+    r.apply()
+    g, e, s = q.readout.clouds
+    assert g < q.readout.threshold < e and r.values["apart_sigma"] == pytest.approx((e - g) / s)
+    S.set("q1.readouts.strict", dict(threshold="3.5 sigma from g"))
+    thr = lambda c: [x["threshold"] for x in c.program().description()["seq"] if x["type"] == "measure"]      # noqa: E731
+    assert thr(q.reset(readout="strict").measure()) == [pytest.approx(g + 3.5 * s)]
+    assert thr(q.reset(threshold="2 sigma from e").measure()) == [pytest.approx(e - 2 * s)]
+    S.set("q1.readout.clouds", [g + 1, e + 1, 2 * s])                                    # calibrated again: the strict one follows
+    assert thr(q.reset(readout="strict").measure()) == [pytest.approx(g + 1 + 7 * s)]
+    for bad in ("3 sigma", "x sigma from g", "3 sigma from f"):
+        with pytest.raises(ProgramError, match="3.2 sigma from g"):
+            thr(q.reset(threshold=bad).measure())
+    S.set("q1.readout.weights", [1, 1])                                                  # another signal
+    assert "clouds" not in q.readout
+
+
+def test_fraction_counts_shots(S):
+    q = S.q1
+    r = q.half().sync().measure("before").sync().measure("last").simulate(1500, keep_shots=True, live=False)
+    f, err, n = r.fraction("before")
+    assert abs(f - 0.5) < 0.06 and n == 1500 and err == pytest.approx(np.sqrt(f * (1 - f) / n))
+    a, da, na = r.fraction(before="g")
+    b, _, nb = r.fraction("last", before="e")
+    assert na + nb == 1500 and a < 0.05 < 0.8 < b and da > 0
+    with pytest.raises(ProgramError, match="before="):
+        r.fraction(before="f")
+    with pytest.raises(ProgramError, match="keep_shots"):
+        q.measure("x").simulate(20, live=False).fraction()
+    t = q.pi().wait(sweep(0, 80 * us, 5, "time")).sync().measure("m").simulate(400, keep_shots=True, live=False)
+    f, err, n = t.fraction()
+    assert f.shape == err.shape == n.shape == (5,) and f[0] > 0.8 > 0.4 > f[-1]
+
+
+def test_weights_between_chosen_states(S):
+    q = S.q1
+    S.set("q1.pi_ef", gauss(35 * ns, gain=0.06, freq=3363.0))
+    e = ex.readout_weights(q, states=("g", "f"))
+    assert list(e.simulate(20, live=False).axes["state"]) == ["g", "f"]
+    assert [x["plays"] for x in e.times(state="f")][:2] == ["pi", "pi_ef"] and "pi" not in [x["plays"] for x in e.times(state="g")]
+    with pytest.raises(ProgramError, match="states"):
+        ex.readout_weights(q, states=("g", "h")).times()
+
+
+def test_collect_tells_when_the_setup_has_changed(S):
+    """A phase is proposed on top of the one that played: with another one in the setup by now it would be wrong."""
+    import warnings
+    e = ex.readout_levels(S.q1)
+    r = e.simulate(100, live=False)
+    cfgs = [ex.core._Lower(p).desc(100, 1, True) for _, p in e.programs()]
+
+    class Kept:
+        fetch = staticmethod(lambda run, n: r.raw)
+        sent = staticmethod(lambda run: cfgs)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        e.collect("abc", on=Kept)
+    S.set("q1.readout.phase", 100.0)
+    with pytest.warns(UserWarning, match="ro.phase was 270.0, is 100.0"):
+        ex.readout_levels(S.q1).collect("abc", on=Kept)

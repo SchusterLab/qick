@@ -20,7 +20,7 @@ Each gives an experiment: `.draw()`, `.times()`, `.simulate()`, `.run()`. All ta
 - `ex.ramsey(q, top=20.0, points=81, detuning=0.5, before=None)`: Two half pi pulses; the second turns with the time, which looks like a detuning (MHz). before: what every shot starts with, e.g. before=q.reset(2).
 - `ex.echo(q, top=40.0, points=41, pulses=1, before=None)`: Hahn echo; with more pulses CPMG. The time is the whole time between the half pi pulses. before: what every shot starts with, e.g. before=q.reset(2).
 - `ex.readout_levels(q, readout=None, after=None)`: Single shots after nothing and after a pi pulse: the readout's phase, threshold, levels and fidelity. Calibrate the pi pulse first (rabi): 'excited' is defined as what it makes. readout: for one of the qubit's named readouts. after: what always comes before it, e.g. after=q.pi_ef() when this readout looks at f instead of e.
-- `ex.readout_weights(q, readout=None, after=None)`: The signal during the window after nothing and after a pi pulse: proposes weights, large where the two are far apart. Then run readout_levels, which they change. readout, after: as there.
+- `ex.readout_weights(q, readout=None, after=None, states=('g', 'e'))`: The signal during the window in two states: proposes weights, large where the two are far apart. Then run readout_levels, which they change. readout, after: as there. states: the two to tell apart, of g, e, f (f: pi and then pi_ef), e.g. ('g', 'f') where f lies between g and e.
 - `ex.reset_check(q, rounds=1, pulses=None, readout=None, threshold=None)`: What a reset leaves, starting in g and in e, without it and with it.
 - `ex.rb(q, depths=(1, 10, 25, 50, 100, 200), sequences=8, others=(), seed=1)`: Randomized benchmarking. `others`: qubits that run random sequences of their own at the same time; the one that is read is `q`.
 - `ex.chevron(q, line, span=2.0, top=1.0, points=21, lengths=31, gain=None, sigma=0.005, before=None, after=None)`: A swap: what is left in the qubit against the frequency and the length of a drive on `line`. before, after: one-line programs, e.g. q.pi().
@@ -53,7 +53,7 @@ Settings of each shape, also when a pulse is played (all take `freq`, `gain`, `p
 - `q1.readout_pulse(length=None, gain=None, **k)`: The readout's tone alone, as a pulse: nothing is recorded (pumping the resonator, dephasing).
 - `q1.reset(rounds=1, pulses=None, name=None, readout=None, **change)`: Measure, and flip the qubit if it was excited. Each round its own pulses: reset(pulses=['pi', ('pi', 'pi_ef'), 'pi']).
 
-Readout settings: `delay`, `freq`, `gain`, `input`, `length`, `levels`, `phase`, `pulse_length`, `ringdown`, `segments`, `threshold`, `tone`, `weights`.
+Readout settings: `clouds`, `delay`, `freq`, `gain`, `input`, `length`, `levels`, `phase`, `pulse_length`, `ringdown`, `segments`, `threshold`, `tone`, `weights`.
 
 ## A program in one line
 
@@ -126,6 +126,7 @@ Readout settings: `delay`, `freq`, `gain`, `input`, `length`, `levels`, `phase`,
 What came back. `axes` {name: values}, `x` the last axis, `iq` complex averages in the order of the axes, `signal` (what `show` names), `population`, `shots` if kept, `values` from the analysis and their errors in `err`, `proposals` {setting: value} (may be empty), which `apply()` writes.
 
 - `r.where(**found)`: The average over the shots in which an earlier measurement came out as wanted: r.where(herald='g'), r.where(parity='e', herald='g'). Needs single shots (keep_shots=True) and the threshold of the readout. Also gives the fraction that is left: (averages, fraction).
+- `r.fraction(name=None, **found)`: How many shots read e: (fraction, error, shots counted), of the measurement `name` (default: the last), among those in which others came out as wanted: f, err, n = r.fraction(before='g'). Needs single shots and the readout's threshold. Misread shots count too: it is what the readout says. The error is the statistical one, and not 0 if no shot read e.
 - `r.x`: The values of the last axis.
 - `r.population`: Excited fraction, from the readout levels of the setup.
 - `r.excited(name=None)`: The excited fraction a measurement of this program found, by its name: r.excited('before'). Without a name: the last one, like `population`.

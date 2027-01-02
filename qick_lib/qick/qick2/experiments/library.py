@@ -14,6 +14,26 @@ def _spread(p, n):
     return float(np.sqrt(max(p * (1 - p), 1 / n) / n))
 
 
+def two_clouds(g, e, bins=300):
+    """Two Gaussians of one width, shared by both sets of shots (I of each), each set with its own mixture: (centre of g, centre of e, sigma, share of e in
+    the first set, in the second). So a qubit that is not always in g at rest, or a pi pulse that misses, does not shift the centres."""
+    lo, hi = np.percentile(np.concatenate([g, e]), [0.05, 99.95])
+    h = np.array([np.histogram(np.clip(x, lo, hi), bins, (lo, hi))[0] for x in (g, e)], float)
+    x = lo + (np.arange(bins) + 0.5) * (hi - lo) / bins
+    m, w = np.array([np.median(g), np.median(e)]), np.array([0.1, 0.9])
+    s = max(min(np.diff(np.percentile(y, [16, 84]))[0] / 2 for y in (g, e)), (hi - lo) / bins)
+    for _ in range(3000):
+        a, b = (np.exp(-(x - c) ** 2 / (2 * s ** 2)) for c in m)
+        p = w[:, None] * b / np.maximum((1 - w[:, None]) * a + w[:, None] * b, 1e-300)      # that a shot in this bin is from e's cloud
+        n1, n0 = (h * p).sum(0), (h * (1 - p)).sum(0)
+        new = np.array([(n0 * x).sum() / max(n0.sum(), 1e-9), (n1 * x).sum() / max(n1.sum(), 1e-9)])
+        s = max(np.sqrt(((n0 * (x - new[0]) ** 2).sum() + (n1 * (x - new[1]) ** 2).sum()) / h.sum()), (hi - lo) / bins / 4)
+        w, old, m = (h * p).sum(1) / h.sum(1), m, new
+        if np.abs(new - old).max() < 1e-6 * s:
+            break
+    return m[0], m[1], s, w[0], w[1]
+
+
 # ------------------------------------------------------------------------------------------------ finding things
 @experiment(show='amplitude', unit=dict(frequency='MHz'))
 def resonator(p, q, span=5.0, points=101, excited=False, readout=None):
@@ -275,17 +295,27 @@ def _(r):
     r.propose('readout.phase', float(((r.readout.get('phase') or 0.0) + np.degrees(np.angle(turn))) % 360))
     r.propose('readout.threshold', float(thr))
     r.propose('readout.levels', [[float(v.real), float(v.imag)] for v in z])
+    c0, c1, sigma, in_g, in_e = two_clouds(g, e)
+    more = {}
+    if c1 - c0 > 1.5 * sigma:                                                    # closer ones cannot be told apart by their shape
+        r.propose('readout.clouds', [float(c0), float(c1), float(sigma)])
+        more = dict(apart_sigma=(c1 - c0) / sigma, e_cloud_at_rest=in_g, e_cloud_after_pi=in_e)
     a, b = np.mean(g >= thr), np.mean(e < thr)
     da, db = _spread(a, len(g)), _spread(b, len(e))
-    return dict(fidelity=1 - wrong.min(), fidelity_err=np.hypot(da, db), g_read_as_e=a, g_read_as_e_err=da, e_read_as_g=b, e_read_as_g_err=db)
+    return dict(**more, fidelity=1 - wrong.min(), fidelity_err=np.hypot(da, db), g_read_as_e=a, g_read_as_e_err=da, e_read_as_g=b, e_read_as_g_err=db)
 
 
 @experiment(show='amplitude', shots=4000, unit=dict(time='us'), curves=True)
-def readout_weights(p, q, readout=None, after=None):
-    """The signal during the window after nothing and after a pi pulse: proposes weights, large where the two are far apart. Then run readout_levels, which
-    they change. readout, after: as there."""
-    if p.scan('state', GE) == 'e':
+def readout_weights(p, q, readout=None, after=None, states=('g', 'e')):
+    """The signal during the window in two states: proposes weights, large where the two are far apart. Then run readout_levels, which
+    they change. readout, after: as there. states: the two to tell apart, of g, e, f (f: pi and then pi_ef), e.g. ('g', 'f') where f lies between g and e."""
+    if len(states) != 2 or len({*states} & {'g', 'e', 'f'}) != 2:
+        raise ProgramError("states: two different ones of 'g', 'e' and 'f', not %r" % (states,))
+    state = p.scan('state', list(states))
+    if state in ('e', 'f'):
         q.pi()
+    if state == 'f':
+        q.pi_ef()
     p.add(after)
     p.sync()
     q.measure(readout=readout, trace=True)

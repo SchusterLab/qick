@@ -261,7 +261,7 @@ class Line:
         return '<%s %s on %s, %s MHz, pulses: %s>' % (type(self).__name__, self.name, self.tone, self.freq, ', '.join(self.pulses) or 'none')
 
 
-READOUT = {'tone', 'input', 'freq', 'gain', 'length', 'delay', 'phase', 'threshold', 'levels', 'pulse_length', 'ringdown', 'segments', 'weights'}
+READOUT = {'tone', 'input', 'freq', 'gain', 'length', 'delay', 'phase', 'threshold', 'levels', 'clouds', 'pulse_length', 'ringdown', 'segments', 'weights'}
 SHAPE = {'tone', 'input', 'freq', 'gain', 'length', 'delay', 'phase', 'pulse_length', 'segments', 'weights'}       # what the levels and the threshold depend on
 CHANGE = {'freq', 'gain', 'length', 'pulse_length', 'delay', 'segments', 'weights', 'threshold', 'trace'}          # what one measurement may change
 
@@ -360,7 +360,7 @@ class Qubit(Line):
         for n in reversed(chain):
             d = {k: v for k, v in self.readouts[n].items() if k != 'like'}
             if set(d) & SHAPE:
-                for k in ('levels', 'threshold', 'phase', 'weights') + (('pulse_length', 'segments') if {'length', 'pulse_length', 'segments'} & set(d) else ()):
+                for k in ('levels', 'threshold', 'clouds', 'phase', 'weights') + (('pulse_length', 'segments') if {'length', 'pulse_length', 'segments'} & set(d) else ()):
                     out.pop(k, None)
             out.update(Readout(d))
         return out
@@ -636,7 +636,7 @@ class Setup:
             if len(rest) == 3:
                 if d is None:
                     raise ProgramError('%s has no readout %r yet: setup.set(%r, dict(..)) with what is different from %s.readout' % (name, rest[1], '.'.join([name] + rest[:2]), name))
-                value = dict({k: v for k, v in d.items() if rest[2] not in ('weights', 'segments') or k not in ('levels', 'threshold')}, **{rest[2]: value})
+                value = dict({k: v for k, v in d.items() if rest[2] not in ('weights', 'segments') or k not in ('levels', 'threshold', 'clouds')}, **{rest[2]: value})
             line.set_readout(rest[1], value)
         elif len(rest) == 1:
             old = line.pulses.get(rest[0])
@@ -646,7 +646,7 @@ class Setup:
             old = line.readout.get(rest[1])
             line.readout[rest[1]] = value
             if rest[1] in ('weights', 'segments'):                                # the signal is another one: readout_levels again
-                [line.readout.pop(k, None) for k in ('levels', 'threshold')]
+                [line.readout.pop(k, None) for k in ('levels', 'threshold', 'clouds')]
         elif len(rest) == 2:
             p = line.pulse(rest[0])
             old = getattr(p, rest[1])
@@ -690,6 +690,17 @@ class Excited:
         raise ProgramError('the outcome is known only on the board: write "with p.if_(m.excited):" instead of "if"')
 
 
+def from_cloud(text, clouds, name='the qubit'):
+    """'3.2 sigma from g' (towards e) or '2 sigma from e' (towards g) as a number. clouds: what readout_levels found, [centre of g, centre of e, sigma]."""
+    x = re.fullmatch(r'\s*([-+]?[0-9.]+)\s*sigma\s+from\s+([ge])\s*', text)
+    if not x:
+        raise ProgramError("threshold=%r: a number, or a text like '3.2 sigma from g'" % text)
+    if not clouds:
+        raise ProgramError('threshold=%r: the clouds of %s are not known yet: run readout_levels for this readout and apply it' % (text, name))
+    g, e, sigma = clouds
+    return g + float(x[1]) * sigma if x[2] == 'g' else e - float(x[1]) * sigma
+
+
 class Measurement:
     def __init__(self, line, name, change, readout=None):
         self.line, self.name, self.change, self.excited, self.decides, self.hidden, self.readout = line, name, change, Excited(self), False, False, readout
@@ -701,7 +712,9 @@ class Measurement:
 
     @property
     def threshold(self):
-        return self.change['threshold'] if self.change.get('threshold') is not None else self.settings.get('threshold')
+        """The number the board compares with. It may be given as a distance from a cloud, '3.2 sigma from g': then it follows every readout_levels."""
+        x = self.change['threshold'] if self.change.get('threshold') is not None else self.settings.get('threshold')
+        return from_cloud(x, self.settings.get('clouds'), self.line.name) if isinstance(x, str) else x
 
     @property
     def levels(self):
