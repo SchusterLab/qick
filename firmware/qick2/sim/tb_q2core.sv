@@ -19,7 +19,7 @@
 //   a K                wait for an aclk edge at R phase K (0: the first half of an R period
 //                      after an R edge, 1: the second half; 200 ps clear of the G edges), so
 //                      that the next write's crossing lands at a chosen G phase of R
-// +LOOP=1: ADC ports carry DAC port 0, decimated (see below).
+// +LOOP=1: ADC ports carry channel 0's DAC port, decimated (see below).
 // Output (+OUT): "rd ADDR VAL"; "dac K T HEX" (DAC port K's word at a gclk edge while
 // non-zero, T: player 0's time at that edge); "adc K TS HEX" (ADC port K's word at an
 // rclk edge, TS: system time sampled at that edge), for system times within +ADCWIN;
@@ -65,12 +65,12 @@ assign tsys = u_core.u_sys.t_now;
 longint adcwin_lo = -1, adcwin_hi = -1;
 
 // ADC words: a fixed pseudo-random sequence per port, changed shortly after each rclk edge.
-// +LOOP=1: digital loopback instead: every ADC port gets DAC port 0 decimated by 4 (the
+// +LOOP=1: digital loopback instead: every ADC port gets channel 0's DAC port (LOOP_DAC) decimated by 4 (the
 // DAC runs at 4x the ADC rate: the 32 DAC samples of the last two G words give the 8 ADC
 // samples of one R word) plus small pseudo-random noise (+-64 LSB).
 int loopback = 0;
 logic [255:0] d1 = '0, d2 = '0;
-always @(posedge gclk) begin d1 <= dac[0]; d2 <= d1; end
+always @(posedge gclk) begin d1 <= dac[`LOOP_DAC]; d2 <= d1; end
 function automatic logic [15:0] prn(longint unsigned n, int k);
    return 16'((n * 40503 + k * 7919) ^ (n >> 3));
 endfunction

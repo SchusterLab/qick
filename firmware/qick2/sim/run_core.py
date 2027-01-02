@@ -591,6 +591,7 @@ def main():
     t_ref = next(t["index"] for t in tones if not t["lead"])   # the bench's player time: a player without lead
     with open(os.path.join(work, "tb_cfg.svh"), "w") as f:
         f.write(("`define STREAM_MEM\n" if strm is not None else "") + f"`define Q2_CORE q2_core_{n}\n`define ND {max(1, nd)}\n`define NA {max(1, na)}\n"
+                f"`define LOOP_DAC {P['dac_blocks'].index(c['channels'][0]['dac'])}\n"      # the looped-back pulses play on channel 0
                 f"`define CONV_PORTS {conv}\n`define T_PLAYER u_core.u_player{t_ref}.t_now\n"
                 f"`define PROBES {' '.join(probes)}\n")
     srcs = [os.path.join(gdir, s) for s in open(os.path.join(gdir, f"sources_{n}.f")).read().split()
