@@ -190,9 +190,12 @@ def _(r):
 
 # ------------------------------------------------------------------------------------------------ coherence
 @experiment(unit=dict(time='us'))
-def t1(p, q, top=None, points=41):
-    """Decay of the excited state."""
+def t1(p, q, top=None, points=41, before=None):
+    """Decay of the excited state. before: what every shot starts with, e.g. before=q.reset(2)."""
     t = p.sweep('time', 0, top or 4 * (q.T1 or 50), points)
+    if before is not None:
+        p.add(before)
+        p.sync()
     q.pi()
     p.wait(t)
     q.measure()
@@ -205,9 +208,12 @@ def _(r):
 
 
 @experiment(unit=dict(time='us'))
-def ramsey(p, q, top=20 * us, points=81, detuning=0.5):
-    """Two half pi pulses; the second turns with the time, which looks like a detuning (MHz)."""
+def ramsey(p, q, top=20 * us, points=81, detuning=0.5, before=None):
+    """Two half pi pulses; the second turns with the time, which looks like a detuning (MHz). before: what every shot starts with, e.g. before=q.reset(2)."""
     t = p.sweep('time', 0, top, points)
+    if before is not None:
+        p.add(before)
+        p.sync()
     q.half()
     p.wait(t)
     q.half(phase=360 * detuning * t)
@@ -223,9 +229,12 @@ def _(r):
 
 
 @experiment(unit=dict(time='us'))
-def echo(p, q, top=40 * us, points=41, pulses=1):
-    """Hahn echo; with more pulses CPMG. The time is the whole time between the half pi pulses."""
+def echo(p, q, top=40 * us, points=41, pulses=1, before=None):
+    """Hahn echo; with more pulses CPMG. The time is the whole time between the half pi pulses. before: what every shot starts with, e.g. before=q.reset(2)."""
     t = p.sweep('time', 0, top, points)
+    if before is not None:
+        p.add(before)
+        p.sync()
     q.half()
     for k in range(pulses):
         p.wait(t / (2 * pulses) if k == 0 else t / pulses)

@@ -138,6 +138,13 @@ r.plot()
 print(r)
 ```
 
+The library's `t1`, `ramsey` and `echo` take such a beginning as `before=`. With a reset in front there are only 5 us between shots; `relax=` changes that.
+
+```python
+r = ex.t1(q1, before=q1.reset(2), points=21).simulate(200, live=False)
+print(r.fit)
+```
+
 `.beside(setup.s7)` goes on with another line at the same time as the first (if both are on one tone they can only take turns, and a warning says so), `.then(setup.s4)` goes on with it after everything before has ended, `.repeat(8)` repeats, `a + b` joins two.
 
 ## Your own experiment

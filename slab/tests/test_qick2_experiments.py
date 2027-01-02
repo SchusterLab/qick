@@ -974,3 +974,14 @@ def test_a_drive_in_the_open_window_is_told():
         q.measure(readout="mid").sync().wait(1.0).pi().sync().measure().times()
     w = ex.readout_weights(q).simulate(100, live=False)
     assert "weights" in str(w) and len(str(w)) < 600
+
+
+@pytest.mark.parametrize("name, first", [("t1", "pi"), ("ramsey", "half"), ("echo", "half")])
+def test_coherence_after_a_preparation(S, name, first):
+    """before= plays ahead of the first pulse, on the board's own time too; without it nothing changes."""
+    f, q = getattr(ex, name), S.q1
+    plain, after = f(q, points=5), f(q, points=5, before=q.reset(2))
+    a, b = ([(y["plays"], y["when"]) for y in e.times()] for e in (plain, after))
+    assert a[0] == (first, "") and b[-len(a):] == a and [y for y in b if y[1]] == [("pi", "e")] * 2
+    assert after.program().description()["relax"] == 5.0 < plain.program().description()["relax"]
+    assert after.times()[len(b) - len(a)]["start"] >= max(y["end"] for y in after.times()[:len(b) - len(a)])

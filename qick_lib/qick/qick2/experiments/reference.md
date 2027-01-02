@@ -16,9 +16,9 @@ Each gives an experiment: `.draw()`, `.times()`, `.simulate()`, `.run()`. All ta
 - `ex.fine_gain(q, pulses=8, points=31, pulse='pi')`: The gain of the pi pulse, from many of them in a row: an error adds up. `pulses` is even.
 - `ex.drag(q, values=None, pairs=None, pulse='pi')`: DRAG: pairs of pi and -pi, whose remaining error is smallest at the right value. Without a value to start from it looks wide, with 2 pairs; once the pulse has one, close to it with 8: so run and apply it twice.
 - `ex.pi_phase(q, blocks=8, points=31)`: The phase of the pi pulse against the half pi: on a line that saturates the stronger pulse comes out turned. Each block [pi, -half, -half] adds twice the angle.
-- `ex.t1(q, top=None, points=41)`: Decay of the excited state.
-- `ex.ramsey(q, top=20.0, points=81, detuning=0.5)`: Two half pi pulses; the second turns with the time, which looks like a detuning (MHz).
-- `ex.echo(q, top=40.0, points=41, pulses=1)`: Hahn echo; with more pulses CPMG. The time is the whole time between the half pi pulses.
+- `ex.t1(q, top=None, points=41, before=None)`: Decay of the excited state. before: what every shot starts with, e.g. before=q.reset(2).
+- `ex.ramsey(q, top=20.0, points=81, detuning=0.5, before=None)`: Two half pi pulses; the second turns with the time, which looks like a detuning (MHz). before: what every shot starts with, e.g. before=q.reset(2).
+- `ex.echo(q, top=40.0, points=41, pulses=1, before=None)`: Hahn echo; with more pulses CPMG. The time is the whole time between the half pi pulses. before: what every shot starts with, e.g. before=q.reset(2).
 - `ex.readout_levels(q, readout=None, after=None)`: Single shots after nothing and after a pi pulse: the readout's phase, threshold, levels and fidelity. Calibrate the pi pulse first (rabi): 'excited' is defined as what it makes. readout: for one of the qubit's named readouts. after: what always comes before it, e.g. after=q.pi_ef() when this readout looks at f instead of e.
 - `ex.readout_weights(q, readout=None, after=None)`: The signal during the window after nothing and after a pi pulse: proposes weights, large where the two are far apart. Then run readout_levels, which they change. readout, after: as there.
 - `ex.reset_check(q, rounds=1, pulses=None, readout=None, threshold=None)`: What a reset leaves, starting in g and in e, without it and with it.
