@@ -65,7 +65,9 @@ def _row(p, plan, at=1.0, k=None):
             recs.setdefault(t, []).append((a, q))
     out = Times()
     for t, a, m, name, cond in r['marks']:
-        if name == 'ro' or name.startswith('ro_'):
+        if name == 'ro_until':
+            line, plays = next(d['line'].name for d in p.items if d['kind'] == 'until'), 'read (until g)'
+        elif name == 'ro' or name.startswith('ro_'):
             j = len(reads) - 1 if name == 'ro' else int(name.rsplit('m', 1)[1]) if name.startswith('ro_m') else 0
             line, plays = reads[j]['line'].name, 'read' + which(j)
         elif name in trains:
@@ -79,7 +81,9 @@ def _row(p, plan, at=1.0, k=None):
         out.append(dict(start=a / g, end=(a + m) / g, tone=tones[t]['name'], line=line, plays=plays,
                         gain=max((abs(x['gain']) for _, x in mine), default=0) / 32767 * (-1 if q.get('gain', 0) < 0 else 1) if mine else None,
                         phase=None if phase is None else (round(phase / 2 ** 32 * 360, 3) % 360), freq=real if real is not None else q['freq'] / 2 ** 32 * plan.c.fs if q else None, when=cond))
-    for j, w in enumerate(r['wins'][-len(reads):]):
+    for w in [w for w in r['wins'] if w['kind'] == 'u']:
+        out.append(dict(start=w['t'] / g, end=(w['t'] + w['length']) / g, tone=plan.c.adc['name'], line=next(d['line'].name for d in p.items if d['kind'] == 'until'), plays='record (until g)', gain=None, phase=None, freq=None, when=''))
+    for j, w in enumerate([w for w in r['wins'] if w['kind'] != 'u'][-len(reads):]):
         out.append(dict(start=w['t'] / g, end=(w['t'] + w['length']) / g, tone=plan.c.adc['name'], line=reads[j]['line'].name, plays='record' + which(j), gain=None, phase=None, freq=None, when=''))
     for t, a, q in r['pulses']:
         if t >= len(tones):
@@ -89,6 +93,8 @@ def _row(p, plan, at=1.0, k=None):
         n2 = p.sweeps[1].points if len(p.sweeps) == 2 else 1
         ks = [k // n2, k % n2]
         out.head = 'at %s of the sweep: %s' % ({0: 'the first point', 1: 'the last point'}.get(at, 'point %d' % k), ', '.join('%s = %.6g' % (s.name, np.atleast_1d(s.values)[i]) for s, i in zip(p.sweeps, ks)))
+    if r['until']:
+        out.head += (out.head and '; ') + 'every round of reset(until=..) is listed: what follows comes earlier by those that are not needed'
     if p.scans:
         out.head += (out.head and '; ') + 'scan: ' + ', '.join('%s = %s' % (a, (p._scan or {}).get(a, v[0])) for a, v in p.scans.items())
     return out

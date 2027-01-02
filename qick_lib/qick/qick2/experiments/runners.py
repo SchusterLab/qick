@@ -140,8 +140,13 @@ class Board:
         for a in out:
             if a.startswith('shots_') and a != 'shots_correction' or a in ('si', 'sq'):
                 out[a] = np.concatenate([x[a] for x in got])
-            elif a in ('i', 'q', 'reads_i', 'reads_q', 'reset_i', 'reset_q'):
+            elif a in ('i', 'q', 'reads_i', 'reads_q', 'reset_i', 'reset_q', 'rounds', 'gave_up'):
                 out[a] = np.mean([x[a] for x in got], axis=0)
+            elif a in ('until_i', 'until_q'):                                    # the average of each round over the shots that had it
+                k = np.array([x['until_n'] for x in got])
+                out[a] = np.where(k.sum(0), np.where(k, [x[a] for x in got], 0) * k, np.nan).sum(0) / np.maximum(k.sum(0), 1)
+        if 'until_n' in out:
+            out['until_n'] = np.sum([x['until_n'] for x in got], axis=0)
         if n > 1:
             out.update(round_i=np.array([x['i'] for x in got]), round_q=np.array([x['q'] for x in got]))
         return out

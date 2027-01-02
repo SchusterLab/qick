@@ -61,7 +61,7 @@ def draw(p, at=1.0, ax=None, title=None, unit=None):
     tones, read, called = p.setup.desc['tones'], plan.c.read['index'], _labels(p)
 
     def label(name):
-        return 'read' if name in ('ro', 'ro_rst') or name.startswith('ro_m') else called.get(name) or name.split('#')[0].split('.', 1)[-1]
+        return 'read' if name in ('ro', 'ro_rst', 'ro_until') or name.startswith('ro_m') else called.get(name) or name.split('#')[0].split('.', 1)[-1]
     lanes = []
     for t in [m[0] for m in r['marks']] + [q[0] for q in r['pulses'] if q[0] >= len(tones)]:
         if t not in lanes:

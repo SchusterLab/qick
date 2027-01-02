@@ -263,6 +263,7 @@ class Line:
 
 READOUT = {'tone', 'input', 'freq', 'gain', 'length', 'delay', 'phase', 'threshold', 'levels', 'pulse_length', 'ringdown', 'segments', 'weights'}
 SHAPE = {'tone', 'input', 'freq', 'gain', 'length', 'delay', 'phase', 'pulse_length', 'segments', 'weights'}       # what the levels and the threshold depend on
+READS = ('measure', 'until')                                                     # items that read the qubit
 CHANGE = {'freq', 'gain', 'length', 'pulse_length', 'delay', 'segments', 'weights', 'threshold', 'trace'}          # what one measurement may change
 
 
@@ -379,9 +380,10 @@ class Qubit(Line):
         x = Line(self.setup, self.name + ' readout', dict(tone=r.get('tone'), freq=r.get('freq')))
         return Chain(x).play(const(length or r.get('pulse_length') or r['length'], gain=r.get('gain') if gain is None else gain), **k)
 
-    def reset(self, rounds=1, pulses=None, name=None, readout=None, **change):
-        """Measure, and flip the qubit if it was excited. Each round its own pulses: reset(pulses=['pi', ('pi', 'pi_ef'), 'pi'])."""
-        return Chain(self).reset(rounds, pulses, name, readout, **change)
+    def reset(self, rounds=1, pulses=None, name=None, readout=None, until=None, clear=None, **change):
+        """Measure, and flip the qubit if it was excited. Each round its own pulses: reset(pulses=['pi', ('pi', 'pi_ef'), 'pi']).
+        until=12: as often as it takes until the qubit is clearly in g, 12 times at most."""
+        return Chain(self).reset(rounds, pulses, name, readout, until, clear, **change)
 
 
 class Chain:
@@ -395,16 +397,17 @@ class Chain:
     Pulses go by their names (``.pi()``) or by ``.play(...)``; ``.then(s4)`` goes on with another line, ``.beside(s4)`` with one at the same time. A chain never changes: a beginning can be kept and
     used again (``ready = q1.reset().pi()``, then ``ready.wait(t).measure()``), and two can be added. Inside ``with Program()`` the steps go into that program."""
 
-    def __init__(self, line, steps=(), live=None):
+    def __init__(self, line, steps=(), live=None, at=None):
         self._line, self._steps = line, tuple(steps)
         self._side = bool(self._steps or live)                                   # beside(..) from here is at the same time, not after
         self._live = live or (Program._now.open[-1] if Program._now.open and not steps else None)
+        self._at = at                                                            # inside "with Program()": how long that program was once this had played
 
     def _then(self, f, line=None):
         line = line or self._line
         if self._live is not None:
             f(self._live)
-            return Chain(line, live=self._live)
+            return Chain(line, live=self._live, at=len(self._live.items))
         return Chain(line, self._steps + (f,))
 
     def play(self, pulse, **change):
@@ -429,10 +432,23 @@ class Chain:
             return self._live.measure(line, name, readout, **change)
         return self._then(lambda p: p.measure(line, name, readout, **change))
 
-    def reset(self, rounds=1, pulses=None, name=None, readout=None, **change):
+    def reset(self, rounds=1, pulses=None, name=None, readout=None, until=None, clear=None, **change):
         """Measure, and flip the qubit if it was excited; a sync of its drive and readout on both sides. pulses: what to play when it was, one entry per
-        round, e.g. ['pi', ('pi', 'pi_ef'), 'pi'] to bring back f too. name: finds the last round's measurement in the result. readout=, threshold=: as in measure."""
+        round, e.g. ['pi', ('pi', 'pi_ef'), 'pi'] to bring back f too. name: finds the last round's measurement in the result. readout=, threshold=: as in measure.
+
+        until=12: read until the qubit is clearly in g, 12 times at most, which leaves less than a fixed number of rounds. A signal (I) below ``clear`` is clearly g
+        (default: the middle of g, from readout_levels) and the program goes on; from there to the threshold it reads again and plays nothing; above it
+        plays the round's pulses and reads again (the entries of ``pulses`` are taken in turn). Nobody knows beforehand how long that takes, so all lines are
+        synced before and after, and it does not go inside p.if_ or p.behind. The result has ``rounds``, how many it took on average, and ``gave_up``, the fraction of the
+        shots that were not clearly g after the last."""
         line = self._line
+        if until is not None:
+            if rounds != 1 or name is not None:
+                raise ProgramError('reset(until=..) takes no %s' % ('rounds=: until= is the most it may take' if rounds != 1 else 'name=: what it found is in r.rounds and r.gave_up'))
+            args = [pulses] if isinstance(pulses, (str, Pulse)) else ['pi'] if pulses is None else list(pulses), readout, until, clear, change
+            return self._then(lambda p: p._until(line, *args))
+        if clear is not None:
+            raise ProgramError('clear= belongs to reset(until=..): a reset with a fixed number of rounds has only a threshold')
         each = ['pi'] * rounds if pulses is None else [pulses] if isinstance(pulses, (str, Pulse)) else list(pulses)
         if pulses is not None and rounds not in (1, len(each)):
             raise ProgramError('reset: pulses= has one entry per round; here %d for %d rounds' % (len(each), rounds))
@@ -469,7 +485,7 @@ class Chain:
             import warnings
             warnings.warn('%s and %s share the tone %s, which plays one pulse at a time: here %s follows %s. To play them together put one on another tone, setup.set(%r, ...); free: %s'
                           % (self._line.name, line.name, line.tone, line.name, self._line.name, line.name + '.tone', ', '.join(k for k, v in line.setup.tones.items() if not v) or 'none'), stacklevel=2)
-        return Chain(line, self._steps, self._live) if self._steps or self._live else Chain(line)
+        return Chain(line, self._steps, self._live, self._at) if self._steps or self._live else Chain(line)
 
     on = beside                                                                  # its first name
 
@@ -799,7 +815,7 @@ class Program:
 
     def _add(self, **d):
         self._meet(d)
-        if self._series and d['kind'] in ('pulse', 'measure', 'train', 'trigger', 'raw'):
+        if self._series and d['kind'] in ('pulse', 'measure', 'until', 'train', 'trigger', 'raw'):
             self._between()
         if self._if is not None:
             if d['kind'] not in ('pulse', 'wait', 'sync') or d['kind'] == 'wait' and d['line'] is None:
@@ -845,6 +861,8 @@ class Program:
                 d['pulse'] = self._made(*d['made'])
             elif d['kind'] == 'behind' and d.get('made'):
                 d['pulse'] = d['pulse'].but(freq=d['line'].freq)
+            elif d['kind'] == 'until':
+                d['plays'] = [[self._made(*x) for x in e] for e in d['made']]
             elif d['kind'] == 'train' and d.get('made'):
                 d['plays'] = [self._calibrated(*x) for x in d['made']]
 
@@ -884,6 +902,11 @@ class Program:
 
     def measure(self, line, name=None, readout=None, **change):
         """The same as q1.measure(..). Gives the measurement, whose ``.excited`` p.if_ takes."""
+        m = self._reading(line, name, readout, change)
+        self._add(kind='measure', line=line, m=m)
+        return m
+
+    def _reading(self, line, name, readout, change):
         self._own(line)
         if self._if is not None:
             raise ProgramError('measure after the "with" block, not inside it')
@@ -892,9 +915,25 @@ class Program:
             raise ProgramError('measure takes %s; %s belong%s to the setup (%s.readout)' % (', '.join('%s=' % x for x in sorted(CHANGE)), ', '.join(sorted(bad)), '' if len(bad) > 1 else 's', line.name))
         change.update({k: f(change[k]) for k, f in (('segments', _segments), ('weights', _weights)) if k in change})
         line.reads(readout)
-        m = Measurement(line, name, change, readout)
-        self._add(kind='measure', line=line, m=m)
-        return m
+        return Measurement(line, name, change, readout)
+
+    def _until(self, line, pulses, readout, until, clear, change):
+        """q1.reset(until=..)"""
+        if self._if is not None:
+            raise ProgramError('reset(until=..) does not go inside p.if_ or p.else_: nobody knows how long it takes')
+        if sum(d['kind'] == 'behind' for d in self.items) > sum(d['kind'] == 'release' for d in self.items):
+            raise ProgramError('reset(until=..) does not go inside p.behind: nobody knows how long it takes, so nothing can play behind it')
+        if isinstance(until, bool) or not isinstance(until, (int, np.integer)) or not 1 <= until <= 64:
+            raise ProgramError('reset(until=%r): the most rounds it may take, 1 to 64' % (until,))
+        made = [[(line, y, {}) for y in ([x] if isinstance(x, (str, Pulse)) else x)] for x in pulses]
+        if not made:
+            raise ProgramError('reset: pulses= is empty')
+        m = self._reading(line, None, readout, dict(change))
+        m.decides = m.hidden = True
+        d = dict(kind='until', line=line, m=m, rounds=int(until), clear=clear, made=made, plays=[[self._made(*x) for x in e] for e in made])
+        if 'trace' in change or any(isinstance(v, Swept) for v in [clear, *m.change.values(), *(v for e in d['plays'] for x in e for v in x.k.values())]):
+            raise ProgramError('reset(until=..) takes no trace and no sweep: p.scan(..) in an @experiment goes through values of anything in it')
+        self._add(**d)
 
     def trigger(self, out, length, pins=None, at=0.0):
         """Raise pins of a trigger output for ``length`` us. A trigger output is a line of its own: it starts when its last one has ended, or at the last sync (``at`` us later or, below 0, earlier)."""
@@ -921,7 +960,14 @@ class Program:
                   steps=None if phase_steps is None else dict(phase_steps))
 
     def add(self, x):
-        """A piece of program, here: a one-line program, a pulse (q1.pi), a function of p, a list of these, or None (nothing)."""
+        """A piece of program, here: a one-line program, a pulse (q1.pi), a function of p, a list of these, or None (nothing).
+        Inside "with Program()" q1.reset() plays where it is written, so there a list has functions instead: p.add([f, lambda p: q1.reset()])."""
+        flat = lambda y: [v for z in y for v in flat(z)] if isinstance(y, (list, tuple)) else [] if y is None else [y]      # noqa: E731
+        xs, played = flat([x]), lambda y: isinstance(y, Chain) and y._live is not None and y._at is not None                 # noqa: E731
+        n = next((k for k, y in enumerate(xs) if not played(y)), len(xs))        # those at the front are where they belong, if nothing came after them
+        if any(map(played, xs[n:])) or n and (xs[n - 1]._live is not self or xs[n - 1]._at != len(self.items)):
+            raise ProgramError('p.add got a one-line program that has played already: inside "with Program()" and @experiment q1.reset() plays where it is written, here before '
+                               'something that should come first. Write the steps one after the other, or give a function: p.add([f, lambda p: q1.reset()])')
         if isinstance(x, Chain):
             x._into(self)
         elif isinstance(x, Pulse):
@@ -1046,6 +1092,9 @@ def _say(d, pad=''):
         return pad + '%swait %s us' % (d['line'].name + ': ' if d['line'] else '', d['t'] if isinstance(d['t'], Swept) else '%g' % d['t'])
     if k == 'measure':
         return pad + '%s: measure' % d['line'].name + (' (%s)' % d['m'].name if d['m'].name else '') + (' with readout %s' % d['m'].readout if d['m'].readout else '')
+    if k == 'until':
+        return pad + '%s: reset until clearly g, at most %d rounds' % (d['line'].name, d['rounds']) + (' with readout %s' % d['m'].readout if d['m'].readout else '') + (
+            '' if len(d['plays']) == 1 and d['made'][0][0][1:2] == ('pi',) and len(d['made'][0]) == 1 else ', with %s' % ' | '.join(' '.join(x.name or x.shape for x in e) or 'nothing' for e in d['plays']))
     if k == 'train':
         return pad + '%s: train %s, %s times, one pulse every %s us' % (d['line'].tone, ' '.join(d['uniq'][i] for i in d['order']), d['cycles'], d['slot'])
     if k in ('either', 'else', 'end'):
@@ -1225,6 +1274,27 @@ class _Lower:
             d['pulse_length'] = d['length']
         return {k: float(v) if k in ('length', 'trig_offset', 'pulse_length') and not isinstance(v, Swept) else v for k, v in d.items()}
 
+    @staticmethod
+    def threshold(m):
+        if m.threshold is None:
+            raise ProgramError('%s has no threshold, so the board cannot tell excited from not: run readout_levels(%s%s) first and apply it'
+                               % (m.line.name, m.line.name, ', readout=%r' % m.readout if m.readout else ''))
+        return m.threshold
+
+    def until(self, d, own):
+        m, thr, clear, name = d['m'], self.threshold(d['m']), d['clear'], d['line'].name
+        if clear is None:
+            if m.levels is None:
+                raise ProgramError('%s: reset(until=..) has to know what is clearly g: run readout_levels(%s%s) first and apply it, or give clear= (the signal below which it is)%s'
+                                   % (name, name, ', readout=%r' % m.readout if m.readout else '', ' (the levels are not those of a changed readout)' if m.settings.get('levels') else ''))
+            clear = m.levels[0].real
+        if clear > thr:
+            raise ProgramError('%s: reset(until=..) with clear = %g above the threshold %g: below clear is clearly g, from the threshold on excited' % (name, clear, thr))
+        if any(b == name and x for (_, b), x in self.steps.items()):
+            raise ProgramError('%s: reset(until=..) after phase steps of %s: nobody knows how many of its pulses play. Put the reset before p.phase_steps' % (name, name))
+        return dict(type='until', rounds=d['rounds'], clear=float(clear), threshold=float(thr), settle=float(m.settings.get('ringdown', 0.5)),
+                    pulses=[[self.pulse(dict(line=d['line'], pulse=x, name=x.name or x.shape)) for x in e] for e in d['plays']], **own)
+
     def desc(self, shots, rounds, keep):
         p = self.p
         if not p.items:
@@ -1233,14 +1303,14 @@ class _Lower:
         while len(items) > 1 and items[-1]['kind'] in ('sync', 'release'):                    # (the end of a series)
             items.pop()
         last = max([k for k, d in enumerate(items) if d['kind'] == 'measure'], default=None)
-        late = items[-1] if last is None else next((d for d in items[last + 1:] if d['kind'] in ('sync', 'wait') or 'on' in d), None)
+        late = items[-1] if last is None else next((d for d in items[last + 1:] if d['kind'] in ('sync', 'wait', 'until') or 'on' in d), None)
         if late is not None:
             raise ProgramError('the program must end with a measurement: nothing after the last one would be seen (here: %s)' % _say(late))
         final = items[last]
-        who = {(x['line'].readout.get('tone'), x['line'].readout.get('input')) for x in p.items if x['kind'] == 'measure'}
-        if len(who) > 1 or len({x['line'].name for x in p.items if x['kind'] == 'measure'}) > 1:
+        who = {(x['line'].readout.get('tone'), x['line'].readout.get('input')) for x in p.items if x['kind'] in READS}
+        if len(who) > 1 or len({x['line'].name for x in p.items if x['kind'] in READS}) > 1:
             raise ProgramError('one program reads one qubit for now (this one measures %s). Drive as many as you like, and run it once per qubit that is read'
-                               % ' and '.join(sorted({x['line'].name for x in p.items if x['kind'] == 'measure'})))
+                               % ' and '.join(sorted({x['line'].name for x in p.items if x['kind'] in READS})))
         ntrain, nm, nw, decided, base = 0, 0, 0, {}, self.ro(final['m'])
         same = lambda a, b: a is b or not isinstance(a, Swept) and not isinstance(b, Swept) and a == b      # noqa: E731
         for d in items[:last] + items[last + 1:]:                            # (what follows the last one without a sync plays beside it)
@@ -1255,10 +1325,7 @@ class _Lower:
             elif k == 'measure':
                 m, more = d['m'], {}
                 if m.decides:
-                    r, thr = m.settings, m.threshold
-                    if thr is None:
-                        raise ProgramError('%s has no threshold, so the board cannot tell excited from not: run readout_levels(%s%s) first and apply it'
-                                           % (d['line'].name, d['line'].name, ', readout=%r' % m.readout if m.readout else ''))
+                    r, thr = m.settings, self.threshold(m)
                     decided[id(m)] = 'm%d' % nm
                     more = dict(name='m%d' % nm, threshold=float(thr), settle=float(r.get('ringdown', 0.5)))
                 if m.change.get('trace'):
@@ -1267,6 +1334,8 @@ class _Lower:
                        for a, b in self.ro(m).items() if a not in ('gen', 'ch') and not same(b, base[a])}
                 self.seq.append(dict(type='measure', **own, **more))
                 nm += 1
+            elif k == 'until':
+                self.seq.append(self.until(d, {a: False if b is None else b for a, b in self.ro(d['m']).items() if a not in ('gen', 'ch') and not same(b, base[a])}))
             elif k == 'train':
                 self.seq.append(self.train(d, ntrain))
                 ntrain += 1
@@ -1294,7 +1363,7 @@ class _Lower:
             raise ProgramError('sweep %s is not used by anything' % ', '.join(idle))
         line, relax = final['line'], p.relax
         if relax is None:
-            if next((d['m'].decides for d in p.items if d['kind'] != 'sync' and d.get('m')), False) and next(d for d in p.items if d['kind'] != 'sync')['kind'] == 'measure':
+            if next((d['m'].decides for d in p.items if d['kind'] != 'sync' and d.get('m')), False) and next(d for d in p.items if d['kind'] != 'sync')['kind'] in READS:
                 relax = 5.0
             elif line.T1:
                 relax = 5.0 * line.T1

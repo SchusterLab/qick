@@ -45,11 +45,18 @@ Differences from a tProc image:
     the other, {'type': 'end'}: both begin at the same time, and what follows comes after the longer one;
   * with 'clocks', {'type': 'behind', 'pulse': {a const or flat_top pulse without a length}, 'guard': us} starts a pulse that lasts until {'type': 'release'}
     or, without one, until the shot's last readout has ended, and guard more. Syncs and waits of all leave its tone out meanwhile;
+  * with 'clocks', {'type': 'until', 'rounds': n, 'clear': c, 'threshold': x, 'settle': us, 'pulses': [[pulse items], ..]} and what a 'measure' item has of its own:
+    a reset that reads until the qubit is clearly in g, at most n times. I < c (per sample) ends the rounds; c <= I < x is not clear: the next round, without
+    a pulse; I >= x: the round's pulses first (the lists are taken in turn). All tones are brought together before every round and after the last.
+    All n rounds are laid out here, and the conductor leaves out those it does not need: what follows comes where the next round would have begun, so
+    the time of the shot is not known beforehand, but everything within a round and after the last one keeps its distances. It takes the readout's second
+    threshold (an image with [player] bits), which has one value per program: every such reset has the same 'threshold' and window;
   * 'offsets': {tone: us} holds everything on a tone back by a fixed time (cables), after all of the above, in whole G cycles;
   * a reset's pi pulse comes read_wait + wait after its window, but not before DECIDE G cycles after it.
 What is not made raises ``Unsupported`` with its name, before anything plays."""
 import hashlib
 import json
+from bisect import bisect_right
 
 import numpy as np
 
@@ -63,6 +70,7 @@ SEND = 300                        # G cycles the conductor needs to send a windo
 DECIDE = 600                      # G cycles from the end of a reset's window to its pulse, at least
 READY = 350                       # G cycles from the end of a window to where the conductor has its outcome, at most
 EACH = 250                        # G cycles the conductor takes to send one block
+SKIP = 150                        # G cycles it takes to leave out the rest of a reset's rounds (about 100 on the emulator, where a block takes 190)
 AHEAD = 1500                      # what is due this soon after a conditional block is sent before its outcome is waited for
 JOIN = 1200                       # pulses of a tone closer than this are one block of the player
 EXTRA = 0.11                      # s a run takes besides what it plays (BF5, 1 Jan 2027: 0.06 to 0.2)
@@ -92,6 +100,7 @@ def value(v, k, n, k2, n2):
 RO_KEYS = {'gen', 'nqz', 'ch', 'freq', 'gain', 'length', 'pulse_length', 'trig_offset', 'phase', 'phrst', 'ro_phrst', 'windows', 'window_gap',
            'with', 'adc_freq', 'weights', 'segments', 'mixer_freq', 'lo'}
 MEASURE_KEYS = {'type', 'name', 'freq', 'gain', 'phase', 'length', 'pulse_length', 'trig_offset', 'segments', 'weights', 'threshold', 'settle'}
+UNTIL_KEYS = MEASURE_KEYS - {'name'} | {'rounds', 'clear', 'pulses'}
 PULSE_KEYS = {'type', 'if', 'name', 'gen', 'nqz', 'style', 'freq', 'gain', 'phase', 'length', 'sigma', 'nsigma', 'at', 'same_as', 'span', 'taper', 'amp',
               'env_phase', 'drag', 'phrst', 'mixer_freq'}
 TRAIN_KEYS = {'type', 'name', 'gen', 'pulses', 'order', 'cycles', 'slot', 'matrix', 'keep', 'at'}
@@ -124,6 +133,7 @@ class Compiler:
         self.offsets[i] = 2 * round(self.offsets.get(i, 0) / 2)
         self._trace_cfg()
         self._weights_cfg()
+        self._until_cfg()
 
     # ---------------------------------------------------------------- names
     def _known(self, d, keys, what):
@@ -274,7 +284,7 @@ class Compiler:
 
     def _queue(self):
         """Windows the final readout may have waiting: the readout's queue less the shot's other windows."""
-        n = sum(s['type'] == 'measure' for s in self.cfg.get('seq', [])) + (self.rst['rounds'] * sum(s['type'] == 'reset' for s in self.cfg['seq']) if self.rst else 0)
+        n = sum(s['type'] in ('measure', 'until') for s in self.cfg.get('seq', [])) + (self.rst['rounds'] * sum(s['type'] == 'reset' for s in self.cfg['seq']) if self.rst else 0)
         return max(1, self.adc.get('window_queue', 4) - n)
 
     def _trace_cfg(self):
@@ -294,7 +304,7 @@ class Compiler:
 
     def _weights_cfg(self):
         self.weights, w, length = None, self.ro.get('weights') or None, self.ro['length']
-        own = [(x['weights'], x.get('length', length)) for x in self.cfg.get('seq', []) if x['type'] == 'measure' and x.get('weights')]
+        own = [(x['weights'], x.get('length', length)) for x in self.cfg.get('seq', []) if x['type'] in ('measure', 'until') and x.get('weights')]
         same = lambda a, b: a is b or all(np.array_equal(a[k], b[k]) for k in 'iq')      # noqa: E731
         if any(not isinstance(x, dict) or 'i' not in x or 'q' not in x for x in ([w] if w else []) + [x for x, _ in own]):
             raise ValueError('readout weights: {i, q} (int16)')
@@ -323,6 +333,19 @@ class Compiler:
         a = np.repeat(a, fits[len(a)], axis=0)[:n].astype(int)
         self.weights = dict(re=a[:, 1], im=-a[:, 0], hash=h, n=len(w['i']), scale=float(w.get('scale', 1.0)))
 
+    def _until_cfg(self):
+        """The second threshold, which tells excited from not clear, as the readout's sum has it; None: no reset asks for it."""
+        self.second = None
+        for s in [s for s in self.cfg.get('seq', []) if s['type'] == 'until']:
+            length = s.get('length', self.ro['length'])
+            if isinstance(length, dict):
+                raise ValueError('a reset that reads until the qubit is clearly in g has a window of fixed length')
+            thr = int(round(float(s['threshold']) * 8 * self._clocks(length) * (2 if s.get('weights', self.ro.get('weights')) else 1)))
+            if self.second not in (None, thr):
+                raise Unsupported('QICK II backend: readout %s has one second threshold, and the resets of this program that read until the qubit is clearly in g need different ones '
+                                  '(threshold, length and weights have to be the same)' % self.adc['name'])
+            self.second = thr
+
     # ---------------------------------------------------------------- the description
     def _reset_cfg(self):
         self.rst, r = None, self.cfg.get('reset')
@@ -349,6 +372,7 @@ class Compiler:
             if 'length' not in s:
                 raise ValueError("a trigger item needs 'out' and 'length' (us)")
         items = [s for s in self.cfg.get('seq', []) if s['type'] == 'pulse'] + [s for s in with_ if s.get('type') != 'trigger']
+        items += [p for s in self.cfg.get('seq', []) if s['type'] == 'until' for e in s.get('pulses') or [] for p in e]
         if self.rst:
             items += [p for p in (self.rst['pi'], self.rst['ef']) if p]
         for s in items:
@@ -359,8 +383,9 @@ class Compiler:
                 raise ValueError('two different pulses are named %r' % s['name'])
             self.names[s['name']] = s
             self.shaped(self.tone(s['gen']), s)
-        decides = []
+        decides, fork = [], False
         for s in self.cfg.get('seq', []):
+            fork = s['type'] == 'either' or fork and s['type'] != 'end'
             if self.cfg.get('clocks') and 'at' in s and s['type'] != 'trigger':
                 raise ValueError("with 'clocks' a pulse has no 'at': give its tone a delay")
             if s.get('if') is not None:
@@ -374,6 +399,14 @@ class Compiler:
                     if not self.cfg.get('clocks') or not s.get('name'):
                         raise ValueError("a measure item with a threshold needs a name and 'clocks': True")
                     decides.append(s['name'])
+            elif s['type'] == 'until':
+                self._known(s, UNTIL_KEYS, 'an until item')
+                if not self.cfg.get('clocks') or fork:
+                    raise ValueError("an until item needs 'clocks': True, and does not go between 'either' and 'end'")
+                if not self.desc.get('bits'):
+                    raise Unsupported('QICK II backend: a reset that reads until the qubit is clearly in g needs the second threshold of the readout, which this image does not have ([player] bits = true)')
+                if not isinstance(s.get('rounds'), int) or not 1 <= s['rounds'] <= 64 or not s.get('pulses') or s.get('clear') is None or s.get('threshold') is None or s['clear'] > s['threshold']:
+                    raise ValueError("an until item has 'rounds' (1 to 64), 'pulses' (a list of lists), and 'clear' not above 'threshold'")
             elif s['type'] == 'acquire':
                 raise Unsupported("QICK II backend: 'acquire' items are not made yet")
             elif s['type'] == 'sync':
@@ -423,12 +456,13 @@ class Compiler:
         marks = []                                                               # (tone, start, cycles, name, '' or the outcome it needs, 'e' or 'g'): for drawings
         cond = {}                                                                # tone -> (window, outcome) its last pulse needed
         ref = end = 0
+        until, edge = [], [0]                                                    # the resets that read until g: dict(wins, at: where each round begins, and what follows); where the last of them ended
 
         def trigger(s, at):
             """A trigger item that counts from cycle `at`."""
             t, a, n = self.trig(s['out']), at + self.cyc(float(v(s.get('at') or 0))), max(1, self.cyc(float(v(s['length']))))
-            if a < 0:
-                raise ValueError("a trigger on %s starts %.4f us before the shot: put a delay first" % (s['out'], -a / g))
+            if a < edge[0]:
+                raise ValueError("a trigger on %s starts %.4f us before the %s: put a delay first" % (s['out'], (edge[0] - a) / g, 'end of the reset in front of it' if edge[0] else 'shot'))
             trigs.setdefault(t['target'], []).append((a, n, trig.mask(t, s.get('pins'))))
             if s.get('name'):
                 played[s['name']] = dict(length=n / g, at=(a - at) / g)
@@ -448,7 +482,7 @@ class Compiler:
                     raise ValueError('train %r: pulse %d takes %d cycles and %d phase updates, the slot has %d' % (s['name'], b, n, len(upd), slot))
                 recs.append((rec, [(last + 1 + j, a) for j, a in enumerate(upd)]))
             if frames and cycles:
-                if at < np_ + 9:
+                if at < edge[0] + np_ + 9:
                     raise ValueError('train %r: put a delay of %.3f us or more first' % (s['name'], (np_ + 9) / g))
                 pulses.extend((i, at - np_ - 8 + a, dict(gain=0, dur=0, frame=a, inc=0, when='set')) for a in range(np_))
             if frames and cycles > 1 and 8 <= len(s['order']) * slot < 60000:    # one block, repeated
@@ -560,7 +594,7 @@ class Compiler:
             for j in range(first, first + windows):
                 t = at + 2 * int(round(trig * g / 2)) + j * step
                 thr = int(round(bit * n * (2 if weighted else 1))) if bit is not None else (1 << 47) - 1
-                wins.append(dict(t=t, pinc=pinc, phase=0, n=n, thr=thr, kind='m' if bit is None else 'r' if name == 'ro_rst' else 'd', length=wl, weighted=weighted))
+                wins.append(dict(t=t, pinc=pinc, phase=0, n=n, thr=thr, kind='m' if bit is None else {'ro_rst': 'r', 'ro_until': 'u'}.get(name, 'd'), length=wl, weighted=weighted))
                 e = max(e, int(np.ceil(t + wl)))
             return e
 
@@ -635,6 +669,30 @@ class Compiler:
                     if s.get('threshold') is not None:
                         known[s['name']] = (len(wins) - 1, now[read] + self.slack.get(len(wins) - 1, 0), float(s.get('settle') or 0))
                     nm += 1
+                elif ty == 'until':
+                    if held:
+                        raise ValueError('a reset that reads until the qubit is clearly in g cannot have a pulse behind it: nobody knows how long it takes')
+                    u, n0, us = dict(wins=[], at=[]), len(wins), float(s.get('settle') or 0)
+                    for j in range(s['rounds']):
+                        base, now = 2 * -(-max([base, *now.values()]) // 2), {}  # (even, as windows need it: then what follows can move by whole rounds)
+                        u['at'].append(base)
+                        u['wins'].append(len(wins))
+                        now[read] = readout(base, s, 'ro_until', bit=s['clear'])
+                        known_, c = now[read] + self.slack.get(n0, 0), (len(wins) - 1, 1)      # one slack for all rounds: they stay alike
+                        for p in s['pulses'][j % len(s['pulses'])]:
+                            p = self.names[p['same_as']] if p.get('same_as') else p
+                            t = self.tone(p['gen'])
+                            i = t['index']
+                            t0 = max(at(i), usable(i, known_, us))
+                            if cond.get(i) != c and t0 == at(i):
+                                t0 += self.cyc(AFTER)
+                            now[i] = play(t, p, t0, *c)
+                        now[read] = max(now[read], usable(read, known_, us))     # without a pulse the decision takes its time too
+                    base, now = 2 * -(-max([base, *now.values()]) // 2), {}
+                    u['at'].append(base)
+                    until.append(u)
+                    edge[0] = base
+                    base += self.slack.get(~n0, 0)                               # (what follows needs more time than a round does: once, not in each)
                 else:
                     r = self.rst
                     for j in range(r['rounds']):
@@ -740,7 +798,7 @@ class Compiler:
         if lead > LEAD:                                                          # sent early enough, and a shot's windows only once the last one's have run
             period = max(period, 2 * (max(int(np.ceil(x['t'] + x['length'])) for x in wins) // 2) + lead + 1000)
         self._check(pulses, decide, wins)
-        return dict(lead=lead, ledger=ledger, pulses=pulses, loops=loops, decide=decide, wins=wins, period=period, played=played, tags=tags, marks=marks,
+        return dict(lead=lead, ledger=ledger, pulses=pulses, loops=loops, decide=decide, wins=wins, until=until, period=period, played=played, tags=tags, marks=marks,
                     win_t=win_t, win_length=wins[-1]['length'] / g)
 
     def _check(self, pulses, decide, wins):
@@ -776,25 +834,62 @@ class Compiler:
                 raise ValueError('a train starts %d cycles after what is before it on its tone, at least 6 are needed: put a short delay between them' % seg[2])
 
     def behind_time(self, row):
-        """(window, cycles) for what the conductor would send too late because it waited for that window's outcome, or None."""
+        """(window, cycles) for what the conductor would send too late because it waited for that window's outcome, or None; on every way through the rounds
+        of a reset. Of such rounds the first one's window, or ~ that for what comes after the last."""
         cpu, last, ends = None, None, [x['t'] + x['length'] for x in row['wins']]
-        if not row['decide']:
+        if not row['decide'] and not row['until']:
             return None
-        for at, op, _, _, on in self.blocks(row):
+        group = {w: u for u in row['until'] for w in u['wins']}
+        then = {}                                                                # event -> (when the conductor comes to it at the latest after leaving out what is before it, its window)
+        for k, (at, op, t, x, on) in enumerate(self.blocks(row)):
+            if k in then and then[k][0] > cpu:
+                cpu, last = then[k]
             start = at - row['lead']
-            if op == 4:
+            if op in (4, 6):
                 ready = ends[on[0]] + READY
                 if ready >= max(start, cpu if cpu is not None else ready):
                     last = on[0]
                 start = max(start, ready)
             if last is None:                                                     # (before the first wait everything is sent well ahead)
                 continue
-            cpu = max(start, cpu if cpu is not None else start) + (EACH if op in (1, 4) else SEND)
-            if cpu > at:
+            cpu = max(start, cpu if cpu is not None else start) + (SEND if op in (2, 3) else SKIP if op == 6 else EACH)
+            if op == 6:
+                n, d, _ = x
+                then[k + 1 + n] = max(then.get(k + 1 + n, (0, 0)), (cpu + d, last))
+            elif cpu > at:
+                if last in group:                                                # one slack for all rounds, and one for what follows
+                    u = group[last]
+                    last = u['wins'][0] if at - self.offsets.get(self.read['index'] if op in (2, 3) else t, 0) < u['at'][-1] else ~u['wins'][0]
                 return last, int(np.ceil(cpu - at))
         return None
 
     def blocks(self, row):
+        """A row's events in the order they are sent, as _blocks gives them. With rounds that end when the qubit is clearly in g each round is by itself, and
+        after it (0, 6, 0, (events, cycles, windows) that are left out when its window, whose number is in `on`, says so, on)."""
+        if not row['until']:
+            return self._blocks(row)
+        edges = [(x, u, j) for u in row['until'] for j, x in enumerate(u['at'][1:])]
+        ends = [x for x, _, _ in edges]
+        part = lambda t, at: bisect_right(ends, at - self.offsets.get(t, 0))     # noqa: E731
+        parts = [dict(row, pulses=[], loops=[], decide=[], wins=[]) for _ in range(len(ends) + 1)]
+        for x in row['pulses']:
+            parts[part(*x[:2])]['pulses'].append(x)
+        for x in row['loops']:
+            parts[part(*x[:2])]['loops'].append(x)
+        for x in row['decide']:
+            parts[part(x[1], x[2][0][0])]['decide'].append(x)
+        for x in row['wins']:
+            parts[part(self.read['index'], x['t'])]['wins'].append(x)
+        parts, out = [self._blocks(x) for x in parts], []
+        for k, ev in enumerate(parts):
+            out += ev
+            if k < len(edges) and edges[k][2] + 2 < len(edges[k][1]['at']):
+                at, u, j = edges[k]
+                more = len(u['wins']) - 1 - j                                    # rounds that are left
+                out.append((0, 6, 0, (sum(map(len, parts[k + 1:k + 1 + more])) + more - 1, u['at'][-1] - at, more), (u['wins'][j], 0)))
+        return out
+
+    def _blocks(self, row):
         """A row's events in the order they are sent: [(time, op, target, what)], what a window or the blocks played one after the other:
         ((entries (dt, pulse), length or None (as short as it can be), repeats), ..)."""
         ev, by = [], {}
@@ -836,7 +931,7 @@ class Compiler:
             if len(rec) and rec[-1][0] - rec[0][0] > 60000:
                 raise Unsupported('a reset pulse longer than 100 us')
         for x in row['wins']:
-            ev.append((x['t'], 3 if x['kind'] in 'rd' else 2, self.adc['target'], (x['pinc'], x['phase'], x['n'], x['thr'], int(x['weighted'])), None))
+            ev.append((x['t'], 3 if x['kind'] in 'rdu' else 2, self.adc['target'], (x['pinc'], x['phase'], x['n'], x['thr'], int(x['weighted'])), None))
         ev.sort(key=lambda e: (e[0], e[1]))
         k = 0
         while k < len(ev):                                                       # the conductor sends nothing while it waits for an outcome: what is due soon goes first
@@ -854,6 +949,21 @@ class Compiler:
                 k += len(first)
             k += 1
         return ev
+
+
+def gaps(row, clear):
+    """What the rounds of a shot leave out, [(from, to), ..] in cycles before the offsets; clear(window): whether its outcome ends the rounds."""
+    out = []
+    for u in row['until']:
+        j = next((j for j, w in enumerate(u['wins'][:-1]) if clear(w)), None)
+        if j is not None:
+            out.append((u['at'][j + 1], u['at'][-1]))
+    return out
+
+
+def earlier(cut, at):
+    """How much earlier something at cycle `at` (before the offsets) comes because of these gaps; None: it is left out."""
+    return None if any(a <= at < b for a, b in cut) else sum(b - a for a, b in cut if at >= b)
 
 
 def matched(f, fs_dac, fs_adc):
@@ -885,6 +995,8 @@ class Chunk:
         bl = {t: dict(x) for t, x in self.blocks.items()}
         tp = dict(self.tpl)
         for _, op, t, x, _ in ev:
+            if op == 6:
+                continue
             if op in (1, 4):
                 p, b = pu.setdefault(t, {}), bl.setdefault(t, {})
                 for e, _, _ in x:
@@ -914,21 +1026,29 @@ class Chunk:
             for b, n, reps, then in self.blocks[t]:
                 tb.block([(self.pulses[t][w], dt) for dt, w in b], length=n or max(8, b[-1][0] + 2), reps=reps, **({} if then is None else dict(next=Fixed(then))))
         self.templates = list(self.tpl)
-        self.events = []
+        self.events, second = [], (self.c.second is not None) << 29               # with second bits on, every op 3 asks for both of its bits
         for row, ev in zip(self.rows, self.ev):
             self.events += [len(ev), row['period']]
             bits, n, used = [], 0, set()                                         # windows with an outcome, in the order they are sent; those a pulse has asked for
+            round_ = {w for u in row['until'] for w in u['wins']}
             for at, op, t, x, on in ev:
+                if op == 6:                                                      # (its window is the last that was sent)
+                    n_, d, more = x
+                    if n_ >= 1 << 16 or d >= 1 << 24:
+                        raise Unsupported('the rounds of a reset take longer than %.0f us' % ((1 << 24) / self.c.g))
+                    self.events += [6 | n_ << 4 | 1 << 28, d | more << 24]
+                    continue
                 if op == 4:
                     back = len(bits) - 1 - bits.index(on[0])
                     if back > 63:
                         raise Unsupported('a condition on a measurement more than 63 measurements ago')
-                    if back or on[1] == 0 or on[0] in used:
-                        op = 5 | back << 20 | (on[1] == 0) << 28
+                    if back or on[1] == 0 or on[0] in used or on[0] in round_:
+                        op = 5 | back << 20 | (on[1] == 0) << 28 | (on[0] in round_) << 29      # (of a round: the second bit, excited)
                     used.add(on[0])
                 elif op != 1:
                     bits += [n] if op == 3 else []
                     n += 1
+                    op |= second if op == 3 else 0
                 self.events += [op | t << 4 | (chain(self.blocks[t], x) if op in (1, 4) or op & 15 == 5 else self.tpl[x]) << 12, at]
         return self
 
@@ -936,7 +1056,8 @@ class Chunk:
         return [passes * len(self.rows), max(r['lead'] for r in self.rows), len(self.rows)]
 
     def expected(self, passes):
-        """(tags, window times after the first one's (G), pulses per tone without the conditional ones, those [(window, tone, pulses, outcome they need)], seconds)."""
+        """(tags, window times after the first one's (G), pulses per tone without the conditional ones, those [(window, tone, pulses, outcome they need)], seconds).
+        With rounds that may be left out: as if none were, see follow."""
         tags, t, T, n, count, cond = [], [], 0, 0, {k: 0 for k in self.tables}, []
         for _ in range(passes):
             for row, ev in zip(self.rows, self.ev):
@@ -944,27 +1065,62 @@ class Chunk:
                 for at, op, tg, x, on in ev:
                     if op == 1:
                         count[tg] += sum(reps * sum(dict(w)['dur'] > 0 for _, w in e) for e, _, reps in x)                  # (an entry that only changes a phase is not counted)
+                    elif op == 6:
+                        continue
                     elif op == 4:
                         cond.append((first + on[0], tg, sum(dict(w)['dur'] > 0 for _, w in x[0][0]), on[1]))
                     else:
-                        tags.append(0x8000 | (n & 0x3ff) << 4 if op == 3 else 0x4000 | (n & 0x1ff) << 4 | 4)
+                        tags.append((0x8000 | (n & 0x3ff) << 4 if self.c.second is None else 0xA200 | (n & 31) << 4) if op == 3 else 0x4000 | (n & 0x1ff) << 4 | 4)
                         t.append(T + at)
                         n += 1
                 T += row['period']
         return tags, np.array(t) - t[0], count, cond, T / (self.c.g * 1e6)
 
+    def follow(self, passes, rr):
+        """What a run with these results (dicts with I and bit) has to be when the rounds of a reset end early: dict(tag, t: as expected gives them, pulses: played per
+        tone, keep: which of the planned windows they are, shots: per row and pass (its windows' bits {window: (first, second)}, its gaps, cycles the shot began earlier)).
+        Results that are missing count as clear: then more windows are planned than came."""
+        tags, t, _, _, _ = self.expected(passes)
+        keep, at, count, shots, lost, n, off = [], [], dict.fromkeys(self.tables, 0), [], 0, 0, self.c.offsets
+        fixed = self.__dict__.setdefault('_fixed', {})                           # (row, gaps) -> the pulses that hang on nothing
+        for _ in range(passes):
+            for q, row in enumerate(self.rows):
+                bits, out, last = {}, set(), {w: u['wins'] for u in row['until'] for w in u['wins']}
+                for w in range(len(row['wins'])):
+                    if w in out:
+                        continue
+                    x = rr[len(keep)] if len(keep) < len(rr) else dict(I=-1 << 60, bit=0)
+                    bits[w] = b = (int(x['bit']), int(x['I'] >= self.c.second))
+                    if w in last and not b[0]:
+                        out.update(v for v in last[w] if v > w)
+                    keep.append(n + w)
+                cut = gaps(row, lambda w: not bits[w][0])
+                at += [t[n + w] - lost - earlier(cut, row['wins'][w]['t'] - off[self.c.read['index']]) for w in bits]
+                if (q, *cut) not in fixed:
+                    fixed[(q, *cut)] = [(i, sum(1 for j, a, p in row['pulses'] if j == i and p['dur'] and earlier(cut, a - off.get(i, 0)) is not None)) for i in self.tables]
+                for i, k in fixed[(q, *cut)]:
+                    count[i] += k
+                for w, i, rec, need in row['decide']:
+                    if w in bits and bits[w][w in last] == need:
+                        count[i] += sum(p['dur'] > 0 for _, p in rec)
+                shots.append((bits, cut, lost))
+                lost += sum(b - a for a, b in cut)
+                n += len(row['wins'])
+        return dict(tag=[tags[k] for k in keep], t=np.array(at), pulses=count, keep=np.array(keep), shots=shots)
+
 
 class Plan:
     def __init__(self, desc, cfg, player_cfg):
         self.c, self.cfg = c, cfg = Compiler(desc, cfg), cfg
-        self.rows = [c.row(0, 0, j) for j in range(c.trace['rows'])] if c.trace else [c.row(k, k2) for k in range(c.steps) for k2 in range(c.steps2)]
+        rows = lambda: [c.row(0, 0, j) for j in range(c.trace['rows'])] if c.trace else [c.row(k, k2) for k in range(c.steps) for k2 in range(c.steps2)]      # noqa: E731
+        self.rows = rows()
         for _ in range(60):
             late = [x for x in map(c.behind_time, self.rows) if x]
             if not late:
                 break
             for w in {x[0] for x in late}:
                 c.slack[w] = c.slack.get(w, 0) + 2 * -(-max(n for v, n in late if v == w) // 2)
-            self.rows = [c.row(k, k2) for k in range(c.steps) for k2 in range(c.steps2)]
+            self.rows = rows()
         else:
             raise Unsupported('QICK II backend: too much hangs on outcomes here for the conductor to keep up; put waits between')
         self.reps, self.rounds = int(cfg['reps']), int(cfg.get('rounds') or 1)
@@ -1026,14 +1182,14 @@ def collect(plan, z):
     """qexp.run's output from z: complex (reps, points, windows of a shot), per sample."""
     cfg, c = plan.cfg, plan.c
     if c.trace:
-        return collect_trace(plan, z)
+        return dict(collect_trace(plan, z), **collect_rounds(plan, z))
     nw, kinds = int(c.ro.get('windows') or 1), [w['kind'] for w in plan.rows[0]['wins']]
-    ridx, keep = [k for k, x in enumerate(kinds) if x == 'r'], [k for k, x in enumerate(kinds) if x != 'r']
-    rst, wz, z = z[:, :, ridx], z[:, :, len(kinds) - nw:], z[:, :, keep]
+    ridx, keep = [k for k, x in enumerate(kinds) if x == 'r'], [k for k, x in enumerate(kinds) if x not in 'ru']
+    more, rst, wz, z = collect_rounds(plan, z), z[:, :, ridx], z[:, :, len(kinds) - nw:], z[:, :, keep]
     if 'windows' in c.ro:
         z = np.concatenate([z[:, :, :-nw], wz.mean(-1, keepdims=True)], -1)
     m = z.mean(0).T                                                              # (readouts, points)
-    out = dict(i=m[-1].real, q=m[-1].imag)
+    out = dict(i=m[-1].real, q=m[-1].imag, **more)
     if ridx:
         r = rst.mean(0).T
         out.update(reset_i=r.real, reset_q=r.imag)
@@ -1058,6 +1214,30 @@ def collect(plan, z):
         out.update(si=z[:, :, -1].real.ravel(), sq=z[:, :, -1].imag.ravel())
         if z.shape[-1] > 1:
             out.update(shots_i=sh(z).real, shots_q=sh(z).imag)
+    return out
+
+
+def collect_rounds(plan, z):
+    """Of the resets that read until the qubit is clearly in g: rounds and gave_up (resets, points), the mean number of rounds and the fraction of the shots whose last
+    one was not clear; until_i, until_q, until_n (rounds of all of them, points): the average of each round over the shots that had it, and how many those
+    are. With shots: shots_rounds, shots_gave_up (.., resets), shots_until_i, shots_until_q (.., rounds), nan for what was left out."""
+    row, c, cfg = plan.rows[0], plan.c, plan.cfg
+    if not row['until']:
+        return {}
+    n, gave = [], []
+    for u in row['until']:
+        x, w = z[:, :, u['wins']], row['wins'][u['wins'][0]]
+        n.append(np.isfinite(x.real).sum(-1))
+        last = np.take_along_axis(x.real, n[-1][..., None] - 1, -1)[..., 0]
+        gave.append(np.rint(last * w['n'] * (2 if w['weighted'] else 1)) >= w['thr'])      # (as the readout compares it: the whole sum)
+    n, gave, x = np.stack(n, -1), np.stack(gave, -1), z[:, :, [w for u in row['until'] for w in u['wins']]]
+    had = np.isfinite(x.real)
+    k = had.sum(0)
+    m = np.where(k, np.where(had, x, 0).sum(0) / np.maximum(k, 1), np.nan).T
+    out = dict(rounds=n.mean(0).T, gave_up=gave.mean(0).T, until_i=np.where(k.T, m.real, np.nan), until_q=np.where(k.T, m.imag, np.nan), until_n=k.T)
+    if cfg.get('shots'):
+        lead = (len(z),) + ((c.steps,) if cfg.get('steps') else ()) + ((c.steps2,) if cfg.get('steps2') else ()) if not c.trace else z.shape[:2]
+        out.update({'shots_' + a: b.reshape(lead + b.shape[-1:]) for a, b in dict(rounds=n, gave_up=gave, until_i=x.real, until_q=np.where(had, x.imag, np.nan)).items()})
     return out
 
 

@@ -25,7 +25,7 @@ import sys
 
 import numpy as np
 
-from .core import ends, pick, Line, Program, ProgramError, Pulse, Readout, Setup, _Lower, _say
+from .core import ends, pick, Line, Program, ProgramError, Pulse, READS, Readout, Setup, _Lower, _say
 from .fits import Fit, Resonance, Values, number
 from .runners import Simulator
 
@@ -129,7 +129,7 @@ class Ready:
         on = Simulator(self.setup.image, dict({a: b for a, b in self.setup.simulated.items() if a.split(':')[0] != 'readout'}, **k.pop('qubit', {})))
         if self.setup._runner is None and not self.setup.board:                                            # the simulator is all there is: its calibration is the setup's
             return self.run(shots, on=on, **k)
-        used = [d['m'] for d in self.program().items if d['kind'] == 'measure']
+        used = [d['m'] for d in self.program().items if d['kind'] in READS]
         q = used[-1].line
         mine, named = Readout(q.readout), {k: Readout(v, extra=['like']) for k, v in q.readouts.items()}
         try:
@@ -195,7 +195,7 @@ class Ready:
         q.update(qubit)
         p, far = self.program(), {}
         for d in p.items:
-            for line, x in [(d['line'], d['pulse'])] if d['kind'] in ('pulse', 'behind') else zip([d['line']] * len(d['plays']), d['plays']) if d['kind'] == 'train' else []:
+            for line, x in [(d['line'], x) for e in d['plays'] for x in e] if d['kind'] == 'until' else [(d['line'], d['pulse'])] if d['kind'] in ('pulse', 'behind') else zip([d['line']] * len(d['plays']), d['plays']) if d['kind'] == 'train' else []:
                 f = x.freq if x.k.get('freq') is not None else line.freq
                 near = f is not None and any(min(ends(f)) - 30 < t < max(ends(f)) + 30 for t in (q['f_q'], q['f_q'] + q['alpha']))
                 far.setdefault(line.name if d['kind'] != 'train' else line.tone, []).append(not near)
@@ -303,7 +303,7 @@ class _Fitter:
 
 class Result:
     """What came back. ``axes`` {name: values}, ``x`` the last axis, ``iq`` complex averages in the order of the axes, ``signal`` (what ``show`` names),
-    ``population``, ``shots`` if kept, ``values`` from the analysis and their errors in ``err``, ``proposals`` {setting: value} (may be empty), which ``apply()`` writes."""
+    ``population``, ``shots`` if kept, ``rounds`` and ``gave_up`` of reset(until=..), ``values`` from the analysis and their errors in ``err``, ``proposals`` {setting: value} (may be empty), which ``apply()`` writes."""
 
     def __init__(self, ready, ps, low, shots):
         self.experiment, self.line, self.setup, self.n = ready.name, ready.line, ready.setup, shots
@@ -322,6 +322,7 @@ class Result:
         self._ps = ps
         self._levels = {id(d['m']): d['m'].levels for _, x in ps for d in x.items if d['kind'] == 'measure'}      # as they are now: an apply() later changes the setup
         self.iq = np.full((len(ps),) + self._shape, np.nan + 0j)
+        self.rounds = self.gave_up = self.shot_rounds = self.shot_gave_up = None    # of reset(until=..); the last two with single shots
         self.progress, self.shots, self.measured, self._snapshot = 0.0, None, {}, self.setup.to_dict()
         final = [d for d in p.items if d['kind'] == 'measure'][-1]
         self.readout_name, self.readout = final['m'].readout, copy.deepcopy(final['m'].settings)      # the readout of the last measurement
@@ -370,7 +371,32 @@ class Result:
             for n in every:
                 if all(n in x for x in names):
                     self.each[n] = np.array([y[..., x.index(n)] for x, y in zip(names, z)]).reshape(self.iq.shape + (-1,))
+        self._rounds(out)
         self.progress = 1.0
+
+    def _rounds(self, out):
+        """What reset(until=..) took; with several of them in a program the first axis counts them."""
+        n, shape = max(len(d.get('rounds', ())) for d in out), () if self._trace else self._shape
+        if not n:
+            return
+        shots = next(d for d in out if 'rounds' in d).get('shots_rounds')
+
+        def every(a, each):
+            """Array ``a`` of all programs, each shot of it or the average; nan for a value of a scan without such a reset."""
+            z = []
+            for d in out:
+                if a not in d:
+                    x = np.empty((0,) + shape + ((len(shots),) if each else ()))
+                elif self._trace:
+                    x = d[a].mean(1)
+                else:
+                    x = np.moveaxis(d[a].reshape((-1,) + shape + d[a].shape[-1:]), (0, -1), (-1, 0)) if each else d[a].reshape((-1,) + shape)
+                z.append(np.concatenate([x, np.full((n - len(x),) + x.shape[1:], np.nan)]))
+            z = np.moveaxis(np.array(z, float), 0, 1).reshape((n,) + tuple(len(v) for v in self._scan.values()) + z[0].shape[1:])
+            return z[0] if n == 1 else z
+        self.rounds, self.gave_up = every('rounds', False), every('gave_up', False)
+        if shots is not None and not self._trace:
+            self.shot_rounds, self.shot_gave_up = every('shots_rounds', True), every('shots_gave_up', True)
 
     def where(self, **found):
         """The average over the shots in which an earlier measurement came out as wanted: r.where(herald='g'), r.where(parity='e', herald='g').
@@ -514,6 +540,8 @@ class Result:
                     s.append('%sexcited: %.3f' % (n + ': ' if n else '', float(np.ravel(self.excited(n))[0])))
                 except ProgramError:
                     pass
+        if self.rounds is not None:
+            s.append('reset: %.2f rounds on average, not clearly g after the last: %.3g' % (np.nanmean(self.rounds), np.nanmean(self.gave_up)))
         if self.fit:
             s.append('fit: %r' % self.fit)
         s += [number(k, v, self.err.get(k)) if self.err.get(k) else '%s = %s' % (k, _short(v)) for k, v in self.values.items()]

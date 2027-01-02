@@ -108,7 +108,8 @@ class Runner:
 
     def play(self, params, plan, name):
         """One run on the board. plan: dict(tag, t: window starts after the first one's (G), seconds, tail: seconds the last
-        shot takes, drive: function(results) -> pulses the drive tone must have played, read: the readout tone's; or for both pulses: {tone index: pulses}, or function(results) -> that). Results, or None after a fault."""
+        shot takes, drive: function(results) -> pulses the drive tone must have played, read: the readout tone's; or for both pulses: {tone index: pulses}, or function(results) -> that;
+        or follow: function(results) -> dict(tag, t, pulses), where what was played depends on them). Results, or None after a fault."""
         q2 = self.q2
         clear_all(q2, self.ro)
         for tone, tb, stream, opens in self.tables:
@@ -137,6 +138,8 @@ class Runner:
     def judge(self, params, plan, name, mark, rr, snaps, faults):
         """The run's results if everything is as planned; else None, with a failed check that says what was wrong."""
         why = list(faults)
+        if 'follow' in plan:
+            plan = dict(plan, **plan['follow'](rr))
         for tone, s in snaps.items():
             nm = name_of(self.board.desc, tone)
             bad = [k for k in PLAYER_BAD if s.get(k)] + ['stream ' + k for k in ('late', 'bad_header') if (s.get('stream') or {}).get(k)]

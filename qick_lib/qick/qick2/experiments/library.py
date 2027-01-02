@@ -300,15 +300,15 @@ def _(r):
 
 
 @experiment(shots=2000)
-def reset_check(p, q, rounds=1, pulses=None, readout=None, threshold=None):
-    """What a reset leaves, starting in g and in e, without it and with it."""
+def reset_check(p, q, rounds=1, pulses=None, readout=None, threshold=None, until=None, clear=None):
+    """What a reset leaves, starting in g and in e, without it and with it. until=12: of the reset that reads until the qubit is clearly in g."""
     if p.relax is None and q.T1:
         p.relax = 5 * q.T1                                                       # so that g is g: a program that starts with a reset would go on after 5 us
     use = p.scan('reset', ['without', 'with'])
     if p.scan('start', GE) == 'e':
         q.pi()
     if use == 'with':
-        q.reset(rounds, pulses, readout=readout, threshold=threshold)
+        q.reset(rounds, pulses, readout=readout, threshold=threshold, until=until, clear=clear)
     p.sync()
     q.measure()
 
