@@ -376,3 +376,42 @@ def test_a_train_with_its_phases_in_the_frames(images, tmp_path):
         with pytest.raises(ValueError, match=says):
             c = seq.Compiler(desc, cfg(**bad))
             c.row(3)
+
+
+@pytest.mark.parametrize("before", ["s3_until", "nothing known"])
+def test_a_decision_uses_its_own_windows_bit(images, tmp_path, before):
+    """Shot after shot, with another outcome every time, and the RAM as an earlier program left it. (On a board s3_seq's counters held
+    words of s3_until, and every reset pulse went by the outcome of a shot long ago: BFG1, 2 January 2027.)"""
+    import glob
+    from qick.qick2 import seq, top, top_emu
+    sys.path.insert(0, BT)
+    import q2_shots as S1
+    d = json.load(open(glob.glob(os.path.join(images[A], "*.q2.json"))[0]))
+    plan = seq.Plan(d, dict(ro=RO, reps=90, relax=5, shots=True, reset=dict(threshold=0.0, phase=0.0, rounds=2, pi=gauss("rst_pi")), seq=[dict(type="reset")]),
+                    top.Qick2Core(None, d).player_cfg)
+    ch, kb, n = plan.chunks[0], d["conductor"]["memory_kb"], 90
+    built = {}
+    for p in ("s3_seq", "s3_until"):
+        S1.build_program(images[A], p, str(tmp_path), kb)
+        built[p] = top.read_hex(os.path.join(str(tmp_path), p + ".hex"))
+    ram = np.random.default_rng(3).integers(0, 1 << 32, 1024).tolist()
+    if before == "s3_until":
+        ram[:len(built["s3_until"])] = built["s3_until"]
+    ram[:len(built["s3_seq"])] = built["s3_seq"]
+    em = top_emu.Q2Emu(d)
+    for i, tb in ch.tables.items():
+        em.tables(i, (tb.cfg, tb))
+    for i, (pinc, phase, length, thr, wen) in enumerate(ch.templates):
+        em.template(plan.c.adc["name"], i, pinc, phase, length - 1, thr=thr, wen=wen)
+    bit = np.random.default_rng(1).integers(0, 2, n * ch.nwin)
+    seen = iter(bit.tolist())
+    em.measure_with(lambda w: (0, 0, next(seen)))
+    period = ch.rows[0]["period"]
+    r = em.run_conductor(ram + ch.events, params=ch.params(n), until=n * period + 20000, max_instr=3_000_000)
+    _, _, _, cond, _ = ch.expected(n)
+    assert len(cond) == 2 * n
+    name = [t["name"] for t in d["tones"] if t["index"] == cond[0][1]][0]
+    play = r.tones[name]
+    shots = [(e.t + play.t0 - r.marks[0]) // period for e in play.pulses]
+    want = [w // ch.nwin for w, _, _, need in cond if bit[w] == need]
+    assert shots == want

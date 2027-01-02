@@ -186,7 +186,8 @@ class Fake:
         for i, (pinc, phase, n, thr, wen) in enumerate(ch.templates):
             em.template(c.adc['name'], i, pinc, phase, n - 1, thr=thr, wen=wen)
         em.measure_with(lambda w: (0, 0, bit))
-        words = list(self.m.words) + [0] * (1024 - len(self.m.words)) + ch.events
+        left = np.random.default_rng(len(ch.events)).integers(0, 1 << 32, 1024)               # on a board an earlier program's words are there, not zeros
+        words = list(self.m.words) + left[len(self.m.words):].tolist() + ch.events
         r = em.run_conductor(words, params=ch.params(1), until=sum(x['period'] for x in ch.rows) + 20000, max_instr=60_000_000)
         off, T, why, shots = d['timing']['player_time_offset'], r.marks[0], [], []
         plays = {**r.tones, **r.trigs}

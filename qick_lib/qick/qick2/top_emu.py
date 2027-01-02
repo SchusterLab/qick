@@ -29,6 +29,7 @@ What is exact and what is modelled:
 import copy
 import dataclasses
 import json
+import random
 import struct
 
 import numpy as np
@@ -74,7 +75,7 @@ class RV32:
     """RV32IM + Zicond, functional; io(addr, value or None, size) for the register space."""
 
     def __init__(self, words, ram_bytes, io):
-        self.mem = bytearray(ram_bytes)
+        self.mem = bytearray(random.Random(ram_bytes).getrandbits(8 * ram_bytes).to_bytes(ram_bytes, 'little'))    # not zeros: on a board an earlier program's words are there
         for i, w in enumerate(words):
             struct.pack_into("<I", self.mem, 4 * i, w & 0xFFFFFFFF)
         self.x = [0] * 32
